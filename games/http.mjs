@@ -26,7 +26,7 @@ export const JOIN_GLOBAL_LIMIT = 100
 export const SHARED_PEER_SOCKET_LIMIT = 64
 export const SHARED_PEER_TRY_LIMIT = 50
 export const COMMAND_PER_SEC_LIMIT = 5
-export const INPUT_PER_SEC_LIMIT = 25
+export const INPUT_PER_SEC_LIMIT = 80
 export const MAX_INPUT_BYTES = 256
 
 const JSON_TYPE = 'application/json'
@@ -363,16 +363,19 @@ const ROOM_KEYS = new Set(['code'])
 const JOIN_KEYS = new Set(['code', 'avatar', 'little'])
 const PASS_KEYS = new Set(['pass', 'avatar', 'name', 'little'])
 const HERE_KEYS = new Set(['connection'])
-const INPUT_KEYS = new Set(['connection', 'round', 'n', 'x', 'y', 'button'])
+const INPUT_KEYS = new Set(['connection', 'round', 'n', 'x', 'y', 'button', 'more'])
 
 const isWhole = (value, min, max) => Number.isSafeInteger(value) && value >= min && value <= max
 
-// { connection, round, n, x, y, button }: games/live/world.mjs says what they mean.
+// { connection, round, n, x, y, button, more? }: games/live/world.mjs says what they mean.
 function readInput(data) {
   assertOnlyKeys(data, INPUT_KEYS)
   const { connection, x, y, ...rest } = data
   const thumb = (x === null && y === null) || (isWhole(x, -100, 100) && isWhole(y, -100, 100))
-  if (typeof connection !== 'string' || connection === '' || !thumb ||
+  const { more } = rest
+  const extra = more === undefined || (Array.isArray(more) && more.length >= 1 && more.length <= 8 &&
+    more.every(n => isWhole(n, -1000, 1000)))
+  if (typeof connection !== 'string' || connection === '' || !thumb || !extra ||
       !isWhole(rest.round, 1, Infinity) || !isWhole(rest.n, 1, Infinity) || !isWhole(rest.button, 0, Infinity)) {
     throw new HttpError(400, 'invalid-input')
   }

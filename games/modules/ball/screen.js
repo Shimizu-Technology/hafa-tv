@@ -278,8 +278,9 @@
   var NAMES_MS = 1400
   var EFFECT_MS = 420
   var LUNGE_MS = 200
-  var CLIP = 50 // Frames of 50 ms: the last goal, to look at again.
-  var AFTER = 12 // So many of them after the ball was in.
+  var CLIP_FRAME_MS = 1000 / 30
+  var BEFORE = 57 // Just under two seconds of the play that led to the goal.
+  var AFTER = 18 // The last 600 ms are after the ball was in.
 
   var ctx, still, view, g, ground, art, faces, avatars, sprites, made, late, names, tags
   var stage, cover, coverKey, shoutEl, moving, standing
@@ -698,7 +699,7 @@
     }))
     var c = picture.getContext('2d')
     if (clip) clip.turns = turnsOf(clip.frames)
-    if (clip) play(function (at) { drawClip(c, at) }, (clip.frames.length - AFTER) * 50)
+    if (clip) play(function (at) { drawClip(c, at) }, clip.goal * CLIP_FRAME_MS)
     else drawBall(c, 480, 230, 150, FIRST_TURN)
     ctx.sound('win')
   }
@@ -725,7 +726,7 @@
 
   function drawClip(c, at) {
     var long = clip.frames.length
-    var place = Math.min(long - 1, at % (long * 50 + 900) / 50)
+    var place = Math.min(long - 1, at % (long * CLIP_FRAME_MS + 900) / CLIP_FRAME_MS)
     var from = clip.frames[Math.floor(place)]
     var to = clip.frames[Math.min(long - 1, Math.floor(place) + 1)]
     var mix = place % 1
@@ -871,9 +872,16 @@
     }
     while (effects.length > 8) effects.shift()
     if (numbers[4][0] !== -1 && !goalAt) scoredNow(numbers, now) // The TV came back after the goal.
-    seen.push(numbers)
-    if (!goalAt) while (seen.length > CLIP - AFTER) seen.shift()
-    else if (seen.length <= CLIP) clip = { frames: seen, sprites: sprites.slice(), ground: clip && clip.frames === seen ? clip.ground : copyOfGround() }
+    if (!goalAt) {
+      seen.push(numbers)
+      if (seen.length > BEFORE) seen.shift()
+    } else {
+      if (!clip || clip.frames !== seen) {
+        drawGround(numbers) // A goal may be in the first frame after the TV comes back.
+        clip = { frames: seen, goal: seen.length, sprites: sprites.slice(), ground: copyOfGround() }
+      }
+      if (seen.length < clip.goal + AFTER) seen.push(numbers)
+    }
   }
 
   function copyOfGround() {

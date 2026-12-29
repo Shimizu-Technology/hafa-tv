@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// How long from a thumb to the picture? Phones and the TV are pages in two headless Chromes on this computer, so
+// How long from a thumb to the picture? Phones and the TV are pages in one headless Chrome on this computer, so
 // they share one clock. It plays Dots, and it isn't part of the tests: the numbers depend on how busy the computer is.
 //
 //   node games/live/measure.mjs                  8 phones for a minute
@@ -79,7 +79,7 @@ const onTheWay = (turns, heard) => turns.slice(1).flatMap(([at, side], i) => {
   return there && there[0] < (turns[i + 2]?.[0] ?? 0) ? [there[0] - at] : []
 })
 
-function answers(turns, seen, who) {
+function answers(turns, seen, who, heard, afterServer) {
   const found = []
   for (let i = 1; i < turns.length; i++) {
     const [at, side] = turns[i]
@@ -90,7 +90,12 @@ function answers(turns, seen, who) {
       if (picture[0] >= until || edge === null || edge === undefined) break
       const x = picture[who + 1]
       if (side * x < side * edge) edge = x // Still going the old way.
-      else if (side * (x - edge) >= 2) { found.push(picture[0] - at); break }
+      else if (side * (x - edge) >= 2) {
+        found.push(picture[0] - at)
+        const arrived = heard.find(([time, way]) => time > at && time <= picture[0] && way === side)
+        if (arrived) afterServer.push(picture[0] - arrived[0])
+        break
+      }
     }
   }
   return found
@@ -109,7 +114,6 @@ try {
     server = { hub: fixture.hub, guest: fixture.guestUrl, tv: fixture.screenUrl, code: () => fixture.getCode() }
   }
   const tvBrowser = await openBrowser(t, { args: flags })
-  const phoneBrowser = await openBrowser(t, { args: flags })
   if (!tvBrowser) throw new Error('no Chrome here')
 
   const tv = await tvBrowser.page({ width: 1280, height: 720, url: `${server.tv}/` })
@@ -121,7 +125,7 @@ try {
   await tv.until(`document.body.innerText.includes('${server.code()}')`, 'the room code', 30_000)
   const phones = []
   for (let i = 0; i < PHONES; i++) {
-    const phone = await phoneBrowser.page({ width: 390, height: 844, mobile: true, url: `${server.guest}/#${server.code()}` })
+    const phone = await tvBrowser.page({ width: 390, height: 844, mobile: true, url: `${server.guest}/#${server.code()}` })
     await phone.until(`document.querySelector('.avatar-tile:not([disabled])')`, 'a face to choose', 30_000)
     await phone.run(`document.querySelectorAll('.avatar-tile')[${i}].click()`)
     await phone.until(`document.querySelector('.btn-who')?.click() || document.querySelector('.player-bar, .play-shell') !== null`)
@@ -138,9 +142,12 @@ try {
   let taken = 0
   hub.input = (token, connection, thumb) => {
     const mine = heard[seats.indexOf(token)]
-    if (thumb.x && mine.at(-1)?.[1] !== Math.sign(thumb.x)) mine.push([performance.timeOrigin + performance.now(), Math.sign(thumb.x)])
+    const at = performance.timeOrigin + performance.now()
     const reply = input(token, connection, thumb)
-    if (reply.ok) taken += 1
+    if (reply.ok) {
+      taken += 1
+      if (thumb.x && mine.at(-1)?.[1] !== Math.sign(thumb.x)) mine.push([at, Math.sign(thumb.x)])
+    }
     return reply
   }
   for (const phone of phones) await phone.run(WATCH_PHONE)
@@ -176,6 +183,7 @@ try {
   // Every half minute: work out what was recorded and throw the records away, so they aren't counted as memory.
   const all = []
   const half = []
+  const afterServer = []
   const answered = []
   const gaps = []
   const memory = []
@@ -184,7 +192,7 @@ try {
     gaps.push(...await tv.run('gaps.splice(0)'))
     for (let i = 0; i < phones.length; i++) {
       const turns = await phones[i].run('touches.splice(0)')
-      all.push(...answers(turns, seen, i))
+      all.push(...answers(turns, seen, i, heard[i], afterServer))
       half.push(...onTheWay(turns, heard[i].splice(0)))
       answered.push(...await phones[i].run(`(() => {
         const took = performance.getEntriesByType('resource').filter(e => e.name.endsWith('/api/input')).map(e => e.duration)
@@ -229,7 +237,8 @@ try {
 
   console.log(`${PHONES} phones and ${isTv ? 'the signed TV page' : 'the party TV page'}, ${MINUTES} min, ${rounds.size} rounds, ${taken} inputs taken. Load average ${Math.min(...loads).toFixed(0)} to ${Math.max(...loads).toFixed(0)}, ${cpus().length} cores`)
   line('Thumb to picture', all)
-  line('  of which thumb to server', half)
+  line('  thumb to server', half)
+  if (afterServer.length) line('  server to picture', afterServer)
   line('An input and its answer', answered)
   line('From one TV picture to the next', gaps)
   for (const [minute, heap, whole, page] of memory) {

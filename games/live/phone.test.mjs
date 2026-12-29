@@ -13,7 +13,7 @@ import './phone.js'
 const { FEELS, NORMAL, createFeel, createPad, createThumb, farFor, pushOf } = globalThis.HafaInput
 const QUICK = 4
 
-function hand({ answer = 10 } = {}) {
+function hand({ answer = 10, sendGapMs } = {}) {
   let time = 0
   let timers = []
   const sent = []
@@ -34,7 +34,7 @@ function hand({ answer = 10 } = {}) {
   }
   const setTimer = (run, ms) => { const timer = { at: time + ms, run }; timers.push(timer); return timer }
   h.thumb = createThumb({
-    now: () => time, setTimer, clearTimer: timer => { timers = timers.filter(other => other !== timer) },
+    now: () => time, sendGapMs, setTimer, clearTimer: timer => { timers = timers.filter(other => other !== timer) },
     aim: () => h.target,
     post: (body, more) => {
       const request = { at: time, ...body, ...more, open: true }
@@ -49,7 +49,7 @@ function hand({ answer = 10 } = {}) {
   return h
 }
 
-test('a moving thumb sends at most 20 a second, the newest only, with rising numbers', async () => {
+test('a moving thumb sends at most 20 a second by default, the newest only, with rising numbers', async () => {
   const h = hand()
   for (let i = 0; i < 200; i++) {
     h.thumb.steer(i / 200, 0)
@@ -61,6 +61,143 @@ test('a moving thumb sends at most 20 a second, the newest only, with rising num
     assert.ok(h.sent[i].n > h.sent[i - 1].n && h.sent[i].x > h.sent[i - 1].x)
   }
   assert.ok(JSON.stringify({ ...h.sent[0], connection: 'f'.repeat(32), round: 99_999, n: 999_999, x: -100, y: -100, button: 9_999 }).length < 256)
+})
+
+test('a clear steering turn goes at once, and small changes keep the usual cadence', async () => {
+  const h = hand()
+  h.thumb.steer(0.8, 0.1)
+  await h.pass(10)
+  h.thumb.steer(0.7, 0.2)
+  assert.equal(h.sent.length, 1)
+  h.thumb.steer(-0.8, 0.1)
+  assert.deepEqual(h.sent.map(({ at, x }) => [at, x]), [[0, 80], [10, -80]])
+  await h.pass(10)
+  h.thumb.steer(0.04, 0)
+  assert.equal(h.sent.length, 2)
+})
+
+test('a thumb that turns round through the middle is sent as soon as it pushes the other way', async () => {
+  const h = hand()
+  h.thumb.steer(0.8, 0)
+  await h.pass(12)
+  for (const x of [0.3, 0, -0.15]) { h.thumb.steer(x, 0); await h.pass(4) }
+  assert.equal(h.sent.length, 1)
+  h.thumb.steer(-0.4, 0)
+  assert.deepEqual([h.sent.length, h.sent.at(-1).x, h.sent.at(-1).at], [2, -40, 24])
+})
+
+test('between two rounds there is nobody to tell, and the first press and sample of the next one still go at once', async () => {
+  const h = hand({ sendGapMs: 33 })
+  h.thumb.more(() => [1])
+  await h.pass(20)
+  h.target = null
+  await h.pass(50) // It looked, and found no round.
+  const before = h.sent.length
+  h.target = { connection: 'a', round: 2 }
+  h.thumb.refresh()
+  assert.deepEqual([h.sent.length, h.sent.at(-1).round, h.sent.at(-1).at], [before + 1, 2, 70])
+  h.thumb.more(null)
+  await h.pass(100)
+  h.target = null
+  h.thumb.steer(0.5, 0)
+  await h.pass(60)
+  h.target = { connection: 'a', round: 3 }
+  h.thumb.press(true)
+  assert.deepEqual([h.sent.at(-1).round, h.sent.at(-1).button, h.sent.at(-1).at], [3, 1, 230])
+})
+
+test('a camera whose round the server refuses asks less often, until there is a new round', async () => {
+  const h = hand({ sendGapMs: 33 })
+  h.reply = { ok: false, status: 409 }
+  h.thumb.more(() => [1])
+  await h.passSlowly(1_000)
+  assert.ok(h.sent.length >= 4 && h.sent.length <= 6, `${h.sent.length}`)
+  h.reply = null
+  h.target = { connection: 'a', round: 2 }
+  h.thumb.refresh()
+  const before = h.sent.length
+  await h.passSlowly(330)
+  assert.ok(h.sent.length - before >= 8, `${h.sent.length - before}`)
+})
+
+test('a local press goes as soon as the line is free, with an overlapping press counted too', async () => {
+  const h = hand()
+  h.thumb.steer(0.5, 0)
+  await h.pass(10)
+  h.thumb.press(true)
+  assert.deepEqual(h.sent.map(({ at, button }) => [at, button]), [[0, 0], [10, 1]])
+  h.thumb.steer(0, 1)
+  h.thumb.press(true, true)
+  await h.pass(10)
+  assert.deepEqual(h.sent.map(({ at, button }) => [at, button]), [[0, 0], [10, 1], [20, 3]])
+  h.thumb.press(false)
+  await h.passSlowly(100)
+  assert.deepEqual([h.sent.at(-1).button, h.sent.at(-1).y], [4, 100])
+})
+
+test('an idle camera is sampled at send time, including when a press skips the cadence', async () => {
+  const h = hand({ sendGapMs: 33 })
+  let pictureAt = -8
+  const read = () => [0, h.sent.length, clock - pictureAt]
+  let clock = 0
+  const wait = async ms => { clock += ms; await h.pass(ms) }
+  h.thumb.more(read)
+  assert.deepEqual(h.sent[0].more, [0, 0, 8])
+  await wait(10)
+  pictureAt = 7
+  h.thumb.press(true)
+  assert.deepEqual([h.sent[1].at, h.sent[1].button, h.sent[1].more], [10, 1, [0, 1, 3]])
+  h.thumb.press(false)
+  await wait(10)
+  await wait(23)
+  assert.deepEqual([h.sent[2].at, h.sent[2].button, h.sent[2].more], [43, 2, [0, 2, 36]])
+  await wait(10)
+  h.thumb.more(null)
+  assert.equal(h.sent[3].more, undefined)
+  await h.passSlowly(600)
+  assert.equal(h.sent.length, 4)
+
+  h.thumb.more(read)
+  h.released = true
+  h.thumb.release()
+  assert.equal(h.sent.at(-1).more, undefined)
+  await h.passSlowly(600)
+  assert.equal(h.sent.length, 6)
+})
+
+test('a camera with no sample stays quiet but keeps looking for its next sample', async () => {
+  const h = hand({ sendGapMs: 33 })
+  let sample = null
+  let reads = 0
+  h.thumb.more(() => { reads += 1; return sample })
+  await h.passSlowly(90)
+  assert.equal(reads, 3)
+  assert.equal(h.sent.length, 0)
+  sample = [4]
+  await h.pass(9)
+  assert.deepEqual(h.sent[0].more, [4])
+  sample = null
+  await h.passSlowly(70)
+  assert.equal(h.sent.length, 1)
+  assert.equal(reads, 6)
+  h.thumb.release()
+  await h.passSlowly(100)
+  assert.equal(reads, 6)
+})
+
+test('a far thumb stays within its relay allowance while tapping and steering, and never sends more', async () => {
+  const h = hand({ sendGapMs: 33 })
+  h.target = { connection: {}, round: 1 } // The relay object, in place of a local connection ID.
+  h.thumb.more(() => assert.fail('a far thumb asked for extra numbers'))
+  for (let i = 0; i < 200; i++) {
+    h.thumb.steer(i / 200, 0)
+    if (i % 16 === 0) h.thumb.press(true, true)
+    if (i % 16 === 5) h.thumb.press(false)
+    await h.passSlowly(5)
+  }
+  assert.ok(h.sent.length >= 19 && h.sent.length <= 21)
+  assert.equal(h.sent.at(-1).button, 26)
+  assert.ok(h.sent.every(request => !Object.hasOwn(request, 'more')))
 })
 
 test('a held thumb repeats every 200 ms, letting go is sent at once, and then it is quiet', async () => {
@@ -149,6 +286,14 @@ test('nothing goes on after the round: no timer is left, and an idle phone says 
     await idle.passSlowly(300)
   }
   assert.equal(idle.sent.length, 0)
+})
+
+test('fire leaves at once once the previous request is done', async () => {
+  const h = hand()
+  h.thumb.steer(-0.8, 0.2)
+  await h.pass(10)
+  h.thumb.fire()
+  assert.deepEqual(h.sent.map(({ at, x, y, button }) => [at, x, y, button]), [[0, -80, 20, 0], [10, -80, 20, 2]])
 })
 
 test('fire: where the thumb was goes out with it, also when it is somewhere else by the time it is sent', async () => {
@@ -247,6 +392,24 @@ test('a page that closes right after `fire`: the game sees the place it was let 
   goes.thumb.fire()
   await goes.passSlowly(1_000)
   assert.deepEqual(presses(goes.sent), [[true, -80], [true, -30]])
+})
+
+test('a shot without a thumb that was on its way when everything was let go: the next shot counts', async () => {
+  const h = hand({ answer: 100 })
+  h.released = true
+  const slots = createSlots()
+  const step = () => { // Every request reaches the server at once; only its answer is slow.
+    for (; heard < h.sent.length; heard++) slots.put('me', 'a', h.sent[heard], 0)
+    return slots.read([{ id: 'me' }], 0).me.pressed
+  }
+  let heard = 0
+  h.thumb.fire()
+  assert.equal(step(), true)
+  h.thumb.release()
+  step()
+  await h.pass(300)
+  h.thumb.fire()
+  assert.equal(step(), true)
 })
 
 test('letting go of everything is one request, at once, even while another is running, and the page may close', async () => {
