@@ -1,0 +1,220 @@
+.game-pier .pier-page {
+  flex: 1 0 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 8px 4px 16px;
+  text-align: center;
+}
+
+.game-pier .pier-me {
+  width: 190px;
+  height: 190px;
+  pointer-events: none;
+}
+
+.game-pier .pier-head {
+  margin: 0;
+  font-size: 29px;
+  line-height: 1.15;
+  font-weight: 900;
+  overflow-wrap: anywhere;
+}
+
+.game-pier .pier-text {
+  max-width: 21em;
+  min-height: 24px;
+  margin: 0;
+  font-size: 18px;
+  line-height: 24px;
+  overflow-wrap: anywhere;
+}
+
+.game-pier .pier-more {
+  margin: 6px 0 0;
+  font-size: 16px;
+}
+
+.game-pier .pier-buttons {
+  width: 100%;
+  max-width: 440px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 10px;
+}
+
+.game-pier .pier-big {
+  min-height: 84px;
+  border-radius: 24px;
+  font-size: 23px;
+  font-weight: 900;
+}
+
+.game-pier .pier-small {
+  width: 100%;
+}
+
+.game-pier .pier-pad {
+  position: relative;
+  flex: 1 1 260px;
+  min-height: 190px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 6px 12px 12px;
+  border-radius: 28px;
+  color: #fff;
+  text-align: center;
+}
+
+.game-pier .pier-pad > * {
+  pointer-events: none;
+}
+
+.game-pier .pier-pad .pier-me {
+  position: relative;
+  width: 180px;
+  height: 180px;
+}
+
+.game-pier .pier-words {
+  position: relative;
+  min-height: 28px;
+  margin: 0;
+  font-size: 21px;
+  line-height: 28px;
+  font-weight: 800;
+}
+
+/* Which way to slide, while the first ones come. */
+.game-pier .pier-arrow {
+  position: absolute;
+  top: 74px;
+  left: 50%;
+  display: none;
+  width: 0;
+  height: 0;
+  margin-left: -26px;
+  border: 26px solid transparent;
+  border-right-width: 0;
+  border-left: 38px solid var(--gold);
+}
+
+.game-pier .pier-arrow.is-on,
+.game-pier .pier-arrow.is-back,
+.game-pier .pier-arrow.is-down {
+  display: block;
+}
+
+.game-pier .pier-arrow.is-on {
+  transform: translateX(118px);
+}
+
+.game-pier .pier-arrow.is-back {
+  transform: translateX(-118px) rotate(180deg);
+}
+
+.game-pier .pier-arrow.is-down {
+  transform: translateX(118px) rotate(90deg);
+}
+
+.game-pier .pier-jump {
+  flex: 0 0 auto;
+  min-height: 128px;
+  margin-top: 12px;
+  border: 0;
+  border-radius: 28px;
+  background: var(--gold);
+  color: var(--ink-dark);
+  font-size: 40px;
+  font-weight: 900;
+  -webkit-tap-highlight-color: transparent;
+  transition: transform 0.08s ease-out;
+}
+
+.game-pier .pier-jump.is-down {
+  transform: scale(0.96);
+}
+
+.game-pier .pier-jump.is-now {
+  outline: 6px solid #fff;
+  outline-offset: -12px;
+}
+
+/* A short phone: the figure is smaller, so that the thumb has its place. */
+@media (max-height: 700px) {
+  .game-pier .pier-me,
+  .game-pier .pier-pad .pier-me {
+    width: 120px;
+    height: 120px;
+  }
+
+  .game-pier .pier-arrow {
+    top: 40px;
+  }
+
+  .game-pier .pier-jump {
+    min-height: 100px;
+  }
+
+  .game-pier .pier-big {
+    min-height: 68px;
+  }
+}
+
+/* On its side: a thumb on each half. */
+@media (orientation: landscape) and (max-height: 500px) {
+  .game-pier.is-pad {
+    flex-direction: row;
+  }
+
+  .game-pier .pier-pad {
+    min-height: 170px;
+  }
+
+  .game-pier .pier-pad .pier-me {
+    width: 90px;
+    height: 90px;
+  }
+
+  .game-pier .pier-jump {
+    flex: 0 0 38%;
+    margin: 0 0 0 12px;
+  }
+}
+
+@media (min-width: 700px) and (min-height: 900px) {
+  .game-pier .pier-me,
+  .game-pier .pier-pad .pier-me {
+    width: 300px;
+    height: 300px;
+  }
+
+  .game-pier .pier-head {
+    font-size: 42px;
+  }
+
+  .game-pier .pier-text,
+  .game-pier .pier-words {
+    font-size: 25px;
+    line-height: 34px;
+  }
+
+  .game-pier .pier-arrow {
+    top: 140px;
+  }
+
+  .game-pier .pier-jump {
+    min-height: 180px;
+    font-size: 54px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .game-pier .pier-jump {
+    transition: none;
+  }
+}
