@@ -8,8 +8,8 @@
   "icon": "icon.svg",
   "points": false,
   "doing": {
-    "ready": "Everybody: pick a phone to be the camera",
-    "camera": "Everybody: pick a phone to be the camera",
+    "ready": "Everybody: pick a camera phone",
+    "camera": "Everybody: pick a camera phone",
     "meet": "One by one: stand here and do what the TV shows",
     "run": "One by one: jump and duck!",
     "thumb-run": "{actorId}: steer with your thumb",

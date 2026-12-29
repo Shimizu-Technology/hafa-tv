@@ -96,6 +96,11 @@ test('a hit is known soon, also when the news is slow, and never before the last
   }
 })
 
+test('nobody is believed more than 250 ms, whatever a device says', () => {
+  assert.equal(meetOne(LOG, 200, { late: 250 }).state, CLEARED)
+  assert.equal(meetOne(LOG, 200, { late: 450 }).state, HIT)
+})
+
 test('a barrel: the middle hits it, 49 is the middle, 50 is past it, and the blocked side is no help', () => {
   const stand = side => {
     const w = open(running())
@@ -176,9 +181,12 @@ test('nobody gets past everything by hopping, by staying down, or on one side', 
     for (const [name, share] of Object.entries(shares)) assert.ok(share <= 0.62, `${speed}, ${name}: ${share}`)
     // The first two are let go when they weren't done, and count when they were.
     assert.equal(shares.nothing, 0)
+    const idle = open(running({ speed }))
+    const all = idle.things.length
+    assert.equal(play(idle).hits, all - 2, 'the first two never hurt')
     // Even somebody who hops, ducks between two hops and stays on one side meets the other side's barrels.
-    const all = shareOf(speed, { jumps: hops(1000), who: time => ({ side: 100, crouch: time % 1000 > 700 ? 100 : 0 }) })
-    assert.ok(all <= 0.92, `${speed}, everything at once: ${all}`)
+    const everything = shareOf(speed, { jumps: hops(1000), who: time => ({ side: 100, crouch: time % 1000 > 700 ? 100 : 0 }) })
+    assert.ok(everything <= 0.92, `${speed}, everything at once: ${everything}`)
   }
 })
 
@@ -438,6 +446,7 @@ test('a thumb goes straight to 3-2-1, and in a rest it is whoever taps that runs
   assert.equal(tap(resting, 1, 'thumb', {}, 3_900).refuse, 'not-now')
   assert.deepEqual([tap(resting, 1, 'thumb', {}, 4_000).state.thumb, tap(resting, 1, 'thumb', {}, 4_000).state.run], ['p2', 2])
   assert.equal(tap(resting, 1, 'again', {}, 4_000).state.thumb, 'p1', 'the same one again, from any phone')
+  assert.equal(tap(resting, 0, 'again', {}, 3_900).refuse, 'not-now', 'a breath first')
   assert.equal(tap(running({ step: 'rest' }), 1, 'thumb', {}, 60_000).refuse, 'not-now', 'a camera runs on')
   assert.equal(tap(running({ step: 'rest' }), 1, 'again', {}, 60_000).state.step, 'run')
   for (const type of ['thumb', 'again']) assert.equal(tap({ ...resting, run: RUNS }, 0, type, {}, 60_000).refuse, 'not-now')
@@ -519,6 +528,57 @@ test('a whole game by thumb: six runs, whoever wants, and then it ends by itself
   assert.equal(runners.length, RUNS)
   assert.deepEqual([...new Set(runners)].sort(), ['p2', 'p3'])
   assert.equal(t.view().standings.every(({ note: text }) => typeof text === 'string' && text.length > 0), true)
+})
+
+// What the camera page sends, through the real engine: it looks at the TV's frame and does each move.
+function camera(t, { stopsAt = Infinity } = {}) {
+  let round = null
+  const steer = (id, tick) => {
+    if (id !== 'p1' || tick > stopsAt) return null
+    const f = round ? JSON.parse(round.frame(0).json).f : null
+    const pose = [0, tick % 3, 0, 0, 10, 10, 30]
+    let down = false
+    if (f?.[0] === 1 && f[1][1] > 20) {
+      down = f[1][0] === 2 && f[1][1] < 26
+      if (f[1][0] === 3) pose[2] = 100
+      if (f[1][0] === 4) pose[1] = 80
+    }
+    for (let i = 0; f?.[0] === 2 && i < f[3].length; i += 6) {
+      const [, kind, block, at] = f[3].slice(i)
+      const until = at - f[1][0]
+      if (kind === LOG && until > 2 && until <= 6) down = true
+      if (kind === BRANCH && Math.abs(until) < 12) pose[2] = 100
+      if (kind === BARREL && Math.abs(until) < 14) pose[1] = -block * 90
+    }
+    if (f?.[0] === 3) pose[4] = pose[5] = 95
+    return { more: pose, down }
+  }
+  return [steer, { onStep(tick, now) { round = now; t.wait(STEP) } }]
+}
+
+test('a whole game by camera through the real engine: every move counts, and both arms up begins each run', async () => {
+  const t = await startTable({ folder, players: 2, options: { speed: 'normal' } })
+  t.act('p1', 'camera', { on: 'soon' })
+  t.act('p1', 'camera', { on: 'yes' })
+  const steps = []
+  for (let n = 1; t.room.getState().status === 'playing'; n++) {
+    assert.ok(n < 20)
+    steps.push(t.state().step)
+    const [steer, more] = camera(t)
+    const outcome = playLiveRound(t, steer, { seed: n, ...more })
+    if (steps.at(-1) === 'run') assert.deepEqual([outcome.why, outcome.cleared], ['done', outcome.of])
+  }
+  assert.deepEqual(steps, ['meet', ...Array.from({ length: RUNS }, () => ['run', 'rest']).flat()])
+})
+
+test('the camera falls silent in the middle: 25 s later the pictures are back, and the run is kept', async () => {
+  const t = await startTable({ folder, players: 2 })
+  t.act('p1', 'camera', { on: 'yes' })
+  playLiveRound(t, ...camera(t))
+  const [steer, more] = camera(t, { stopsAt: 900 })
+  const outcome = playLiveRound(t, steer, more)
+  assert.deepEqual([outcome.why, outcome.quiet], ['lost', true])
+  assert.deepEqual([t.state().step, t.state().off, t.state().runs.length], ['camera', true, 1])
 })
 
 test('the runner leaves in the middle: the run goes on without anybody, ends, and somebody else can run', async () => {

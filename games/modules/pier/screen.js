@@ -1424,7 +1424,7 @@
     g.drawImage(pictures.star, 78, 66, 110, 110)
     if (view.line) write(view.line, 262, 226, view.line.length > 16 ? 38 : 46, '#ffd13b')
     if (view.best > view.cleared) write('Best run ' + view.best, 262, 286, 34, '#ffffff')
-    var x = 720 + shown.side * 110
+    var x = 760 + shown.side * 70
     drawMe({ x: x, y: 500, size: 1.42, face: 'happy', there: newest[2][7] ? 1 : 0.4 })
     drawEffects(at)
     if (head[2] > 0) {
