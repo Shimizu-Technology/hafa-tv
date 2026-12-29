@@ -64,7 +64,7 @@ function deferred() {
   return { promise, resolve }
 }
 
-async function cameraPage({ noTv = false, step = 'camera', role = 'watch', refuseOff = 0, offReply = null,
+async function cameraPage({ noTv = false, inTrouble = false, step = 'camera', role = 'watch', refuseOff = 0, offReply = null,
   taken = false, deferReadyView = false } = {}) {
   const time = clock()
   const dom = new Map()
@@ -87,6 +87,7 @@ async function cameraPage({ noTv = false, step = 'camera', role = 'watch', refus
   let heldInput = null
   let refuseJump = false
   let inputMs = 0
+  let troubled = inTrouble
   let stopped = 0
   let frames = null
   let live = false
@@ -116,7 +117,7 @@ async function cameraPage({ noTv = false, step = 'camera', role = 'watch', refus
     const body = JSON.parse(options.body)
     requests.push({ path, body, at: time.now(), keepalive: options.keepalive })
     if (offline) throw new Error('offline')
-    if (path === '/api/session') return answer(200, view)
+    if (path === '/api/session') return troubled ? answer(500, { error: 'try-again' }) : answer(200, view)
     if (path === '/api/here') {
       const status = hereStatus || 200
       hereStatus = 0
@@ -201,6 +202,7 @@ async function cameraPage({ noTv = false, step = 'camera', role = 'watch', refus
     online: () => { offline = false },
     expireHere: () => { hereStatus = 409 },
     refuseJump: () => { refuseJump = true },
+    trouble: on => { troubled = on },
     answerAfter: ms => { inputMs = ms },
     holdInput() {
       heldInput = deferred()
@@ -315,7 +317,7 @@ test('a camera that the TV keeps through a bad moment is let go once the TV answ
 test('an off that never works comes to an end', async () => {
   const page = await cameraPage({ step: 'meet', role: 'camera', offReply: { status: 503 } })
   await page.advance(600_000)
-  assert.equal(page.offs().length, 12)
+  assert.equal(page.offs().length, 16)
 })
 
 test('the button waits for an off that is still on its way, so it can never hit the next camera', async () => {
@@ -422,6 +424,22 @@ test('a page that opened while the TV was out of reach finds it by itself', asyn
   assert.equal(page.hint(), '')
   assert.ok(page.enabled())
   assert.equal(page.streams.length, 1)
+})
+
+test('a server that answers with an error is no reason to give up or to end the game', async () => {
+  const early = await cameraPage({ inTrouble: true })
+  assert.equal(early.sign(), 'No TV')
+  early.trouble(false)
+  await early.advance(3_100)
+  assert.equal(early.sign(), 'Camera setup')
+
+  const page = await cameraPage()
+  await page.start()
+  page.trouble(true)
+  page.streams.at(-1).onerror()
+  await page.advance(4_500)
+  assert.deepEqual(page.visits, [])
+  assert.equal(page.sign(), 'Camera on')
 })
 
 test('a queued jump is dropped with its pose on a brief lost aim', async () => {

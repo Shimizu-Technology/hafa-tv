@@ -259,9 +259,11 @@ export function createMoves({ arms = false } = {}) {
     const before = player
     const look = describe(body, at)
     player = follow(look, before)
-    // The model sometimes sees one person twice. That's nobody else.
+    // The model sometimes sees one person twice. That's nobody else. Whoever was seen beside the player before is.
+    const isBeside = other && at - togetherAt < KEEP_POSE_MS
     const second = people.find(item => item !== body &&
-      Math.hypot(item.x - body.x, item.y - body.y) >= 0.25 * Math.max(item.span, body.span))
+      (Math.hypot(item.x - body.x, item.y - body.y) >= 0.4 * Math.max(item.span, body.span) ||
+        (isBeside && distance(item, other, at, true) < Infinity)))
     if (second) {
       other = follow(describe(second, at), at - togetherAt < KEEP_POSE_MS ? other : null)
       togetherAt = at

@@ -633,7 +633,7 @@ test('a whole child in the middle is the player, not an adult half in the pictur
 test('one person that the model sees twice for a moment is never lost', () => {
   const poses = frames(30, 4, (t, make) => {
     const player = make({ down: t > 1.5 && t < 2.2 ? 0.4 : 0 })
-    const twice = player.map(joint => joint && [joint[0] + 0.004, joint[1] + 0.002, joint[2]])
+    const twice = player.map(joint => joint && [joint[0] + 0.016, joint[1] + 0.004, joint[2]])
     return { bodies: t > 1.6 && t < 2.1 ? [player, twice] : [player] }
   })
   assert.ok(poses.filter(({ t }) => t > 1).every(({ sign }) => sign === SIGN.good))
@@ -667,4 +667,18 @@ test('an adult right in front of the camera does not hide a small child who is a
   let pose
   for (let at = 0; at < 800; at += 33) pose = see({ at, width: 0.75, bodies: [adult, child] })
   assert.equal(pose.sign, SIGN.good)
+})
+
+test('somebody who walks slowly behind the player, or waits there, does not become the player', () => {
+  for (const pace of [0.1, 0.16, 0.2, 0.3]) {
+    const poses = frames(30, 8, (t, make) => {
+      const across = (t - 4) * pace
+      const player = make({ height: 1.3, distance: 3, left: 0.83 })
+      const other = make({ height: 1.3, distance: 3, across, right: 0.83 })
+      return { bodies: t > 4 && t < 4.25 ? [other] : t > 1 ? [other, player] : [player] }
+    }, { arms: true })
+    const wrong = poses.filter(({ t, left, right }) => t > 1 && t < 7.9 && (t < 3.99 || t > 4.26) && !(left >= 75 && right < 25)).map(({ t }) => t.toFixed(2))
+    assert.deepEqual(wrong, [], `${pace} m/s`) // Both are in the very same place while one hides the other.
+    assert.ok(poses.every(({ side }) => Math.abs(side) < 25), `${pace} m/s`)
+  }
 })

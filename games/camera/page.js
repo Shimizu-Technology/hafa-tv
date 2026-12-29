@@ -11,7 +11,7 @@ const AWAY_SAY_MS = 2_000
 const AWAY_STOP_MS = 10_000
 const STREAM_QUIET_MS = 9_000
 const RETRY_MS = 1_000
-const OFF_TRIES = 12 // Slower and slower, for two minutes. By then the TV has let go by itself.
+const OFF_TRIES = 16 // Slower and slower, for over three minutes. By then the TV has let go by itself.
 const MOST_WAY_MS = 60
 
 let view = null
@@ -253,7 +253,8 @@ function closeStream() {
 
 async function checkSeat({ refresh = false } = {}) {
   const previous = view
-  const { data } = await post('/api/session', {})
+  const { ok, data: said } = await post('/api/session', {})
+  const data = ok ? said : null // A server in trouble answers too, but not with a view.
   if (pageGone) return
   if (data && terminal === 'No TV') terminal = why = ''
   if (data && (!synced || !data.you || data.open === false || (refresh && view === previous))) take(data)
@@ -404,7 +405,10 @@ async function tellOff(job, to) {
   }
   if (job.waiting) return
   if (beforeClaim) return tellOff(job)
-  if (!pageGone) job.timer = setTimeout(() => void tellOff(job, target()), Math.min(15_000, RETRY_MS * 2 ** (job.tries - 1)))
+  if (pageGone) return
+  const next = target()
+  const wait = next && keyOf(next) !== key ? 0 : Math.min(15_000, RETRY_MS * 2 ** (job.tries - 1)) // Somewhere new, it's a first try.
+  job.timer = setTimeout(() => void tellOff(job, target()), wait)
 }
 
 function turnOff(mine, to) {
