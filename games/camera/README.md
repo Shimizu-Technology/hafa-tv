@@ -20,7 +20,7 @@ The library is MediaPipe Tasks Vision, exactly 0.10.35, with the model Pose Land
 - The page's own rule (`CAMERA_HEADERS` in `assets.mjs`) lets it and its worker talk to this server only. WebAssembly is allowed on these files and on no other page.
 - The body model comes first, 17 MB that go packed as about 8, while somebody reads the page. The page says how far it is, and the camera opens after that. However slow the line is, it may take its time. It's given up when nothing comes for 20 s.
 - The camera stops when the page is hidden, when somebody presses Stop, when the game or the room is over, when the seat is lost, and when the TV couldn't be reached for 10 s. It also stops when the body model or the camera gives nothing for 5 s, or doesn't start within 30 s. After those the page has a big button to start again. "Camera on" is at the top the whole time.
-- The model is tried on the processor and on the graphics chip for about 3 s each, and the faster one is used. One that isn't done with that after 15 s is given up. Pier Run keeps only the chosen chip's name in this tab for the visit.
+- The model is tried on the processor and on the graphics chip for about 3 s each, and the faster one is used. One that isn't done with that after 15 s is given up. Pier Run keeps only the chosen chip's name in this tab for the visit. There the phone stands under the TV with nobody near it, so it doesn't try the graphics chip when the processor needs 15 ms or less, and it starts once more by itself when the chosen one doesn't start within 30 s.
 - The numbers and the browser's time marks are gone when the page that shows them is left. "Copy as text" copies those numbers and nothing else, and only when somebody presses it.
 
 ## What counts as a jump

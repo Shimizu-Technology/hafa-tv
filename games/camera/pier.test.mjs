@@ -156,6 +156,7 @@ const SPY = `(() => {
     set onmessage(handle) {
       super.onmessage = event => {
         const { data } = event
+        if (data.started && window.hangingStarts > 0) return void window.hangingStarts--
         const first = data.bodies?.[0]
         if (first?.[11]?.[2] >= 0.5 && first[12]?.[2] >= 0.5 && first[12][0] < first[11][0]) {
           window.sawOwnRightAtPictureLeft = true
@@ -172,7 +173,7 @@ const SPY = `(() => {
 })()`
 const textIs = (id, expected) => `document.getElementById(${JSON.stringify(id)})?.textContent === ${JSON.stringify(expected)}`
 
-test('the Pier Run camera sends seven numbers only from its own live seat, and turns off', { timeout: 170_000 }, async t => {
+test('the Pier Run camera sends seven numbers only from its own live seat, and turns off', { timeout: 260_000 }, async t => {
   const server = await standIn(t)
   const { origin, calls, inputs, pier } = server
   const browser = await openBrowser(t, { args: [
@@ -291,7 +292,7 @@ test('the Pier Run camera sends seven numbers only from its own live seat, and t
   assert.equal(await page.run('askedFor.at(-1).audio'), false)
   assert.equal(await page.run('askedFor.at(-1).video.facingMode.ideal'), 'user')
   assert.equal(await page.run('sawOwnRightAtPictureLeft'), true)
-  assert.deepEqual(await page.run('parts.slice(0, 2)'), ['CPU', 'GPU'])
+  if (!VIDEO) assert.deepEqual(await page.run('parts'), ['CPU'], 'fast enough, so the graphics chip isn’t tried')
   const chip = await page.run("sessionStorage.getItem('hafa-camera-chip')")
   assert.ok(['CPU', 'GPU'].includes(chip))
   assert.deepEqual(await page.run('Object.keys(sessionStorage)'), ['hafa-camera-chip'])
@@ -372,6 +373,20 @@ test('the Pier Run camera sends seven numbers only from its own live seat, and t
   await sign('Game over')
   assert.ok(await page.run(textIs('hint', 'Going back to play…')))
   await shot('08-game-over')
+
+  // Nobody is near the phone to press a button: the chosen chip that doesn't start is started once more.
+  pier('camera', 'watch')
+  await navigate()
+  await actionReady()
+  await page.run('window.hangingStarts = 1')
+  const starts = calls.length
+  await click()
+  await track('live')
+  await page.until('parts.length === 2', 'the second start', 40_000)
+  assert.equal(await page.run('tracks.length'), 1, 'with the same camera')
+  await sign('Camera on', 60_000)
+  assert.deepEqual(calls.slice(starts).map(call => call.fields.on), ['soon', 'yes'], 'and the TV waits')
+  assert.equal(await page.run("sessionStorage.getItem('hafa-camera-chip')"), 'CPU')
 
   await Promise.all(watchers)
   assert.ok(requests.every(url => new URL(url).origin === origin), 'the page and its workers only contacted the local server')

@@ -5,6 +5,7 @@ const TRY_MS = 3_000 // For the processor and for the graphics chip, with somebo
 const TRY_ALONE_MS = 8_000 // Or this long with nobody.
 const WARM_UP = 5 // The first pictures are slow for everybody.
 const GIVE_UP_TRY_MS = 15_000 // Each, so 30 s when neither works. A graphics chip can hang. Then its worker goes, and the other one is taken.
+const FAST_ENOUGH_MS = 15 // On the processor: done before the next picture, also at 60 a second.
 const QUIET_MS = 20_000 // The line brings nothing of the body model for so long: it's given up. However slow it is, it may go on.
 const GIVE_UP_START_MS = 30_000 // The camera, and the model that was chosen, up to its first answer.
 const GIVE_UP_ALL_MS = 60_000 // From the camera to the count, whatever has to be tried on the way.
@@ -16,7 +17,7 @@ export function isIPad() {
   return /iPad/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1)
 }
 
-export function createCamera({ video, change, frame, stopped, poses = 1, light = false, rememberChip = false }) {
+export function createCamera({ video, change, frame, stopped, poses = 1, light = false, rememberChip = false, handsFree = false }) {
   const FILES = { library: 'vision_bundle.mjs', loader: 'vision_wasm_module_internal.js', wasm: 'vision_wasm_module_internal.wasm', model: 'pose_landmarker_lite.task' }
   const got = {} // For each: { size, have, bytes }. What has come once stays while this page is open.
   let getting = null
@@ -168,9 +169,13 @@ export function createCamera({ video, change, frame, stopped, poses = 1, light =
 
   function startModel(mine, delegate) {
     const atMost = ms => Math.min(ms, Math.max(0, mine.startBy - clock()))
-    if (mine.tries.speeds[delegate]) waitFor(mine, atMost(GIVE_UP_START_MS), () => giveUp('The body model did not start, so the camera stopped.'))
-    else {
-      waitFor(mine, atMost(GIVE_UP_TRY_MS), () => {
+    if (mine.tries.speeds[delegate]) {
+      waitFor(mine, atMost(GIVE_UP_START_MS), () => {
+        if (handsFree && !mine.again) startAgain(mine)
+        else giveUp('The body model did not start, so the camera stopped.')
+      })
+    } else {
+      waitFor(mine, atMost(mine.again ? GIVE_UP_START_MS : GIVE_UP_TRY_MS), () => {
         mine.tries.speeds[delegate] = { error: 'too slow' }
         newWorker(mine)
         nextTry(mine)
@@ -179,6 +184,17 @@ export function createCamera({ video, change, frame, stopped, poses = 1, light =
     Object.assign(mine, { step: 'load', trying: delegate, seen: 0, times: [], withBody: [], tryUntil: null, bodyUntil: null, busy: false, next: null })
     mine.worker.postMessage({ start: delegate })
     change(mine)
+  }
+
+  // Nobody is near the page to press the button, so it starts once more by itself, with only one of the two.
+  function startAgain(mine) {
+    const one = mine.tries.speeds.CPU?.error ? 'GPU' : 'CPU'
+    mine.again = true
+    mine.startBy = clock() + GIVE_UP_START_MS
+    mine.tries = { left: [], speeds: { [one === 'CPU' ? 'GPU' : 'CPU']: { error: 'too slow' } } }
+    forgetChip()
+    newWorker(mine)
+    startModel(mine, one)
   }
 
   function everyPicture(mine) {
@@ -249,7 +265,8 @@ export function createCamera({ video, change, frame, stopped, poses = 1, light =
   function nextTry(mine) {
     clearTimeout(mine.late)
     const { left, speeds } = mine.tries
-    if (left.length > 0) return startModel(mine, left.shift())
+    // The graphics chip can hang and hold up the processor's next start. Without a need for it, it isn't tried.
+    if (left.length > 0 && !(handsFree && speeds.CPU?.half <= FAST_ENOUGH_MS)) return startModel(mine, left.shift())
     const worked = Object.keys(speeds).filter(name => !speeds[name].error).sort((a, b) => speeds[a].half - speeds[b].half)
     if (worked.length === 0) {
       const why = ['CPU', 'GPU'].map(name => speeds[name].error)

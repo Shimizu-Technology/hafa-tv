@@ -337,7 +337,7 @@ function pose({ at, width, bodies, dark }) {
 }
 
 const capture = createCamera({
-  video: $('video'), poses: 2, light: true, rememberChip: true, stopped: stop,
+  video: $('video'), poses: 2, light: true, rememberChip: true, handsFree: true, stopped: stop,
   change(current) {
     if (attempt && current) {
       const { step, media } = current
