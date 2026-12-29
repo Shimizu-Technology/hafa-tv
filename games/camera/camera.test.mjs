@@ -101,7 +101,7 @@ function standIn(t) {
   return { dir, sums }
 }
 
-const PAGES = ['/camera', '/camera/page.js', '/camera/page.css', '/camera/worker.js', '/camera/jump.mjs', '/camera/signs.mjs', '/camera/numbers.mjs']
+const PAGES = ['/camera', '/camera/test', '/camera/test.js', '/camera/test.css', '/camera/capture.mjs', '/camera/moves.mjs', '/camera/page.js', '/camera/page.css', '/camera/worker.js', '/camera/jump.mjs', '/camera/signs.mjs', '/camera/numbers.mjs']
 const get = (server, path, method = 'GET') => call(server.games.origin, path, { method })
 
 test('off, and with files that are wrong, every address of it answers like any unknown one', async t => {
@@ -286,7 +286,7 @@ async function openCameraPage(t, before = '') {
   })
   await page.send('Network.enable')
   await page.send('Page.addScriptToEvaluateOnNewDocument', { source: before + WATCH })
-  await page.send('Page.navigate', { url: `${origin}/camera#${code}` })
+  await page.send('Page.navigate', { url: `${origin}/camera/test#${code}` })
   const click = name => page.run(`document.querySelector(${JSON.stringify(name)}).click()`)
   const cameraOn = `!document.getElementById('on').hidden`
   const numbers = `!document.getElementById('numbers').hidden`

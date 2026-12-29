@@ -192,7 +192,11 @@ describe('the camera page', base, () => {
     for (const name of names) assert.equal(lstatSync(join(mac.gamesCode, folder, name)).mode & 0o777, 0o644)
     assert.equal(given(mac), join(mac.gamesCode, folder))
     const { loadCameraAssets } = await import(pathToFileURL(join(mac.gamesCode, 'games/camera/assets.mjs')))
-    assert.ok(loadCameraAssets(given(mac)).has('/camera'))
+    const routes = loadCameraAssets(given(mac))
+    for (const route of ['/camera', '/camera/test', '/camera/capture.mjs', '/camera/moves.mjs']) assert.ok(routes.has(route), route)
+    for (const fixture of ['measure.mjs', 'recorded.json', 'pier.test.mjs']) {
+      assert.equal(existsSync(join(mac.gamesCode, 'games/camera', fixture)), false, fixture)
+    }
     // An installed file that changes later is noticed.
     writeFileSync(join(mac.gamesCode, folder, names[0]), 'changed')
     await fails(mac, 'verify', /./)

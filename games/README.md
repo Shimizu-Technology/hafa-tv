@@ -71,7 +71,7 @@ The control page opens an evening (`/far` on the control socket). Without `HAFA_
 
 ### The camera page
 
-A test, and off: without `HAFA_GAMES_CAMERA=<absolute-path-to-folder>`, the folder with the body model, `/camera` answers like any unknown address. With it, a phone in front of the TV sees somebody jump and presses Jump for them in Reef Run. [What it is and how to measure it](camera/README.md).
+In Pier Run, a phone or iPad can stand under the TV and turn body moves into game controls. Set `HAFA_GAMES_CAMERA=<absolute-path-to-folder>` to the checked body model. Without it, Pier Run offers thumb play. [How the camera works and how to test it](camera/README.md).
 
 ### Choosing and starting a game
 
