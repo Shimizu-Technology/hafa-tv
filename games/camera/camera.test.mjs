@@ -101,7 +101,7 @@ function standIn(t) {
   return { dir, sums }
 }
 
-const PAGES = ['/camera', '/camera/test', '/camera/test.js', '/camera/test.css', '/camera/capture.mjs', '/camera/moves.mjs', '/camera/page.js', '/camera/page.css', '/camera/worker.js', '/camera/jump.mjs', '/camera/signs.mjs', '/camera/numbers.mjs']
+const PAGES = ['/camera', '/camera/test', '/camera/trial.js', '/camera/trial.css', '/camera/capture.mjs', '/camera/moves.mjs', '/camera/page.js', '/camera/page.css', '/camera/worker.js', '/camera/jump.mjs', '/camera/signs.mjs', '/camera/numbers.mjs']
 const get = (server, path, method = 'GET') => call(server.games.origin, path, { method })
 
 test('off, and with files that are wrong, every address of it answers like any unknown one', async t => {

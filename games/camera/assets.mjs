@@ -13,9 +13,9 @@ const own = name => readFileSync(join(MODULE_DIR, name))
 // Read here and not when asked, so the installer sees that these files belong to the server.
 const PAGE = Object.freeze({
   '/camera': ['text/html', own('page.html')],
-  '/camera/test': ['text/html', own('test.html')],
-  '/camera/test.css': ['text/css', own('test.css')],
-  '/camera/test.js': ['text/javascript', own('test.js')],
+  '/camera/test': ['text/html', own('trial.html')],
+  '/camera/trial.css': ['text/css', own('trial.css')],
+  '/camera/trial.js': ['text/javascript', own('trial.js')],
   '/camera/capture.mjs': ['text/javascript', own('capture.mjs')],
   '/camera/moves.mjs': ['text/javascript', own('moves.mjs')],
   '/camera/page.css': ['text/css', own('page.css')],
