@@ -66,8 +66,9 @@
   function theTime() {
     if (!heard) return Date.now()
     var mono = monotonic()
-    // That count stands still while a TV sleeps. Without an answer for so long, the TV's clock knows better.
-    return Math.round(heard.time + (mono - lastHeard <= 10000 && mono >= heard.mono ? mono - heard.mono : Date.now() - heard.wall))
+    // That count stands still while a TV sleeps, and the next answer puts it right. Only a page that has given up on
+    // the Mac (grid.cjs tries for three minutes) goes on by the TV's clock.
+    return Math.round(heard.time + (mono - lastHeard <= 240000 && mono >= heard.mono ? mono - heard.mono : Date.now() - heard.wall))
   }
   // A better answer may take back a second or so. Then the clock waits for it, and never shows a minute twice.
   function clockNow() {
@@ -75,7 +76,7 @@
     if (!(time < told && told - time <= 2000)) told = time
     return told
   }
-  // True for an answer that changes what the time is. `heard.wrong` says that the time before it can't have been right.
+  // True for an answer that changes what the time is.
   function hearClock(host, wall, trip) {
     var mono = monotonic()
     if (typeof host !== 'number' || !(host > 1.7e12 && host < 4e12) || !isFinite(wall) || !(trip >= 0 && trip <= 2000) || !isFinite(mono)) return false
@@ -83,7 +84,8 @@
     var time = host + trip / 2, off = heard ? Math.abs(time - heard.time - (mono - heard.mono)) : Infinity
     var wrong = !heard || off > (trip + heard.trip) / 2 + 50
     if (!wrong && trip > heard.trip && mono - heard.mono < 600000) return false
-    heard = { time: time, mono: mono, wall: wall, trip: trip, wrong: wrong }
+    heard = { time: time, mono: mono, wall: wall, trip: trip }
+    if (wrong) told = 0 // The time before this can't have been right, so there is nothing to wait for.
     return true
   }
   function ago(n, unit) { return n + ' ' + unit + (n === 1 ? '' : 's') + ' ago' }
@@ -1241,9 +1243,10 @@
     }
     // What the Mac's clock said, what the one here said when that arrived, and how long the answer took.
     window.hafaBackdrop.clock = function (host, wall, trip) {
+      var first = !heard
       if (!hearClock(host, wall, trip)) return
-      // What was counted or greeted by a time that was wrong, before the year is over, was nothing.
-      if (heard.wrong && toNewYear(theTime()).left > 1000) {
+      // What was counted or greeted by the TV's own clock, before the year is over, was nothing.
+      if (first && toNewYear(theTime()).left > 0) {
         started = null
         counted = undefined
       }
