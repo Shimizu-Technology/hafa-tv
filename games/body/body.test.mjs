@@ -1,7 +1,10 @@
 // The rules every body game shares, played by the made-up people of games/test-body.mjs. The game is Star Reach.
 
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import test from 'node:test'
 import { STEP_MS } from '../live/world.mjs'
 import { MODULES_DIR, loadModules } from '../modules.mjs'
@@ -453,4 +456,18 @@ test('every body game asks who plays in the same words, and has a line for one a
     for (const step of ['ready', 'camera', 'meet', 'meet-two', 'play', 'play-two', 'rest', ...(rules.body.thumb ? ['thumb-play'] : [])]) assert.ok(doing?.[step], `${id}: "doing" has no line for ${step}`)
     for (const step of ['meet-two', 'play-two']) assert.doesNotMatch(doing[step], /^One by one/, id)
   }
+})
+
+test('the smallest game in the guide works just as it stands there', async t => {
+  const guide = readFileSync(new URL('../modules/README.md', import.meta.url), 'utf8')
+  const files = Object.fromEntries([...guide.slice(guide.indexOf('**The smallest one there is**')).matchAll(/^`([a-z.]+)`[^\n]*\n\n```[a-z]+\n([^]*?)```$/gm)].map(([, name, text]) => [name, text]))
+  assert.deepEqual(Object.keys(files), ['game.json', 'icon.svg', 'rules.mjs', 'phone.js', 'screen.js', 'rules.test.mjs'])
+  const dir = join(mkdtempSync(join(tmpdir(), 'hafa-guide-')), 'bell')
+  t.after(() => rmSync(join(dir, '..'), { recursive: true }))
+  mkdirSync(dir)
+  const games = new URL('..', import.meta.url).href
+  for (const [name, text] of Object.entries({ ...files, 'phone.css': '', 'screen.css': '' })) writeFileSync(join(dir, name), text.replaceAll("from '../../", `from '${games}`))
+  const { NODE_TEST_CONTEXT, ...env } = process.env // A test in a test says nothing with it.
+  const said = execFileSync(process.execPath, ['--test', join(dir, 'rules.test.mjs')], { encoding: 'utf8', timeout: 60_000, env })
+  assert.match(said, /pass 1\n/)
 })
