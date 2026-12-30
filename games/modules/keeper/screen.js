@@ -667,12 +667,14 @@
       return
     }
 
+    var handoff = still ? 1 : ease(bound(elapsed / 120))
+    var contactX = mix(p[0], x, handoff), contactY = mix(p[1], y, handoff)
     if (out === CATCH && elapsed < 820) {
-      ball(g, x, y - 5, 38, kind, 0)
+      ball(g, contactX, contactY - 5 * handoff, mix(p[2], 38, handoff), kind, 0)
       reactionGlove(g, x - 42, y + 20, 0.76, 1, -0.88)
       reactionGlove(g, x + 42, y + 20, 0.76, -1, 0.88)
     } else if (out === SAVE && t < 1) {
-      if (!still) ball(g, x + way * t * 124, y - t * 142 + t * t * 37, mix(44, 9, t), kind, way * t * 6)
+      if (!still) ball(g, contactX + way * t * 124, contactY - t * 142 + t * t * 37, mix(mix(p[2], 44, handoff), 9, t), kind, way * t * 6)
       if (part === HAND) reactionGlove(g, x - way * 12, y + 19, 0.72, way, way * -0.37)
     }
     if (elapsed < 590) {
