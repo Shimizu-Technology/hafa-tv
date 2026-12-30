@@ -12,28 +12,31 @@ const folder = new URL('.', import.meta.url)
 const stand = () => ({})
 const two = { people: 'two' }
 
-async function table(options = {}, players = 2) {
-  const t = await startTable({ folder, players, options })
+async function table(options = {}, { players = 2, ...more } = {}) {
+  const t = await startTable({ folder, players, options, ...more })
   openCamera(t)
   playBodyRound(t, { a: stand, b: stand })
   return t
 }
 const listsOf = (numbers, size) => Array.from({ length: numbers.length / size }, (_, i) => numbers.slice(i * size, (i + 1) * size))
 
-// A round that has begun, with only these bubbles and no new ones. `go(how)` is one step with somebody who stands like that.
+// A round that has begun, with only these bubbles and no new ones. `go(how, age)` is one step with
+// somebody who stands like that in a picture so many ms old. With null no picture comes.
 function moment(...bubbles) {
   const seats = [{ id: 'p1', colorSlot: 0, little: false, away: false }]
   const { state } = rules.start({ seats, options: { people: 'one' }, now: 0 })
   const world = rules.world({ ...state, step: 'play', camera: 'p1', on: true }, { seats, random: () => 0.5 })
   const camera = newCamera()
-  const go = how => {
-    rules.step(world, { p1: { more: camera(how), moreMs: 0, pressed: false } }, () => 0.5)
+  const go = (how, age = 60) => {
+    rules.step(world, { p1: how && { more: camera(how).with(1, age), moreMs: 0, pressed: false } }, () => 0.5)
     return world.round
   }
-  while (world.clock < 0) go({})
+  while (world.clock < 1) go({})
   world.round.nextAt = Infinity
+  // As if they had been there for a while.
   const put = (...more) => {
-    world.round.bubbles = more.map(([kind, x, y, r = 40], n) => ({ n: 100 + world.step + n, kind, x, y, r, speed: 0, sways: 0, from: 0 }))
+    world.round.bubbles = more.map(([kind, x, y, r = 40, speed = 0], n) => (
+      { n: 100 + world.step + n, kind, x, y, r, speed, sways: 0, drift: 0, from: 0, slips: 0, trail: [{ at: world.round.at - 900, x, y: y + speed * 0.9 }, { at: world.round.at, x, y }] }))
   }
   put(...bubbles)
   return { go, put, round: world.round }
@@ -84,7 +87,8 @@ test('a jellyfish only tingles: that hand pops nothing for 1.5 s, and the other 
   const steps = Math.round(TINGLE_MS / 1000 * 30)
   for (let n = 2; n < steps; n++) go(reach)
   assert.equal(round.each[0], 1)
-  go(reach)
+  // The picture has to be from after it, too.
+  for (let n = 0; n < 3; n++) go(reach)
   assert.equal(round.each[0], 2, 'and then it pops again')
 })
 
@@ -96,8 +100,7 @@ test('a foot and a head feel nothing of a jellyfish', () => {
 
 test('nothing passes through somebody: it slides around them, on the side it is on', () => {
   for (const x of [455, 505]) {
-    const { go, round } = moment([BUBBLE, x, 530, 50])
-    round.bubbles[0].speed = 158
+    const { go, round } = moment([BUBBLE, x, 530, 50, 158])
     let nearest = Infinity
     let end = x
     for (let n = 0; n < 90; n++) {
@@ -113,7 +116,138 @@ test('nothing passes through somebody: it slides around them, on the side it is 
   }
 })
 
+const toLine = ([x, y], [ax, ay], [bx, by]) => {
+  const share = Math.max(0, Math.min(1, ((x - ax) * (bx - ax) + (y - ay) * (by - ay)) / ((bx - ax) ** 2 + (by - ay) ** 2)))
+  return Math.hypot(x - ax - (bx - ax) * share, y - ay - (by - ay) * share)
+}
+
+test('a bubble bumps off an arm that is held out, and off a leg', () => {
+  // Their arm goes from [526, 205] over the elbow at [616, 215] to the hand.
+  const arm = moment()
+  const out = { sits: true, left: [330, 60], right: [678, 205] }
+  for (let n = 0; n < 3; n++) arm.go(out)
+  arm.put([BUBBLE, 574, 290, 32, 158])
+  let nearest = Infinity
+  let last = null
+  for (let n = 0; n < 60 && arm.round.bubbles.length > 0; n++) {
+    arm.go(out)
+    if (arm.round.bubbles.length === 0) break
+    last = [arm.round.bubbles[0].x, arm.round.bubbles[0].y]
+    nearest = Math.min(nearest, toLine(last, [526, 205], [616, 215]), toLine(last, [616, 215], [678, 205]))
+  }
+  assert.ok(nearest > 32, `${nearest}`)
+  assert.ok(last[0] > 600 && arm.round.each[0] === 1, 'along it to the hand, where it pops')
+
+  const leg = moment([BUBBLE, 415, 440, 30, 100])
+  for (let n = 0; n < 6; n++) leg.go({ left: [330, 60] })
+  assert.ok(leg.round.bubbles[0].x < 412 && leg.round.each[0] === 0, `${leg.round.bubbles[0].x}`)
+})
+
+test('nothing is held up for ever, not even a jellyfish under two arms', () => {
+  const { go, round } = moment([JELLY, 730, 330, 40, 158])
+  for (let n = 0; n < 6 * 30; n++) go({ sits: true, left: [770, 250], right: [690, 250] })
+  assert.equal(round.bubbles.length, 0)
+})
+
+// ---------------------------------------------------------------- a picture is late
+
+test('a touch is judged where both were when the picture was taken: nothing missed, and nothing for free', () => {
+  // The bubble rises for half a second before the first picture of them comes, so no hand sweeps through anything.
+  const late = (age, isThen, kind = BUBBLE) => {
+    const { go, round } = moment([kind, 680, 420, 24, 158])
+    for (let n = 0; n < 15; n++) go(null)
+    const y = 420 - 158 / 30 * 15
+    const [then, now] = [y + 158 * age / 1000, y - 158 / 30]
+    go({ right: [680, isThen ? then : now] }, age)
+    return round
+  }
+  for (const age of [100, 250, 400]) assert.equal(late(age, true).each[0], 1, `${age} ms: the hand was on it`)
+  assert.equal(late(400, false).each[0], 0, 'the hand was where the bubble only came later')
+  assert.ok(late(400, true, JELLY).tingles[0][1] > 0)
+})
+
+test('a bubble that is gone still pops for a hand that was on it, and only for that one', () => {
+  for (const [y, popped] of [[70, 1], [-20, 0]]) {
+    const { go, round } = moment([BUBBLE, 640, 100, 24, 158])
+    for (let n = 0; n < 14; n++) go(null)
+    assert.deepEqual([round.bubbles.length, round.each[0]], [0, 0])
+    // 250 ms ago it was at y 65. In a picture of now nobody can touch it any more.
+    go({ right: [640, 70] }, popped ? 250 : 0)
+    assert.equal(round.each[0], popped, `${y}`)
+  }
+})
+
 // ---------------------------------------------------------------- whole rounds
+
+// From somebody's shoulders, with arms so long, and with a hand and the bubble as large as they are: how far too far away?
+const SHOULDERS = { 1: [434, 526], 2: [224, 316, 644, 736] }
+const missing = (count, arm, [, , x, y, r]) => Math.min(...SHOULDERS[count].map(at => Math.hypot(x - at, y - 205))) - arm - 30 - r
+
+test('every bubble comes within the arms they have for a second: a small child, somebody on a chair, and two', async () => {
+  for (const [count, arm, sits, seed] of [[1, 105, false, 1], [1, 105, false, 2], [1, 115, true, 1], [2, 105, false, 1], [2, 115, true, 2]]) {
+    const t = await table(count === 2 ? two : {}, { little: arm === 105 ? ['p1'] : [] })
+    const still = middle => () => ({ sits, left: [middle - 56, 205 + arm], right: [middle + 56, 205 + arm] })
+    const steps = new Map()
+    playBodyRound(t, { a: still(count === 1 ? 480 : 270), b: still(690), seed, onStep: ([, [clock],,, show]) => {
+      if (clock > 0) for (const one of listsOf(show[2], 5)) if (one[1] !== JELLY) steps.set(one[0], (steps.get(one[0]) ?? 0) + (missing(count, arm, one) <= 0))
+    } })
+    assert.ok(steps.size > 40)
+    assert.ok(Math.min(...steps.values()) >= 28, `${[count, arm, sits, seed]}: ${[...steps].filter(([, n]) => n < 28)}`)
+  }
+})
+
+test('the first ones wait beside each hand: a small reach to the side is enough', async () => {
+  for (const [options, middles] of [[{}, [480]], [two, [270, 690]]]) {
+    const t = await table(options)
+    const out = middle => ({ clock }) => (clock > 0 ? { left: [middle - 110, 300], right: [middle + 110, 300] } : {})
+    let score = 0
+    playBodyRound(t, { a: out(middles[0]), b: out(690), onStep: ([, [clock],,, show]) => {
+      if (clock < 0) assert.equal(show[2].length, middles.length * 2 * 5)
+      if (clock === 75) score = show[0][0]
+    } })
+    assert.equal(score, middles.length * 2)
+  }
+})
+
+test('nothing is ever seen under or beside the small mirror, or under the number, and so nothing pops there', async () => {
+  for (const seed of [1, 2]) {
+    const t = await table(two)
+    playBodyRound(t, { a: bot.person(0, 2), b: bot.person(1, 2, { sits: true }), seed, onStep: ([,,,, show]) => {
+      for (const [n, kind, x, y, r] of listsOf(show[2], 5)) {
+        const wide = r * (kind === JELLY ? 1.54 : 1.14) // How large screen.js draws it.
+        assert.ok(x + wide < 787 || y - wide > 221, `${[n, kind, x, y, r]} at the mirror`)
+        assert.ok(x - wide > 160 || y - wide > 108, `${[n, kind, x, y, r]} at the number`)
+      }
+    } })
+  }
+})
+
+test('the last ten seconds are gold: both sides of everybody at once, and nothing comes that could not be reached', async () => {
+  for (const options of [{}, two]) {
+    const t = await table(options, { little: ['p1'] })
+    const born = new Map()
+    playBodyRound(t, { a: stand, b: stand, onStep: ([, [clock],,, show]) => {
+      for (const [n, kind, x] of listsOf(show[2], 5)) if (!born.has(n)) born.set(n, { kind, x, clock })
+    } })
+    const wave = [...born.values()].filter(({ clock }) => clock >= 50 * 30)
+    const each = options.people ? 4 : 2
+    assert.equal(wave.length, 6 * each)
+    assert.ok(wave.every(({ kind }) => kind === GOLDEN))
+    for (let i = 0; i < wave.length; i += each) assert.equal(new Set(wave.slice(i, i + each).map(({ clock }) => clock)).size, 1)
+    assert.ok(Math.max(...wave.map(({ clock }) => clock)) <= (60 - 3.5) * 30)
+  }
+})
+
+test('for little ones the bubbles rise more slowly', async () => {
+  const speed = async little => {
+    const t = await table({}, { little })
+    const ys = []
+    playBodyRound(t, { a: stand, onStep: ([, [clock],,, show]) => { if (clock >= 0 && clock <= 30) ys.push(show[2][3]) } })
+    return ys[0] - ys.at(-1)
+  }
+  const [small, large] = [await speed(['p1']), await speed([])]
+  assert.ok(Math.abs(small / large - 0.8) < 0.05, `${small} ${large}`)
+})
 
 test('standing or on a chair, alone: many pop, golden ones count three, and it is 60 seconds', async () => {
   for (const sits of [false, true]) {
@@ -166,7 +300,7 @@ test('whoever only stands there pops nothing by chance, and everything that rise
   }
 })
 
-test('big slow ones first, small quick ones later, and no jellyfish at the start', async () => {
+test('big slow ones first, small quick ones later, and no jellyfish at the start or at the end', async () => {
   const t = await table()
   const seen = new Map()
   playBodyRound(t, { a: stand, onStep: ([, [clock],,, show]) => {
@@ -181,7 +315,7 @@ test('big slow ones first, small quick ones later, and no jellyfish at the start
   assert.ok(plain[0].r > 45 && plain.at(-1).r < 38, `${plain[0].r} ${plain.at(-1).r}`)
   assert.ok(speed(plain.at(-1)) > speed(plain[0]) * 1.5)
   const jellies = all.filter(({ kind }) => kind === JELLY)
-  assert.ok(jellies.length >= 3 && jellies.every(({ from }) => from > 15 * 30))
+  assert.ok(jellies.length >= 3 && jellies.every(({ from }) => from > 15 * 30 && from < 46 * 30))
 })
 
 test('more of them come to somebody who gets them all than to somebody who does not', async () => {
@@ -207,8 +341,8 @@ test('the line about a round is true, whoever reads it', () => {
   const one = (score, golden = 0, each = [score, 0]) => ({ score, golden, each })
   assert.equal(rules.line([one(0)]), 'So many bubbles!')
   assert.equal(rules.line([one(9), one(12)]), 'Your most bubbles yet!')
-  assert.equal(rules.line([one(12), one(12, 3)]), '3 golden ones!')
-  assert.equal(rules.line([one(12, 3, [6, 6])]), 'Both the same!')
+  assert.equal(rules.line([one(12), one(12, 12)]), '12 golden ones!')
+  assert.equal(rules.line([one(12, 12, [6, 6])]), 'Both the same!')
   assert.equal(rules.line([one(12, 1, [5, 7])]), 'Great teamwork!')
   assert.equal(rules.line([one(12, 1)]), 'Splendid popping!')
 })
@@ -233,14 +367,30 @@ test('the TV: every pop once with its sound, the tingle, and never more than an 
       large = Math.max(large, JSON.stringify(numbers).length)
     }
     playBodyRound(table_, { a: stand, b: stand, onStep })
+    page.sounds.length = 0
     playBodyRound(table_, { a: person(0), b: person(1), onStep })
     const heard = name => page.sounds.filter(sound => sound === name).length
     // The 'pop' of the rest is the shared part's own, and this ends before it.
     assert.equal(heard('blop') + heard('pop') + heard('gold'), pops.size)
     assert.ok(heard('tingle') > 0)
-    for (const words of ['+1', '+3']) assert.ok(said.has(words), words)
+    assert.equal(heard('good'), 1, 'the gold at the end')
+    for (const words of ['+1', '+3', 'All gold!']) assert.ok(said.has(words), words)
     t.diagnostic(`${options.people ?? 'one'}: at most ${most} calls in a picture, ${large} bytes in a frame`)
     assert.ok(most < 1500, `${most}`)
     assert.ok(large < 900, `${large}`)
   }
+})
+
+test('the TV: twenty pops at once with two people and four hands that glow are still not too much to draw', async () => {
+  const t = await table(two)
+  const page = await pretendBodyTv(folder)
+  let most = 0
+  playBodyRound(t, { a: stand, b: stand, onStep: (numbers, tick) => {
+    const [kind, head, places, mirror, [score, , bubbles]] = numbers
+    const pops = tick < 200 ? [] : Array.from({ length: 20 }, (_, i) => [1000 + i, i % 2 + 1, 100 + i * 40, 300, i % 2]).flat()
+    if (tick > 230) return
+    page.paint(t, [kind, head, places, mirror, [score, [1, 1, 1, 1], bubbles, pops]])
+    most = Math.max(most, page.draws)
+  } })
+  assert.ok(most > 700 && most < 1200, `${most}`)
 })

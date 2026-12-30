@@ -4,31 +4,39 @@
 (function (root) {
   'use strict'
 
-  var kit, sea, pictures, known, bursts, popped
+  var kit, seas, pictures, known, bursts, popped, leaving, evening, waved
   var BUBBLE = 1
   var GOLDEN = 2
   var JELLY = 3
   var SIZE = 60 // How large a bubble's picture is drawn, from its middle to its edge.
   var BURST_MS = 520
+  var DROPS = 60 // In one picture, however much pops at once: an old TV can only paint so much.
+  var LEAVE_MS = 220
+  var WAVE_MS = 10000 // The last seconds, all gold. The same as in rules.mjs.
   var TINTS = ['#bff3ff', '#ffc4dc', '#c9f7c5']
 
   // --- The pictures, drawn once ---
 
-  function paintSea(c) {
+  // A round begins in the morning and ends in the evening sun. The lilac in between keeps blue and orange from mixing to grey.
+  var MORNING = { water: ['#1fa5c4', '#117c9c', '#0d587a'], light: 'rgba(255,255,255,0.07)', reef: '#0c4e70', sand: '#e2b372' }
+  var AFTERNOON = { water: ['#8f86e0', '#6562b8', '#3f3f86'], light: 'rgba(255,220,240,0.13)', reef: '#343a78', sand: '#e6a87c' }
+  var EVENING = { water: ['#f0964a', '#b4567c', '#45397a'], light: 'rgba(255,226,140,0.2)', reef: '#3a2f66', sand: '#dd9a5e' }
+
+  function paintSea(c, day) {
     var ground = c.createLinearGradient(0, 0, 0, 540)
-    ground.addColorStop(0, '#1fa5c4')
-    ground.addColorStop(0.55, '#117c9c')
-    ground.addColorStop(1, '#0d587a')
+    ground.addColorStop(0, day.water[0])
+    ground.addColorStop(0.55, day.water[1])
+    ground.addColorStop(1, day.water[2])
     c.fillStyle = ground
     c.fillRect(0, 0, 960, 540)
     // Light from above.
-    c.fillStyle = 'rgba(255,255,255,0.07)'
+    c.fillStyle = day.light
     ;[[70, 60], [300, 90], [560, 60], [800, 110]].forEach(function (ray) {
       kit.art.shape(c, [ray[0], 0, ray[0] + ray[1], 0, ray[0] + ray[1] * 1.6 - 120, 470, ray[0] - 150, 470])
       c.fill()
     })
     // Hills of the reef, far away.
-    c.fillStyle = '#0c4e70'
+    c.fillStyle = day.reef
     c.beginPath()
     c.moveTo(0, 440)
     c.quadraticCurveTo(110, 350, 230, 450)
@@ -44,7 +52,7 @@
     c.quadraticCurveTo(720, 512, 960, 488)
     c.lineTo(960, 540)
     c.lineTo(0, 540)
-    c.fillStyle = '#e2b372'
+    c.fillStyle = day.sand
     c.fill()
     c.lineWidth = 6
     c.strokeStyle = kit.art.INK
@@ -123,9 +131,11 @@
 
   function mount(tools) {
     kit = tools
-    sea = kit.drawn(1280, 720, function (c) {
-      c.scale(4 / 3, 4 / 3)
-      paintSea(c)
+    seas = [MORNING, AFTERNOON, EVENING].map(function (day) {
+      return kit.drawn(1280, 720, function (c) {
+        c.scale(4 / 3, 4 / 3)
+        paintSea(c, day)
+      })
     })
     pictures = {
       bubbles: TINTS.map(function (tint) { return sprite(function (c) { paintBubble(c, tint, false) }) }),
@@ -137,7 +147,10 @@
   }
 
   function begin() {
-    known = {} // How large each bubble is, by its number.
+    known = {} // The newest of each bubble, by its number: [n, kind, x, y, r].
+    leaving = [] // { bubble, at }: up at the top, the number or the small mirror.
+    evening = 0 // 0 is the morning, 1 the afternoon, 2 the evening.
+    waved = null // Since when it's gold.
     popped = {}
     bursts = [] // { x, y, r, kind, slot, at }
   }
@@ -145,7 +158,13 @@
   // --- What moves ---
 
   function back(g, at) {
-    g.drawImage(sea, 0, 0, 960, 540)
+    var day = Math.min(1, Math.floor(evening))
+    g.drawImage(seas[day], 0, 0, 960, 540)
+    if (evening > day) {
+      g.globalAlpha = evening - day
+      g.drawImage(seas[day + 1], 0, 0, 960, 540)
+      g.globalAlpha = 1
+    }
     var time = kit.still ? 0 : at || 0
     g.fillStyle = 'rgba(255,255,255,0.35)'
     for (var i = 0; i < 9; i++) kit.art.dot(g, 45 + i * 109 + Math.sin(time / 900 + i) * 6, 500 - (time * (0.02 + i % 3 * 0.008) + i * 137) % 500, 3 + i % 3 * 1.5)
@@ -160,7 +179,7 @@
   }
 
   // `t` goes from 0 to 1: a ring that opens, drops that fly, and what it counted.
-  function drawBurst(g, burst, t) {
+  function drawBurst(g, burst, t, drops) {
     var out = 1 - (1 - t) * (1 - t)
     var paint = kit.art.PAINTS[burst.slot % kit.art.PAINTS.length]
     var i, a, far
@@ -172,8 +191,8 @@
       g.lineWidth = 12 * (1 - t) + 1
       g.strokeStyle = burst.kind === GOLDEN ? '#ffd13b' : '#ffffff'
       g.stroke()
-      for (i = 0; i < 9; i++) {
-        a = i * Math.PI * 2 / 9 + burst.r
+      for (i = 0; i < drops; i++) {
+        a = i * Math.PI * 2 / drops + burst.r
         far = burst.r * (0.6 + out * (i % 2 ? 1.1 : 1.6))
         var size = (i % 2 ? 7 : 10) * (1 - t * 0.7)
         kit.art.dot(g, burst.x + Math.cos(a) * far, burst.y + Math.sin(a) * far + t * t * 26, size + 3, kit.art.INK)
@@ -208,12 +227,15 @@
     for (i = 0; i < pops.length; i += 5) {
       if (popped[pops[i]]) continue
       popped[pops[i]] = true
-      var r = known[pops[i]] || 40
+      var r = known[pops[i]] ? known[pops[i]][4] : 40
       bursts.push({ x: pops[i + 2], y: pops[i + 3], r: r, kind: pops[i + 1], who: pops[i + 4], slot: 0, at: null })
       kit.sound(pops[i + 1] === GOLDEN ? 'gold' : r > 44 ? 'blop' : 'pop')
     }
+    var before = known
     known = {}
-    for (i = 0; i < bubbles.length; i += 5) known[bubbles[i]] = bubbles[i + 4]
+    for (i = 0; i < bubbles.length; i += 5) known[bubbles[i]] = bubbles.slice(i, i + 5)
+    // It counts as long as it's there, so here it only gets small.
+    for (var n in before) if (!known[n] && !popped[n]) leaving.push({ bubble: before[n], at: null })
     for (i = 0; i < show[1].length; i++) {
       if (show[1][i] && !popped['hand' + i]) kit.sound('tingle')
       popped['hand' + i] = show[1][i] === 1
@@ -224,6 +246,7 @@
     var from = {}
     var i
     var show = now.newest
+    evening = kit.art.clamp((now.ms - 10000) / 20000, 0, 2)
     back(g, now.at)
     for (i = 0; i < now.from[2].length; i += 5) from[now.from[2][i]] = i
     var bubbles = now.to[2]
@@ -233,11 +256,14 @@
       var was = from[bubbles[i]]
       var x = was === undefined ? bubbles[i + 2] : kit.art.mix(now.from[2][was + 2], bubbles[i + 2], now.mix)
       var y = was === undefined ? bubbles[i + 3] : kit.art.mix(now.from[2][was + 3], bubbles[i + 3], now.mix)
-      // It fades under the surface, the number or the small mirror. The same places as in rules.mjs.
-      g.globalAlpha = kit.art.clamp((y - (x < 160 ? 130 : x > 730 ? 235 : 45)) / 45, 0, 1)
       drawBubble(g, bubbles[i], bubbles[i + 1], x, y, bubbles[i + 4], now.at)
     }
-    g.globalAlpha = 1
+    leaving = leaving.filter(function (one) {
+      if (one.at === null) one.at = now.at
+      var left = 1 - (now.at - one.at) / LEAVE_MS
+      if (left > 0 && !kit.still) drawBubble(g, one.bubble[0], one.bubble[1], one.bubble[2], one.bubble[3], one.bubble[4] * left, now.at)
+      return left > 0
+    })
     now.people.forEach(function (one, who) {
       if (!one.points) return
       var hands = [show[1][who * 2], show[1][who * 2 + 1]]
@@ -254,7 +280,15 @@
       }
       return now.at - burst.at < BURST_MS
     })
-    bursts.forEach(function (burst) { drawBurst(g, burst, (now.at - burst.at) / BURST_MS) })
+    var drops = Math.max(3, Math.min(9, Math.floor(DROPS / bursts.length)))
+    bursts.forEach(function (burst) { drawBurst(g, burst, (now.at - burst.at) / BURST_MS, drops) })
+    if (now.left <= WAVE_MS) {
+      if (waved === null) {
+        waved = now.at
+        kit.sound('good')
+      }
+      if (now.at - waved < 1800) kit.write('All gold!', 480, 100, 58, '#ffd13b')
+    }
     kit.write(String(show[0][0]), 84, 62, 84, '#ffffff')
     if (now.people.length < 2) return
     now.people.forEach(function (one, who) {
@@ -262,30 +296,35 @@
     })
   }
 
-  // The first screen: a hand goes up, and a bubble pops.
+  // The first screen: the bubble beside a hand, a golden one further up, and a jellyfish that makes a hand glow.
+  var SHOWN = [
+    { kind: BUBBLE, side: 1, hand: [118, 330], x: 168, y: 340 },
+    { kind: GOLDEN, side: -1, hand: [160, 202], x: 196, y: 200 },
+    { kind: JELLY, side: 1, hand: [156, 214], x: 184, y: 190 }
+  ]
   function demo(g, ms, view) {
-    var turn = ms % 4400
-    var isLeft = turn >= 2200
-    var t = turn % 2200
-    var side = isLeft ? -1 : 1
+    var one = SHOWN[Math.floor(ms / 2200) % 3]
+    var t = ms % 2200
+    var isJelly = one.kind === JELLY
     var up = kit.art.clamp((t - 300) / 500, 0, 1) * (1 - kit.art.clamp((t - 1500) / 500, 0, 1))
-    var hand = [480 + side * (74 + 90 * up), 327 - 125 * up]
-    var x = 480 + side * 196
-    var isGolden = isLeft
+    var hand = [480 + one.side * kit.art.mix(74, one.hand[0], up), kit.art.mix(327, one.hand[1], up)]
+    var x = 480 + one.side * one.x
+    var glows = isJelly && t >= 760 && t < 1900 && !kit.still
     back(g, ms)
     drawBubble(g, 1, BUBBLE, 170, 350 - (ms / 40) % 60, 50, ms)
     drawBubble(g, 2, BUBBLE, 800, 330 - (ms / 50) % 50, 42, ms)
-    drawBubble(g, 3, JELLY, 820, 150, 36, ms)
-    if (t < 760 || kit.still) drawBubble(g, isGolden ? 4 : 5, isGolden ? GOLDEN : BUBBLE, x, 200 + 40 * (1 - Math.min(1, t / 760)), 50, ms)
-    kit.art.drawPuppet(g, view.slots[0], kit.art.standIn({ x: 480, y: 515, left: isLeft ? hand : null, right: isLeft ? null : hand }))
-    if (t >= 760 && t < 760 + BURST_MS && !kit.still) drawBurst(g, { x: x, y: 200, r: 50, kind: isGolden ? GOLDEN : BUBBLE, slot: view.slots[0] }, (t - 760) / BURST_MS)
+    if (t < 760 || isJelly || kit.still) drawBubble(g, one.side + 4, one.kind, x, one.y + 40 * (1 - Math.min(1, t / 760)), isJelly ? 38 : 50, ms)
+    if (glows) drawTingle(g, hand, ms)
+    var arms = { x: 480, y: 515, left: one.side < 0 ? hand : null, right: one.side < 0 ? null : hand }
+    kit.art.drawPuppet(g, view.slots[0], kit.art.standIn(arms), { face: glows ? 'wow' : 'happy', hands: [null, glows ? '#cdbcff' : null] })
+    if (!isJelly && t >= 760 && t < 760 + BURST_MS && !kit.still) drawBurst(g, { x: x, y: one.y, r: 50, kind: one.kind, slot: view.slots[0] }, (t - 760) / BURST_MS, 9)
     kit.write('Pop the bubbles!', 480, 44, 56, '#ffffff')
   }
 
   root.HafaBody.add('bubbles', {
     title: 'Pop with your hands',
     mount: mount,
-    unmount: function () { sea = pictures = null },
+    unmount: function () { seas = pictures = null },
     begin: begin,
     back: back,
     demo: demo,
