@@ -127,13 +127,13 @@ A game where thumbs move things on the TV has `"kind": "live"`. Copy `games/samp
 | Function | |
 |---|---|
 | `world(state, { seats, random })` | The world a stage starts with, or `null` for a stage without a live round, such as a countdown or the scores. Asked once for every new stage |
-| `step(world, inputs, random)` | The next world. It may change the one it got and return that |
+| `step(world, inputs, random, state)` | The next world. It may change the one it got and return that. `state` is your game's state in the room as it is now, for a world that has to hear of something only the room knows. Most need none of it |
 | `frame(world, since)` | Numbers only, nested lists are fine, at most 1 KiB, or your test stops: where things are now, and what changed **after** step `since` |
 | `scene(world)` | Everything the TV needs to start from nothing, the painted floor too. At most 32 KiB, the numbers of its frame included |
 | `over(world)` | `null`, or the outcome as plain data |
 | `note(world, id)` | Only if you need it. What this one player's phone may know right now: `null`, or 1 to 6 whole numbers. More below |
 
-- **`inputs[id]` is `{ x, y, held, button, pressed, away, more, moreMs }`** for everyone in the room; whoever isn't in it has left. Somebody who came and left between two steps is in one step all the same, `away`: so a world that adds people as they come has them in the same order as your `seat`. `x` and `y` go from -1 to 1, y down, and together they are never longer than 1. `held` is a thumb on the pad and `button` the button being down. `pressed` is true for one step per press, also a very quick one. Two thumbs on the button are two presses, also when one is still there: between two presses there's always a step with `button` false. Half a second of silence is hands off. `more` is the latest extra list from this local seat, or `null` if omitted or at least 500 ms old. It has 1 to 40 whole numbers from -1000 to 1000. That's all the server checks: a page can send fewer or others than yours does, so your world checks what it needs. `moreMs` is how many ms ago that list came, or `null` without one. It starts over with each request, also when the numbers are the same, and grows while nothing new comes. Off-island guests only send ordinary thumbs.
+- **`inputs[id]` is `{ x, y, held, button, pressed, away, more, moreMs }`** for everyone in the room; whoever isn't in it has left. Somebody who came and left between two steps is in one step all the same, `away`: so a world that adds people as they come has them in the same order as your `seat`. `x` and `y` go from -1 to 1, y down, and together they are never longer than 1. `held` is a thumb on the pad and `button` the button being down. `pressed` is true for one step per press, also a very quick one. Two thumbs on the button are two presses, also when one is still there: between two presses there's always a step with `button` false. Half a second of silence is hands off. `more` is the latest extra list from this local seat, or `null` if omitted or at least 500 ms old. It has 1 to 40 whole numbers from -1000 to 1000, and up to 72 from the camera of a body game. That's all the server checks: a page can send fewer or others than yours does, so your world checks what it needs. `moreMs` is how many ms ago that list came, or `null` without one. It starts over with each request, also when the numbers are the same, and grows while nothing new comes. Off-island guests only send ordinary thumbs.
 - **A power during a live round is the pad's button**, `inputs[id].pressed`. `act` works on the state, which a running world never sees: keep it for taps outside live rounds, such as "I'm ready".
 - **When a world is over, the room calls `advance` with its `outcome`.** Give the points there. Return `null` from `deadline` while a round is live. A round over 150 s is ended as an error, and so are a world that throws and three steps in a row that each use the processor for over 500 ms. A step has 33 ms; slower ones slow the round down.
 - **`step` has no clock and no chance of its own:** count your steps, and use the `random` it gets. The same seed and thumbs then play the same round again.
@@ -161,6 +161,196 @@ Everybody sets for themselves how far their thumb goes, in five steps from Calm 
 **TV:** `var g = ctx.canvas(root)` is a 960 by 540 picture. The panel has three more functions: `scene(all)` starts the picture again, also in the middle of a round, when a frame was over 1 KiB. `frame(numbers)` puts in the changes of each frame, and a TV that fell behind leaves out the ones a newer scene replaces. It comes right after every `scene` too, with the same numbers a frame would have had, so sounds and words need only be there. That scene already has those changes: painting them twice must do no harm, and counting them up would. The TV gets up to 30 frames a second. `draw(from, to, mix, newest)` paints between two frames each time the browser can paint. `newest` is the latest frame's numbers, even when it hasn't been shown yet, or `from` when there is nothing newer. `mirror(said)` is only for a game with the camera page: `said.src` is the address of the newest small picture, and without one there's none any more ("The camera's picture on the TV" in `games/README.md`). Draw what never changes on a canvas of its own. `ctx.sound('splat')` plays one of the names in `games/live/sound.js`, in turn games too.
 
 **Tests:** `playLiveGame(t, steer)` and `playLiveRound` in `games/live/play.mjs` play a game with made-up thumbs in milliseconds, including any `more` you supply on a thumb. The harness checks a frame at every step. `node games/live/measure.mjs` plays Dots with 8 phone pages and says how long a thumb takes to the picture.
+
+## Body games
+
+Somebody stands or sits in front of the TV, a phone under it is the camera, and the game goes by how they move. `games/body/` does everything but the round itself: who the camera is, finding the place, 3-2-1, standing still when nobody is seen, a camera that goes away, the rest with both arms up, six rounds, the results, the mirror, all words for them, and the phone. **Copy `games/samples/reach/`**, a whole game in about 100 lines.
+
+`game.json` says `"kind": "live"`, `"points": false` and `"body": { "sit": true }` (`false` when it needs somebody who stands). With that the server takes the camera's picture and its numbers for this game, only from the camera's seat, and adds the shared files. The game always stays at home. A game nobody can play with a thumb also says `"thumb": "none"`. For one or two people, copy the `people` row of the sample as it is. `doing` has a line for `ready`, `camera`, `meet`, `play` and `rest`, for `meet-two` and `play-two`, when two play together, and for `thumb-play` if a thumb can play. **A thumb is set up in three files or in none**: `thumb: true` in `rules.mjs`, `thumb: { words, button }` written out in `phone.js` (`button` is optional), and no `"thumb": "none"` in `game.json`. Anything else is refused when the game is loaded.
+
+**`rules.mjs`** exports what `bodyGame({ … })` returns, all of it:
+
+| You write | |
+|---|---|
+| `sit`, `seconds`, `unit`, `thumb` | The same `sit` as in `game.json`, 30 to 90 seconds, `['star', 'stars']`, and `true` if a thumb can play |
+| `begin({ people, little, options, random })` | A new round, which `play` may change. `people` is 1 or 2 |
+| `play(round, places, { at, left, random })` | One step, 30 a second. `at` is ms since "go", `left` ms to the end. Not called while everything stands still |
+| `show(round)` | The numbers your TV panel gets, lists in lists. With everything else a frame has 1 KiB: stay under 500 bytes |
+| `isDone(round)` | Optional: `true` ends the round early |
+| `result(round)` | `{ score, each: [a, b] }` and whatever else `line` needs. A camera that ends after "go" still gets here, with what they have by then. Until somebody was seen in a picture from after "go" the round counts for nothing, and this isn't asked |
+| `line(results)` | One friendly line about the last of them, and it has to be true |
+| `tv(state)` | Optional: more for the TV's view, such as `state.options.speed` |
+
+**A place** is `{ here, sign, side, crouch, lean, left, right, jumped, joints, points, moved, seenAt }`. The first one stands on the left of the TV as they see themselves.
+
+- `here`: they can be seen and can play. **Always ask first, and decide nothing about a place without it.** It's `false` from the first picture without them, and for somebody who never came. `points`, `joints` and the rest keep their last pose for 0.4 s more, only so that a figure doesn't flicker.
+- `side`: from the middle, -100 to 100, 100 being one torso to the TV's right. The middle is the middle of the picture, or of their half of it. In a game with `"sit": true` it's their own place for whoever sat at the hello, whose legs can't be seen, or who stays where they are for 3 s although the TV asks them to come. It has to leave room for their arms in the picture, or in their half of it, or the middle stays the one everybody has. Whoever stands up or sits down before "go" is looked at again, and after it nobody's middle changes. `crouch`: 0 to 100. `lean`: -100 to 100. `left` and `right`: how high that arm is, 0 to 100, over 75 being up. `jumped`: true for one step per jump. In a game with `"sit": true` it's both arms going up instead, also for whoever stands: so call it that on the TV.
+- `points`: 13 joints as `[x, y]` on the stage of 960 by 540, or `null` for one that isn't seen. Everybody is about as large there, however far away they stand, and the TV draws them in the same place: so a hand at 300, 120 touches what you draw at 300, 120. (It calms the trembling a little, and is never more than 5 pixels off.) `LEFT_HAND`, `RIGHT_FOOT` and so on are their numbers, exported by `body.mjs`. Within reach without a step are about 170 pixels around the shoulders, which are at y 205 and x 480, or 270 and 690 for two (`CENTRES`).
+- `joints`: the same in % of the picture. `null` with a thumb, like `points`.
+- `moved`: how much of a torso they moved per second in the last 300 ms, 0 to 100, without the trembling of the camera. It's 0 for a moment where a small wave turns.
+- `seenAt`: when the newest picture **with them in it** was taken, on the clock of `at`. It stands still while they're gone, and is `-Infinity` for somebody who never came. Everything is 100 to 250 ms late, so judge a moment by that, and wait for a picture from after it before you decide against somebody.
+- With a thumb there's one place, with only `here`, `side`, `crouch`, `lean`, `jumped`, `moved` and `seenAt`.
+
+**`screen.js`** calls `HafaBody.add(id, game)` and has no `HafaGames.add`. `HafaBody` is there: the server puts `games/body/` in front of your file. Your `game`:
+
+| | |
+|---|---|
+| `title` | Over the set-up pictures: "Reach for the stars" |
+| `mount(kit)`, `unmount()` | `kit` is `{ art, still, sound, write, fit, drawn }`. `kit.write(text, x, y, size, fill)` paints big words, `kit.fit(text, x, y, size, room, fill)` never wider than `room`, `kit.drawn(width, height, paint)` a picture drawn ahead. `kit.still`: they asked for less motion |
+| `back(g, at)` | The background, also behind the rest and on the TV in the set-up picture |
+| `demo(g, ms, view)` | The first screen: show in a few seconds what one does, with few words |
+| `begin()` | A round begins, or the picture starts again in the middle of one: forget what you've told |
+| `frame(show, { ms, isStill })` | The newest numbers of `show`, for sounds and what happens once. The same ones can come twice |
+| `draw(g, now)` | The round: `now` is `{ from, to, mix, newest, ms, left, at, people, isStill }`. The first four are your `show` numbers, as in any live game. `ms` and `left` are the clock of the round, which stands still when everything does. `at` is the browser's own, for what only moves for its looks |
+
+`now.people` has for each place `{ slot, here, side, crouch, jumps, moved, points, joints }`. `kit.art.drawPuppet(g, one.slot, one.points, { face, hands })` draws them as the beast of the island games with their own arms and legs. They're always from the newest frame, so hands never wait: draw them from here and never from `show`. `kit.art.standIn({ x, left, right, duck, sits })` makes points up for `demo`. Leave the middle at the top (x 320 to 640, y 0 to 60) to the time and the corner on the right (from x 785, to y 225) to the small mirror. The rest is yours, and no flashing.
+
+**`phone.js`** is `export default bodyPhone({ hello, cheer, thumb })`, imported from `./body.js`, and `phone.css` and `screen.css` may be empty. Every body game is all that a phone with the camera page needs: `view.body` is `{ step, role, people, sit }`.
+
+**The smallest one there is**, whole. Everybody rings a bell over their head. `games/body/body.test.mjs` makes this game from these lines and plays it, so they work as they are. Put the files into `games/modules/bell/`, and `bell: AT_HOME` into `games/far/list.mjs`.
+
+`game.json`
+
+```json
+{
+  "id": "bell",
+  "title": "Ring the Bell",
+  "goal": "Ring the bell over your head!",
+  "group": "everyone",
+  "order": 900,
+  "players": { "min": 1, "max": 8 },
+  "icon": "icon.svg",
+  "points": false,
+  "thumb": "none",
+  "body": { "sit": true },
+  "doing": {
+    "ready": "Everybody: pick a camera phone",
+    "camera": "Everybody: pick a camera phone",
+    "meet": "One by one: find your place",
+    "meet-two": "Everybody: two of you, side by side",
+    "play": "One by one: ring the bell!",
+    "play-two": "Everybody: two of you ring together!",
+    "rest": "Everybody: who rings next?"
+  },
+  "options": [
+    {
+      "key": "people",
+      "label": "Who plays",
+      "value": "one",
+      "values": [
+        { "value": "one", "label": "One at a time" },
+        { "value": "two", "label": "Two side by side" }
+      ]
+    }
+  ],
+  "needs": [],
+  "kind": "live",
+  "phone": ["phone.js", "phone.css"],
+  "tv": ["screen.js", "screen.css"],
+  "server": []
+}
+```
+
+`icon.svg`, always `0 0 256 256`
+
+```svg
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256"><circle cx="128" cy="128" r="100" fill="#FFD13B" stroke="#1A2332" stroke-width="9"/></svg>
+```
+
+`rules.mjs`
+
+```js
+import { CENTRES, LEFT_HAND, RIGHT_HAND, bodyGame } from '../../body/body.mjs'
+
+export const { body, actions, start, deadline, advance, act, seat, skip, tv, phone, finished, world, step, frame, scene, over } = bodyGame({
+  sit: true,
+  seconds: 30,
+  unit: ['ring', 'rings'],
+  begin: ({ people }) => ({ bells: CENTRES[people], each: [0, 0], isIn: [false, false] }),
+  play(round, places) {
+    places.forEach(({ here, points }, i) => {
+      if (!here || !points) return
+      const was = round.isIn[i]
+      round.isIn[i] = [LEFT_HAND, RIGHT_HAND].some(hand => points[hand] && Math.hypot(points[hand][0] - round.bells[i], points[hand][1] - 60) < 55)
+      if (round.isIn[i] && !was) round.each[i] += 1
+    })
+  },
+  show: ({ bells, each }) => [bells, each],
+  result: ({ each }) => ({ score: each[0] + each[1], each }),
+  line: () => 'What a sound!',
+})
+```
+
+`phone.js`, with an empty `phone.css` and `screen.css` beside it
+
+```js
+import { bodyPhone } from './body.js'
+
+export default bodyPhone({ hello: 'Ring the bell!', cheer: 'Count along!' })
+```
+
+`screen.js`
+
+```js
+(function (root) {
+  'use strict'
+  var kit, rung
+
+  function back(g) {
+    g.fillStyle = '#122b3e'
+    g.fillRect(0, 0, 960, 540)
+  }
+
+  root.HafaBody.add('bell', {
+    title: 'Ring the bell',
+    mount: function (tools) { kit = tools },
+    begin: function () { rung = null },
+    back: back,
+    demo: function (g, ms, view) {
+      back(g)
+      kit.art.dot(g, 480, 60, 40, '#ffd13b')
+      kit.art.drawPuppet(g, view.slots[0], kit.art.standIn({ x: 480, right: [500, 200 - 100 * Math.min(1, ms % 1500 / 700)] }))
+    },
+    frame: function (show) {
+      var sum = show[1][0] + show[1][1]
+      if (rung !== null && sum > rung) kit.sound('good')
+      rung = sum
+    },
+    draw: function (g, now) {
+      back(g)
+      now.newest[0].forEach(function (x) { kit.art.dot(g, x, 60, 40, '#ffd13b') })
+      now.people.forEach(function (one) { if (one.points) kit.art.drawPuppet(g, one.slot, one.points) })
+      kit.write(String(now.newest[1][0] + now.newest[1][1]), 80, 60, 72, '#ffffff')
+    }
+  })
+}(typeof window !== 'undefined' ? window : this))
+```
+
+`rules.test.mjs`
+
+```js
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { startTable } from '../../table.mjs'
+import { helloThen, openCamera, playBodyRound, pretendBodyTv } from '../../test-body.mjs'
+
+const folder = new URL('.', import.meta.url)
+const rings = ({ ms }) => (ms % 1000 < 500 ? { right: [480, 60] } : {})
+
+test('it rings, and the TV shows it', async () => {
+  const t = await startTable({ folder, players: 2, options: { people: 'one' } })
+  const page = await pretendBodyTv(folder)
+  page.paint(t)
+  openCamera(t)
+  const onStep = numbers => page.paint(t, numbers)
+  playBodyRound(t, { a: helloThen(rings), onStep }) // Finding the place.
+  const { result } = playBodyRound(t, { a: helloThen(rings), onStep }) // The round.
+  assert.ok(result.score > 20)
+  assert.ok(page.draws > 0 && page.draws < 1500)
+})
+```
+
+**Test it without a camera** with the made-up people of `games/test-body.mjs`: `playBody(t, { a, b })` plays a whole game, `pretendBodyTv` draws it, and `node games/test-body.mjs reach --two --out some/folder` plays a round on real pages and makes a picture of every step. Somebody who plays your game well goes into `person(place, count)` of its `bot.test.mjs`. A person of the bench is a function: it gets `{ step, ms, clock, still, show }` and returns how they stand, or `null` for nobody. `ms` starts at 0 in each of `meet`, `play` and `rest`, and `clock` is the round's, in steps, below 0 in the 3-2-1. Rules for all of them: the middle of the picture is the middle, nothing passes through the figure, small children and somebody on a chair can play, and there's no running forward, spinning or diving.
 
 ## Computer players
 

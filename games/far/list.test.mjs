@@ -28,6 +28,10 @@ test('a game with family photos never leaves, whatever the list says', () => {
   for (const id of Object.keys(GAMES)) assert.equal(entryOf({ id, needs: ['photos'] }), AT_HOME)
 })
 
+test('nor does a game with somebody in front of a camera', () => {
+  for (const id of Object.keys(GAMES)) assert.equal(entryOf({ id, needs: [], body: { sit: true } }), AT_HOME)
+})
+
 const asSent = view => JSON.parse(JSON.stringify(view))
 
 // Every path of `all` that isn't in `sent`, without the places in a list and the ids of players.

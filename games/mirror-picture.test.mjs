@@ -8,7 +8,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { startFixtureServer } from './fixture-server.mjs'
 import { HOST, call, startTvServer, until } from './live/tv-server.mjs'
 import { MIRROR_MAX_BYTES, MIRROR_PER_SEC_LIMIT, MIRROR_QUIET_MS, cleanPicture, createMirror, readSendAddress, readTvAddress } from './mirror-picture.mjs'
-import { MODULES_DIR } from './modules.mjs'
+import { MODULES_DIR, SAMPLES_DIR } from './modules.mjs'
 import { DEFAULT_AVATARS } from './packs.mjs'
 import { createTvScreenController } from './screen.mjs'
 import { openBrowser } from './test-browser.mjs'
@@ -31,10 +31,10 @@ function readEvents(stream, sent, onEvent = () => {}) {
 }
 
 // The TV signed in and two phones. The first one is the camera and is getting ready, unless `begin` is false.
-async function openHouse(t, { sharedPeer = ELSEWHERE, begin = true } = {}) {
+async function openHouse(t, { sharedPeer = ELSEWHERE, begin = true, game = 'pier' } = {}) {
   const reports = []
   const server = await startTvServer({
-    moduleDirs: [MODULES_DIR], report: event => reports.push(event), options: { howToMs: 0, ...(sharedPeer ? { sharedPeer } : {}) },
+    moduleDirs: [MODULES_DIR, SAMPLES_DIR], report: event => reports.push(event), options: { howToMs: 0, ...(sharedPeer ? { sharedPeer } : {}) },
   })
   const { games } = server
   t.after(() => server.close())
@@ -118,13 +118,13 @@ async function openHouse(t, { sharedPeer = ELSEWHERE, begin = true } = {}) {
   const house = { server, games, reports, state, openTv, tv: await openTv() }
   house.camera = await openPhone(DEFAULT_AVATARS[0])
   house.other = await openPhone(DEFAULT_AVATARS[1])
-  const startPier = async () => {
-    assert.equal((await house.camera.command({ type: 'start-game', game: 'pier', stage: state().stageNumber })).status, 200)
+  const startCamera = async () => {
+    assert.equal((await house.camera.command({ type: 'start-game', game, stage: state().stageNumber })).status, 200)
     assert.equal((await house.camera.act('camera', { on: 'soon' })).status, 200)
   }
-  if (begin) await startPier()
+  if (begin) await startCamera()
   return Object.assign(house, {
-    startPier,
+    startCamera,
     get: (path, more) => call(games.screenOrigin, path, { method: 'GET', ...more }),
     // Sends one and waits until the TV has heard of it. Returns its address.
     async show(raw) {
@@ -277,6 +277,8 @@ test('only the camera’s own seat may send one, on the connection it has now, i
   const house = await openHouse(t)
   const { camera, other, tv } = house
   const code = async reply => { const { status, data } = await reply; return [status, data?.error] }
+  const long = phone => code(phone.post('/api/input', { connection: phone.connection, round: house.state().stageNumber, n: 1_000_000, x: null, y: null, button: 0, more: Array(41).fill(0) }))
+  assert.deepEqual([await long(camera), await long(other)], [[400, 'invalid-input'], [400, 'invalid-input']], 'over 40 numbers are only for a game with "body"')
   assert.deepEqual(await code(other.picture()), [409, 'not-camera'])
   assert.deepEqual(await code(other.picture(undefined, { connection: camera.connection })), [409, 'replaced'], 'with the camera’s connection and its own cookie')
   assert.deepEqual(await code(camera.picture(undefined, { headers: { Cookie: '' } })), [401, 'cookie-required'])
@@ -302,6 +304,27 @@ test('only the camera’s own seat may send one, on the connection it has now, i
   assert.equal((await other.act('camera', { on: 'soon' })).status, 200)
   assert.deepEqual(await code(camera.picture()), [409, 'not-camera'])
   assert.equal((await other.picture()).status, 200)
+})
+
+test('a body game has the same camera: its seat sends the picture and the long numbers, and no other does', LIMIT, async t => {
+  const house = await openHouse(t, { game: 'reach', begin: false })
+  const { camera, other } = house
+  const code = async reply => { const { status, data } = await reply; return [status, data?.error] }
+  let n = 0
+  // The longest numbers there may be: they fit.
+  const numbers = (phone, more = Array(72).fill(-1000)) => code(phone.post('/api/input', { connection: phone.connection, round: house.state().stageNumber, n: ++n, x: null, y: null, button: 0, more }))
+  assert.deepEqual([await code(camera.picture()), await numbers(camera)], [[409, 'not-camera'], [400, 'invalid-input']], 'before the game')
+  await house.startCamera()
+  await house.show()
+  assert.deepEqual(await code(other.picture()), [409, 'not-camera'])
+  assert.equal((await camera.act('camera', { on: 'yes' })).status, 200)
+  await house.show()
+  assert.deepEqual(await numbers(camera), [200, undefined])
+  assert.deepEqual(await numbers(camera, Array(73).fill(0)), [400, 'invalid-input'])
+  assert.deepEqual(await numbers(other), [409, 'not-camera'])
+  assert.deepEqual(await numbers(other, Array(40).fill(0)), [200, undefined], 'as in every live game')
+  assert.equal((await camera.act('camera', { on: 'no' })).status, 200)
+  assert.deepEqual([await code(camera.picture()), await numbers(camera)], [[409, 'not-camera'], [409, 'not-camera']])
 })
 
 test('without Pier Run, and in it before anybody is the camera, no phone may send one', LIMIT, async t => {

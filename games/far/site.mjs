@@ -55,7 +55,7 @@ export function siteFiles({ art, modules }) {
   for (const [key, svg] of art) add(`/art/${key}.svg`, Buffer.from(svg))
   add('/art/list.json', Buffer.from(JSON.stringify([...art.keys()])))
   for (const module of modules) {
-    if (entryOf({ id: module.manifest.id, needs: module.manifest.needs }) === null) continue
+    if (entryOf({ id: module.manifest.id, needs: module.manifest.needs, body: module.manifest.body }) === null) continue
     for (const list of ['phone', 'tv']) for (const [path, asset] of module.files[list]) site.set(path, asset)
   }
   return site

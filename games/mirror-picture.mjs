@@ -82,8 +82,11 @@ export function cleanPicture(bytes) {
 
 // ---------------------------------------------------------------- the one picture
 
-// Whose device is Pier Run's camera right now: from "getting ready" until the camera is off or the game is over.
-const cameraSeat = state => (state?.status === 'playing' && state.game?.kind === 'pier' ? state.game.state?.camera ?? null : null)
+// Pier Run, and every game with "body" in its game.json. All of them keep the camera's seat in `state.camera`.
+const hasCamera = ({ kind }, games) => kind === 'pier' || Boolean(games?.get(kind)?.body)
+
+// Whose device is the game's camera right now: from "getting ready" until the camera is off or the game is over.
+export const cameraSeat = state => (state?.status === 'playing' && state.game && hasCamera(state.game, state.games) ? state.game.state?.camera ?? null : null)
 
 // here()          is this TV's page there? Without it no picture is taken
 // changed(gone)   there's news for the TV's page
