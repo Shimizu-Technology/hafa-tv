@@ -39,7 +39,12 @@
     freeze: [['triangle', 880, 880, 0, 320, 0.24], ['triangle', 1109, 1109, 0, 320, 0.16], ['sine', 165, 110, 0, 380, 0.34]],
     laugh: [['triangle', 330, 250, 0, 110, 0.26], ['triangle', 350, 262, 150, 110, 0.26], ['triangle', 330, 240, 300, 110, 0.26], ['triangle', 290, 170, 450, 260, 0.26]],
     win: [['triangle', 523, 523, 0, 150, 0.2], ['triangle', 659, 659, 130, 150, 0.2], ['triangle', 784, 784, 260, 150, 0.2],
-      ['triangle', 1047, 1047, 390, 520, 0.22]]
+      ['triangle', 1047, 1047, 390, 520, 0.22]],
+    // Goalkeeper: boot on sand, glove on ball, and the beach crowd.
+    keeperKick: [['sine', 168, 68, 0, 130, 0.26], ['air', 620, 250, 0, 105, 0.18]],
+    keeperSmack: [['air', 1280, 315, 0, 145, 0.32], ['triangle', 203, 82, 0, 125, 0.36]],
+    keeperCrowd: [['triangle', 260, 331, 0, 240, 0.14], ['triangle', 311, 391, 35, 260, 0.10],
+      ['sine', 394, 493, 100, 340, 0.15], ['air', 615, 890, 62, 360, 0.10]]
   }
   var SAME_AGAIN_MS = 60
   var MOST_AT_ONCE = 8

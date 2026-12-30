@@ -1,0 +1,218 @@
+// Goalkeeper sends only each turn's targets and outcomes. The shared body game owns the round clock and the camera.
+import {
+  CENTRES, LEFT_ELBOW, LEFT_FOOT, LEFT_HAND, LEFT_HIP, LEFT_KNEE, LEFT_SHOULDER,
+  NOSE, RIGHT_ELBOW, RIGHT_FOOT, RIGHT_HAND, RIGHT_HIP, RIGHT_KNEE, RIGHT_SHOULDER, bodyGame, clamp,
+} from '../../body/body.mjs'
+
+export const [ARC, ROLL, BOUNCE, CURVE, DOUBLE, BALLOON, GOLD] = [1, 2, 3, 4, 5, 6, 7]
+export const [SAVE, CATCH, GOAL, OUT] = [1, 2, 3, 4]
+export const WINDOW = 240
+const NEAR_IMPACT = 145 // At 6 Hz there should still be a picture this close if the camera was following.
+const CATCH_MS = 130
+const WAIT_MS = 1_000 // The body base will no longer take a picture of this age.
+const SHOW_MS = 1_450
+const ARM = 137
+const SHOULDERS = 205
+
+// The figures and targets share stage coordinates. Leave a buffer at the middle so two outstretched arms stay apart.
+export const LANES = { 1: [[175, 785]], 2: [[58, 461], [499, 902]] }
+const PATTERN = [
+  [ARC, 'high'], [ROLL, 'low'], [BOUNCE, 'wide'], [ARC, 'cup'],
+  [CURVE, 'high'], [BOUNCE, 'low'], [DOUBLE, 'high', 'wide'], [BALLOON, 'cup'],
+  [CURVE, 'wide'], [ROLL, 'low'], [GOLD, 'high'], [DOUBLE, 'wide', 'low'],
+  [GOLD, 'cup'], [ARC, 'wide'],
+]
+
+const average = (a, b) => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]
+const gap = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1])
+
+export function begin({ people, little, random }) {
+  const first = random() < 0.5 ? 0 : 1
+  let way = random() < 0.5 ? -1 : 1
+  const turns = PATTERN.map(([kind, aim, other], i) => {
+    const from = i < 12 ? 1_100 + i * 5_100 : i === 12 ? 63_200 : 68_700
+    const kick = from + (i < 4 ? 1_300 : 1_180)
+    const impact = kick + Math.round((Math.max(1_040, 1_620 - i * 49) + (little ? 130 : 0)) / 10) * 10
+    if (i < 2 || random() < 0.73) way *= -1
+    const who = people === 1 ? 0 : (i + first) % 2
+    return {
+      n: i + 1, who, from, kick, impact, kind,
+      shooter: i < 4 ? 0 : i < 9 ? 1 : 2, penalty: i >= 12,
+      aims: other ? [[aim, way], [other, -way]] : [[aim, way]],
+      balls: null,
+    }
+  })
+  return {
+    at: 0, turns, next: 0, current: null, people, little, each: [0, 0],
+    saves: 0, catches: 0, goals: 0, outs: 0,
+    keepers: Array.from({ length: people }, () => ({ seenAt: -Infinity, points: null, arms: [ARM, ARM], standing: false })),
+  }
+}
+
+const SIDES = [
+  [LEFT_SHOULDER, LEFT_ELBOW, LEFT_HAND, LEFT_HIP, LEFT_KNEE, LEFT_FOOT],
+  [RIGHT_SHOULDER, RIGHT_ELBOW, RIGHT_HAND, RIGHT_HIP, RIGHT_KNEE, RIGHT_FOOT],
+]
+
+function follow(keeper, place) {
+  if (!place?.here || !place.points || place.seenAt <= keeper.seenAt) return false
+  const { points, joints, seenAt } = place
+  keeper.seenAt = seenAt
+  keeper.points = points
+  // A short arm or an occluded elbow shouldn't send the next shot offstage. Learn the lengths conservatively.
+  SIDES.forEach(([s, e, h], i) => {
+    if (!points[s] || !points[e] || !points[h]) return
+    const length = gap(points[s], points[e]) + gap(points[e], points[h])
+    keeper.arms[i] += (clamp(length, 105, 181) - keeper.arms[i]) * 0.12
+  })
+  keeper.standing = Boolean(joints && SIDES.every(([, , , h, k, f]) => (
+    points[h] && points[k] && points[f] && points[k][1] - points[h][1] > 53 && points[f][1] - points[k][1] > 46
+  )))
+  keeper.room = joints
+  return true
+}
+
+const REACH = { high: [0.68, -0.66], low: [0.69, 0.66], wide: [0.91, 0.08], cup: [0, -0.76] }
+
+function target(round, turn, keeper, [aim, way]) {
+  const centre = CENTRES[round.people][turn.who]
+  const points = keeper.points
+  const shoulders = points?.[LEFT_SHOULDER] && points[RIGHT_SHOULDER]
+    ? [points[LEFT_SHOULDER], points[RIGHT_SHOULDER]].sort((a, b) => a[0] - b[0])
+    : [[centre - 43, SHOULDERS], [centre + 43, SHOULDERS]]
+  const arms = points?.[LEFT_SHOULDER]?.[0] > points?.[RIGHT_SHOULDER]?.[0] ? keeper.arms.toReversed() : keeper.arms
+  const middle = average(...shoulders)
+  const [min, max] = LANES[round.people][turn.who]
+  const [across, up] = REACH[aim]
+  const feet = keeper.standing && [points[LEFT_FOOT], points[RIGHT_FOOT]].sort((a, b) => a[0] - b[0])
+  const spot = side => {
+    const which = side < 0 ? 0 : 1
+    const arm = arms[which]
+    const [x, y] = shoulders[which]
+    const edge = keeper.room?.[side < 0 ? LEFT_SHOULDER : RIGHT_SHOULDER]?.[0]
+    const hasRoom = Number.isFinite(edge) && edge > (round.people === 1 || turn.who === 0 ? 17 : 62)
+      && edge < (round.people === 1 || turn.who === 1 ? 83 : 38)
+    // Give a standing keeper a small sideways foot save. With cropped legs, a chair, or no
+    // clear room in the frame, this same shot rolls into reach of their lower arm instead.
+    if (turn.kind === ROLL && feet && hasRoom) {
+      return [feet[which][0] + side * (turn.n < 4 ? 65 : 82), feet[which][1] - 21]
+    }
+    return [aim === 'cup' ? middle[0] + side * 72 : x + side * arm * across, y + arm * up]
+  }
+  let [x, y] = spot(way)
+  // If A or B already moved out, send single balls into the open goal instead of reaching across a post.
+  // Preserve the two distinct sides of a double, even when one side has less room.
+  if (turn.kind !== DOUBLE && (x < min + 30 || x > max - 30 || (x > 775 && y < 188))) [x, y] = spot(-way)
+  // Respect both the score board and the base's camera mirror, including the target ring.
+  const roomAtTop = round.people === 2 && turn.who === 1 && y < 188 ? 752 : max - 30
+  x = clamp(x, min + 30, roomAtTop)
+  return {
+    x: Math.round(x), y: Math.round(clamp(y, x < 240 ? 148 : 102, 484)),
+    out: 0, ended: 0, touch: null, caught: false, sawImpact: false,
+  }
+}
+
+function segment(p, a, b) {
+  if (!a || !b) return Infinity
+  const dx = b[0] - a[0]
+  const dy = b[1] - a[1]
+  const along = clamp(((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / (dx * dx + dy * dy || 1), 0, 1)
+  return gap(p, [a[0] + along * dx, a[1] + along * dy])
+}
+
+const close = (p, joint, range) => Boolean(joint && gap(p, joint) <= range)
+
+function touches(ball, points, padding) {
+  const p = [ball.x, ball.y]
+  const a = points[LEFT_HAND]
+  const b = points[RIGHT_HAND]
+  const hand = close(p, a, 39 + padding)
+  const other = close(p, b, 39 + padding)
+  // Two hands have to meet the same ball in the same picture, with its centre between them.
+  if (hand && other && gap(a, b) >= 14 &&
+    (a[0] - p[0]) * (b[0] - p[0]) + (a[1] - p[1]) * (b[1] - p[1]) <= 0) return CATCH
+  if (hand || other || close(p, points[NOSE], 56 + padding)) return SAVE
+  const [l, r, h, k] = [LEFT_SHOULDER, RIGHT_SHOULDER, LEFT_HIP, RIGHT_HIP].map(i => points[i])
+  if (l && r && h && k && segment(p, average(l, r), average(h, k)) <= 62 + padding) return SAVE
+  return SIDES.some(([s, e, w, hip, knee, foot]) => (
+    segment(p, points[s], points[e]) <= 31 + padding || segment(p, points[e], points[w]) <= 31 + padding ||
+    segment(p, points[hip], points[knee]) <= 33 + padding || segment(p, points[knee], points[foot]) <= 29 + padding ||
+    close(p, points[foot], 34 + padding)
+  )) ? SAVE : 0
+}
+
+function finish(round, turn, ball, outcome, at) {
+  ball.out = outcome
+  ball.ended = Math.round(at)
+  if (outcome === GOAL) round.goals += 1
+  if (outcome === OUT) round.outs += 1
+  if (outcome === SAVE || outcome === CATCH) {
+    round.saves += 1
+    round.each[turn.who] += turn.kind === GOLD ? 3 : 1
+    if (outcome === CATCH) { round.catches += 1; round.each[turn.who] += 1 }
+  }
+}
+
+function judge(round, turn, ball, place, fresh, at) {
+  if (ball.out) return
+  const { impact } = turn
+  const before = impact - WINDOW
+  const after = impact + WINDOW
+  const seenAt = place?.seenAt ?? -Infinity
+  if (fresh && seenAt >= before && seenAt <= after) {
+    const { points } = place
+    ball.sawImpact ||= Math.abs(seenAt - impact) <= NEAR_IMPACT && Boolean(points[LEFT_SHOULDER] && points[RIGHT_SHOULDER])
+    // At the edges of the time window, require a clearer overlap. A glancing wave well before or
+    // after the ball arrives shouldn't count the same as a hand that is there for the ball.
+    const earlyOrLate = clamp((Math.abs(seenAt - impact) - 95) / (WINDOW - 95), 0, 1)
+    const hit = touches(ball, points, (round.little ? 6 : 0) - 23 * earlyOrLate)
+    if (hit && ball.touch === null) ball.touch = seenAt
+    ball.caught ||= hit === CATCH
+  }
+  if (at < impact) return
+  if (ball.touch !== null && (ball.caught || seenAt >= Math.min(ball.touch + CATCH_MS, after) || at >= after + WAIT_MS)) {
+    finish(round, turn, ball, ball.caught ? CATCH : SAVE, at)
+  } else if (fresh && seenAt >= after && ball.sawImpact) {
+    finish(round, turn, ball, GOAL, at)
+  } else if (at >= after + WAIT_MS) {
+    finish(round, turn, ball, OUT, at)
+  }
+}
+
+export function play(round, places, { at }) {
+  round.at = at
+  const fresh = round.keepers.map((one, who) => follow(one, places[who]))
+  const next = round.turns[round.next]
+  if (next && at >= next.from) {
+    const keeper = round.keepers[next.who]
+    next.balls = next.aims.map(aim => target(round, next, keeper, aim))
+    round.current = next
+    round.next += 1
+  }
+  const turn = round.current
+  if (!turn) return
+  for (const ball of turn.balls) judge(round, turn, ball, places[turn.who], fresh[turn.who], at)
+}
+
+export function show(round) {
+  const turn = round.current
+  const board = [round.each[0] + round.each[1], round.saves, round.next, round.people]
+  if (!turn || turn.balls.every(ball => ball.out && round.at >= ball.ended + SHOW_MS)) return [board, [], []]
+  const { n, who, kind, shooter, from, kick, impact, penalty, balls } = turn
+  return [board, [n, who, kind, shooter, from, kick, impact, Number(penalty)], balls.map(({ x, y, out, ended }) => [x, y, out, ended])]
+}
+
+export function result({ each, saves, catches, goals, outs }) {
+  return { score: each[0] + each[1], each, saves, catches, goals, outs }
+}
+
+function line(results) {
+  const { saves, catches } = results.at(-1)
+  if (saves === 0) return 'The beach team will shoot again!'
+  if (catches > 0) return catches === 1 ? 'One two-handed catch!' : `${catches} two-handed catches!`
+  return saves === 1 ? 'One big save!' : `${saves} balls kept out!`
+}
+
+export const { body, actions, start, deadline, advance, act, seat, skip, tv, phone, finished, world, step, frame, scene, over } = bodyGame({
+  sit: true, seconds: 75, unit: ['point', 'points'], begin, play, show, result, line,
+})
