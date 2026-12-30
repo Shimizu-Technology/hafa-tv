@@ -147,45 +147,135 @@
     }
     return html
   }
-  // Slow fireworks, high up and at the sides: never where the clock, the tiles, the message or the photo's date is.
+  // New Year: a gold garland with the year in its middle along the top edge, a little foil confetti that turns as it
+  // falls, and slow fireworks. All of it is fixed markup.
+  // The fireworks are high up and at the sides: never where the clock, the tiles, the message or the photo's date is.
   // One round has room for each in turn, so there are three at a time at most, and two more in the minute after
-  // midnight ('more'). Those under a message ('under') wait until it's gone. All of it is fixed markup.
-  // Each has: middle in % of the width and height, size in % of the width, the two colours, under a message or not.
-  function newYear() {
-    var gold = '#ffc737', pale = '#ffe48f', coral = '#ff9a86', sage = '#8fd6a9', sky = '#9dd2f2'
-    var usual = [[14, 17, 15, gold, pale, 1], [88, 30, 14, gold, coral], [8.5, 42, 10, sage, pale], [73, 18, 13, coral, gold],
-      [33, 12, 10, gold, sky, 1], [92.5, 50, 9, sky, pale]]
-    var more = [[80, 30, 17, gold, pale], [24, 27, 13, sky, gold, 1], [20, 43, 10, gold, coral], [61, 14, 12, gold, sage, 1], [93, 22, 11, coral, pale]]
-    return bursts(usual, 15) + '<div class="more">' + bursts(more, 10) + '</div>'
+  // midnight ('more'), with more confetti. Those under a message ('under') wait until it's gone.
+  // Each has: middle in % of the width and height, size in % of the width, the two colours, its kind (0 a round one,
+  // 1 a palm, 2 a ring around a star), and whether it's under a message.
+  function newYear(year) {
+    var gold = '#ffc737', pale = '#ffe9a8', coral = '#ff8f7d', sage = '#7fe0a4', sky = '#8fd0ff'
+    var usual = [[14, 23, 15, gold, pale, 0, 1], [88, 34, 14, gold, coral, 1], [8.5, 43, 10, sage, pale, 2], [73, 24, 13, coral, gold, 0],
+      [33, 20, 10, sky, gold, 2, 1], [92.5, 54, 9, sky, pale, 0]]
+    var more = [[80, 36, 17, gold, pale, 1], [24, 33, 13, sky, gold, 0, 1], [20, 45, 10, gold, coral, 2], [61, 20, 12, gold, sage, 0, 1], [93, 28, 11, coral, pale, 0]]
+    // The fireworks come first: home.html counts them.
+    return bursts(usual, 15) + garland(String(year || '')) + confetti(14, 0) + '<div class="more">' + bursts(more, 10) + confetti(18, 7) + '</div>'
+  }
+  var FOIL = ['#fff1c2', '#ffd45e', '#e9a92c', '#b97a14'] // From the light to the shade.
+  // The strokes of each figure in a box of 20 by 30.
+  var FIGURES = ['M10 3C4 3 3 9 3 15s1 12 7 12 7-6 7-12-1-12-7-12z', 'M4 8 11 3V27', 'M3 9C3 5 6 3 10 3s7 2 7 6C17 15 4 20 3 27H17', 'M4 4H16L9 13C14 12 17 15 17 20 17 25 14 27 10 27 6 27 4 26 3 23',
+    'M13 27V3L3 20H17', 'M16 3H5L4 14C10 10 17 13 17 20 17 25 14 27 10 27 6 27 4 26 3 23', 'M15 3C6 6 3 13 3 20 3 25 6 27 10 27s7-3 7-7-3-7-7-7-7 3-7 7', 'M3 3H17C12 11 9 18 8 27',
+    'M10 14C6 14 4 12 4 9S6 3 10 3s6 3 6 6-2 5-6 5-7 2-7 6 3 7 7 7 7-3 7-7-3-6-7-6z', 'M17 10C17 14 14 17 10 17S3 14 3 10 6 3 10 3s7 3 7 7C17 17 14 24 5 27']
+  // Four hanging lengths of wire. Stars, discs and small warm lights take turns on them, and the figures of the year
+  // hang in the middle, like foil balloons.
+  function garland(year) {
+    var wire = '', things = '', figures = '', lights = ['', ''], glints = ['', ''], sparkles = ['', '']
+    for (var i = 0; i < 5; i++) wire += 'M' + i * 320 + ' 3q160 58 320 0'
+    for (var j = 0; j < 40; j++) {
+      var x = 20 + j * 40, t = x % 320 / 320, y = 3 + 116 * t * (1 - t)
+      if (year && x > 690 && x < 910) continue
+      if (j % 2) {
+        lights[(j - 1) / 2 % 2] += '<g transform="translate(' + x + ' ' + y + ')"><circle cy="7" r="12" fill="#ffcf6b" opacity=".2"/><path d="M-2 0h4v3h-4z" fill="#5b4212"/><circle cy="7" r="4.6" fill="#ffe7a6"/></g>'
+        continue
+      }
+      // Short ones where "Hafa TV" stands under them.
+      var star = j % 4 === 0, drop = x > 1380 && x < 1560 ? 4 : 12 + j * 7 % 5 * (star ? 5 : 3), size = star ? 10 + j % 3 * 1.5 : 5 + j % 3
+      things += '<g transform="translate(' + x + ' ' + y + ')"><path d="M0 0V' + drop + '" stroke="#b97a14" stroke-width="1"/><g transform="translate(0 ' + (drop + size * 0.9) + ') rotate(' + (j * 11 % 25 - 12) + ')">' +
+        (star ? foilStar(size) : '<circle r="' + (size + 0.8) + '" fill="#6b4708" opacity=".5"/><circle r="' + size + '" fill="' + FOIL[2] + '"/><path d="M-' + size * 0.7 + ' ' + size * 0.7 + 'A' + size + ' ' + size + ' 0 0 1 ' + size * 0.7 + '-' + size * 0.7 + 'z" fill="' + FOIL[1] + '"/>') + '</g></g>'
+      if (star) glints[j / 4 % 2] += glint(x - 3, y + drop + size * 0.5, size * 0.8)
+    }
+    for (var k = 0; k < year.length; k++) {
+      // Figures of one tone each would be flat: a shade below, the body, and a line of light on it.
+      var at = 800 + (k - (year.length - 1) / 2) * 52 - 17, figure = FIGURES[year.charAt(k)], line = '<path d="' + figure + '" stroke="'
+      figures += '<path d="M' + (at + 17) + ' ' + 28 + 'v14" stroke="#b97a14" stroke-width="1"/><g transform="translate(' + at + ' ' + (40 + k % 2 * 5) + ') rotate(' + (k % 2 ? 4 : -4) + ' 17 25) scale(1.7)" fill="none" stroke-linecap="round" stroke-linejoin="round">' +
+        line + '#6b4708" stroke-width="7.4" opacity=".75"/>' + line + FOIL[2] + '" stroke-width="6.2"/><g transform="translate(-.5 -.6)">' + line + FOIL[1] + '" stroke-width="4.2"/></g><g transform="translate(-1.1 -1.2)">' + line + FOIL[0] + '" stroke-width="1.1"/></g></g>'
+      sparkles[k % 2] += glint(at + (k % 2 ? 29 : 6), 48 + k * 9 % 14, 9)
+    }
+    // A message can reach over the year, and then the year makes room like the fireworks.
+    var one = '<g class="under">'
+    return '<svg class="garland" viewBox="0 0 1600 110"><path d="' + wire + '" fill="none" stroke="#3a2a08" stroke-width="3" opacity=".45"/><path d="' + wire + '" fill="none" stroke="#d9a02b" stroke-width="1.6"/>' + things + one + figures + '</g></svg>' +
+      '<svg class="garland glow" viewBox="0 0 1600 110">' + lights[0] + '</svg><svg class="garland glow late" viewBox="0 0 1600 110">' + lights[1] + '</svg>' +
+      '<svg class="garland shine" viewBox="0 0 1600 110">' + glints[0] + one + sparkles[0] + '</g></svg><svg class="garland shine late" viewBox="0 0 1600 110">' + glints[1] + one + sparkles[1] + '</g></svg>'
+  }
+  // Ten faces, light and dark in turn, as if it were folded.
+  function foilStar(size) {
+    var out = '', corners = []
+    for (var i = 0; i < 10; i++) {
+      var far = i % 2 ? size * 0.46 : size, turn = i * Math.PI / 5
+      corners.push((Math.sin(turn) * far).toFixed(2) + ' ' + (-Math.cos(turn) * far).toFixed(2))
+    }
+    out += '<path d="M' + corners.join('L') + 'z" fill="none" stroke="#6b4708" stroke-width="1.8" stroke-linejoin="round" opacity=".5"/>'
+    for (var j = 0; j < 10; j++) out += '<path d="M0 0L' + corners[j] + 'L' + corners[(j + 1) % 10] + 'z" fill="' + FOIL[j % 2 ? (j < 6 ? 2 : 1) : (j < 4 ? 1 : 0)] + '"/>'
+    return out
+  }
+  function glint(x, y, size) {
+    var thin = size * 0.12
+    return '<path transform="translate(' + x + ' ' + y + ')" d="M0-' + size + 'L' + thin + '-' + thin + 'L' + size + ' 0L' + thin + ' ' + thin + 'L0 ' + size + 'L-' + thin + ' ' + thin + 'L-' + size + ' 0L-' + thin + '-' + thin + 'z" fill="#fffbe8"/>'
+  }
+  // Small pieces of foil: three in five gold, the others in the colours of the fireworks.
+  function confetti(count, from) {
+    var colors = ['#ffd45e', '#ff8f7d', '#f3b73a', '#fff1c2', '#7fe0a4', '#ffc737', '#8fd0ff'], html = ''
+    for (var i = from; i < from + count; i++) {
+      var seconds = 15 + i * 7 % 11, wide = 0.42 + i % 4 * 0.09, high = i % 3 ? wide * 1.7 : wide
+      html += '<div class="bit' + (i % 2 ? ' other' : '') + '" style="left:' + (i * 41 % 100 + 0.5) + '%;width:' + wide.toFixed(2) + 'vw;height:' + high.toFixed(2) + 'vw;background:' + colors[i % 7] +
+        ';animation-duration:' + seconds + 's;animation-delay:-' + i * 11 % seconds + 's"></div>'
+    }
+    return html
   }
   function bursts(list, seconds) {
     var html = ''
     for (var i = 0; i < list.length; i++) {
       var one = list[i], size = one[2], time = 'animation-duration:' + seconds + 's;animation-delay:' + (i * seconds / list.length).toFixed(2) + 's'
-      html += '<div class="burst' + (one[5] ? ' under' : '') + '" style="left:' + one[0] + '%;top:' + one[1] + '%;width:' + size + 'vw;height:' + size +
-        'vw;margin:-' + size / 2 + 'vw">' + '<svg class="rays" viewBox="-50 -50 100 100" stroke-linecap="round" style="' + time + '">' + rays(one[3], one[4], i * 5) + '</svg>' +
-        '<svg class="sparks" viewBox="-50 -50 100 100" style="' + time + '">' + sparks(one[3], one[4], i * 5) + '</svg></div>'
+      html += '<div class="burst' + (one[6] ? ' under' : '') + '" style="left:' + one[0] + '%;top:' + one[1] + '%;width:' + size + 'vw;height:' + size +
+        'vw;margin:-' + size / 2 + 'vw">' + '<svg class="rays" viewBox="-50 -50 100 100" stroke-linecap="round" style="' + time + ';background-image:radial-gradient(closest-side,' + one[3] + '4d,' + one[4] + '1f 45%,' + one[3] + '00 88%)">' + rays(one[3], one[4], one[5], i * 5) + '</svg>' +
+        '<svg class="sparks" viewBox="-50 -50 100 100" style="' + time + '">' + sparks(one[3], one[4], one[5], i * 5) + '</svg></div>'
     }
     return html
   }
-  // 24 rays of uneven length, every other one short and in the second colour. The faint dark line under each
-  // carries it on a bright sky.
-  function reach(i) { return (i % 2 ? 26 : 44) - i * 7 % 5 * 1.5 }
-  function rays(first, second, turn) {
-    var out = ''
-    for (var i = 0; i < 24; i++) {
-      var line = '<path d="M0-' + reach(i) * 0.45 + 'V-' + (reach(i) - 3) + '" stroke="'
-      out += '<g transform="rotate(' + (i * 15 + turn) + ')">' + line + '#04090d" stroke-width="1.7" opacity=".22"/>' + line + (i % 2 ? second : first) + '" stroke-width=".7"/></g>'
+  // Where the light at the end of each ray is: its angle and how far out, and with a palm how far down it hangs.
+  function tips(kind, turn) {
+    var out = []
+    if (kind === 1) for (var p = 0; p < 17; p++) out.push({ turn: p * 360 / 17 + turn, far: 35 - p * 7 % 4 * 2, hangs: 8 })
+    else {
+      for (var i = 0; i < 26; i++) out.push({ turn: i * 360 / 26 + turn, far: (kind === 2 ? 43 : 44 - i * 7 % 5 * 1.6), hangs: 0 })
+      for (var j = 0; j < 13; j++) out.push({ turn: j * 360 / 13 + turn + 9, far: kind === 2 ? 21 : 28 - j * 5 % 3 * 2, hangs: 0, second: true })
+    }
+    for (var k = 0; k < out.length; k++) {
+      var angle = out[k].turn * Math.PI / 180
+      out[k].x = Math.sin(angle) * out[k].far
+      out[k].y = -Math.cos(angle) * out[k].far + out[k].hangs
+    }
+    return out
+  }
+  // Trails like those of comets: nothing at the middle, widest at the light. The faint dark edge carries them on a
+  // bright sky, and a glow behind lights up a dark one.
+  function rays(first, second, kind, turn) {
+    var out = '', all = tips(kind, turn)
+    for (var i = 0; i < all.length; i++) {
+      var tip = all[i], color = tip.second ? second : first, d
+      if (kind === 2 && !tip.second && i % 2) continue
+      if (kind === 1) {
+        // Up and out first, then down to where the light is.
+        var cx = tip.x * 0.72, cy = (tip.y - tip.hangs) * 1.02 - 4
+        d = 'M0 0Q' + cx.toFixed(1) + ' ' + cy.toFixed(1) + ' ' + tip.x.toFixed(1) + ' ' + tip.y.toFixed(1)
+        out += '<path d="' + d + '" fill="none" stroke="#04090d" stroke-width="2" opacity=".2"/><path d="' + d + '" fill="none" stroke="' + color + '" stroke-width="1.4" stroke-dasharray=".1 2"/>' +
+          '<path d="' + d + '" fill="none" stroke="' + second + '" stroke-width=".5" opacity=".9"/>'
+      } else {
+        var from = tip.far * (kind === 2 && !tip.second ? 0.8 : tip.second ? 0.2 : 0.42)
+        d = 'M0-' + from.toFixed(1) + 'L-.85-' + (tip.far - 1).toFixed(1) + 'H.85z'
+        out += '<path transform="rotate(' + tip.turn.toFixed(1) + ')" d="' + d + '" fill="' + color + '" stroke="#04090d" stroke-opacity=".2" stroke-width=".5" opacity=".85"/>'
+      }
     }
     return out
   }
   // A spark is a small light with a glow around it that gets fainter outwards.
-  function sparks(first, second, turn) {
-    var out = ''
-    for (var i = 0; i < 24; i++) {
-      var at = '<circle cy="-' + reach(i) + '" r="', color = '" fill="' + (i % 2 ? second : first)
-      out += '<g transform="rotate(' + (i * 15 + turn) + ')">' + at + '3.4' + color + '" opacity=".1"/>' + at + '2.3' + color + '" opacity=".18"/>' +
-        at + '1.4' + color + '" opacity=".55"/>' + at + '.8' + color + '"/>' + at + '.35" fill="#fff"/></g>'
+  function sparks(first, second, kind, turn) {
+    var out = '', all = tips(kind, turn)
+    for (var i = 0; i < all.length; i++) {
+      var small = all[i].second ? 0.75 : 1, at = '<circle r="', color = '" fill="' + (all[i].second ? second : first)
+      out += '<g transform="translate(' + all[i].x.toFixed(1) + ' ' + all[i].y.toFixed(1) + ') scale(' + small + ')">' + at + '3.4' + color + '" opacity=".12"/>' + at + '2.2' + color + '" opacity=".24"/>' +
+        at + '1.3' + color + '"/>' + at + '.65" fill="#fff"/></g>'
     }
     return out
   }
@@ -1144,12 +1234,13 @@
   var restClock = document.getElementById('rest-clock')
   var restDate = document.getElementById('rest-date')
   var themeEl = document.getElementById('theme')
-  var theme = null, drawn = 'none' // No theme until this session says so.
+  var theme = null, drawn = 'none', drawnYear // No theme until this session says so.
   function decorate() {
-    var next = theme === null ? 'none' : themeOn(theme, clockNow())
-    if (!themeEl || next === drawn) return
+    var next = theme === null ? 'none' : themeOn(theme, clockNow()), year = next === 'newyear' ? toNewYear(clockNow()).year : undefined
+    if (!themeEl || (next === drawn && year === drawnYear)) return
     drawn = next
-    themeEl.innerHTML = next === 'christmas' ? christmas() : next === 'newyear' ? newYear() : ''
+    drawnYear = year
+    themeEl.innerHTML = next === 'christmas' ? christmas() : next === 'newyear' ? newYear(year) : ''
   }
   // Midnight. What is due follows from the time alone, so a page that loads late joins in at the right place.
   // `started` is the year this page has greeted and when that began: it's never counted down to or greeted again,
@@ -1223,7 +1314,8 @@
     if (dateLine) dateLine.textContent = date
     if (restClock) {
       restClock.textContent = moment ? moment.text : time
-      restClock.className = look
+      // The greeting starts large in the first seconds of the year only, not whenever a page or a theme comes late.
+      restClock.className = look === 'greets' && toNewYear(clockNow()).left <= -11000 ? 'greets settled' : look
     }
     if (restDate) restDate.textContent = (look === 'greets' ? time + ' · ' : '') + date
     if (greeting) {

@@ -255,6 +255,40 @@ test('the photo screen by keys', { timeout: 150000 }, async t => {
     tv.theme = 'none'
   })
 
+  await t.test('midnight from ten to the ordinary clock: every number, the greeting from the middle to its corner', async () => {
+    const midnight = Date.parse('2027-01-01T00:00:00+10:00')
+    const from = async ms => {
+      const ahead = midnight + ms - Date.now()
+      tv.clock = () => Date.now() + ahead
+      await tvRemote.open(url)
+    }
+    const box = `(() => { const node = document.getElementById('rest-clock'), words = document.createRange(); words.selectNodeContents(node)
+      return { text: node.textContent, look: node.className, ...words.getBoundingClientRect().toJSON(), moving: node.getAnimations().length } })()`
+    tv.theme = 'newyear'
+    await from(-15000)
+    await tvRemote.run(`document.querySelector('main').className = 'resting'; window.said = []
+      new MutationObserver(() => { const text = document.getElementById('rest-clock').textContent; if (said.at(-1) !== text) said.push(text) })
+        .observe(document.getElementById('rest-clock'), { childList: true, characterData: true, subtree: true })`)
+    await tvRemote.until("said.includes('10')")
+    const ten = await tvRemote.run(box)
+    assert.ok(ten.left > 500 && ten.right < 1420 && ten.top > 200 && ten.bottom < 940 && ten.right - ten.left > 300, JSON.stringify(ten))
+    await tvRemote.until("said.at(-1) === 'Happy New Year 2027'")
+    assert.deepEqual((await tvRemote.run('said')).slice(-11), ['10', '9', '8', '7', '6', '5', '4', '3', '2', '1', 'Happy New Year 2027'])
+    await new Promise(resolve => setTimeout(resolve, 2000))
+    const large = await tvRemote.run(box)
+    assert.ok(large.left > 100 && large.right < 1820 && large.right - large.left > 1100 && large.bottom < 760, JSON.stringify(large))
+    // A page, a theme or a better clock that comes later has it in its corner from the start.
+    await from(15000)
+    await tvRemote.until("document.getElementById('rest-clock').textContent === 'Happy New Year 2027'")
+    const small = await tvRemote.run(box)
+    assert.ok(small.look === 'greets settled' && small.moving === 0 && small.left < 100 && small.right < 760 && small.top > 900, JSON.stringify(small))
+    await from(56000)
+    await tvRemote.until("document.getElementById('rest-clock').textContent === '12:01 AM'")
+    assert.equal(await tvRemote.run("document.getElementById('rest-clock').className"), '')
+    tv.clock = () => Date.now()
+    tv.theme = 'none'
+  })
+
   await t.test('without the Mac the photo stays, with one larger line', async () => {
     await tvRemote.open(url)
     tv.down = true
