@@ -8,7 +8,9 @@ export const [ARC, ROLL, BOUNCE, CURVE, DOUBLE, BALLOON, GOLD] = [1, 2, 3, 4, 5,
 export const [SAVE, CATCH, GOAL, OUT] = [1, 2, 3, 4]
 export const WINDOW = 240
 export const [HAND, HEAD, BODY, FOOT] = [1, 2, 3, 4]
-const NEAR_IMPACT = 180 // A 6 Hz camera gets at least one look this close on either side of impact.
+const NEAR_IMPACT = 180
+const CLEAR_LOOK = 95 // At 6 Hz the nearest regular look is at most 84 ms from impact.
+const BRUSH_MS = 100
 const NEXT_LOOK = 210
 const HOLD_MS = 130
 const ARM_WINDOW = WINDOW + NEXT_LOOK
@@ -17,6 +19,7 @@ const WAIT_MS = 1_000 // The body base will no longer take a picture of this age
 const SHOW_MS = 1_450
 const ARM = 137
 const SHOULDERS = 205
+const cameras = new WeakMap()
 
 // The figures and targets share stage coordinates. Leave a buffer at the middle so two outstretched arms stay apart.
 export const LANES = { 1: [[175, 785]], 2: [[58, 461], [499, 902]] }
@@ -68,7 +71,7 @@ export function begin({ people, little, random }) {
   return {
     at: 0, turns, next: 0, current: Array(people).fill(null), people, little, each: [0, 0],
     saves: 0, catches: 0, goals: 0, outs: 0,
-    keepers: Array.from({ length: people }, () => ({ seenAt: -Infinity, points: null, arms: [ARM, ARM], standing: false })),
+    keepers: Array.from({ length: people }, () => ({ lookAt: -Infinity, points: null, arms: [ARM, ARM], standing: false })),
   }
 }
 
@@ -77,10 +80,7 @@ const SIDES = [
   [RIGHT_SHOULDER, RIGHT_ELBOW, RIGHT_HAND, RIGHT_HIP, RIGHT_KNEE, RIGHT_FOOT],
 ]
 
-function follow(keeper, place) {
-  if (!place?.here || !place.points || place.seenAt <= keeper.seenAt) return false
-  const { points, joints, seenAt } = place
-  keeper.seenAt = seenAt
+function rememberPose(keeper, { points, joints }) {
   keeper.points = points
   // A short arm or an occluded elbow shouldn't send the next shot offstage. Learn the lengths conservatively.
   SIDES.forEach(([s, e, h], i) => {
@@ -92,7 +92,6 @@ function follow(keeper, place) {
     points[h] && points[k] && points[f] && points[k][1] - points[h][1] > 53 && points[f][1] - points[k][1] > 46
   )))
   keeper.room = joints
-  return true
 }
 
 const REACH = { high: [0.68, -0.66], low: [0.69, 0.66], wide: [0.91, 0.08], cup: [0, -0.76] }
@@ -142,7 +141,7 @@ function target(round, turn, keeper, [aim, way]) {
   return {
     x: Math.round(x), y: Math.round(clamp(aimed.y, top, 484)), watch: aimed.watch,
     out: 0, ended: 0, part: 0, touchAt: null, caught: false, catchAt: null,
-    sawImpact: false, lostImpact: false, arms: [null, null],
+    sawImpact: false, lostAt: null, lostImpact: false, brushed: false, arms: [null, null],
   }
 }
 
@@ -166,7 +165,7 @@ function otherContact(p, points, padding) {
   )) ? FOOT : 0
 }
 
-function armContact(ball, points, at, padding, inTime, little) {
+function armContact(ball, points, at, padding, inTime, nearImpact, little) {
   const p = [ball.x, ball.y]
   const reach = 7 + (little ? 6 : 0)
   const [left, right] = [points[LEFT_HAND], points[RIGHT_HAND]]
@@ -183,6 +182,7 @@ function armContact(ball, points, at, padding, inTime, little) {
     // the target cannot accumulate a hold just because the camera sends many pictures.
     const same = old && old.joint === (hand ? w : e) && at - old.at <= NEXT_LOOK &&
       gap(old.origin, anchor) <= (little ? 43 : 34) && gap(old.last, anchor) <= 12 + (at - old.at) * 0.20
+    if (nearImpact) ball.brushed = true
     const hit = inTime && distance <= padding
     const arm = same ? old : { origin: anchor, since: at, hit: null, joint: hand ? w : e }
     arm.last = anchor
@@ -209,24 +209,24 @@ function finish(round, turn, ball, outcome, at) {
   }
 }
 
-function judge(round, turn, ball, place, fresh, at) {
+function judge(round, turn, ball, points, seenAt, at) {
   if (ball.out) return
   const { impact } = turn
   const after = impact + WINDOW
-  const seenAt = place?.seenAt ?? -Infinity
-  if (!place?.here) ball.arms.fill(null)
-  if (fresh && Math.abs(seenAt - impact) <= ARM_WINDOW) {
-    const { points } = place
-    const distance = Math.abs(seenAt - impact)
-    if (distance <= NEAR_IMPACT) {
-      const seen = ball.watch.every(i => points[i]) && points[LEFT_SHOULDER] && points[RIGHT_SHOULDER]
-      ball.lostImpact ||= !seen
-      ball.sawImpact ||= Boolean(seen && seenAt >= impact - 45)
-    }
+  const distance = seenAt === null ? Infinity : Math.abs(seenAt - impact)
+  if (seenAt !== null) {
+    const visible = points && points[LEFT_SHOULDER] && points[RIGHT_SHOULDER] && ball.watch.every(i => points[i])
+    const consecutiveLoss = !visible && ball.lostAt !== null
+    ball.lostImpact ||= consecutiveLoss && (distance <= NEAR_IMPACT || Math.abs(ball.lostAt - impact) <= NEAR_IMPACT)
+    ball.lostAt = visible ? null : seenAt
+    ball.sawImpact ||= Boolean(visible && distance <= CLEAR_LOOK)
+  }
+  if (seenAt !== null && !points) ball.arms.fill(null)
+  if (points && distance <= ARM_WINDOW) {
     const earlyOrLate = clamp((distance - 95) / (WINDOW - 95), 0, 1)
     const padding = 7 + (round.little ? 6 : 0) - 29 * earlyOrLate
     const inTime = distance <= WINDOW
-    const hand = armContact(ball, points, seenAt, padding, inTime, round.little)
+    const hand = armContact(ball, points, seenAt, padding, inTime, distance <= BRUSH_MS, round.little)
     const other = inTime ? otherContact([ball.x, ball.y], points, padding) : 0
     if (ball.caught || (ball.touchAt === null && (hand !== null || other))) {
       ball.touchAt = hand ?? seenAt
@@ -235,11 +235,12 @@ function judge(round, turn, ball, place, fresh, at) {
   }
   if (at < impact) return
   const expired = at >= after + WAIT_MS
-  const checking = ball.arms.some(arm => arm?.hit != null && seenAt - arm.hit <= NEXT_LOOK)
-  if (ball.touchAt !== null && (ball.caught || seenAt >= Math.min(ball.touchAt + CATCH_MS, after) || expired)) {
+  const checking = ball.arms.some(arm => arm?.hit != null && (seenAt === null || seenAt - arm.hit <= NEXT_LOOK))
+  const waited = points && seenAt !== null && seenAt >= after && (!checking || seenAt >= impact + ARM_WINDOW)
+  if (ball.touchAt !== null && (ball.caught || seenAt !== null && seenAt >= Math.min(ball.touchAt + CATCH_MS, after) || expired)) {
     finish(round, turn, ball, ball.caught ? CATCH : SAVE, at)
-  } else if (fresh && seenAt >= after && ball.sawImpact && !ball.lostImpact && (!checking || seenAt >= impact + ARM_WINDOW)) {
-    finish(round, turn, ball, GOAL, at)
+  } else if (waited && (ball.brushed || ball.sawImpact && !ball.lostImpact)) {
+    finish(round, turn, ball, ball.brushed ? OUT : GOAL, at)
   } else if (expired) {
     finish(round, turn, ball, OUT, at)
   }
@@ -247,7 +248,17 @@ function judge(round, turn, ball, place, fresh, at) {
 
 export function play(round, places, { at }) {
   round.at = at
-  const fresh = round.keepers.map((one, who) => follow(one, places[who]))
+  const camera = cameras.get(round)
+  const captureAt = camera?.word ? Math.round(at - camera.late) : null
+  const observations = round.keepers.map((keeper, who) => {
+    const place = places[who]
+    const lookAt = camera ? captureAt : place?.seenAt ?? null
+    // The shared loop may expose the same camera packet at several steps. A rounding change is not a new look.
+    if (lookAt === null || lookAt <= keeper.lookAt + 2) return null
+    keeper.lookAt = lookAt
+    if (place?.here && place.points) rememberPose(keeper, place)
+    return lookAt
+  })
   const next = round.turns[round.next]
   if (next && at >= next.from) {
     const keeper = round.keepers[next.who]
@@ -257,7 +268,8 @@ export function play(round, places, { at }) {
   }
   round.current.forEach((turn, who) => {
     if (!turn) return
-    for (const ball of turn.balls) judge(round, turn, ball, places[who], fresh[who], at)
+    const points = places[who]?.here ? places[who].points : null
+    for (const ball of turn.balls) judge(round, turn, ball, points, observations[who], at)
   })
 }
 
@@ -283,6 +295,15 @@ function line(results) {
   return saves === 1 ? 'One big save!' : `${saves} balls kept out!`
 }
 
-export const { body, actions, start, deadline, advance, act, seat, skip, tv, phone, finished, world, step, frame, scene, over } = bodyGame({
+const game = bodyGame({
   sit: true, seconds: 75, unit: ['point', 'points'], begin, play, show, result, line,
 })
+
+export const { body, actions, start, deadline, advance, act, seat, skip, tv, phone, finished, step, frame, scene, over } = game
+
+export function world(state, tools) {
+  const active = game.world(state, tools)
+  // The pose clock stops when a person is absent. The validated camera clock still records those pictures.
+  if (active?.round) cameras.set(active.round, active.crowd)
+  return active
+}

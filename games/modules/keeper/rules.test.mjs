@@ -6,7 +6,7 @@ import { startTable } from '../../table.mjs'
 import { helloThen, jointsOf, newCamera, openCamera, playBodyRound, pretendBodyTv } from '../../test-body.mjs'
 import { mulberry32 } from '../../test-helpers.mjs'
 import { person } from './bot.test.mjs'
-import { ARC, BALLOON, BODY, BOUNCE, CATCH, CURVE, DOUBLE, FOOT, GOAL, GOLD, HAND, HEAD, LANES, OUT, ROLL, SAVE, WINDOW, begin, play, result, show } from './rules.mjs'
+import { ARC, BALLOON, BODY, BOUNCE, CATCH, CURVE, DOUBLE, FOOT, GOAL, GOLD, HAND, HEAD, LANES, OUT, ROLL, SAVE, WINDOW, begin, play, result, show, start, step, world } from './rules.mjs'
 
 const folder = new URL('.', import.meta.url)
 const setup = (people = 1, seed = 4, little = false) => begin({ people, little, random: mulberry32(seed) })
@@ -157,7 +157,7 @@ test('the run-up picks the side with a visible hand', () => {
   assert.notEqual(turn.balls[0].x > 480, right)
 })
 
-test('a hand sweeping straight through the ball cannot save on a single picture', () => {
+test('a sweep on the ball is an out when there is no steady save or wind-up', () => {
   const { round, turn, ball } = firstShot()
   const hand = ball.x < 480 ? LEFT_HAND : RIGHT_HAND
   for (const dt of [-167, 0, 167, 334, 520]) {
@@ -165,7 +165,92 @@ test('a hand sweeping straight through the ball cannot save on a single picture'
     points[hand] = [ball.x, ball.y + dt * 0.86]
     play(round, [pose(points, turn.impact + dt)], { at: turn.impact + dt + 95 })
   }
-  assert.equal(ball.out, GOAL)
+  assert.equal(ball.out, OUT)
+})
+
+test('a camera-confirmed slap is never scored as a goal at 6, 12 or 30 Hz', t => {
+  for (const fps of [6, 12, 30]) {
+    const outcomes = { saves: 0, outs: 0, goals: 0, unobserved: 0 }
+    const period = 1000 / fps
+    for (let i = 0; i < 40; i++) {
+      const { round, turn, ball } = firstShot()
+      const hand = ball.x < 480 ? LEFT_HAND : RIGHT_HAND
+      let observed = false
+      for (let sample = -fps; sample <= Math.ceil(fps * 0.6); sample++) {
+        const dt = (sample + (i + 0.5) / 40) * period
+        const points = standing(480)
+        const away = Math.min(112, Math.abs(dt) * 1.35)
+        points[hand] = [ball.x, ball.y + away]
+        observed ||= away <= 58
+        play(round, [pose(points, turn.impact + dt)], { at: turn.impact + dt + 500 })
+      }
+      play(round, [pose(standing(480), turn.impact + 700)], { at: turn.impact + 1240 })
+      if (!observed) outcomes.unobserved += 1
+      else if (ball.out === SAVE) outcomes.saves += 1
+      else if (ball.out === OUT) outcomes.outs += 1
+      else if (ball.out === GOAL) outcomes.goals += 1
+    }
+    t.diagnostic(`${fps} Hz slaps: ${JSON.stringify(outcomes)}`)
+    assert.equal(Object.values(outcomes).reduce((sum, n) => sum + n, 0), 40)
+    assert.equal(outcomes.goals, 0, `${fps} Hz camera-confirmed slaps`)
+    assert.ok(outcomes.outs > 0 && outcomes.saves === 0, 'the brief visible touches are neutral outs')
+  }
+})
+
+test('one lost wrist or whole keeper look is tolerated, two in a row are not', () => {
+  const looks = (gone, both) => {
+    const { round, turn, ball } = firstShot()
+    const hand = ball.x < 480 ? LEFT_HAND : RIGHT_HAND
+    for (const dt of [-110, -20, 25, 72, 103, 148, 315, 810]) {
+      const points = standing(480)
+      if (gone.includes(dt) && !both) points[hand] = null
+      play(round, [pose(points, turn.impact + dt, !both || !gone.includes(dt))], { at: turn.impact + dt + 430 })
+    }
+    play(round, [pose(standing(480), turn.impact + 840)], { at: turn.impact + 1250 })
+    return ball.out
+  }
+  for (const both of [false, true]) {
+    assert.equal(looks([25], both), GOAL, both ? 'one whole look' : 'one wrist look')
+    assert.equal(looks([25, 72], both), OUT, both ? 'two whole looks' : 'two wrist looks')
+    assert.equal(looks([-20, 25, 72], both), OUT, 'no clear close look')
+  }
+})
+
+test('the real camera stream distinguishes two absent pictures from a repeated absent packet', () => {
+  const run = lost => {
+    const seats = [{ id: 'p1', colorSlot: 0, away: false }]
+    const random = mulberry32(4)
+    const initial = start({ seats, options: { people: 'one' }, now: 0 }).state
+    const live = world({ ...initial, step: 'play', camera: 'p1', on: true }, { seats, random })
+    const camera = newCamera({ count: 1, age: 120 })
+    const target = live.round.turns[0]
+    let more, sentAt, missing = 0
+    while (live.clock * STEP_MS < target.impact + 1280) {
+      const ahead = (live.clock + 1) * STEP_MS
+      if ((live.clock + 1) % 2 === 0 || more === undefined) {
+        const capture = ahead - 120
+        const gone = capture >= target.impact && missing < lost
+        more = camera(gone ? null : {})
+        if (gone) missing += 1
+        sentAt = ahead
+      }
+      step(live, { p1: { more, moreMs: Math.round(ahead - sentAt) } }, random)
+    }
+    assert.equal(missing, lost)
+    return target.balls[0].out
+  }
+  assert.equal(run(1), GOAL)
+  assert.equal(run(2), OUT)
+})
+
+test('a clear 6 Hz look just before impact allows one absent look, including at recovery', () => {
+  for (const repeated of [false, true]) {
+    const { round, turn, ball } = firstShot()
+    for (const [dt, here] of [[-187, true], [-20, true], [147, false], [313, !repeated], [480, true], [750, true]]) {
+      play(round, [pose(standing(480), turn.impact + dt, here)], { at: turn.impact + dt + 500 })
+    }
+    assert.equal(ball.out, repeated ? OUT : GOAL)
+  }
 })
 
 test('a late reaching move can slow near the ball and save on 6 Hz pictures', () => {
@@ -334,6 +419,10 @@ const flail = (pattern, period) => (x, place, seed) => ({ clock }) => {
   const angle = clock * STEP_MS / period * Math.PI * 2 + seed * 0.81 + place * 1.9
   const arm = side => {
     const cycle = angle + (side > 0 ? 1.1 : 0)
+    if (pattern === 'small circle' || pattern === 'high small circle') {
+      const high = pattern === 'high small circle'
+      return [x + side * ((high ? 142 : 130) + 34 * Math.cos(cycle)), (high ? 137 : 170) + 36 * Math.sin(cycle)]
+    }
     const y = Math.sin(cycle) * 119
     const reach = pattern === 'circle' ? 104 + 54 * Math.cos(cycle) : 46 + Math.sqrt(130 ** 2 - y ** 2) * 0.9
     return [x + side * reach, 205 + y]
@@ -342,13 +431,13 @@ const flail = (pattern, period) => (x, place, seed) => ({ clock }) => {
 }
 
 test('circling and flailing at several speeds stay below 45% of aimed play', t => {
-  const periods = [550, 650, 800, 1000, 1250, 1550, 2000, 2300]
+  const periods = [500, 650, 800, 1000, 1250, 1550, 2000, 2300, 2700, 3000, 3500]
   const average = samples => samples.reduce((sum, point) => sum + point.score, 0) / samples.length
   const seeds = Array.from({ length: 24 }, (_, i) => i + 1)
   for (const people of [1, 2]) {
     const aimed = average(seeds.map(seed => synthetic((_, i) => person(i, people), { people, seed })))
     const results = []
-    for (const pattern of ['circle', 'vertical']) for (const period of periods) {
+    for (const pattern of ['circle', 'small circle', 'high small circle', 'vertical']) for (const period of periods) {
       const points = average(seeds.map(seed => synthetic(flail(pattern, period), {
         people, seed, fps: [6, 12, 30][seed % 3], late: [125, 220, 500][seed % 3], tremble: 6,
       })))
