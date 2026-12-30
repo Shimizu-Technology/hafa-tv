@@ -1,0 +1,62 @@
+{
+  "id": "bowling",
+  "title": "Coconut Bowling",
+  "goal": "Swing an arm to roll a coconut!",
+  "group": "everyone",
+  "order": 12,
+  "players": { "min": 1, "max": 8 },
+  "icon": "icon.svg",
+  "points": false,
+  "body": { "sit": true },
+  "thumb": "none",
+  "doing": {
+    "ready": "Pick a camera phone",
+    "camera": "Pick a camera phone",
+    "meet": "One bowler at a time",
+    "meet-two": "Take turns at the lane",
+    "play": "Take turns at the lane",
+    "play-two": "Take turns at the lane",
+    "rest": "Raise both hands to continue",
+    "rest-last": "Coconut Bowling"
+  },
+  "options": [
+    {
+      "key": "frames",
+      "label": "Frames each",
+      "value": "five",
+      "values": [
+        { "value": "three", "label": "3 frames" },
+        { "value": "five", "label": "5 frames" },
+        { "value": "ten", "label": "10 frames" }
+      ]
+    },
+    {
+      "key": "bowlers",
+      "label": "Bowlers",
+      "value": "room",
+      "values": [
+        { "value": "room", "label": "Room (up to 6)" },
+        { "value": "one", "label": "1 player" },
+        { "value": "two", "label": "2 players" },
+        { "value": "party", "label": "3 to 6 players" }
+      ]
+    },
+    {
+      "key": "party",
+      "label": "How many",
+      "value": "three",
+      "when": { "bowlers": "party" },
+      "values": [
+        { "value": "three", "label": "3 players" },
+        { "value": "four", "label": "4 players" },
+        { "value": "five", "label": "5 players" },
+        { "value": "six", "label": "6 players" }
+      ]
+    }
+  ],
+  "needs": [],
+  "kind": "live",
+  "phone": ["phone.js", "phone.css"],
+  "tv": ["screen.js", "screen.css"],
+  "server": ["swing.mjs", "lane.mjs", "scorecard.mjs"]
+}

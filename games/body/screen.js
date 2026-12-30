@@ -644,7 +644,7 @@
     var clock = from[0] === 2 ? mix(from[1][0], to[1][0], mixed) : to[1][0]
     game.draw(g, {
       from: from[0] === 2 ? from[4] : to[4], to: to[4], mix: mixed, newest: newest[4],
-      ms: clock * STEP_MS, left: (head[2] - clock) * STEP_MS, at: at, people: playing(), isStill: head[1] !== 0
+      ms: clock * STEP_MS, left: (head[2] - clock) * STEP_MS, at: at, people: playing(), view: view, isStill: head[1] !== 0
     })
     drawTime(1 - Math.max(0, clock) / head[2])
     if (head[1]) return drawStop(head[1])
@@ -978,7 +978,7 @@
     painted = null
     turnedAt = -Infinity
     nobodySince = null
-    kit = { art: art, still: still, sound: sound, write: write, fit: fit, drawn: drawn }
+    kit = { art: art, still: still, sound: sound, name: ctx.name, write: write, fit: fit, drawn: drawn }
     if (game.mount) game.mount(kit)
     scene()
     game.back(g, 0)

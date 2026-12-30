@@ -1,0 +1,265 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { MAX_FRAME_BYTES } from '../../live/world.mjs'
+import { startTable } from '../../table.mjs'
+import { mulberry32 } from '../../test-helpers.mjs'
+
+import { PEOPLE, helloThen, jointsOf, newCamera, openCamera, playBodyRound, pretendBodyTv } from '../../test-body.mjs'
+import { bowl } from './bot.test.mjs'
+import { countPins, lane, roll, tickLane } from './lane.mjs'
+import { AIM, FINISH, NEXT, REACT, ROLL, SETTLE } from './rules.mjs'
+import { frameDone, marks, nextRack, scoreOf, totals } from './scorecard.mjs'
+import { newSwing, pose } from './swing.mjs'
+
+const folder = new URL('.', import.meta.url)
+const fixture = args => startTable({ folder, players: 2, ...args })
+const years = Array.from({ length: 10 }, () => [10])
+
+test('tenpin scores wait for bonuses, including a separate final fill rack', () => {
+  const perfect = [...years.slice(0, 9), [10, 10, 10]]
+  assert.equal(scoreOf(perfect, 10), 300)
+  const spares = Array.from({ length: 9 }, () => [5, 5]).concat([[5, 5, 5]])
+  assert.equal(scoreOf(spares, 10), 150)
+  assert.deepEqual(totals([[10], [7, 3], [9, 0]], 3), [20, 39, 48])
+  assert.deepEqual(totals([[10], [10]], 3), [null, null])
+  assert.deepEqual(totals([[0, 2], [10], [0]], 3), [2, null, null])
+  assert.equal(frameDone([10, 0], true), false)
+  assert.equal(frameDone([9, 1], true), false)
+  assert.equal(frameDone([0, 8], true), true)
+  assert.equal(frameDone([10], false), true)
+  assert.equal(nextRack([10], true), true)
+  assert.equal(nextRack([10, 0], true), false)
+  assert.equal(nextRack([10, 10], true), true)
+  assert.equal(nextRack([0, 10], true), true)
+  assert.deepEqual(marks([10, 0, 10]), ['X', '–', '/'])
+  assert.deepEqual(marks([0, 10, 10]), ['–', '/', 'X'])
+  assert.deepEqual(marks([10, 5, 5]), ['X', 5, '/'])
+  assert.deepEqual(marks([10, 10, 10]), ['X', 'X', 'X'])
+})
+
+test('the shot is deterministic and takes standing pins only, with a chance to bump out of a gutter', () => {
+  const shot = (mask, aim, luck) => {
+    const shot = lane(mask)
+    roll(shot, { aim, steer: 0, power: 0.9 }, () => luck)
+    while (!tickLane(shot)) {}
+    return shot
+  }
+  const strike = shot(1023, 0.29, 0.5)
+  assert.equal(countPins(strike.down), 10)
+  assert.deepEqual(strike, shot(1023, 0.29, 0.5))
+  assert.ok(strike.pins.every(pin => pin.tilt > 0))
+  const spare = shot(1, 0, 0.5)
+  assert.equal(spare.down, 1)
+  const saved = shot(1023, 2.39, 0.15)
+  assert.equal(saved.ball.saved, true)
+  assert.ok(countPins(saved.down) > 0)
+  assert.equal(shot(1023, 2.39, 0.75).down, 0)
+})
+
+const place = (seenAt, how = {}, scale = 1) => ({
+  here: how !== null, seenAt, points: how && jointsOf(how, 480).map(p => p && p.map(value => value * scale)), side: 100 * (how?.side ?? 0), lean: 100 * (how?.lean ?? 0),
+})
+
+test('capture time gates old, repeated and missing pictures, and a seated bowler can lock aim', () => {
+  let state = newSwing()
+  const late = 500
+  for (let ms = 0; ms <= 750; ms += 150) {
+    assert.equal(pose(state, place(ms, { side: ms / 500 }), ms + late, 0, 'settle'), null)
+  }
+  const still = { sits: true }
+  for (let ms = 900; ms < 1500; ms += 150) assert.equal(pose(state, place(ms, still), ms + late, 900, 'settle'), null)
+  assert.deepEqual(pose(state, place(1500, still), 2000, 900, 'settle'), { ready: true })
+
+  state = newSwing()
+  const lock = { sits: true, lean: 0.38, left: [315, 101] }
+  for (let ms = 100; ms < 1000; ms += 150) assert.equal(pose(state, place(ms, lock), ms + late, 1000, 'aim'), null)
+  assert.equal(state.lock, null)
+  for (let ms = 1000; ms < 1580; ms += 150) pose(state, place(ms, lock), ms + late, 1000, 'aim')
+  assert.equal(state.lock, 1)
+  const aim = state.aim
+  const swing = [323, 301, 276, 249]
+  const inputs = swing.map((y, i) => pose(state, place(1600 + i * 150, { ...lock, lean: -0.38, right: [553, y] }, 0.43), 2100 + i * 150, 1000, 'aim'))
+  const thrown = inputs.find(Boolean)
+  assert.equal(thrown.aim, aim)
+  assert.ok(thrown.power >= 0)
+  assert.equal(pose(state, place(2200, null), 2700, 1000, 'aim'), null)
+  assert.deepEqual(pose(state, place(2450, null), 2950, 1000, 'aim'), { settle: true })
+})
+
+test('a short overhand swing survives one missing look at six pictures a second', () => {
+  const state = newSwing()
+  const points = [[0, 199, 259], [167, 193, 258], [334, 193, 256], [501, 166, 242], [835, 120, 214]]
+  let shot
+  for (const [seenAt, handY, elbowY] of points) {
+    shot = pose(state, place(seenAt, { sits: true, left: [355, handY], elbows: [[398, elbowY]] }, 0.42), seenAt + 500, 0, 'aim')
+    if (seenAt === 501) assert.equal(pose(state, place(668, null), 1168, 0, 'aim'), null)
+  }
+  assert.ok(shot?.power > 0)
+})
+
+test('old images and fidgeting cannot start a frame or throw', async () => {
+  const walking = ({ ms, show }) => show[0] === NEXT ? { side: Math.sin(ms / 340) * 0.6 } : bowl({ ms, show })
+  const fidget = ({ ms, show, clock, still }) => {
+    if (show[0] !== AIM) return bowl({ ms, show, clock, still })
+    return { right: [551 + 3 * Math.sin(ms / 30), 323 + 4 * Math.sin(ms / 55)] }
+  }
+  const flail = ({ ms }) => ({ left: [399, 222 + Math.sin(ms / 135) * 118], right: [563, 242 + Math.sin(ms / 117) * 101] })
+  for (const person of [PEOPLE.stand, PEOPLE.up, PEOPLE.wave, flail, walking, fidget]) {
+    const t = await fixture()
+    openCamera(t)
+    playBodyRound(t, { a: PEOPLE.stand })
+    const { result } = playBodyRound(t, { a: person, camera: newCamera({ age: 500 }) })
+    assert.equal(result.rolls, 0, person.name)
+    assert.equal(result.pinfall, 0, person.name)
+  }
+})
+
+test('named and substitute bowlers take turns in the same camera spot across a rest', async () => {
+  const t = await fixture({ options: { frames: 'five', bowlers: 'two' } })
+  const tv = await pretendBodyTv(folder)
+  assert.deepEqual(t.tv().roster, ['p1', 'p2'])
+  assert.equal(t.tv().people, 1)
+  openCamera(t)
+  const a = helloThen(now => bowl(now, { wait: 1680, slow: true, sits: true }))
+  let maxDraw = 0
+  let maxBytes = 0
+  const phases = new Set()
+  const clock = { steps: 0 }
+  const onStep = (numbers, tick, live) => {
+    if (numbers[0] !== 2) return
+    phases.add(numbers[4][0])
+    maxBytes = Math.max(maxBytes, Buffer.byteLength(live.frame(tick).json))
+    if (tick % 8 !== 0) return
+    tv.paint(t, numbers)
+    maxDraw = Math.max(maxDraw, tv.draws)
+  }
+  const camera = newCamera({ torso: 13, age: 500 })
+  const run = (...args) => {
+    let ticks = 0
+    const out = playBodyRound(t, { a, camera, onStep: (n, tick, live) => { ticks = tick; onStep(n, tick, live) }, ...args[0] })
+    clock.steps += ticks
+    return out
+  }
+  run()
+  const played = []
+  while (t.room.getState().status === 'playing' && played.length < 9) {
+    if (t.state().step === 'play') played.push(run().result)
+    else run()
+  }
+  assert.ok(played.length > 1)
+  const last = played.at(-1)
+  assert.equal(last.done, true)
+  assert.deepEqual(last.cards.map(card => card.length), [5, 5])
+  assert.ok(last.scores.every(n => n > 0))
+  assert.deepEqual([...phases].sort(), [NEXT, SETTLE, AIM, ROLL, REACT, FINISH])
+  assert.ok(maxBytes < MAX_FRAME_BYTES, String(maxBytes))
+  assert.ok(maxDraw > 0 && maxDraw < 1500, String(maxDraw))
+  const seconds = Math.round(clock.steps / 30)
+  assert.ok(seconds > 180 && seconds < 290, String(seconds))
+  assert.deepEqual(t.room.getState().status, 'results')
+  console.log(`2×5 synthetic, 500 ms late: ${seconds}s, ${last.scores}, ${maxBytes} bytes, ${maxDraw} canvas calls`)
+})
+
+test('six sequential positions can use one joined phone and finish ten frames', async () => {
+  const t = await fixture({ players: 1, options: { frames: 'ten', bowlers: 'party', party: 'six' } })
+  assert.deepEqual(t.tv().roster, ['p1', null, null, null, null, null])
+  const a = helloThen(bowl)
+  const tv = await pretendBodyTv(folder, { still: true })
+  let maxBytes = 0, maxDraw = 0
+  openCamera(t)
+  playBodyRound(t, { a })
+  let last
+  const onStep = (n, tick, round) => {
+    if (n[0] !== 2) return
+    maxBytes = Math.max(maxBytes, Buffer.byteLength(round.frame(tick).json))
+    if (n[4][0] !== FINISH && (n[4][0] !== REACT || tick % 5 !== 0)) return
+    tv.paint(t, n)
+    maxDraw = Math.max(maxDraw, tv.draws)
+  }
+  for (let round = 0; round < 22 && t.room.getState().status === 'playing'; round++) {
+    if (t.state().step === 'play') last = playBodyRound(t, { a, onStep }).result
+    else playBodyRound(t, { a })
+  }
+  assert.equal(last?.done, true)
+  assert.deepEqual(last.cards.map(card => card.length), [10, 10, 10, 10, 10, 10])
+  assert.ok(last.scores.every(n => n > 0))
+  assert.ok(maxBytes < MAX_FRAME_BYTES, String(maxBytes))
+  assert.ok(maxDraw < 1500, String(maxDraw))
+  assert.ok(tv.texts.includes('Player 6'))
+  console.log(`6×10 synthetic: ${maxBytes} bytes, ${maxDraw} canvas calls`)
+})
+
+test('a bowler can walk away during pinfall and a returning bowler keeps the rack', async () => {
+  const t = await fixture({ options: { frames: 'three', bowlers: 'two' } })
+  openCamera(t)
+  playBodyRound(t, { a: PEOPLE.stand })
+  let release = null
+  let reacted = false
+  let resumed = false
+  let left = false
+  let noPinClaim = false
+  const { result } = playBodyRound(t, { a(now) {
+    const { show: [phase], ms, still } = now
+    if (release === null && phase === ROLL) release = ms
+    if (release !== null && ms < release + 5500) {
+      if (phase === REACT && !still) reacted = true
+      return null
+    }
+    return bowl(now)
+  }, onStep(n) {
+    if (!left && release !== null) { left = true; assert.ok(t.leave('p2').ok) }
+    if (n[0] === 2 && n[4][0] === NEXT && n[4][1] === 1) resumed = true
+    if (n[0] === 2 && n[1][1] && n[4][0] !== ROLL && !n[4][6][0].length) noPinClaim = true
+  } })
+  assert.ok(reacted && resumed)
+  assert.equal(noPinClaim, false)
+  assert.ok(result.cards[0][0][0] > 0)
+  assert.ok(result.cards[1].length > 0)
+})
+
+test('a small throw is forgiving, an aimed throw rewards timing, and random throws scatter', () => {
+  const profiles = [
+    { title: 'Small child', torso: 0.4, lean: 0.23, side: 0.25, spread: 17, lift: 61, speed: 485 },
+    { title: 'Careful', torso: 1, lean: 0.095, side: 0.08, spread: 14, lift: 120, speed: 375 },
+    { title: 'Random', torso: 1, lean: 0.95, side: 0.58, spread: 124, lift: 96, speed: 460 },
+  ]
+  for (const profile of profiles) {
+    const { title, torso, lean, side, spread, lift, speed } = profile
+    const random = mulberry32(87321)
+    const pins = Array(11).fill(0)
+    let noThrow = 0
+    for (let i = 0; i < 240; i++) {
+      const state = newSwing()
+      const little = title === 'Small child'
+      const careful = title === 'Careful'
+      const way = i % 2 === 0 ? 1 : -1
+      const hand = way === 1 ? 'right' : 'left'
+      const sway = careful ? way * (0.09 + random() * lean) : (random() * 2 - 1) * lean
+      const step = (random() * 2 - 1) * side
+      const cross = (random() - 0.5) * spread
+      const height = lift * (0.82 + random() * 0.36)
+      const length = speed * (0.72 + random() * 0.58)
+      const every = [1000 / 30, 1000 / 15, 1000 / 6][i % 3]
+      const age = [100, 250, 500][Math.floor(i / 3) % 3]
+      let shot
+      for (let ms = 0; ms < 2200 && !shot; ms += every) {
+        const t = Math.max(0, Math.min(1, (ms - 900) / length))
+        const tremble = little ? 2 : 1
+        const x = 480 + 125 * step + way * 72 + t * cross + (random() - 0.5) * tremble
+        const y = 323 - t * height + (random() - 0.5) * tremble
+        const seen = place(ms, { sits: little, side: step, lean: sway, [hand]: [x, y] }, torso)
+        shot = pose(state, seen, ms + age, 0, 'aim')
+      }
+      if (shot?.power === undefined) { noThrow++; continue }
+      const board = lane()
+      roll(board, shot, random)
+      while (!tickLane(board)) {}
+      pins[countPins(board.down)]++
+    }
+    console.log(`${title}, 240 attempts, 0–10 pins: ${pins.join(', ')} / no throw: ${noThrow}`)
+    const hit = pins.slice(1).reduce((sum, count) => sum + count, 0)
+    if (title === 'Small child') assert.ok(hit >= 218, `hit something on ${hit} tries`)
+    if (title === 'Careful') assert.ok(pins[10] >= 20 && pins[10] <= 155, `${pins[10]} strikes`)
+    if (title === 'Random') assert.ok(pins[0] > 25 && pins[10] < 55, `${pins[0]} misses, ${pins[10]} strikes`)
+  }
+})
