@@ -21,12 +21,13 @@ const MOST = 18 // At once.
 // Where a bubble is gone: before any of its picture is under the number on the left, or under or beside the small mirror on
 // the right. As long as it's there it's seen and it counts, and then neither: the TV paints what's in `show`.
 const WIDER = { [BUBBLE]: 1.14, [GOLDEN]: 1.14, [JELLY]: 1.54 } // How far its picture goes, for a radius of 1.
-const isRight = ({ kind, x, r }) => x + r * WIDER[kind] > 788
+const MIRROR = 788
+const isRight = ({ kind, x, r }) => x + r * WIDER[kind] > MIRROR
 function topOf(bubble) {
   const wide = bubble.r * WIDER[bubble.kind]
   return bubble.x - wide < 165 ? 112 + wide : isRight(bubble) ? 224 + wide : 45
 }
-const [CALM_Y, CALM] = [420, 0.5] // Under the mirror there's less of the way up, so from here on they take their time.
+const [CALM_Y, CALM] = [340, 0.35] // Under the mirror there's less of the way up, so from here on they take their time.
 
 // What touches, and how large it is on the stage. The first two are the hands.
 const TOUCHES = [[LEFT_HAND, 30], [RIGHT_HAND, 30], [LEFT_FOOT, 20], [RIGHT_FOOT, 20], [NOSE, 40]]
@@ -47,9 +48,21 @@ const SHORT_ARM = 100 // Until their arms were seen: a small child's, from the s
 const SHOULDER = 46 // From somebody's middle.
 const SPARE = 8
 
-// The first ones wait just outside each hanging hand, and rise by themselves: how large, and how high left and right of each.
+// Whoever only stands or sits there pops nothing: the way up of a new bubble is outside of their hands and feet, wherever
+// they rest. A hand rests that has been as far out as now for a while.
+const RESTS_MS = 700
+const AS_FAR = 25
+const HANGING = 102 // How far out a hanging hand gets, with all of its size.
+const CLEAR = 20
+const OUTSIDE = [...TOUCHES, [LEFT_ELBOW, LIMB_WIDE], [RIGHT_ELBOW, LIMB_WIDE]]
+
+// The first ones wait beside each hand, and rise by themselves: how large, and how high left and right of each.
 const FIRST = { 1: { r: 50, y: [[385, 385]] }, 2: { r: 44, y: [[385, 458], [458, 385]] } } // Not under the 3, 2, 1.
 const FIRST_NEAR = 114
+const FIRST_CLEAR = 12
+const [SMALL, SMALLEST] = [26, 20]
+const UNDER = 36 // As large as they are under the mirror.
+const [SWAY, ASIDE] = [0.35, 10] // A little to both sides of its way, and never further than that.
 
 // From the first second to the last: how large, how quick (pixels a second), and how long until the next one.
 const RADIUS = [54, 32]
@@ -73,7 +86,8 @@ const between = ([first, last], t) => first + (last - first) * t
 function begin({ people, little, random }) {
   const round = {
     people, little,
-    bubbles: [], // { n, kind, x, y, r, speed, sways, drift, from: when a jellyfish may tingle again, slips: until when, trail: [{ at, x, y }] }
+    bubbles: [], // { n, kind, x, y, r, speed, sways, drift, from: when a jellyfish may tingle again, slips: until when,
+    //   first: whose, until it's beside their hand, trail: [{ at, x, y }] }
     gone: [], // The ones at the top. A picture from before may still show a hand on them.
     pops: [], // { n, kind, x, y, who, steps }
     came: 0,
@@ -82,15 +96,16 @@ function begin({ people, little, random }) {
     golden: 0,
     each: [0, 0],
     pace: little ? 0.85 : 1, // More come above 1, fewer below.
-    tingles: Array.from({ length: people }, () => [0, 0]), // Until when, for each hand.
+    tingles: Array.from({ length: people }, () => [-Infinity, -Infinity]), // Until when, for each hand.
     before: Array(people).fill(null), // Their last picture: { at, points }.
     arms: Array(people).fill(SHORT_ARM),
+    rests: Array.from({ length: people }, () => [null, null]), // On each side, { least, most, since }: how far out they get.
     isWave: false,
     at: 0,
   }
   const { r, y } = FIRST[people]
-  CENTRES[people].forEach((middle, i) => [-1, 1].forEach((side, right) => {
-    const first = { ...newBubble(round, i, middle, side, 0, random), r, x: middle + side * (FIRST_NEAR + r), y: y[i][right], drift: 0 }
+  CENTRES[people].forEach((middle, who) => [-1, 1].forEach((side, right) => {
+    const first = { ...newBubble(round, middle + side * (FIRST_NEAR + r), 0), r, y: y[who][right], first: { who, side } }
     round.bubbles.push({ ...first, trail: [{ at: 0, x: first.x, y: first.y }] })
   }))
   return round
@@ -107,26 +122,58 @@ function nextTurn(round, places, random) {
   }
 }
 
-function newBubble(round, who, middle, side, at, random) {
-  const share = clamp(at / (SECONDS * 1000), 0, 1)
+const kindOf = (round, n, at) => (round.isWave || n % GOLDEN_EVERY === 0 ? GOLDEN
+  : at > JELLY_FROM && at < JELLY_TO && n % JELLY_EVERY === 3 ? JELLY : BUBBLE)
+
+function sizeOf(round, kind, at, random) {
+  if (round.isWave) return WAVE.r
+  return kind === JELLY ? 40 : Math.round(between(RADIUS, clamp(at / (SECONDS * 1000), 0, 1)) * (kind === GOLDEN ? 0.8 : 0.92 + random() * 0.16))
+}
+
+function newBubble(round, x, at, kind = BUBBLE, r = 0) {
   round.came += 1
-  const kind = round.isWave || round.came % GOLDEN_EVERY === 0 ? GOLDEN
-    : at > JELLY_FROM && at < JELLY_TO && round.came % JELLY_EVERY === 3 ? JELLY : BUBBLE
-  const r = round.isWave ? WAVE.r : kind === JELLY ? 40 : Math.round(between(RADIUS, share) * (kind === GOLDEN ? 0.8 : 0.92 + random() * 0.16))
-  // Under the mirror they get less high, so there they come as near as they can.
-  const isUnder = middle + side * NEAREST + 2 * r > 788
-  const further = isUnder ? 0 : clamp(SHOULDER + round.arms[who] - SPARE - NEAREST, 4, FURTHER[round.people])
-  const bubble = {
-    n: round.came, kind, r,
-    x: clamp(middle + side * ((isUnder ? FIRST_NEAR : NEAREST) + r + random() * further), r + 10, 950 - r),
-    y: BOTTOM + r,
-    speed: (round.isWave ? WAVE.speed : between(SPEED, share) * (kind === GOLDEN ? 1.15 : 1)) * (round.little ? 0.8 : 1),
-    sways: random() * 6,
-    drift: isUnder ? 0.2 : 0.7,
-    from: 0,
-    slips: 0,
+  return {
+    n: round.came, kind, r, x, y: BOTTOM + r,
+    speed: (round.isWave ? WAVE.speed : between(SPEED, clamp(at / (SECONDS * 1000), 0, 1)) * (kind === GOLDEN ? 1.15 : 1)) * (round.little ? 0.8 : 1),
+    sways: (round.came % 2) * Math.PI - at / 700, drift: 0,
+    from: -Infinity, slips: 0, first: null, trail: [{ at, x, y: BOTTOM + r }],
   }
-  return { ...bubble, trail: [{ at, x: bubble.x, y: bubble.y }] }
+}
+
+const middleAt = (round, { points }, who) => middleOf(points?.[LEFT_SHOULDER], points?.[RIGHT_SHOULDER])?.[0] ?? CENTRES[round.people][who]
+
+// How far out somebody's hands and feet get on this side.
+function outOf(round, who, side) {
+  const rest = round.rests[who][side < 0 ? 0 : 1]
+  return Math.max(HANGING, rest && round.at - rest.since >= RESTS_MS ? rest.most : 0)
+}
+
+// Where a bubble of this size can rise beside somebody, or null: past their own hands, as near as their arms need it, and
+// not into somebody else. `share` is how far out of what's possible. Gives where it is, and how large there's room for.
+function laneFor(round, places, who, side, { kind, r: most }, share, isFirst = false) {
+  const middle = middleAt(round, places[who], who)
+  const out = outOf(round, who, side)
+  const near = isFirst ? Math.max(FIRST_NEAR, out + FIRST_CLEAR) : Math.max(NEAREST, out + CLEAR)
+  const room = near => Math.floor((side < 0 ? middle - near : 960 - middle - near) / 2) - 5
+  // One that's a little smaller may just fit beside the mirror.
+  const beside = side < 0 ? 0 : Math.floor((MIRROR - ASIDE - middle - near) / (1 + WIDER[kind]))
+  let r = Math.min(most, room(near), beside >= SMALL ? beside : most)
+  let x = middle + side * (near + r + share * Math.max(0, Math.min(FURTHER[round.people], SHOULDER + round.arms[who] - SPARE - near)))
+  const isUnder = isRight({ kind, r, x: x + ASIDE })
+  if (isUnder) {
+    // Here they get less high, so they come as near as they can.
+    const nearer = Math.max(FIRST_NEAR, out + FIRST_CLEAR)
+    r = Math.min(most, room(nearer), UNDER)
+    x = middle + side * (nearer + r)
+  }
+  if (r < SMALLEST) return null
+  x = clamp(x, r + 10, 950 - r)
+  const isFree = places.every((place, other) => {
+    if (other === who || !place.here) return true
+    const way = x - middleAt(round, place, other)
+    return Math.abs(way) - r >= outOf(round, other, Math.sign(way) || 1) + FIRST_CLEAR
+  })
+  return isFree ? { x, r, drift: isUnder || isFirst ? 0 : SWAY } : null
 }
 
 const mix = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]
@@ -168,12 +215,20 @@ function around(bubble, points, at) {
 }
 
 // Their arms never look longer than they are, but one picture may be wrong.
-function measure(round, who, points) {
+function measure(round, who, points, at) {
   for (const arm of ARMS) {
     const [shoulder, elbow, hand] = arm.map(joint => points[joint])
     if (!shoulder || !elbow || !hand) continue
     round.arms[who] += Math.max(0, lengthOf(shoulder, elbow) + lengthOf(elbow, hand) - round.arms[who]) * 0.1
   }
+  const neck = middleOf(points[LEFT_SHOULDER], points[RIGHT_SHOULDER])
+  if (!neck) return
+  round.rests[who] = round.rests[who].map((rest, right) => {
+    const far = Math.max(...OUTSIDE.map(([joint, size]) => (points[joint] ? (right ? 1 : -1) * (points[joint][0] - neck[0]) + size : 0)))
+    if (rest === null) return { least: far, most: far, since: -Infinity } // At "go" everybody is as they are.
+    const [least, most] = [Math.min(rest.least, far), Math.max(rest.most, far)]
+    return most - least > AS_FAR ? { least: far, most: far, since: at } : { ...rest, least, most }
+  })
 }
 
 function comeUp(round, places, at, random) {
@@ -181,33 +236,61 @@ function comeUp(round, places, at, random) {
   const turns = round.isWave ? here.flatMap(who => [{ who, side: -1 }, { who, side: 1 }]) : [nextTurn(round, places, random)].filter(Boolean)
   if (turns.length === 0 || round.bubbles.length + turns.length > MOST) return
   for (const { who, side } of turns) {
-    const { points } = places[who]
-    const middle = points && middleOf(points[LEFT_SHOULDER], points[RIGHT_SHOULDER])?.[0]
-    round.bubbles.push(newBubble(round, who, middle ?? CENTRES[round.people][who], side, at, random))
+    const kind = kindOf(round, round.came + 1, at)
+    const r = sizeOf(round, kind, at, random)
+    const share = random()
+    // Where two stand close together there's no way up between them: then it's on the outside, and in the wave only one.
+    const lane = laneFor(round, places, who, side, { kind, r }, share) ?? (round.isWave ? null : laneFor(round, places, who, -side, { kind, r }, share))
+    if (lane) round.bubbles.push({ ...newBubble(round, lane.x, at, kind, lane.r), drift: lane.drift })
   }
   round.nextAt = at + (round.isWave ? WAVE_GAP_MS : between(GAP_S, at / (SECONDS * 1000)) * 1000 / round.pace / (here.length === 2 ? 1.7 : 1))
+}
+
+// Before "go" nobody knows where their hands will be. So the first ones slide beside them then, and pop when they're there.
+function comeBeside(round, places, bubble, at) {
+  const { who, side } = bubble.first
+  if (bubble.first.x === undefined) {
+    if (!places[who].here || round.rests[who][0] === null) return
+    const lane = laneFor(round, places, who, side, bubble, 0, true)
+    if (!lane) { bubble.popped = true; return } // No room for it between two people.
+    bubble.first.x = lane.x
+    bubble.r = lane.r
+  }
+  const way = bubble.first.x - bubble.x
+  bubble.x += clamp(way, -PUSH, PUSH)
+  bubble.trail = []
+  if (Math.abs(way) <= PUSH) bubble.first = null
+}
+
+function rise(round, places, bubble, at) {
+  bubble.y -= bubble.speed * STEP_S * (isRight(bubble) && bubble.y < CALM_Y ? CALM : 1)
+  if (bubble.first) comeBeside(round, places, bubble, at)
+  else {
+    const [x, y] = [bubble.x, bubble.y]
+    bubble.x += Math.cos(at / 700 + bubble.sways) * bubble.drift
+    for (const { here, points } of places) if (here && points) around(bubble, points, at)
+    // However many arms and legs it touches, it only goes so far.
+    const share = Math.min(1, PUSH / (Math.hypot(bubble.x - x, bubble.y - y) || 1))
+    ;[bubble.x, bubble.y] = mix([x, y], [bubble.x, bubble.y], share)
+  }
+  bubble.trail.push({ at, x: bubble.x, y: bubble.y })
+  if (bubble.trail[1]?.at <= at - KEEP_MS) bubble.trail.shift()
 }
 
 function play(round, places, { at, left, random }) {
   round.at = at
   if (at >= WAVE_FROM && !round.isWave) Object.assign(round, { isWave: true, nextAt: at })
-  if (at >= round.nextAt && left > LAST_MS) comeUp(round, places, at, random)
-  for (const bubble of round.bubbles) {
-    bubble.y -= bubble.speed * STEP_S * (isRight(bubble) && bubble.y < CALM_Y ? CALM : 1)
-    bubble.x += Math.cos(at / 700 + bubble.sways) * bubble.drift
-    for (const { here, points } of places) if (here && points) around(bubble, points, at)
-    bubble.trail.push({ at, x: bubble.x, y: bubble.y })
-    if (bubble.trail[1].at <= at - KEEP_MS) bubble.trail.shift()
-  }
-  places.forEach(({ here, points, seenAt }, who) => {
-    if (!here || !points) { round.before[who] = null; return }
+  const news = places.map(({ here, points, seenAt }, who) => {
+    if (!here || !points) { round.before[who] = null; return null }
     const before = round.before[who]
-    if (before && seenAt <= before.at) return // Nothing new.
-    measure(round, who, points)
-    const now = { at: seenAt, points }
-    touch(round, who, now, before && seenAt - before.at <= ONE_WAY_MS ? before : now)
-    round.before[who] = now
+    if (before && seenAt <= before.at) return null // Nothing new, or it came after a newer one.
+    measure(round, who, points, at)
+    round.before[who] = { at: seenAt, points }
+    return { now: round.before[who], before: before && seenAt - before.at <= ONE_WAY_MS ? before : round.before[who] }
   })
+  if (at >= round.nextAt && left > LAST_MS) comeUp(round, places, at, random)
+  for (const bubble of round.bubbles) rise(round, places, bubble, at)
+  pop(round, news.flatMap((one, who) => (one ? touchesOf(round, who, one.now, one.before) : [])).sort((a, b) => a.at - b.at))
   round.pops = round.pops.map(pop => ({ ...pop, steps: pop.steps + 1 })).filter(({ steps }) => steps < POP_STEPS)
   const isLeft = ({ popped }) => !popped
   round.gone = round.gone.filter(isLeft).filter(({ kind, trail }) => {
@@ -227,36 +310,59 @@ function whereAt(trail, at) {
   return mix([a.x, a.y], [b.x, b.y], (at - a.at) / (b.at - a.at))
 }
 
+// When something that goes from a to b in this time first is that near to [0, 0], as a share of the way, or null.
+function firstWithin(near, a, b) {
+  if (Math.hypot(...a) <= near) return 0
+  const [wx, wy] = [b[0] - a[0], b[1] - a[1]]
+  const size = wx * wx + wy * wy
+  const half = a[0] * wx + a[1] * wy
+  const root = half * half - size * (a[0] * a[0] + a[1] * a[1] - near * near)
+  const share = size === 0 || root < 0 ? -1 : (-half - Math.sqrt(root)) / size
+  return share >= 0 && share <= 1 ? share : null
+}
+
 // A picture is late, and the bubble has risen since. So both are taken where they were from the last picture to this one,
-// also a bubble that's gone by now.
-function touch(round, who, now, before) {
-  TOUCHES.forEach(([joint, size], t) => {
-    if (!now.points[joint]) return
-    const isHand = t < 2
-    if (isHand && now.at < round.tingles[who][t]) return
+// piece by piece of the bubble's way, also for a bubble that's gone by now. Gives every bubble a hand, a foot or a head got
+// to, when, and where the bubble was.
+function touchesOf(round, who, now, before) {
+  return TOUCHES.flatMap(([joint, size], t) => {
+    if (!now.points[joint]) return []
     const last = before.points[joint] ? before : now
     const handAt = at => (now.at === last.at ? now.points[joint] : mix(last.points[joint], now.points[joint], (at - last.at) / (now.at - last.at)))
-    for (const bubble of [...round.bubbles, ...round.gone]) {
+    return [...round.bubbles, ...round.gone].flatMap(bubble => {
       const { trail } = bubble
-      const times = [Math.max(last.at, trail[0].at), Math.min(now.at, trail.at(-1).at)]
-      if (bubble.popped || times[0] > times[1]) continue
-      const [a, b] = times.map(at => {
+      const [from, to] = [Math.max(last.at, trail[0].at), Math.min(now.at, trail.at(-1).at)]
+      if (from > to) return []
+      const times = [from, ...trail.map(({ at }) => at).filter(at => at > from && at < to), to]
+      const ways = times.map(at => {
         const [hand, there] = [handAt(at), whereAt(trail, at)]
         return [hand[0] - there[0], hand[1] - there[1]]
       })
-      if (Math.hypot(...nearestOn([0, 0], a, b)) > size + bubble.r) continue
-      if (bubble.kind === JELLY) {
-        if (!isHand || now.at < bubble.from) continue
-        round.tingles[who][t] = bubble.from = round.at + TINGLE_MS
-        return
+      for (let i = 1; i < times.length; i++) {
+        const share = firstWithin(size + bubble.r, ways[i - 1], ways[i])
+        if (share === null) continue
+        const at = times[i - 1] + (times[i] - times[i - 1]) * share
+        return [{ at, bubble, who, hand: t < 2 ? t : null, place: whereAt(trail, at) }]
       }
-      bubble.popped = true
-      round.pops.push({ n: bubble.n, kind: bubble.kind, x: bubble.x, y: bubble.y, who, steps: -1 })
-      round.each[who] += bubble.kind === GOLDEN ? 3 : 1
-      round.golden += bubble.kind === GOLDEN ? 1 : 0
-      round.pace = Math.min(2.2, round.pace + 0.02)
-    }
+      return []
+    })
   })
+}
+
+// In the order they happened: behind a jellyfish that hand pops nothing.
+function pop(round, touches) {
+  for (const { at, bubble, who, hand, place: [x, y] } of touches) {
+    if (bubble.popped || (hand !== null && at < round.tingles[who][hand])) continue
+    if (bubble.kind === JELLY) {
+      if (hand !== null && at >= bubble.from) round.tingles[who][hand] = bubble.from = round.at + TINGLE_MS
+      continue
+    }
+    bubble.popped = true
+    round.pops.push({ n: bubble.n, kind: bubble.kind, x, y, who, steps: -1 })
+    round.each[who] += bubble.kind === GOLDEN ? 3 : 1
+    round.golden += bubble.kind === GOLDEN ? 1 : 0
+    round.pace = Math.min(2.2, round.pace + 0.02)
+  }
 }
 
 // [[all of them, A's, B's], [1 for each hand that tingles: A left, A right, B left, B right],

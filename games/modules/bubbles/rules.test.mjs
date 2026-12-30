@@ -36,7 +36,7 @@ function moment(...bubbles) {
   // As if they had been there for a while.
   const put = (...more) => {
     world.round.bubbles = more.map(([kind, x, y, r = 40, speed = 0], n) => (
-      { n: 100 + world.step + n, kind, x, y, r, speed, sways: 0, drift: 0, from: 0, slips: 0, trail: [{ at: world.round.at - 900, x, y: y + speed * 0.9 }, { at: world.round.at, x, y }] }))
+      { n: 100 + world.step + n, kind, x, y, r, speed, sways: 0, drift: 0, from: -Infinity, slips: 0, first: null, trail: [{ at: world.round.at - 900, x, y: y + speed * 0.9 }, { at: world.round.at, x, y }] }))
   }
   put(...bubbles)
   return { go, put, round: world.round }
@@ -88,14 +88,14 @@ test('a jellyfish only tingles: that hand pops nothing for 1.5 s, and the other 
   for (let n = 2; n < steps; n++) go(reach)
   assert.equal(round.each[0], 1)
   // The picture has to be from after it, too.
-  for (let n = 0; n < 3; n++) go(reach)
+  for (let n = 0; n < 4; n++) go(reach)
   assert.equal(round.each[0], 2, 'and then it pops again')
 })
 
 test('a foot and a head feel nothing of a jellyfish', () => {
   const { go, round } = moment([JELLY, 380, 500], [JELLY, 575, 143])
   for (let n = 0; n < 3; n++) go({ side: -0.2, lean: 0.6 })
-  assert.deepEqual(round.tingles, [[0, 0]])
+  assert.deepEqual(round.tingles, [[-Infinity, -Infinity]])
 })
 
 test('nothing passes through somebody: it slides around them, on the side it is on', () => {
@@ -174,6 +174,127 @@ test('a bubble that is gone still pops for a hand that was on it, and only for t
     // 250 ms ago it was at y 65. In a picture of now nobody can touch it any more.
     go({ right: [640, 70] }, popped ? 250 : 0)
     assert.equal(round.each[0], popped, `${y}`)
+  }
+})
+
+test('a picture that comes after a newer one changes nothing, now or for the next one', () => {
+  const { go, put, round } = moment()
+  go({ right: [830, 300] })
+  put([BUBBLE, 680, 300, 24])
+  // Their hand is on the right of it the whole time. The picture from before has it on the left.
+  go({ right: [530, 300] }, 300)
+  go({ right: [830, 300] })
+  assert.equal(round.each[0], 0)
+})
+
+test('a bubble that turned is where it went, and not on the short way', () => {
+  // It went to the right and then up, while a hand was held still. The straight line is 42 pixels from the first hand, and
+  // the way it went 75. For the second hand it's 108 and 54. They touch at 62.
+  for (const [hand, tingles] of [[[600, 330], false], [[750, 400], true]]) {
+    const { go, put, round } = moment()
+    put([JELLY, 700, 300, 32])
+    const { at } = round
+    round.bubbles[0].trail = [{ at: at - 400, x: 560, y: 420 }, { at: at - 200, x: 700, y: 380 }, { at, x: 700, y: 300 }]
+    go(null)
+    go({ right: hand, sits: true }, 480)
+    go({ right: hand, sits: true }, 100)
+    assert.equal(round.tingles[0][1] > 0, tingles, `${hand}`)
+  }
+})
+
+test('what a hand gets to first happens first, whatever came up first', () => {
+  for (const [near, far, score] of [[JELLY, BUBBLE, 0], [BUBBLE, JELLY, 1]]) {
+    for (const turned of [false, true]) {
+      const { go, put, round } = moment()
+      go({ right: [830, 300] })
+      const both = [[near, 750, 300, 24], [far, 610, 300, 24]]
+      put(...(turned ? both.reverse() : both))
+      go({ right: [530, 300] })
+      assert.equal(round.each[0], score, `${near} ${turned}`)
+      assert.ok(round.tingles[0][1] > 0)
+    }
+  }
+})
+
+test('it bursts where it was touched, also when it has risen since', () => {
+  const { go, round } = moment([BUBBLE, 680, 420, 24, 158])
+  for (let n = 0; n < 15; n++) go(null)
+  const y = 420 - 158 / 30 * 15 + 158 * 0.4
+  go({ right: [680, y] }, 400)
+  assert.ok(Math.abs(round.pops[0].y - y) < 8, `${round.pops[0].y} ${y}`)
+})
+
+test('however many arms and legs it touches, a bubble never leaps', () => {
+  const { go, round } = moment([JELLY, 480, 400, 40, 158])
+  let most = 0
+  for (let n = 0; n < 240 && round.bubbles.length > 0; n++) {
+    const [{ x, y }] = round.bubbles
+    const way = Math.sin(n / 7) * 120
+    go({ left: [440 + way, 260 + Math.cos(n / 5) * 120], right: [520 - way, 260 - Math.cos(n / 6) * 120] })
+    if (round.bubbles.length > 0) most = Math.max(most, Math.hypot(round.bubbles[0].x - x, round.bubbles[0].y - y))
+  }
+  assert.ok(most > 10 && most < 20, `${most}`)
+  assert.equal(round.bubbles.length, 0)
+})
+
+// ---------------------------------------------------------------- whoever keeps still, and two close together
+
+// A whole round with people who only stand there. `hands`: how far from their middle, and how high. `arm`: how long it is,
+// when it's more than it looks. Gives what they got, and for each bubble whose it was and for how many steps it was in reach.
+function still({ middles, hands: [out, high], sits = false, arm = null, jitter = 4, seed = 1 }) {
+  let state_ = seed * 7919
+  const random = () => (state_ = state_ * 16807 % 2147483647) / 2147483647
+  const seats = [{ id: 'p1', colorSlot: 0, little: false, away: false }]
+  const count = middles.length
+  const { state } = rules.start({ seats, options: { people: count === 2 ? 'two' : 'one' }, now: 0 })
+  const world = rules.world({ ...state, step: 'play', camera: 'p1', on: true }, { seats, random })
+  const camera = newCamera({ count, wide: count === 2 ? 178 : 133, age: 250 })
+  const about = n => n + (random() - 0.5) * 2 * jitter
+  const one = (middle, i) => ({
+    side: (middle - (count === 2 ? 270 + 420 * i : 480)) / 125, sits,
+    left: [about(middle - out), about(high)], right: [about(middle + out), about(high)],
+  })
+  const came = new Map()
+  while (!rules.over(world)) {
+    rules.step(world, { p1: { more: camera(...middles.map(one)), moreMs: 0, pressed: false } }, random)
+    if (world.clock < 1) continue
+    const shoulders = world.crowd.people.map(({ points }) => points && [points[1], points[2]])
+    for (const { n, kind, x, y, r } of world.round.bubbles) {
+      if (kind === JELLY) continue
+      const far = shoulders.map(both => (both ? Math.min(...both.map(at => Math.hypot(x - at[0], y - at[1]))) : Infinity))
+      const who = far[0] <= (far[1] ?? Infinity) ? 0 : 1
+      const it = came.get(n) ?? { who, kind, clock: world.clock, steps: 0 }
+      const long = arm ?? Math.hypot(out - 46, high - 205)
+      came.set(n, { ...it, who, steps: it.steps + (far[who] <= long + 30 + r) })
+    }
+  }
+  return { each: world.round.each, came: [...came.values()] }
+}
+
+const HANDS = { hanging: [72, 327], 'a little out': [114, 355], 'on armrests': [106, 290], 'on the lap': [30, 330] }
+
+test('whoever stands or sits still gets nothing, wherever their hands rest, alone or side by side', () => {
+  for (const [name, hands] of Object.entries(HANDS)) {
+    for (const [middles, sits] of [[[480], false], [[480], true], [[270, 690], false], [[270, 690], true], [[385, 560], true]]) {
+      const { each, came } = still({ middles, hands, sits })
+      // One by chance is no harm. And it isn't because nothing came.
+      assert.ok(each[0] + each[1] <= 1, `${name} ${middles} ${sits}: ${each}`)
+      assert.ok(came.length >= 45, `${name} ${middles}: ${came.length}`)
+    }
+  }
+})
+
+test('two close together: each gets as many, all within their own reach, and in the wave one each', () => {
+  for (const [middles, hands, arm] of [[[385, 560], [60, 305], 105], [[385, 560], [106, 260], 105], [[350, 600], [106, 260], 105], [[430, 560], HANDS.hanging, 125]]) {
+    for (const seed of [1, 2]) {
+      const { came } = still({ middles, hands, arm, seed })
+      const of = who => came.filter(one => one.who === who)
+      const name = `${middles} ${hands} ${seed}`
+      assert.ok(of(0).length > 28 && of(1).length > 28, `${name}: ${of(0).length} ${of(1).length}`)
+      assert.ok(Math.min(...came.map(({ steps }) => steps)) >= 20, `${name}: ${came.map(({ steps }) => steps)}`)
+      const wave = came.filter(({ clock }) => clock >= 50 * 30)
+      assert.deepEqual([wave.length, wave.filter(({ who }) => who === 0).length], [12, 6], name)
+    }
   }
 })
 
