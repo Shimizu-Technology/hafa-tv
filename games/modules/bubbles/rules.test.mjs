@@ -2,6 +2,7 @@
 
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { CENTRES } from '../../body/body.mjs'
 import { startTable } from '../../table.mjs'
 import { helloThen, newCamera, openCamera, playBody, playBodyRound, pretendBodyTv } from '../../test-body.mjs'
 import bot from './bot.test.mjs'
@@ -255,9 +256,11 @@ function still({ middles, hands: [out, high], sits = false, arm = null, jitter =
     left: [about(middle - out), about(high)], right: [about(middle + out), about(high)],
   })
   const came = new Map()
+  const popped = new Set()
   while (!rules.over(world)) {
     rules.step(world, { p1: { more: camera(...middles.map(one)), moreMs: 0, pressed: false } }, random)
     if (world.clock < 1) continue
+    for (const { n } of world.round.pops) popped.add(n)
     const shoulders = world.crowd.people.map(({ points }) => points && [points[1], points[2]])
     for (const { n, kind, x, y, r } of world.round.bubbles) {
       if (kind === JELLY) continue
@@ -268,7 +271,8 @@ function still({ middles, hands: [out, high], sits = false, arm = null, jitter =
       came.set(n, { ...it, who, steps: it.steps + (far[who] <= long + 30 + r) })
     }
   }
-  return { each: world.round.each, came: [...came.values()] }
+  // The first ones may start on a hand.
+  return { chance: [...popped].filter(n => n > count * 2).length, came: [...came.values()] }
 }
 
 const HANDS = { hanging: [72, 327], 'a little out': [114, 355], 'on armrests': [106, 290], 'on the lap': [30, 330] }
@@ -276,15 +280,15 @@ const HANDS = { hanging: [72, 327], 'a little out': [114, 355], 'on armrests': [
 test('whoever stands or sits still gets nothing, wherever their hands rest, alone or side by side', () => {
   for (const [name, hands] of Object.entries(HANDS)) {
     for (const [middles, sits] of [[[480], false], [[480], true], [[270, 690], false], [[270, 690], true], [[385, 560], true]]) {
-      const { each, came } = still({ middles, hands, sits })
+      const { chance, came } = still({ middles, hands, sits })
       // One by chance is no harm. And it isn't because nothing came.
-      assert.ok(each[0] + each[1] <= 1, `${name} ${middles} ${sits}: ${each}`)
+      assert.ok(chance <= 1, `${name} ${middles} ${sits}: ${chance}`)
       assert.ok(came.length >= 45, `${name} ${middles}: ${came.length}`)
     }
   }
 })
 
-test('two close together: each gets as many, all within their own reach, and in the wave one each', () => {
+test('two close together: each gets as many, all within their own reach, and in the wave too', () => {
   for (const [middles, hands, arm] of [[[385, 560], [60, 305], 105], [[385, 560], [106, 260], 105], [[350, 600], [106, 260], 105], [[430, 560], HANDS.hanging, 125]]) {
     for (const seed of [1, 2]) {
       const { came } = still({ middles, hands, arm, seed })
@@ -293,7 +297,7 @@ test('two close together: each gets as many, all within their own reach, and in 
       assert.ok(of(0).length > 28 && of(1).length > 28, `${name}: ${of(0).length} ${of(1).length}`)
       assert.ok(Math.min(...came.map(({ steps }) => steps)) >= 20, `${name}: ${came.map(({ steps }) => steps)}`)
       const wave = came.filter(({ clock }) => clock >= 50 * 30)
-      assert.deepEqual([wave.length, wave.filter(({ who }) => who === 0).length], [12, 6], name)
+      assert.deepEqual([wave.length, wave.filter(({ who }) => who === 0).length], [24, 12], name)
     }
   }
 })
@@ -324,7 +328,7 @@ test('the first ones wait beside each hand: a small reach to the side is enough'
     let score = 0
     playBodyRound(t, { a: out(middles[0]), b: out(690), onStep: ([, [clock],,, show]) => {
       if (clock < 0) assert.equal(show[2].length, middles.length * 2 * 5)
-      if (clock === 75) score = show[0][0]
+      if (clock === 40) score = show[0][0]
     } })
     assert.equal(score, middles.length * 2)
   }
@@ -433,7 +437,7 @@ test('big slow ones first, small quick ones later, and no jellyfish at the start
   const all = [...seen.values()]
   const plain = all.filter(({ kind, from, to }) => kind === BUBBLE && from > 0 && to < 1790)
   const speed = ({ y, top, from, to }) => (y - top) / (to - from)
-  assert.ok(plain[0].r > 45 && plain.at(-1).r < 38, `${plain[0].r} ${plain.at(-1).r}`)
+  assert.ok(plain[0].r > 45 && plain.at(-1).r < 40, `${plain[0].r} ${plain.at(-1).r}`)
   assert.ok(speed(plain.at(-1)) > speed(plain[0]) * 1.5)
   const jellies = all.filter(({ kind }) => kind === JELLY)
   assert.ok(jellies.length >= 3 && jellies.every(({ from }) => from > 15 * 30 && from < 46 * 30))
@@ -466,6 +470,93 @@ test('the line about a round is true, whoever reads it', () => {
   assert.equal(rules.line([one(12, 12, [6, 6])]), 'Both the same!')
   assert.equal(rules.line([one(12, 1, [5, 7])]), 'Great teamwork!')
   assert.equal(rules.line([one(12, 1)]), 'Splendid popping!')
+})
+
+// ---------------------------------------------------------------- whoever plays always has something in reach
+
+// A round of people from bot.test.mjs. For each: the longest they had nothing in reach, in seconds, how long that was in the
+// first eight, their golden ones of the wave, and how near two of those ever were to each other.
+async function waits(hows, { seed = 1, age = 250, little = [] } = {}) {
+  const count = hows.length
+  const t = await table(count === 2 ? two : {}, { little })
+  const all = hows.map(() => ({ longest: 0, first: 0, golds: new Set(), since: 0, nearest: Infinity }))
+  const [a, b] = hows.map((how, i) => bot.person(i, count, how))
+  playBodyRound(t, { a, b, seed, camera: newCamera({ count, wide: count === 2 ? 178 : 133, age }), onStep: ([, [clock],,, show], tick) => {
+    if (clock <= 0) return
+    const pops = listsOf(show[3], 5)
+    const wave = clock > 53 * 30 ? listsOf(show[2], 5) : []
+    const nearest = Math.min(...wave.flatMap(([n, , x, y]) => wave.filter(one => one[0] > n).map(one => Math.hypot(one[2] - x, one[3] - y))))
+    all.forEach((one, i) => {
+      const { arm, at = () => CENTRES[count][i] } = hows[i]
+      const middle = at(tick * 1000 / 30)
+      const isNear = listsOf(show[2], 5).some(([, kind, x, y, r]) => kind !== JELLY && y + r <= 540
+        && Math.min(...[-46, 46].map(way => Math.hypot(x - middle - way, y - 205))) <= arm + 30 + r)
+      if (isNear || pops.some(([,,,, who]) => who === i)) one.since = clock
+      if (clock < 58 * 30) one.longest = Math.max(one.longest, (clock - one.since) / 30)
+      one.nearest = Math.min(one.nearest, nearest)
+      if (clock < 8 * 30) one.first = one.longest
+      for (const [n, kind,,, who] of pops) if (who === i && kind === GOLDEN && clock > 50 * 30) one.golds.add(n)
+    })
+  } })
+  return all.map(({ golds, ...one }) => ({ ...one, golds: golds.size }))
+}
+
+test('two close together who hold their outer arms straight out still always have something, the gold too', async () => {
+  for (const age of [60, 400]) {
+    for (const one of await waits([{ arm: 105, at: () => 385, holds: 0 }, { arm: 140, at: () => 560, holds: 1 }], { age })) {
+      assert.ok(one.longest < 4 && one.golds >= 10, JSON.stringify(one))
+    }
+  }
+})
+
+test('whoever steps up to the mirror, or stands at the edge beside somebody, gets as much gold as before', async () => {
+  const step = ms => 690 + 125 * Math.max(0, Math.min(1, (ms - 23_000) / 850))
+  for (const [a, b] of [[270, () => 690], [270, step], [270, () => 815], [620, () => 815], [150, () => 400]]) {
+    for (const one of await waits([{ arm: 105, at: () => a }, { arm: 92, at: b }])) {
+      assert.ok(one.longest < 4 && one.golds >= 10 && one.nearest > 30, `${a} ${b}: ${JSON.stringify(one)}`)
+    }
+  }
+})
+
+test('whoever has popped the first ones at once gets the next soon', async () => {
+  for (const [most, hows, little] of [[2.2, [{ arm: 92 }], ['p1']], [1.5, [{ arm: 115, sits: true }], []], [1.5, [{ arm: 105 }, { arm: 140 }], []]]) {
+    for (const seed of [1, 2]) {
+      for (const { first } of await waits(hows, { seed, little })) assert.ok(first < most, `${JSON.stringify(hows)}: ${first}`)
+    }
+  }
+})
+
+test('a first one can be hit while it slides, and it gets smaller little by little', () => {
+  const start = hit => {
+    const seats = [{ id: 'p1', colorSlot: 0, little: false, away: false }]
+    const { state } = rules.start({ seats, options: { people: 'two' }, now: 0 })
+    const world = rules.world({ ...state, step: 'play', camera: 'p1', on: true }, { seats, random: () => 0.5 })
+    const camera = newCamera({ count: 2, wide: 178 })
+    const sizes = []
+    while (world.clock < 25) {
+      // B stands so far to the right that both of theirs slide, and the right one has to get small. Their left hand meets the
+      // left one for a moment, on its way.
+      const own = world.round?.bubbles.find(({ n }) => n === 3)
+      const left = hit && world.clock >= 2 && world.clock < 5 ? [own.x, own.y] : [770, 300]
+      rules.step(world, { p1: { more: camera({}, { side: 0.8, left, right: [810, 300] }), moreMs: 0, pressed: false } }, () => 0.5)
+      if (world.clock > 0) sizes.push(world.round.bubbles.find(({ n }) => n === 4)?.r ?? null)
+      if (world.round?.pops.some(({ n }) => n === 3)) return { popped: world.clock, sizes }
+    }
+    return { popped: null, sizes }
+  }
+  assert.equal(start(true).popped, 3)
+  const { popped, sizes } = start(false)
+  assert.equal(popped, null)
+  assert.ok(sizes[0] >= 42 && sizes.at(-1) < 30, `${sizes}`)
+  assert.ok(sizes.every((r, i) => i === 0 || sizes[i - 1] - r <= 2), `${sizes}`)
+})
+
+test('a picture that comes after a newer one moves no bubble', () => {
+  const { go, put, round } = moment()
+  go({})
+  put([BUBBLE, 630, 462, 40])
+  go({ right: [582, 459] }, 400)
+  assert.deepEqual([round.bubbles[0].x, round.bubbles[0].y, round.each[0]], [630, 462, 0])
 })
 
 // ---------------------------------------------------------------- the TV

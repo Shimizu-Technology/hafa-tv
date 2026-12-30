@@ -13,22 +13,27 @@ const goTo = (from, to) => {
   return far <= HAND_SPEED ? to : [0, 1].map(k => from[k] + (to[k] - from[k]) / far * HAND_SPEED)
 }
 
-// `sits`: on a chair, without legs in the picture. `careful` 0 to 1: how well they keep away from a jellyfish.
-function person(place, count, { sits = false, careful = 0.8 } = {}) {
-  const middle = CENTRES[count][place]
-  const hanging = [[middle - 72, 327], [middle + 72, 327]]
-  let hands = hanging
+// `sits`: on a chair, without legs in the picture. `careful` 0 to 1: how well they keep away from a jellyfish. `arm`: how
+// long. `at`: where their middle is, after so many ms. `holds`: the side, 0 or 1, of an arm they hold straight out after 6 s.
+function person(place, count, { sits = false, careful = 0.8, arm = 150, at = () => CENTRES[count][place], holds = null } = {}) {
+  let hands = null
   const seen = new Map() // When each bubble came near enough.
   return ({ show, clock, still, ms }) => {
-    if (show.length === 0 || clock < 0 || still) return { sits }
+    const middle = at(ms)
+    const side = (middle - CENTRES[count][place]) / 125
+    const down = 205 + Math.min(122, arm - 5)
+    const hanging = [[middle - 72, down], [middle + 72, down]]
+    if (show.length === 0 || clock < 0 || still) return { sits, side, left: hanging[0], right: hanging[1] }
+    hands ??= hanging
     const bubbles = []
     for (let i = 0; i < show[2].length; i += 5) {
       const [n, kind, x, y, r] = show[2].slice(i, i + 5)
-      if (Math.abs(x - middle) > 260 || y > 380 || y < 90) continue
+      if (Math.hypot(Math.abs(x - middle) - 46, y - 205) > arm + 30 + r || y > 380 || y < 90) continue
       if (!seen.has(n)) seen.set(n, ms)
       if (ms - seen.get(n) > LATE_MS) bubbles.push({ n, kind, x, y, r })
     }
     hands = hands.map((hand, side) => {
+      if (side === holds && ms > 6_000) return [middle + (side ? 1 : -1) * (45 + arm), 215]
       // The one that's about to get away first, but a golden one before all.
       const [next] = bubbles.filter(({ n, kind, x }) => (x > middle) === (side === 1) && (kind !== JELLY || n % 10 >= careful * 10))
         .sort((a, b) => (b.kind === GOLDEN) - (a.kind === GOLDEN) || a.y - b.y)
@@ -36,9 +41,9 @@ function person(place, count, { sits = false, careful = 0.8 } = {}) {
       const shoulder = [middle + (side ? 46 : -46), 205]
       const to = next ? [next.x, next.y] : hanging[side]
       const far = Math.hypot(to[0] - shoulder[0], to[1] - shoulder[1])
-      return goTo(hand, far <= 150 ? to : [0, 1].map(k => shoulder[k] + (to[k] - shoulder[k]) / far * 150))
+      return goTo(hand, far <= arm ? to : [0, 1].map(k => shoulder[k] + (to[k] - shoulder[k]) / far * arm))
     })
-    return { left: hands[0], right: hands[1], sits }
+    return { left: hands[0], right: hands[1], sits, side }
   }
 }
 
