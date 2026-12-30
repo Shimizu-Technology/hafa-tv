@@ -731,14 +731,15 @@ describe('versions', base, () => {
   })
 
   // Made-up games that read their files in every way the real ones do. No import names any of these files.
-  // - modules.mjs lists games/modules/ and reads what each game.json names, and two scripts for the pages
+  // - modules.mjs lists games/modules/ and reads what each game.json names, two scripts for the pages, and the body games' shared part
   // - riddles.mjs reads its files when a game imports it, and goes on without one that isn't there
   function addGames(mac) {
     const put = files => { for (const [name, text] of Object.entries(files)) mac.write(join(mac.source, 'games', name), text) }
     mac.edit('games/server.mjs', text => "import './modules.mjs'\n" + text)
     const game = files => JSON.stringify({ icon: 'icon.svg', phone: ['phone.js'], tv: ['screen.js'], server: [], ...files })
     put({
-      'modules.mjs': `import { existsSync, readdirSync, readFileSync } from 'node:fs'
+      'modules.mjs': `import './body/body.mjs'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 const MODULE_DIR = dirname(fileURLToPath(import.meta.url))
@@ -746,6 +747,7 @@ export const MODULES_DIR = join(MODULE_DIR, 'modules')
 export const SAMPLES_DIR = fileURLToPath(new URL('./samples', import.meta.url))
 const page = file => readFileSync(join(MODULE_DIR, 'live', file))
 export const PAGES = [page('tap.js'), page('tap.css')]
+export const BODY = ['art.js', 'screen.js', 'phone.js', 'screen.css', 'phone.css'].map(file => readFileSync(join(MODULE_DIR, 'body', file)))
 export async function loadModules() {
   const rejected = []
   for (const id of readdirSync(MODULES_DIR).filter(name => !name.includes('.'))) {

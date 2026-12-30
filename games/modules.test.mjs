@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
+import { PEOPLE_ROW } from './body/body.mjs'
 import { MAX_FILE_BYTES, loadModules } from './modules.mjs'
 
 const SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256"><circle cx="128" cy="128" r="90" fill="#FFD13B"/></svg>'
@@ -102,6 +103,39 @@ test('a bad game is left out with its reason, and the others start', async t => 
   const codes = Object.fromEntries(rejected.map(({ id, code }) => [id, code]))
   for (const [id, [, , code]] of Object.entries(bad)) assert.equal(codes[id === 'Shout' ? 'unnamed' : id], code, id)
   assert.equal(rejected.length, Object.keys(bad).length)
+})
+
+test('a body game is served with the shared parts, under its own name, and has to say the same everywhere', async t => {
+  const rules = `export const body = { sit: true }
+${RULES}export const world = () => null, step = world, frame = world, scene = world, over = world
+`
+  const thumbed = rules.replace('sit: true', 'sit: true, thumb: true')
+  const people = structuredClone(PEOPLE_ROW)
+  const body = (id, more = {}, files = {}) => ({ ...filesOf(id, { kind: 'live', body: { sit: true }, thumb: 'none', options: [people], ...more }), 'rules.mjs': rules, ...files })
+  const other = { ...people, label: 'How many' }
+  const wrong = {
+    stands: [body('stands', { body: { sit: false } }), 'bad-rules'],
+    plain: [body('plain', { body: undefined }), 'bad-rules'],
+    turns: [body('turns', { kind: 'turns' }), 'bad-manifest'],
+    more: [body('more', { body: { sit: true, lie: true } }), 'bad-manifest'],
+    words: [body('words', { options: [other] }), 'bad-manifest'],
+    // A thumb has to be in all three files, or in none of them.
+    padless: [body('padless', {}, { 'rules.mjs': thumbed, 'phone.js': 'bodyPhone({ hello: "Hi" })' }), 'bad-rules'],
+    ruleless: [body('ruleless', { thumb: 'none' }, { 'phone.js': 'bodyPhone({ thumb: { words: "Slide" } })' }), 'bad-rules'],
+    noted: [body('noted', { thumb: undefined }, { 'rules.mjs': thumbed, 'phone.js': 'bodyPhone({ hello: "Hi" })\n// thumb: { words: "Slide" }\n/* thumb: { } */' }), 'bad-rules'],
+    unsaid: [body('unsaid', { thumb: undefined }), 'bad-manifest'],
+    denied: [body('denied', { thumb: 'none' }, { 'rules.mjs': thumbed, 'phone.js': 'bodyPhone({ thumb: { words: "Slide" } })' }), 'bad-manifest'],
+    taken: [body('taken', { phone: ['phone.js', 'phone.css', 'body.js'] }, { 'body.js': '' }), 'bad-manifest'],
+  }
+  const { modules: [good], rejected } = await loadModules([folder(t, { good: body('good'), ...Object.fromEntries(Object.entries(wrong).map(([id, [files]]) => [id, files])) })])
+  assert.deepEqual(Object.fromEntries(rejected.map(({ id, code }) => [id, code])), Object.fromEntries(Object.entries(wrong).map(([id, [, code]]) => [id, code])))
+  assert.match(rejected.find(({ id }) => id === 'padless').reason, /phone\.js must give bodyPhone\(\) thumb: \{ words \}/)
+  const text = (list, name) => String(good.files[list].get(`/games/good/${name}`).bytes)
+  assert.ok(text('tv', 'screen.js').indexOf('HafaBodyArt') < text('tv', 'screen.js').indexOf('root.HafaBody ='))
+  assert.ok(text('tv', 'screen.js').trimEnd().endsWith('HafaGames.add("x", {})\n\n;'), 'the game’s own part comes last')
+  for (const [list, name] of [['tv', 'screen.css'], ['phone', 'phone.css']]) assert.ok(text(list, name).includes('.game-good .body-') && !text(list, name).includes('.game-body'), name)
+  assert.ok(text('phone', 'body.js').includes('bodyPhone') && text('phone', 'body-art.js').includes('HafaBodyArt'))
+  assert.equal(good.files.tv.has('/games/good/body.js'), false)
 })
 
 test('links are refused: a file, a folder inside a game, and a whole game', async t => {

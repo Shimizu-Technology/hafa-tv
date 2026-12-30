@@ -1,9 +1,7 @@
 // The real camera page and HTTP handlers, with a stand-in for the Pier Run phone view and taps.
 // Supply a video file to use Chrome's file camera and the four real model files.
 import assert from 'node:assert/strict'
-import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { existsSync, mkdirSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
@@ -11,53 +9,18 @@ import test from 'node:test'
 import { loadGuestAssets } from '../http.mjs'
 import { HOST, startTvServer, until } from '../live/tv-server.mjs'
 import { openBrowser } from '../test-browser.mjs'
-import { loadCameraAssets, MODEL_FILES } from './assets.mjs'
+import { loadCameraAssets } from './assets.mjs'
+import { DANCER, modelAssets } from '../test-model.mjs'
 
 const VIDEO = process.env.HAFA_CAMERA_TEST_VIDEO
 const EVIDENCE = process.env.HAFA_CAMERA_TEST_EVIDENCE
 const REAL_FILES = fileURLToPath(new URL('./files', import.meta.url))
 const CAM_ASSETS = fileURLToPath(new URL('../public', import.meta.url))
 
-const DANCER = `
-export class PoseLandmarker {
-  static async createFromOptions(_, { baseOptions }) {
-    if (baseOptions.delegate === 'GPU') throw new Error('no chip here')
-    return new PoseLandmarker()
-  }
-  close() {}
-  detectForVideo(picture, at, done) {
-    const t = at % 2500
-    const up = t >= 1400 && t <= 1800 ? 0.11 * Math.sin((t - 1400) / 400 * Math.PI) : 0
-    const p = (x, y, lift = true) => ({ x, y: y - (lift ? up : 0), visibility: 1 })
-    const body = Array.from({ length: 33 }, () => p(0.50, 0.27))
-    body[11] = p(0.57, 0.37); body[12] = p(0.43, 0.37)
-    body[13] = p(0.60, 0.44); body[14] = p(0.40, 0.44)
-    body[15] = p(0.58, 0.51); body[16] = p(0.42, 0.51)
-    body[23] = p(0.55, 0.57); body[24] = p(0.45, 0.57)
-    body[25] = p(0.54, 0.71); body[26] = p(0.46, 0.71)
-    body[27] = p(0.53, 0.85); body[28] = p(0.47, 0.85)
-    done({ landmarks: [body] })
-  }
-}`
-
 function testAssets(t) {
   const assets = loadGuestAssets({ publicDir: CAM_ASSETS })
-  let camera
-  if (VIDEO) {
-    assert.ok(existsSync(VIDEO), 'the video file exists')
-    camera = loadCameraAssets(REAL_FILES)
-  } else {
-    const dir = mkdtempSync(join(tmpdir(), 'hafa-pier-model-'))
-    t.after(() => rmSync(dir, { recursive: true, force: true }))
-    const sums = new Map()
-    for (const name of MODEL_FILES.keys()) {
-      const content = name === 'vision_bundle.mjs' ? DANCER : name.endsWith('.js') ? 'export default () => {}' : 'made up'
-      writeFileSync(join(dir, name), content)
-      sums.set(name, { sum: createHash('sha256').update(content).digest('hex'), size: Buffer.byteLength(content) })
-    }
-    camera = loadCameraAssets(dir, sums)
-  }
-  for (const [path, asset] of camera) assets.set(path, asset)
+  if (VIDEO) assert.ok(existsSync(VIDEO), 'the video file exists')
+  for (const [path, asset] of VIDEO ? loadCameraAssets(REAL_FILES) : modelAssets(t, DANCER)) assets.set(path, asset)
   return assets
 }
 
@@ -244,6 +207,15 @@ test('the mirror sends only its live seat’s game numbers and outline, and turn
     await page.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] })
     await page.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
   }
+  // On a slow computer the words above the switch can change between looking where it is and the tap, and the tap lands beside it.
+  const outlineOnly = async on => {
+    const isSo = () => page.run(`document.getElementById('outline-only').getAttribute('aria-checked') === '${on}'`)
+    for (let tries = 0; tries < 5 && !await isSo(); tries++) {
+      await click('outline-only')
+      await delay(300)
+    }
+    assert.ok(await isSo(), 'the switch')
+  }
   const actionReady = () => page.until("!document.getElementById('action').disabled", 'the camera button')
   const track = state => page.until(`tracks.at(-1)?.readyState === '${state}'`, `track ${state}`)
   const navigate = () => page.send('Page.navigate', { url: origin + '/camera' })
@@ -357,13 +329,13 @@ test('the mirror sends only its live seat’s game numbers and outline, and turn
   }
   assert.ok(small.every(({ n }, i) => i === 0 || n === 1 || n > small[i - 1].n), 'counted up, for each connection')
   assert.match(await page.run("document.getElementById('privacy').textContent"), /only to your TV. Nothing is saved/)
-  await click('outline-only')
+  await outlineOnly(true)
   await until(() => small.at(-1).off, 'the TV’s picture taken away')
   assert.equal(await page.run("document.getElementById('privacy').textContent"), 'No picture leaves this device.')
   await delay(600)
   assert.ok(small.at(-1).off, 'and none comes after it')
   await shot('04-outline-only')
-  await click('outline-only')
+  await outlineOnly(false)
   await until(() => !small.at(-1).off, 'the picture again')
 
   await page.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true })

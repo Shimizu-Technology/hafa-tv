@@ -191,7 +191,7 @@ export async function openHouse({
       const thumb = bot.steer({ view: one.look().panel, state: inner(), scene, frame, id: one.id, me: one.person })
       const whole = value => Math.round(Math.max(-1, Math.min(1, value ?? 0)) * 100)
       one.button += Boolean(thumb?.down) === (one.button % 2 === 1) ? 0 : 1
-      one.steer({ round: state().stageNumber, n: ++one.n, x: thumb ? whole(thumb.x) : null, y: thumb ? whole(thumb.y) : null, button: one.button })
+      one.steer({ round: state().stageNumber, n: ++one.n, x: thumb ? whole(thumb.x) : null, y: thumb ? whole(thumb.y) : null, button: one.button, ...(thumb?.more ? { more: thumb.more } : {}) })
     }
 
     for (let step = 0; state()?.status === 'playing'; step++) {

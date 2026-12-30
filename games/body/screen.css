@@ -1,0 +1,187 @@
+/* The set-up pictures of every body game. The server writes the game's own id where it says game-body. */
+.game-body .body-stage {
+  position: relative;
+  flex: 1 1 0%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.game-body .body-cover {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.game-body .body-title {
+  margin-top: 1vh;
+  font-size: 4.2vw;
+  line-height: 1.15;
+  font-weight: 900;
+  color: #ffd13b;
+  text-align: center;
+}
+
+.game-body .body-dot {
+  display: inline-block;
+  animation: body-dot 1.5s ease-in-out infinite;
+}
+
+.game-body .body-dot:nth-child(2) {
+  animation-delay: 0.25s;
+}
+
+.game-body .body-dot:nth-child(3) {
+  animation-delay: 0.5s;
+}
+
+@keyframes body-dot {
+  0%, 100% { opacity: 0.25; }
+  50% { opacity: 1; }
+}
+
+.game-body .body-cards {
+  display: flex;
+  justify-content: center;
+  align-items: stretch;
+  width: 100%;
+}
+
+.game-body .body-card {
+  flex: 0 1 30.5vw;
+  min-width: 0;
+  margin: 0 0.6vw;
+  padding: 1.4vh 0.8vw 1.4vh;
+  border-radius: 2vw;
+  background: #fffdf3;
+  color: #1a2332;
+}
+
+.game-body .body-cover.is-soon .body-card {
+  opacity: 0.4;
+}
+
+.game-body .body-cover.is-soon .body-card.is-now {
+  opacity: 1;
+}
+
+.game-body .body-picture {
+  display: block;
+  width: 100%;
+}
+
+.game-body .body-line {
+  display: flex;
+  align-items: center;
+  min-height: 11.5vh;
+  margin-top: 1.4vh;
+}
+
+.game-body .body-number {
+  flex: 0 0 auto;
+  width: 4vw;
+  height: 4vw;
+  margin-right: 0.8vw;
+  border-radius: 50%;
+  background: #ffd13b;
+  font-size: 2.7vw;
+  line-height: 4vw;
+  font-weight: 900;
+  text-align: center;
+}
+
+.game-body .body-words {
+  font-size: 2.15vw;
+  line-height: 1.2;
+  font-weight: 800;
+}
+
+/* With the code to join, large enough to scan from the sofa, the three pictures are a little smaller. */
+.game-body .has-code .body-card {
+  flex: 0 1 21vw;
+  margin: 0 0.5vw;
+}
+
+.game-body .has-code .body-line {
+  align-items: flex-start;
+}
+
+.game-body .has-code .body-picture {
+  margin-top: 5vh;
+}
+
+.game-body .has-code .body-words {
+  padding-top: 0.6vw;
+}
+
+.game-body .has-code .body-code {
+  flex: 0 0 26vw;
+  text-align: center;
+}
+
+.game-body .body-code .join-code {
+  display: block;
+  width: 23vw;
+  height: 23vw;
+  margin: 0 auto;
+}
+
+.game-body .body-ask {
+  font-size: 1.6vw;
+  line-height: 1.3;
+  font-weight: 800;
+}
+
+.game-body .body-scan,
+.game-body .body-letters {
+  font-size: 2.6vw;
+  line-height: 1.2;
+  font-weight: 900;
+}
+
+.game-body .body-letters {
+  letter-spacing: 0.3vw;
+}
+
+.game-body .body-or {
+  margin-bottom: 1vh;
+  font-size: 2.2vw;
+  line-height: 1.2;
+  font-weight: 700;
+  color: #bdd0dc;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .game-body .body-dot {
+    animation: none;
+  }
+}
+
+/* While the camera is getting ready, whoever stands in front of it sees themselves. */
+.game-body .body-film {
+  align-self: center;
+  flex: 0 0 auto;
+  margin: 0 1.6vw 0 0.6vw;
+}
+
+.game-body .has-film .body-card {
+  flex: 0 1 26vw;
+  align-self: center;
+}
+
+.game-body .body-film canvas {
+  display: block;
+  height: 58vh;
+  border: 0.5vw solid #6fffd0;
+  border-radius: 1.4vw;
+}
+
+.game-body .body-film.is-lying canvas {
+  height: 46vh;
+}

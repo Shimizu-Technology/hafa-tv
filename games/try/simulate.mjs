@@ -221,11 +221,11 @@ export function simulateOne({ id, module, bot, photos = [] }, { players, seed, s
           const button = count + (Boolean(thumb?.down) === (count % 2 === 1) ? 0 : 1)
           buttons.set(one.id, button)
           const whole = value => Math.round(Math.max(-1, Math.min(1, value ?? 0)) * 100)
-          slots.put(one.id, 'one', { n: round.tick + 1, x: thumb ? whole(thumb.x) : null, y: thumb ? whole(thumb.y) : null, button }, now)
+          slots.put(one.id, 'one', { n: round.tick + 1, x: thumb ? whole(thumb.x) : null, y: thumb ? whole(thumb.y) : null, button, more: thumb?.more }, now)
         }
       }
       now += STEP_MS
-      outcome = round.step(slots.read(state().players, now))
+      outcome = round.step(slots.read(state().players, now), state())
       if (round.tick % 3 !== 1) {
         const next = round.frame(shown)
         scan(next.json)

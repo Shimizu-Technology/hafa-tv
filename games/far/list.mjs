@@ -14,7 +14,7 @@
 //     stays     names the game has that stay at home on purpose, as `tv.x`, `phone.x` or `replies.x`. Only the test
 //               reads them, so that a new name can't be forgotten
 //
-// A game with family photos always stays at home, whatever is written here.
+// A game with family photos, or with somebody in front of a camera, always stays at home, whatever is written here.
 //
 // Names of people never stand in a panel: a game doesn't know them. They come from `players`, `standings` and
 // `drawer`, all of them through person() in shapes.mjs.
@@ -207,6 +207,7 @@ export const GAMES = Object.freeze({
 
   // Not from far away yet: these need more than a list before it's fair or works at all.
   ball: AT_HOME,
+  bat: AT_HOME,
   boom: AT_HOME,
   canoe: AT_HOME,
   eels: AT_HOME,
@@ -214,6 +215,7 @@ export const GAMES = Object.freeze({
   pier: AT_HOME, // It takes a camera in front of this TV.
   quick: AT_HOME,
   reef: AT_HOME,
+  shapes: AT_HOME,
   sumo: AT_HOME,
 
   // Family photos.
@@ -223,5 +225,5 @@ export const GAMES = Object.freeze({
 
 const listOf = kind => (Object.hasOwn(GAMES, kind) ? GAMES[kind] : AT_HOME)
 
-// The entry of a game of the room, or null when it stays at home.
-export const entryOf = game => (game && !game.needs?.includes('photos') ? listOf(game.id) : AT_HOME)
+// The entry of a game of the room, or null when it stays at home. A game with a camera always does, as one with photos.
+export const entryOf = game => (game && !game.needs?.includes('photos') && !game.body ? listOf(game.id) : AT_HOME)

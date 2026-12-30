@@ -5,6 +5,8 @@
 //     rejected: [{ id, code, reason }]   a bad game is left out and the others start
 // - loadModule(dir, id) -> one module, or throws with the reason
 //
+// A game with "body" in its game.json is played in front of a camera and gets the shared parts of games/body/ too.
+//
 // The folder belongs to root once installed and the games in it are reviewed. These checks are there to
 // keep a game simple and to catch a broken one before anybody plays it, not to cage it.
 
@@ -12,6 +14,7 @@ import { existsSync, lstatSync, readFileSync, readdirSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { Script } from 'node:vm'
+import { PEOPLE_ROW } from './body/body.mjs'
 import { DEFAULT_ART_DIR, validateSvg } from './content.mjs'
 import { LIVE_FUNCTIONS, PHOTO_FUNCTIONS, RULE_FUNCTIONS, validateActions } from './module-game.mjs'
 import { GROUPS, HOW_TO_MOVES } from './shelf.mjs'
@@ -35,6 +38,16 @@ const TEXT_RE = /^[^\p{C}<>&]+$/u
 const SHARED_ART_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
 const MANIFEST_KEYS = ['id', 'title', 'goal', 'group', 'order', 'players', 'icon', 'options', 'needs', 'kind', 'phone', 'tv', 'server']
 const THUMBS = ['steer', 'slide', 'none'] // What the pad of a live game is for.
+// What a game with "body" gets beside its own files: games/body/. The TV's part goes in front of the game's own, in the
+// same file, so the page loads one thing as ever. In the styles `.game-body` becomes the game's own class.
+const BODY_FILES = Object.freeze({
+  art: readFileSync(join(MODULE_DIR, 'body', 'art.js')),
+  screen: readFileSync(join(MODULE_DIR, 'body', 'screen.js')),
+  phone: readFileSync(join(MODULE_DIR, 'body', 'phone.js')),
+  screenStyle: readFileSync(join(MODULE_DIR, 'body', 'screen.css'), 'utf8'),
+  phoneStyle: readFileSync(join(MODULE_DIR, 'body', 'phone.css'), 'utf8'),
+})
+const BODY_NAMES = ['body.js', 'body-art.js'] // On the phone. A game can't have files of these names.
 const TYPES = {
   js: 'text/javascript; charset=utf-8',
   css: 'text/css; charset=utf-8',
@@ -58,8 +71,8 @@ const ending = file => file.slice(file.lastIndexOf('.') + 1)
 
 export function validateManifest(manifest, folder) {
   const check = (ok, message) => must(ok, 'bad-manifest', message)
-  const { points = true, howTo, thumb, doing, ...rest } = isObject(manifest) ? manifest : {}
-  check(hasKeys(rest, MANIFEST_KEYS), `game.json must have exactly: ${MANIFEST_KEYS.join(', ')}. It may have howTo, doing, points if it has none, and thumb`)
+  const { points = true, howTo, thumb, doing, body, ...rest } = isObject(manifest) ? manifest : {}
+  check(hasKeys(rest, MANIFEST_KEYS), `game.json must have exactly: ${MANIFEST_KEYS.join(', ')}. It may have howTo, doing, points if it has none, thumb and body`)
   check(typeof points === 'boolean', 'points must be true or false')
   const { id, title, goal, group, order, players, icon, options, needs, kind } = manifest
   must(!RESERVED_IDS.includes(id), 'reserved-id', `"${id}" is taken`)
@@ -73,6 +86,8 @@ export function validateManifest(manifest, folder) {
   check(Array.isArray(needs) && needs.every(need => NEEDS.includes(need)), `needs may only name ${NEEDS.join(', ')}`)
   check(kind === 'turns' || kind === 'live', 'kind must be turns or live')
   check(thumb === undefined || (kind === 'live' && THUMBS.includes(thumb)), `thumb is for a live game, and one of ${THUMBS.join(', ')}`)
+  check(body === undefined || (kind === 'live' && hasKeys(body, ['sit']) && typeof body.sit === 'boolean'),
+    'body is for a live game played in front of a camera, and it is { "sit": true } or { "sit": false }')
   check(Array.isArray(options) && options.length <= 3 && new Set(options.map(row => row?.key)).size === options.length,
     'options must be at most 3 different rows')
   for (const [i, all] of options.entries()) {
@@ -89,6 +104,9 @@ export function validateManifest(manifest, folder) {
       row.values.some(item => item.value === row.value),
     'an option needs key, label, value and 2 to 4 different values, one of them the default')
   }
+  // One or two people means the same in every body game, so it says so in the same words.
+  const people = options.find(row => row.key === PEOPLE_ROW.key)
+  check(!body || !people || JSON.stringify(people) === JSON.stringify(PEOPLE_ROW), 'the people row must be the PEOPLE_ROW of games/body/body.mjs')
   const lists = { phone: ['js', 'css', 'svg'], tv: ['js', 'css', 'svg'], server: ['json', 'mjs'] }
   for (const [name, endings] of Object.entries(lists)) {
     const files = manifest[name]
@@ -97,6 +115,7 @@ export function validateManifest(manifest, folder) {
     `${name} may only list ${endings.join(', ')} files`)
   }
   check(typeof icon === 'string' && FILE_RE.test(icon) && ending(icon) === 'svg', 'icon must be an svg file')
+  check(!body || !manifest.phone.some(file => BODY_NAMES.includes(file)), `a body game can't have a file named ${BODY_NAMES.join(' or ')}`)
   check(manifest.phone.includes('phone.js') && manifest.phone.includes('phone.css'), 'phone must list phone.js and phone.css')
   check(manifest.tv.includes('screen.js') && manifest.tv.includes('screen.css'), 'tv must list screen.js and screen.css')
   check(!manifest.server.includes('rules.mjs') && !manifest.server.includes('game.json'), 'game.json and rules.mjs are never listed')
@@ -182,13 +201,38 @@ export async function loadModule(dir, folder) {
   ]
   for (const name of needed) must(typeof rules[name] === 'function', 'bad-rules', `rules.mjs must export ${name}()`)
   must(manifest.kind !== 'live' || ['undefined', 'function'].includes(typeof rules.note), 'bad-rules', 'note must be a function')
+  must(rules.body?.sit === manifest.body?.sit, 'bad-rules', 'game.json and the bodyGame() of rules.mjs must say the same about sitting, and rules.mjs must export body')
+  if (manifest.body) {
+    const code = file => String(bytes.get(file)).replace(/\/\*[^]*?\*\/|(?<!:)\/\/.*/g, '') // What's in a comment sets nothing up.
+    const pad = manifest.phone.some(file => ending(file) === 'js' && /\bthumb\s*:\s*\{/.test(code(file)))
+    const said = Boolean(rules.body.thumb)
+    must(said === pad, 'bad-rules', said ? 'rules.mjs says that a thumb can play, so phone.js must give bodyPhone() thumb: { words } too' : 'phone.js has a thumb: { } for bodyPhone(), so bodyGame() in rules.mjs must say thumb: true')
+    must(said === (manifest.thumb !== 'none'), 'bad-manifest', said ? 'rules.mjs says that a thumb can play, so game.json can\'t say "thumb": "none"' : 'a game that no thumb can play must say "thumb": "none" in game.json')
+  }
   try { validateActions(rules.actions) } catch (error) { throw new Refusal('bad-rules', error.message) }
 
   const web = files => new Map([...new Set([manifest.icon, ...files])].map(file =>
     [`/games/${manifest.id}/${file}`, { type: TYPES[ending(file)], bytes: bytes.get(file) }]))
+  const files = { phone: web(manifest.phone), tv: web(manifest.tv) }
+  if (manifest.body) addBodyFiles(manifest.id, files)
   const data = Object.fromEntries(manifest.server.filter(file => ending(file) === 'json').map(file =>
     [file.slice(file.lastIndexOf('/') + 1, -5), parseJson(bytes.get(file), file)]))
-  return { manifest, rules, data, files: { phone: web(manifest.phone), tv: web(manifest.tv) } }
+  return { manifest, rules, data, files }
+}
+
+function addBodyFiles(id, { phone, tv }) {
+  const inFront = (files, name, ...parts) => {
+    const path = `/games/${id}/${name}`
+    const file = files.get(path)
+    const between = Buffer.from(ending(name) === 'js' ? '\n;\n' : '\n') // Nothing here ends its lines with a semicolon.
+    files.set(path, { ...file, bytes: Buffer.concat([...parts, file.bytes].flatMap(part => [Buffer.from(part), between])) })
+  }
+  const styled = css => css.replaceAll('.game-body', `.game-${id}`)
+  inFront(tv, 'screen.js', BODY_FILES.art, BODY_FILES.screen)
+  inFront(tv, 'screen.css', styled(BODY_FILES.screenStyle))
+  inFront(phone, 'phone.css', styled(BODY_FILES.phoneStyle))
+  phone.set(`/games/${id}/body.js`, { type: TYPES.js, bytes: BODY_FILES.phone })
+  phone.set(`/games/${id}/body-art.js`, { type: TYPES.js, bytes: BODY_FILES.art })
 }
 
 export async function loadModules(folders = [MODULES_DIR]) {
