@@ -110,3 +110,14 @@ test('on a fit the figure comes in front of the departing wall, with room beside
   assert.ok(wall >= 0 && puppet > wall)
   assert.ok(paints.filter(p => p.bitmap).every(p => p.x + p.bitmap < 792))
 })
+
+test('each newly matching arm plays a cue once, even while the wall is distant', () => {
+  const { frame, sounds } = screen()
+  const matching = mask => [[0, mask, 0, -89, -89, 0, 0, 0, 1, 0]]
+  frame(matching(0), 16)
+  frame(matching(1), 19)
+  frame(matching(0), 23)
+  frame(matching(1), 26)
+  frame(matching(3), 30)
+  assert.deepEqual(sounds, ['pop', 'pop'])
+})

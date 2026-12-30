@@ -354,7 +354,7 @@
           announced = true
         }
         var lit = previous && previous.id === item[0] ? previous.lit : 0
-        if (show[1] > 52 && !item[2] && (item[1] & ~lit)) kit.sound('pop')
+        if (!item[2] && (item[1] & ~lit)) kit.sound('pop')
         return { id: item[0], lit: lit | item[1], outcome: item[2] }
       })
       if (same && lanes.some(function (item) { return item[8] && !item[2] }) &&
