@@ -7,7 +7,8 @@ import { mulberry32 } from '../../test-helpers.mjs'
 import { PEOPLE, helloThen, jointsOf, newCamera, openCamera, playBodyRound, pretendBodyTv } from '../../test-body.mjs'
 import { bowl } from './bot.test.mjs'
 import { countPins, lane, roll, tickLane } from './lane.mjs'
-import { AIM, FINISH, NEXT, REACT, ROLL, SETTLE } from './rules.mjs'
+import { TURNED } from '../../body/body.mjs'
+import { AIM, FINISH, NEXT, REACT, ROLL, SETTLE, STRIKE } from './rules.mjs'
 import { frameDone, marks, nextRack, scoreOf, totals } from './scorecard.mjs'
 import { newSwing, pose } from './swing.mjs'
 
@@ -114,7 +115,7 @@ test('old images and fidgeting cannot start a frame or throw', async () => {
   }
 })
 
-test('named and substitute bowlers take turns in the same camera spot across a rest', async () => {
+test('five frames for two stay on the same lane until the final scorecard', async () => {
   const t = await fixture({ options: { frames: 'five', bowlers: 'two' } })
   const tv = await pretendBodyTv(folder)
   assert.deepEqual(t.tv().roster, ['p1', 'p2'])
@@ -124,6 +125,7 @@ test('named and substitute bowlers take turns in the same camera spot across a r
   let maxDraw = 0
   let maxBytes = 0
   const phases = new Set()
+  let rests = 0
   const clock = { steps: 0 }
   const onStep = (numbers, tick, live) => {
     if (numbers[0] !== 2) return
@@ -143,10 +145,14 @@ test('named and substitute bowlers take turns in the same camera spot across a r
   run()
   const played = []
   while (t.room.getState().status === 'playing' && played.length < 9) {
-    if (t.state().step === 'play') played.push(run().result)
-    else run()
+    if (t.state().step === 'play') {
+      if (played.length) assert.equal(t.state().continued, true)
+      played.push(run().result)
+      if (t.state().step === 'rest') assert.equal(played.at(-1).done, true)
+    } else { rests++; run() }
   }
   assert.ok(played.length > 1)
+  assert.equal(rests, 1)
   const last = played.at(-1)
   assert.equal(last.done, true)
   assert.deepEqual(last.cards.map(card => card.length), [5, 5])
@@ -198,6 +204,7 @@ test('a bowler can walk away during pinfall and a returning bowler keeps the rac
   let resumed = false
   let left = false
   let noPinClaim = false
+  let handoffUntil = 0
   const { result } = playBodyRound(t, { a(now) {
     const { show: [phase], ms, still } = now
     if (release === null && phase === ROLL) release = ms
@@ -205,16 +212,100 @@ test('a bowler can walk away during pinfall and a returning bowler keeps the rac
       if (phase === REACT && !still) reacted = true
       return null
     }
+    if (ms < handoffUntil) {
+      const lift = Math.sin(ms / 150) * 89
+      return { side: Math.sin(ms / 400) * 0.7, right: [553, 254 - lift] }
+    }
     return bowl(now)
-  }, onStep(n) {
+  }, onStep(n, tick) {
     if (!left && release !== null) { left = true; assert.ok(t.leave('p2').ok) }
-    if (n[0] === 2 && n[4][0] === NEXT && n[4][1] === 1) resumed = true
+    if (!resumed && n[0] === 2 && n[4][0] === NEXT && n[4][1] === 1) {
+      resumed = true
+      handoffUntil = tick * 1000 / 30 + 1800
+    }
+    if (tick * 1000 / 30 < handoffUntil) assert.notEqual(n[4][0], ROLL, 'a handoff must not throw')
     if (n[0] === 2 && n[1][1] && n[4][0] !== ROLL && !n[4][6][0].length) noPinClaim = true
   } })
   assert.ok(reacted && resumed)
   assert.equal(noPinClaim, false)
   assert.ok(result.cards[0][0][0] > 0)
   assert.ok(result.cards[1].length > 0)
+})
+
+test('walking forward, turning, sitting down and clapping make the bowler settle again', () => {
+  const motions = [
+    ['walking forward', place(800, { right: [551, 265] }, 1.36)],
+    ['turning round', { ...place(800, { right: [551, 265] }), sign: TURNED }],
+    ['sitting down', place(800, { sits: true, duck: 0.55, right: [551, 265] })],
+    ['clapping', place(800, { left: [466, 243], right: [490, 242] })],
+  ]
+  for (const [name, moving] of motions) {
+    const state = newSwing()
+    for (let at = 0; at <= 600; at += 150) pose(state, place(at), at + 100, 0, 'settle')
+    assert.equal(pose(state, place(700), 800, 670, 'aim'), null)
+    assert.deepEqual(pose(state, moving, 900, 670, 'aim'), { settle: true }, name)
+  }
+})
+
+test('a solo bowler keeps rolling without raising a hand, including after a strike', async () => {
+  const t = await fixture({ players: 1, options: { frames: 'five', bowlers: 'one' } })
+  openCamera(t)
+  playBodyRound(t, { a: PEOPLE.stand })
+  let celebratingUntil = -1, struck = false, last
+  while (t.state().step === 'play') {
+    celebratingUntil = -1
+    const { result } = playBodyRound(t, {
+      seed: 3,
+      a(now) {
+        if (now.ms < celebratingUntil) {
+          const t = (Math.sin(now.ms / 70) + 1) * 0.5
+          return { left: [425 + 44 * t, 273 - t * 51], right: [535 - 44 * t, 273 - t * 51] }
+        }
+        return bowl(now, { speed: 1.15 })
+      },
+      onStep(n, tick) {
+        const [phase, , , d] = n[4]
+        assert.notEqual(phase, NEXT)
+        const ms = tick * 1000 / 30
+        if (!struck && phase === REACT && d[2] === STRIKE) {
+          struck = true
+          celebratingUntil = ms + 3800
+        }
+        if (celebratingUntil > ms) assert.notEqual(phase, ROLL, 'clapping must not roll the next coconut')
+      },
+    })
+    last = result
+  }
+  assert.equal(struck, true)
+  assert.equal(last.done, true)
+  assert.equal(t.state().step, 'rest')
+  assert.equal(t.tv().card[0].length, 5)
+})
+
+test('camera replacement returns to the next roll on the saved scorecard', async () => {
+  const t = await fixture({ options: { frames: 'five', bowlers: 'two' } })
+  openCamera(t)
+  playBodyRound(t, { a: PEOPLE.stand })
+  let stopped = false
+  const { result: before } = playBodyRound(t, { a: bowl, onStep(n) {
+    if (!stopped && n[4][0] === ROLL) {
+      stopped = true
+      assert.ok(t.act('p1', 'camera', { on: 'no' }).ok)
+    }
+  } })
+  assert.equal(stopped, true)
+  assert.equal(t.state().step, 'camera')
+  assert.equal(before.rolls, 1)
+  assert.equal(before.cards[0][0].length, 1)
+  openCamera(t, 'p2')
+  playBodyRound(t, { a: PEOPLE.stand })
+  let first
+  const { result: after } = playBodyRound(t, { a: bowl, onStep(n) { first ??= n[4] } })
+  assert.equal(first[1], before.bowler)
+  assert.equal(first[2], before.frameNo)
+  assert.equal(first[3][4], before.mask)
+  assert.equal(after.cards[0][0][0], before.cards[0][0][0])
+  assert.ok(after.rolls > before.rolls)
 })
 
 test('a small throw is forgiving, an aimed throw rewards timing, and random throws scatter', () => {
@@ -241,6 +332,8 @@ test('a small throw is forgiving, an aimed throw rewards timing, and random thro
       const length = speed * (0.72 + random() * 0.58)
       const every = [1000 / 30, 1000 / 15, 1000 / 6][i % 3]
       const age = [100, 250, 500][Math.floor(i / 3) % 3]
+      const ready = { sits: little, side: step, lean: sway, [hand]: [480 + 125 * step + way * 72, 323] }
+      for (let ms = -800; ms < 0; ms += every) pose(state, place(ms, ready, torso), ms + age, -800, 'settle')
       let shot
       for (let ms = 0; ms < 2200 && !shot; ms += every) {
         const t = Math.max(0, Math.min(1, (ms - 900) / length))

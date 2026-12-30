@@ -238,12 +238,20 @@
     g.restore()
   }
 
-  function drawBall(g, x, z, way, spin) {
+  function drawBall(g, x, z, way, spin, release, tick) {
     if (z > 11.65) return
     var p = project(x, z), s = Math.max(0.19, p[2] * 0.66) * (way === -1 || way === 1 ? 0.72 : 1)
-    oval(g, p[0] + 4, p[1] + 2, 43 * s, 13 * s, 'rgba(88,56,37,.32)')
+    var y = p[1] - 37 * s
+    var launch = release && release.length && tick < 9 && !kit.still
+    if (launch) {
+      var hand = frontPoint(release)
+      var t = tick / 9
+      p[0] = hand[0] + (p[0] - hand[0]) * t
+      y = hand[1] + (y - hand[1]) * t - 13 * Math.sin(t * Math.PI)
+      s = 0.36 + (s - 0.36) * t
+    } else oval(g, p[0] + 4, p[1] + 2, 43 * s, 13 * s, 'rgba(88,56,37,.32)')
     g.save()
-    g.translate(p[0], p[1] - 37 * s)
+    g.translate(p[0], y)
     if (!kit.still) g.rotate(spin)
     g.drawImage(coconut, -48 * s, -48 * s, 96 * s, 96 * s)
     g.restore()
@@ -259,7 +267,26 @@
     var tip = project(x * 0.90, 7.32)
     shape(g, [tip[0],tip[1]-15,tip[0]-15,tip[1],tip[0],tip[1]+8,tip[0]+15,tip[1]], INK)
     shape(g, [tip[0],tip[1]-10,tip[0]-10,tip[1],tip[0],tip[1]+5,tip[0]+10,tip[1]], locked ? MINT : GOLD)
-    drawBall(g, x * 0.42, 0, 0, 0)
+  }
+
+  var FRONT_X = 455, FRONT_Y = 524, FRONT_SCALE = 0.51
+  function frontPoint(point) {
+    return [FRONT_X + (point[0] - 480) * FRONT_SCALE, FRONT_Y + (point[1] - 516) * FRONT_SCALE]
+  }
+
+  function bowler(g, one, hand, holding) {
+    if (!one || !one.here || !one.points) return
+    g.save()
+    g.translate(FRONT_X, FRONT_Y)
+    g.scale(FRONT_SCALE, FRONT_SCALE)
+    g.translate(-480, -516)
+    kit.art.drawPuppet(g, one.slot, one.points)
+    g.restore()
+    var wrist = one.points[5 + hand]
+    if (holding && hand >= 0 && wrist) {
+      var grip = frontPoint(wrist)
+      g.drawImage(coconut, grip[0] - 17, grip[1] - 17, 34, 34)
+    }
   }
 
   function octopus(g, cheering, at) {
@@ -337,12 +364,12 @@
     line(g, x + 3, y + 20, x + width - 3, y + 20, 1, '#749283')
     var rolls = cells(code)
     rolls.forEach(function (mark, i) {
-      label(g, mark, x + (i + 0.5) * width / 3, y + 10, 15, mark === 'X' || mark === '/' ? GOLD : CREAM, width / 3, 'center')
+      label(g, mark, x + (i + 0.5) * width / 3, y + 11, 20, mark === 'X' || mark === '/' ? GOLD : CREAM, width / 3, 'center')
     })
-    if (code % 1000) label(g, code % 1000 - 1, x + width / 2, y + 33, 17, CREAM, width - 4, 'center')
+    if (code % 1000) label(g, code % 1000 - 1, x + width / 2, y + 33, 20, CREAM, width - 4, 'center')
   }
 
-  function board(g, view, cards, bowler, frameNo, num, phase) {
+  function board(g, view, cards, raw, bowler, frameNo, num, phase) {
     box(g, 24, 97, 303, 415, 18, '#784e3a')
     box(g, 28, 98, 295, 407, 15, '#e5b578')
     box(g, 34, 104, 283, 395, 10, WOOD)
@@ -365,14 +392,15 @@
     }
     line(g, 52, 350, 298, 350, 1, EDGE)
     for (i = 0; i < cards.length; i++) {
-      var y = 370 + i * 21
+      var y = 369 + i * 22
       oval(g, 57, y, 4, 4, COLOURS[i])
-      label(g, name(view, i), 69, y, 16, i === bowler ? GOLD : CREAM, 174)
-      label(g, total(cards[i]), 296, y, 17, CREAM, 45, 'right')
+      label(g, name(view, i), 69, y, 19, i === bowler ? GOLD : CREAM, 147)
+      var pending = cards[i].some(function (code) { return code % 1000 === 0 })
+      label(g, pending ? raw[i] + ' pins' : total(cards[i]), 298, y, 22, pending ? MINT : CREAM, 76, 'right')
     }
   }
 
-  function finalBoard(g, view, cards, num) {
+  function finalBoard(g, view, cards, num, done) {
     var width = Math.min(92, Math.floor(495 / num))
     var right = 244 + width * num
     var height = 137 + cards.length * 45
@@ -381,7 +409,7 @@
     box(g, 38, top + 1, right + 18 - 38, height, 17, '#e5b578')
     box(g, 45, top + 8, right + 11 - 45, height - 14, 13, WOOD)
     label(g, 'SCORECARD', 66, top + 35, 17, MINT)
-    label(g, 'Bowling complete!', 66, top + 70, 34, CREAM)
+    label(g, done === false ? 'Score so far' : 'Bowling complete!', 66, top + 70, 34, CREAM)
     for (var j = 0; j < num; j++) label(g, j + 1, 199 + j * width + (width - 4) / 2, top + 107, 15, MINT, width, 'center')
     label(g, 'Total', right, top + 107, 16, MINT, 48, 'right')
     cards.forEach(function (card, i) {
@@ -389,20 +417,21 @@
       oval(g, 72, y + 20, 4, 4, COLOURS[i])
       label(g, name(view, i), 84, y + 20, 18, CREAM, 106)
       for (var j = 0; j < num; j++) cell(g, card[j] || 0, 199 + j * width, y, width - 4, false)
-      label(g, total(card), right, y + 20, 23, GOLD, 40, 'right')
+      label(g, total(card), right, y + 20, 27, GOLD, 40, 'right')
     })
   }
 
   function callout(g, main, sub, color, x, y) {
     x = x || 554
-    y = y || 87
-    box(g, x - 168, y, 336, 90, 19, '#564334')
-    box(g, x - 166, y - 3, 332, 87, 17, INK)
-    label(g, main, x, y + 28, 39, color, 302, 'center')
-    label(g, sub, x, y + 63, 18, CREAM, 302, 'center')
+    y = y || 78
+    var height = sub ? 86 : 62
+    box(g, x - 168, y, 336, height + 3, 19, '#564334')
+    box(g, x - 166, y - 3, 332, height, 17, INK)
+    label(g, main, x, y + (sub ? 25 : 28), 40, color, 302, 'center')
+    if (sub) label(g, sub, x, y + 60, 24, CREAM, 302, 'center')
   }
 
-  function lane(g, values, from, mix) {
+  function lane(g, values, from, mix, tick) {
     var detail = values[3], ball = values[4], pins = values[5], beforePins = from[5]
     var list = []
     for (var i = 0; i < pins.length; i += 4) {
@@ -419,49 +448,77 @@
     }
     list.sort(function (a, b) { return b[1] - a[1] })
     list.forEach(function (p) {
-      if (p[4]) drawBall(g, p[0] / 100, p[1] / 100, p[3], p[1] * 0.017)
+      if (p[4]) drawBall(g, p[0] / 100, p[1] / 100, p[3], p[1] * 0.017, values[7], tick)
       else drawPin(g, p[0] / 100, p[1] / 100, p[2] / 100, p[3] / 100)
     })
   }
 
+  function smooth(n) {
+    n = Math.max(0, Math.min(1, n))
+    return n * n * (3 - 2 * n)
+  }
+
   function draw(g, now) {
-    back(g)
     var values = now.newest, phase = values[0], row = values[1], frameNo = values[2], d = values[3], cards = values[6]
-    if (!d || !cards || !cards[row]) return
+    if (!d || !cards || !cards[row]) { back(g); return }
     var view = now.view
-    var tick = d[0], pins = d[1], cue = d[2]
+    var pins = d[1], cue = d[2]
     var strike = phase === REACT && cue === STRIKE
     var before = now.from.length ? now.from : values
     var to = now.to[0] === phase && now.to[3][3] === d[3] ? now.to : values
-    lane(g, to, before, now.mix)
+    var share = !kit.still && before[0] === phase && before[3][3] === d[3] ? now.mix : 1
+    var tick = share === 1 ? to[3][0] : before[3][0] + (to[3][0] - before[3][0]) * share
+    var close = 0
+    if (phase === ROLL && to[4].length) {
+      var z = share === 1 ? to[4][1] : before[4][1] + (to[4][1] - before[4][1]) * share
+      close = smooth((z - 545) / 175)
+    }
+    if (phase === REACT) close = 1 - smooth((tick - 8) / 23)
+    if (kit.still) close = close >= 0.5 ? 1 : 0
+    g.save()
+    g.translate(575 + close * 24, 252 + close * 73)
+    g.scale(1 + close, 1 + close)
+    g.translate(-575, -252)
+    back(g)
+    lane(g, to, before, now.mix, tick)
+    if (!now.isStill && (phase === AIM || phase === SETTLE || phase === ROLL && tick < 24)) {
+      var hand = d[11], person = now.people[0]
+      if (hand < 0 && person && person.points) {
+        var left = person.points[5], right = person.points[6]
+        hand = left && (!right || left[1] > right[1]) ? 0 : right ? 1 : -1
+      }
+      bowler(g, person, hand, phase !== ROLL)
+    }
+    if (phase === AIM && !now.isStill) marker(g, d[5], d[6])
+    g.restore()
+
     octopus(g, strike || phase === FINISH, now.at)
     if (phase === FINISH) {
       finalBoard(g, view, cards, d[10])
       return
     }
-    board(g, view, cards, row, frameNo, d[10], phase)
-    if (now.ms < 0 || now.isStill) return
+    board(g, view, cards, values[8], row, frameNo, d[10], phase)
+    if (now.ms < 0) return
     if (phase === NEXT) callout(g, 'Raise a hand', 'Step up for your turn', GOLD)
-    if (phase === SETTLE) callout(g, 'Get set', 'Hands down. Hold still a moment.', CREAM)
-    if (phase === AIM) {
-      marker(g, d[5], d[6])
-      callout(g, 'Swing!', d[6] ? 'Aim locked' : 'Lean to aim · Or just swing', MINT)
-      if (!d[6]) label(g, 'Raise your other hand out to lock aim', 613, 468, 16, INK, 350, 'center')
-    }
-    if (phase === ROLL) {
+    else if (now.isStill) callout(g, 'Step into view', '', CORAL)
+    else if (phase === SETTLE) callout(g, 'Get set', 'Hands down. Hold still.', CREAM)
+    else if (phase === AIM) callout(g, 'Lean to aim.', 'Then swing!', MINT)
+    else if (phase === ROLL && d[8]) {
       sandBurst(g, tick, tick < 103 ? d[8] : 0, false)
-      if (d[8]) callout(g, 'Back in!', 'The gutter gave it a bounce', GOLD)
-      else if (d[7]) callout(g, 'Pins in play', 'Watch them tumble', CREAM)
-      else callout(g, 'Rolling!', 'Here comes the coconut', CREAM)
-    }
-    if (phase === REACT) {
+      callout(g, 'Back in!', '', GOLD)
+    } else if (phase === REACT) {
       sandBurst(g, tick, false, strike)
-      if (strike) callout(g, 'Strike!', 'Ten pins in one roll', GOLD)
-      else if (cue === SPARE) callout(g, 'Spare!', 'You cleared the rack', MINT)
-      else if (cue === GUTTER) callout(g, 'In the gutter!', 'The next roll is yours', CORAL)
-      else if (cue === MISS) callout(g, 'Still standing', 'Every roll finds its way', CREAM)
-      else callout(g, pins + (pins === 1 ? ' pin!' : ' pins!'), pins < 4 ? 'A little closer' : 'Nice roll', GOLD)
+      if (strike) callout(g, 'Strike!', '', GOLD)
+      else if (cue === SPARE) callout(g, 'Spare!', '', MINT)
+      else if (cue === GUTTER) callout(g, 'In the gutter!', '', CORAL)
+      else if (cue === MISS) callout(g, 'Still standing', '', CREAM)
+      else callout(g, pins + (pins === 1 ? ' pin!' : ' pins!'), '', GOLD)
     }
+  }
+
+  function rest(g, view, at) {
+    octopus(g, Boolean(view.result && view.result.done), at)
+    if (view.card && view.result) finalBoard(g, view, view.card, view.result.frames, view.result.done)
   }
 
   function demo(g, ms, view) {
@@ -503,6 +560,7 @@
 
   root.HafaBody.add('bowling', {
     title: 'Coconut Bowling',
+    hideTime: true, keepLane: true, rest: rest,
     mount: function (tools) {
       kit = tools
       scenery = kit.drawn(960, 540, beach)

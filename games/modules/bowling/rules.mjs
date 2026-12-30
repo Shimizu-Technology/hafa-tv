@@ -1,4 +1,4 @@
-import { bodyGame } from '../../body/body.mjs'
+import { LEFT_HAND, bodyGame } from '../../body/body.mjs'
 import { countPins, lane, picture, roll, tickLane } from './lane.mjs'
 import { frameDone, marks, nextRack, scoreOf, totals } from './scorecard.mjs'
 import { newSwing, pose } from './swing.mjs'
@@ -6,10 +6,13 @@ import { newSwing, pose } from './swing.mjs'
 export const [NEXT, SETTLE, AIM, ROLL, REACT, FINISH] = Array.from({ length: 6 }, (_, i) => i)
 export const [PINS, STRIKE, SPARE, GUTTER, MISS] = Array.from({ length: 5 }, (_, i) => i)
 const TIME = 90
-const LAST_ROLL = 78_000
-const BREAK_AT = 73_000
+// End the underlying Body round between throws, with room for a ball already in flight.
+const CHECKPOINT = 81_000
+const AFTER_ROLL = 74_000
 const MATCH_ROUNDS = 23 // Safety stop after over half an hour of lane time, even if nobody finishes a card.
 const NUMBERS = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, ten: 10 }
+
+const pinsOnCard = card => card.flat().reduce((total, pins) => total + pins, 0)
 
 const packed = (card, frames) => {
   const running = totals(card, frames)
@@ -29,7 +32,7 @@ function enter(round, phase, at) {
 function begin({ options }) {
   return {
     frames: NUMBERS[options.frames] ?? 5, cards: [], bowler: 0, frameNo: 0,
-    mask: 1023, lane: lane(), phase: NEXT, since: 0, at: 0, gesture: newSwing(),
+    mask: 1023, lane: lane(), release: [], phase: NEXT, since: 0, at: 0, gesture: newSwing(),
     count: 0, cue: PINS, end: false, shown: [], rolls: 0, pinfall: 0,
   }
 }
@@ -64,7 +67,7 @@ function land(round, at) {
 function play(round, [place], { at, random }) {
   round.at = at
   if (round.phase === FINISH) {
-    if (at - round.since >= 5_000) round.end = true
+    if (at - round.since >= 1_500) round.end = true
     return
   }
   if (round.phase === ROLL) {
@@ -80,30 +83,32 @@ function play(round, [place], { at, random }) {
     else {
       round.lane = lane(round.mask)
       enter(round, handoff && round.cards.length > 1 ? NEXT : SETTLE, at)
-      if (at >= LAST_ROLL || at >= BREAK_AT && handoff) round.end = true
+      if (at >= AFTER_ROLL) round.end = true
     }
     return
   }
-  if (at >= LAST_ROLL) { round.end = true; return }
+  if (at >= CHECKPOINT) { round.end = true; return }
   const phase = round.phase === NEXT ? 'next' : round.phase === SETTLE ? 'settle' : 'aim'
   const input = pose(round.gesture, place, at, round.since, phase)
   if (!input) return
   if (input.ready) enter(round, round.phase === NEXT ? SETTLE : AIM, at)
   else if (input.settle) enter(round, SETTLE, at)
   else {
+    const [x, y] = place.points[LEFT_HAND + input.hand]
+    round.release = [Math.round(x), Math.round(y)]
     roll(round.lane, input, random)
     round.rolls++
     enter(round, ROLL, at)
   }
 }
 
-// The TV gets shot phase, active position and frame, lane counters, ball, pins, and the packed public scorecard.
+// The TV gets the lane and scorecard, the release point, and pins so far while bonuses are open.
 function show(round) {
   const { phase, bowler, frameNo, since, at, count, cue, rolls, lane, gesture, frames, shown } = round
   return [
     phase, bowler, frameNo, [Math.round((at - since) / 1000 * 30), count, cue, rolls, lane.mask,
-      Math.round(gesture.aim * 100), gesture.lock === null ? 0 : 1, countPins(lane.down), lane.splash, lane.slow, frames],
-    ...picture(lane), shown,
+      Math.round(gesture.aim * 100), gesture.lock === null ? 0 : 1, countPins(lane.down), lane.splash, lane.slow, frames, gesture.hand],
+    ...picture(lane), shown, round.release, round.cards.map(pinsOnCard),
   ]
 }
 
@@ -111,10 +116,12 @@ function result(round) {
   const { frames, cards, rolls, pinfall } = round
   const scores = cards.map(card => scoreOf(card, frames))
   // A stopped camera can interrupt the reaction, after the roll has been scored.
-  const { bowler, frameNo, mask } = round.phase === REACT ? nextTurn(round) : round
+  const continued = round.phase === REACT ? nextTurn(round) : round
+  const { bowler, frameNo, mask } = continued
+  const phase = round.phase === NEXT || continued.handoff && cards.length > 1 ? NEXT : SETTLE
   return {
     score: Math.max(...scores, 0), each: scores.slice(0, 2), cards, scores, frames, pinfall, rolls,
-    bowler, mask, frameNo, done: frameNo >= frames,
+    bowler, mask, frameNo, phase, done: frameNo >= frames,
   }
 }
 
@@ -128,7 +135,7 @@ const line = results => {
 
 const base = bodyGame({
   sit: true, seconds: TIME, unit: ['point', 'points'], begin, play, show, result, line,
-  lastRound, isDone: round => round.end,
+  lastRound, continuous: true, isDone: round => round.end,
   settling: round => round.phase === ROLL || round.phase === REACT || round.phase === FINISH,
 })
 
@@ -148,16 +155,20 @@ export function world(state, args) {
   const { round } = live
   const last = latest(state)
   if (last) {
-    const { bowler, frameNo, mask, rolls, pinfall } = last
-    Object.assign(round, { bowler, frameNo, mask, rolls, pinfall, lane: lane(mask), cards: last.cards.map(card => card.map(row => [...row])) })
-  } else round.cards = state.roster.map(() => [])
+    const { bowler, frameNo, mask, rolls, pinfall, phase } = last
+    Object.assign(round, { bowler, frameNo, mask, rolls, pinfall, phase, lane: lane(mask), cards: last.cards.map(card => card.map(row => [...row])) })
+  } else {
+    round.cards = state.roster.map(() => [])
+    if (round.cards.length === 1) round.phase = SETTLE
+  }
   round.shown = round.cards.map(card => packed(card, round.frames))
   return live
 }
 
 export function tv(state, args) {
   const panel = base.tv(state, args)
-  return { ...panel, roster: state.roster, pill: '', phase: panel.step === 'rest' && panel.last ? 'rest-last' : panel.phase ?? panel.step }
+  const card = state.step === 'rest' && latest(state)
+  return { ...panel, roster: state.roster, ...(card ? { card: card.cards.map(row => packed(row, card.frames)) } : {}), pill: '', phase: panel.step === 'rest' && panel.last ? 'rest-last' : panel.phase ?? panel.step }
 }
 
 export function phone(state, args) {

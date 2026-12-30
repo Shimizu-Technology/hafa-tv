@@ -34,8 +34,7 @@ export default {
     if (state?.camera !== id || !['meet', 'play', 'rest'].includes(state.step)) return null
     if (!me.camera) Object.assign(me, { camera: newCamera({ age: me.chance(0.3) ? 250 : 110 }), sits: me.chance(0.4) })
     const now = { clock: frame?.[1]?.[0] ?? 0, still: frame?.[0] === 2 && frame[1][1] !== 0, show: frame?.[0] === 2 ? frame[4] : [] }
-    const how = state.step === 'play' ? bowl(now, { sits: me.sits, slow: me.sits }) : state.step === 'rest' && !state.results.at(-1)?.done
-      ? { sits: me.sits, left: 'up', right: 'up' } : { sits: me.sits }
+    const how = state.step === 'play' ? bowl(now, { sits: me.sits, slow: me.sits }) : { sits: me.sits }
     return { x: 0, y: 0, more: me.camera(how) }
   },
 }

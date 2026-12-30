@@ -646,8 +646,9 @@
       from: from[0] === 2 ? from[4] : to[4], to: to[4], mix: mixed, newest: newest[4],
       ms: clock * STEP_MS, left: (head[2] - clock) * STEP_MS, at: at, people: playing(), view: view, isStill: head[1] !== 0
     })
-    drawTime(1 - Math.max(0, clock) / head[2])
-    if (head[1]) return drawStop(head[1])
+    if (!game.hideTime) drawTime(1 - Math.max(0, clock) / head[2])
+    if (head[1] && !game.keepLane) return drawStop(head[1])
+    if (head[1]) return drawCorner(head[1])
     // Stepping aside is part of a game. Before it begins, it's still time to say so.
     drawCorner(signOf(clock >= 0))
     if (clock >= 0) return
@@ -681,6 +682,11 @@
   function drawRest(f, at) {
     var head = f[1]
     game.back(g, at)
+    if (game.rest) {
+      game.rest(g, view, at)
+      drawCorner(signOf(false))
+      return
+    }
     playing().forEach(function (one, i) {
       g.save()
       var size = view.people === 1 ? 0.85 : 0.6

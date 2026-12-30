@@ -10,14 +10,14 @@
   "body": { "sit": true },
   "thumb": "none",
   "doing": {
-    "ready": "Pick a camera phone",
-    "camera": "Pick a camera phone",
-    "meet": "One bowler at a time",
-    "meet-two": "Take turns at the lane",
-    "play": "Take turns at the lane",
-    "play-two": "Take turns at the lane",
-    "rest": "Raise both hands to continue",
-    "rest-last": "Coconut Bowling"
+    "ready": "Everybody: pick a camera phone",
+    "camera": "Everybody: pick a camera phone",
+    "meet": "One by one: find your place",
+    "meet-two": "Everybody: take turns at the lane",
+    "play": "One by one: bowl!",
+    "play-two": "Everybody: take turns bowling",
+    "rest": "Everybody: see the scorecard",
+    "rest-last": "Everybody: see the scorecard"
   },
   "options": [
     {
