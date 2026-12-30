@@ -281,7 +281,7 @@ test('the mirror sends only its live seat’s game numbers and outline, and turn
     })()`)
     assert.ok(layout.overflow === 0 && layout.top >= 0 && layout.bottom <= height && layout.height >= 44, name + ' ' + JSON.stringify(layout))
     assert.equal(layout.ipad, ipad)
-    assert.deepEqual(layout.steps, ['Stand it under the TV, screen facing you',
+    assert.deepEqual(layout.steps, ['Lay the phone on its side under the TV, screen facing you',
       'Clear the floor. Mind the ceiling fan. Bare feet or shoes, no socks', 'One player in the picture'])
     assert.ok(layout.marked && layout.picture >= 60, name + ' has a readable drawing and marks')
     assert.ok(layout.textSize >= (ipad || width > 800 ? 20 : 16), name + ' instructions are large enough')

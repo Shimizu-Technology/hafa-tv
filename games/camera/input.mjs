@@ -19,6 +19,7 @@ export function createCameraInput({
   let era = 0 // Goes up when jumps are given up: an answer from before says nothing about what comes after.
   let reply = null
   let sentAt = -Infinity
+  let oldRound = false
   const onTheWay = new Set()
   const places = () => PLACES - (shares() ? 1 : 0)
 
@@ -47,8 +48,9 @@ export function createCameraInput({
       jumps = []
       era += 1
       sentAt = -Infinity
+      oldRound = false
     }
-    return target
+    return oldRound ? null : target
   }
 
   function dueIn() {
@@ -105,6 +107,10 @@ export function createCameraInput({
         jumps = jumps.filter(({ button }) => button > known)
       }
       answered(answer, ms)
+      if (answer.data?.error === 'old-round' && target === to) {
+        oldRound = true
+        release()
+      }
       plan()
     }
     plan()

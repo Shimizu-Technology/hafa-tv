@@ -138,8 +138,7 @@ function stance(looks) {
     const ordered = looks.map(look => look[key]).filter(Number.isFinite).sort((a, b) => a - b)
     return ordered.length ? ordered[Math.floor(ordered.length / 2)] : null
   }
-  const x = centre('x')
-  return { x, centre: x, y: centre('y'), head: centre('head'), hip: centre('hip'),
+  return { y: centre('y'), head: centre('head'), hip: centre('hip'),
     floor: centre('floor'), axis: centre('axis'), size: centre('size'), span: centre('span') }
 }
 
@@ -219,6 +218,8 @@ export function createMoves({ arms = false, outline = false, rejected = () => {}
   let jumpedAt = -Infinity
   let readyToRaise = false
   let inRest = false
+  let inMeet = false
+  let chair = null
   let wrists = []
 
   function relearn() {
@@ -287,7 +288,7 @@ export function createMoves({ arms = false, outline = false, rejected = () => {}
     return first
   }
 
-  function see({ at, width, bodies, dark = false, rest = false }) {
+  function see({ at, width, bodies, dark = false, rest = false, meet = false }) {
     if (at <= seenAt) return NONE
     if (at - seenAt >= 500) facingSign = createSign({ holdMs: 300, initial: SIGN.nobody })
     seenAt = at
@@ -297,6 +298,8 @@ export function createMoves({ arms = false, outline = false, rejected = () => {}
       relearn()
     }
     oldWidth = width
+    if (meet && !inMeet) chair = null
+    inMeet = meet
     const reject = why => { rejected(why); return null }
     if (dark) for (const body of bodies) rejected('Too dark')
     const people = dark ? [] : bodies.map(joints => upperBody(joints, arms, width, reject)).filter(Boolean)
@@ -317,6 +320,7 @@ export function createMoves({ arms = false, outline = false, rejected = () => {}
 
     const before = player
     const look = describe(body, at)
+    if (arms) chair ??= look.x / width
     player = follow(look, before)
     // The model sometimes sees one person twice. That's nobody else. Whoever was seen beside the player before is.
     const isBeside = other && at - togetherAt < KEEP_POSE_MS
@@ -348,7 +352,7 @@ export function createMoves({ arms = false, outline = false, rejected = () => {}
     if (base && quiet && !jumps.inAir() && at - jumpedAt >= 650 && changedHeight(player, base)) {
       newStance.push(look)
       if (at - newStance[0].at >= RELEARN_MS && newStance.length >= 8) {
-        base = { ...stance(newStance), x: base.x, centre: base.centre }
+        base = stance(newStance)
         newStance = []
         duck = jumpDuck = false
         jumps.reset()
@@ -358,7 +362,7 @@ export function createMoves({ arms = false, outline = false, rejected = () => {}
     else if (quiet) {
       risen.push(look)
       if (at - risen[0].at >= RISEN_MS && risen.length >= 6) {
-        base = { ...stance(risen), x: base.x, centre: base.centre }
+        base = stance(risen)
         risen = []
         hasRisen = true
         lowAgain = []
@@ -386,14 +390,15 @@ export function createMoves({ arms = false, outline = false, rejected = () => {}
       lowAgain = lowAgain.filter(sample => at - sample.at <= LOW_AGAIN_MS + 100)
       lowAgain.push(look)
       if (at - lowAgain[0].at >= LOW_AGAIN_MS) {
-        base = { ...stance(lowAgain.slice(-20)), x: base.x, centre: base.centre }
+        base = stance(lowAgain.slice(-20))
         lowAgain = []
         duck = jumpDuck = false
         jumps.reset()
       }
     }
     const inAir = jumps.inAir() || at - jumpedAt < (arms ? 650 : 220)
-    const side = fixed((middle.x - x) / middle.size * 100)
+    const centre = (arms ? chair : 0.5) * width
+    const side = fixed((centre - x) / middle.size * 100)
     const lean = fixed((axis - middle.axis) / middle.size * 230)
 
     if (base && before && quiet && !duck && !inAir && !newStance.length && Math.abs(low) < 0.16) {
@@ -401,7 +406,6 @@ export function createMoves({ arms = false, outline = false, rejected = () => {}
       base.y = mix(base.y, y, drift)
       if (head !== null && base.head !== null) base.head = mix(base.head, head, drift)
       base.size = mix(base.size, look.size, drift)
-      if (Math.abs(x - base.centre) < base.size * 0.28) base.x = mix(base.x, x, drift)
     }
 
     const framingBody = body.head && player.head !== null ? { ...body, head: [body.head[0], player.head] } : body

@@ -96,8 +96,8 @@ test('a passer-by cannot steal the body, and a much smaller player can take over
   wait(400)
   assert.equal(look(child).sign, SIGN.nobody)
   wait(800)
-  assert.equal(watch(child).at(-1).side, 0, 'the child starts in their own middle')
-  assert.ok(travel(look, 0.72, 0.66, 0.72, 0.1).side >= 50)
+  assert.equal(watch(child).at(-1).side, -100, 'the child is right of the picture middle')
+  assert.equal(travel(look, 0.72, 0.55, 0.72, 0.1).side, 0)
 })
 
 test('after a gap the same person can come back somewhere else', () => {
@@ -105,22 +105,35 @@ test('after a gap the same person can come back somewhere else', () => {
   watch(person())
   assert.equal(look().sign, SIGN.nobody)
   wait(1_200)
-  assert.equal(watch(person({ x: 0.74 })).at(-1).side, 0)
-  assert.ok(travel(look, 0.74, 0.61).side >= 50)
+  assert.equal(watch(person({ x: 0.74 })).at(-1).side, -95)
+  assert.equal(travel(look, 0.74, 0.55).side, 0)
 })
 
-test('rest learns a new middle without passing control to someone behind the player', () => {
+test('a player who waits at the side in rest can walk back to the same picture middle', () => {
   const see = createMoves()
-  const adult = person({ x: 0.57 })
-  const moved = person({ x: 0.47 })
-  const behind = person({ x: 0.61, size: 0.1 })
-  for (let at = 0; at < 1_000; at += 40) see({ at, width: 1.1, bodies: [adult] })
-  for (let i = 0; i < 5; i++) see({ at: 1_000 + 40 * i, width: 1.1, bodies: [person({ x: 0.55 - i * 0.02 })] })
-  assert.ok(see({ at: 1_200, width: 1.1, bodies: [moved] }).side >= 50)
-  let pose
-  for (let at = 1_240; at < 2_000; at += 40) pose = see({ at, width: 1.1, bodies: [behind, moved], rest: true })
-  assert.equal(pose.sign, SIGN.good)
-  assert.equal(pose.side, 0)
+  let at = 0
+  const look = (x, rest = false) => see({ at: at += 40, width: 1.1, bodies: [person({ x })], rest })
+  for (let i = 0; i < 25; i++) assert.equal(look(0.55).side, 0)
+  for (let i = 1; i <= 10; i++) look(0.55 - i * 0.011)
+  assert.equal(look(0.44).side, 55)
+  for (let i = 0; i < 75; i++) assert.equal(look(0.44, true).side, 55)
+  for (let i = 1; i <= 10; i++) look(0.44 + i * 0.011, true)
+  assert.equal(look(0.55, true).side, 0)
+  assert.equal(look(0.55).side, 0)
+})
+
+test('the seated middle is fixed through rest and changes at the next hello', () => {
+  const see = createMoves({ arms: true })
+  let at = 0
+  const look = (x, step = 'play') => see({
+    at: at += 40, width: 1.1, bodies: [person({ x, seated: true })], rest: step === 'rest', meet: step === 'meet',
+  })
+  assert.equal(look(0.68, 'meet').side, 0)
+  for (let i = 1; i <= 10; i++) look(0.68 - i * 0.008)
+  const atSide = look(0.60).side
+  assert.ok(atSide >= 40)
+  for (let i = 0; i < 75; i++) assert.equal(look(0.60, 'rest').side, atSide)
+  assert.equal(look(0.60, 'meet').side, 0)
 })
 
 test('seated play uses head and shoulders, counts a slow reach, and re-arms at the chest', () => {
@@ -189,10 +202,12 @@ test('recorded shoulders and feet give nine jumps, and moving toward the right s
   assert.deepEqual(jumps, [2560, 4659, 6727, 8827, 10928, 13060, 15151, 17248, 19349])
   const { look, watch } = camera({}, width)
   const [, frame] = recording.hops[0]
-  watch(recorded(frame))
-  assert.ok(look(recorded(frame, -0.13)).side >= 50)
-  assert.ok(look(recorded(frame)).side === 0)
-  assert.ok(look(recorded(frame, 0.13)).side <= -50)
+  const joints = recorded(frame)
+  const center = width / 2 - (joints[11][0] + joints[12][0]) / 2
+  watch(recorded(frame, center))
+  assert.ok(look(recorded(frame, center - 0.13)).side >= 50)
+  assert.equal(look(recorded(frame, center)).side, 0)
+  assert.ok(look(recorded(frame, center + 0.13)).side <= -50)
 })
 
 test('recorded lunges show a lowered pose without a jump', () => {
@@ -329,7 +344,7 @@ test('framing is delayed, the head can cross the top during a jump, and a dim an
   assert.equal(poses.at(-1).sign, SIGN.feet)
 })
 
-test('a child swaying the whole time learns a centre before the first side step', () => {
+test('a child swaying around the picture middle still makes the first side step', () => {
   const poses = frames(30, 5.2, (t, make) => {
     const wave = t % 0.44 / 0.44
     const sway = 0.07 * (1 - 4 * Math.abs(wave - 0.5))
@@ -418,7 +433,7 @@ test('a closer player or a quick handoff can learn a lower stance while a real l
 test('in rest a taller child waiting in the middle takes over from the one who steps aside', () => {
   const poses = frames(30, 5, (t, make) => {
     const first = make({ height: 1.15, across: -0.52 * ramp(t, 1, 2) })
-    const next = make({ height: 1.31, across: 0.06, left: 0.75, right: 0.75 })
+    const next = make({ height: 1.31, across: 0, left: 0.75, right: 0.75 })
     return { rest: t > 2.4, bodies: t > 2.2 ? [first, next] : [first] }
   })
   assert.ok(poses.filter(({ t }) => t > 3.65).every(({ left, right, side }) => left >= 75 && right >= 75 && Math.abs(side) < 12))

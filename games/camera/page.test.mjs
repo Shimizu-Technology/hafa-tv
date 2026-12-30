@@ -7,7 +7,7 @@ import { createSlots } from '../live/world.mjs'
 import { SIGN } from './moves.mjs'
 import { createCameraInput } from './input.mjs'
 import { createPictures, pictureGap } from './picture.mjs'
-import { createLine, createReport, WORDS } from './mirror.mjs'
+import { createLine, createReport, HOME_ONLY, WORDS } from './mirror.mjs'
 
 const source = readFileSync(process.env.HAFA_CAMERA_PAGE_BEFORE || new URL('./page.js', import.meta.url), 'utf8')
   .replace(/^import .*\n/gm, '')
@@ -68,7 +68,7 @@ function deferred() {
 }
 
 async function cameraPage({ noTv = false, inTrouble = false, step = 'camera', role = 'watch', refuseOff = 0, offReply = null,
-  taken = false, deferReadyView = false, hash = '', hereMs = 0, inputStatus = 200, mirrorStatus = 200, kept = {} } = {}) {
+  taken = false, deferReadyView = false, hash = '', hereMs = 0, inputStatus = 200, mirrorStatus = 200, mirrorError, kept = {} } = {}) {
   const time = clock()
   const dom = new Map()
   const element = id => {
@@ -133,7 +133,7 @@ async function cameraPage({ noTv = false, inTrouble = false, step = 'camera', ro
     if (path.startsWith('/api/mirror?')) {
       const { connection, round, n } = Object.fromEntries(new URL(path, 'https://games.example.test').searchParams)
       small.push({ connection, round: Number(round), n: Number(n), jpeg: options.body, at: time.now() })
-      return answer(mirrorStatus)
+      return answer(mirrorStatus, { error: mirrorError })
     }
     const body = JSON.parse(options.body)
     requests.push({ path, body, at: time.now(), keepalive: options.keepalive })
@@ -157,7 +157,7 @@ async function cameraPage({ noTv = false, inTrouble = false, step = 'camera', ro
         return answer(409, { error: 'stale-stage' })
       }
       if (inputStatus === 0) throw new Error('timed out')
-      return answer(inputStatus)
+      return typeof inputStatus === 'string' ? answer(409, { error: inputStatus }) : answer(inputStatus)
     }
     const on = body.fields.on
     if (claim?.on === on) {
@@ -203,7 +203,7 @@ async function cameraPage({ noTv = false, inTrouble = false, step = 'camera', ro
     createCameraInput: options => createCameraInput({ ...options, setTimer: time.setTimeout, clearTimer: time.clearTimeout }),
     createPictures: options => createPictures({ ...options, setTimer: time.setTimeout, clearTimer: time.clearTimeout }),
     createShrinker: () => ({ take: async () => 'a small picture', letGo() {} }), pictureGap,
-    isIPad: () => false, createLine, createReport, WORDS, createOutline: () => ({ draw() {}, clear() {} }),
+    isIPad: () => false, createLine, createReport, HOME_ONLY, WORDS, createOutline: () => ({ draw() {}, clear() {} }),
     createRestGesture: () => () => false, SIGN,
   }
   await runInNewContext(`(async () => { ${source}\n})()`, context)
@@ -581,7 +581,10 @@ test('the report counts what the camera saw and heard without copying identifier
   report.answer(85, 200)
   report.heard(3_200, true)
   report.answer(400, 0)
-  report.answer(140, 429)
+  report.answer(140, 429, 'heartbeat')
+  report.answer(150, 409, 'pose', 'old-number')
+  report.answer(150, 409, 'pose', 'some private text')
+  report.pictureRefused('home-only')
   report.endLook(4_000)
   report.expect(4_000, false)
   const text = report.text(5_000, 'iPhone Private-Device-Identifier CriOS', 5)
@@ -593,11 +596,12 @@ test('the report counts what the camera saw and heard without copying identifier
   assert.match(text, /I can’t see your head\) 2.0 s/)
   assert.match(text, /Model \(half \/ 95%\): 14 \/ 22 ms/)
   assert.match(text, /Brightness \(half \/ darkest tenth\): 38 \/ 38 of 255/)
-  assert.match(text, /Round trips \(half \/ 95%\): 85 \/ 140 ms/)
+  assert.match(text, /Round trips \(half \/ 95%\): 140 \/ 150 ms/)
   assert.match(text, /Given-up requests: 1/)
-  assert.match(text, /Refused requests: 1/)
+  assert.match(text, /Refused requests: heartbeat HTTP 429 1, pose old-number 1, pose HTTP 409 1/)
+  assert.ok(text.includes('Picture to the TV: home-only. ' + HOME_ONLY))
   assert.match(text, /Seconds without a word: 1.0 s/)
-  assert.doesNotMatch(text, /Private-Device-Identifier|22, ?27/)
+  assert.doesNotMatch(text, /Private-Device-Identifier|22, ?27|some private text/)
 })
 
 test('light in front is suggested after three seconds of fresh empty looks', async () => {
@@ -763,11 +767,12 @@ test('with "Outline only" from the last time no picture is ever sent, and away f
   await quiet.start()
   await quiet.advance(1_000)
   assert.ok(quiet.small.every(({ jpeg }) => !jpeg))
-  const away = await cameraPage({ mirrorStatus: 403 })
+  const away = await cameraPage({ mirrorStatus: 403, mirrorError: 'home-only' })
   await away.start()
   await away.advance(1_000)
   assert.deepEqual(away.small.map(({ jpeg }) => jpeg), [null], 'and that without a picture')
-  assert.equal(away.privacy(), 'No picture leaves this device.')
+  assert.equal(away.privacy(), HOME_ONLY)
+  assert.ok(away.inputs().length > 0, 'outline poses still go to the TV')
   assert.ok(away.isHidden('outline-only'))
 })
 
@@ -895,4 +900,23 @@ test('a refused lens switch leaves the working camera and its seat in place', as
   page.look(cleanPose({ side: 55 }))
   await page.advance(70)
   assert.equal(page.inputs().at(-1).body.more[1], 55)
+})
+
+
+test('after an old-round answer, poses wait for the next round view', async () => {
+  const page = await cameraPage()
+  await page.start()
+  page.inputStatus('old-round')
+  await page.advance(100)
+  const sent = page.inputs().length
+  assert.ok(sent > 1)
+  page.look(cleanPose())
+  await page.advance(400)
+  assert.equal(page.inputs().length, sent)
+  page.inputStatus(200)
+  page.stage('run', 'camera')
+  page.look(cleanPose())
+  await page.advance(100)
+  assert.ok(page.inputs().length > sent)
+  assert.equal(page.inputs().at(-1).body.round, 3)
 })

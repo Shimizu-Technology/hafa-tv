@@ -37,6 +37,13 @@ main {
 .mirror > * { position: absolute; inset: 0; width: 100%; height: 100%; }
 [data-preview="on"] .mirror { visibility: visible; }
 .mirror video, .mirror canvas { transform: scaleX(-1); }
+.mirror[data-turned="true"] video {
+  inset: 50% auto auto 50%;
+  width: calc(100% / var(--shape));
+  height: calc(100% * var(--shape));
+  object-fit: fill;
+  transform: translate(-50%, -50%) scaleX(-1) rotate(var(--turn));
+}
 .edge { border-block: .3rem solid transparent; }
 [data-edge="top"] .edge { border-top-color: var(--warn); }
 [data-edge="bottom"] .edge { border-bottom-color: var(--warn); }

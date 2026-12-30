@@ -3,6 +3,7 @@
 
 import { PoseLandmarker } from '/camera/model/vision_bundle.mjs'
 import { createMoves } from './moves.mjs'
+import { createRotation, drawPicture } from './rotation.mjs'
 import ModuleFactory from '/camera/model/vision_wasm_module_internal.js'
 
 const FILES = { wasmLoaderPath: '/camera/model/vision_wasm_module_internal.js', wasmBinaryPath: '/camera/model/vision_wasm_module_internal.wasm' }
@@ -14,6 +15,9 @@ let light = null
 let dark = false
 let lastLight = -Infinity
 let moves = null
+let shape = null
+let rotation = null
+let canvas = null
 const reasons = []
 
 async function start(delegate) {
@@ -29,7 +33,14 @@ async function start(delegate) {
 }
 
 function look({ picture, at, playing }) {
-  const width = picture.width / picture.height
+  const raw = picture.width / picture.height
+  const wideFrame = raw >= 1
+  if (playing && shape !== wideFrame) {
+    shape = wideFrame
+    rotation = createRotation()
+  }
+  const trial = playing ? rotation.next() : 0
+  const width = trial ? 1 / raw : raw
   const began = performance.now()
   let bodies = []
   let brightness = null
@@ -50,7 +61,11 @@ function look({ picture, at, playing }) {
       dark = sum < 24 * 192 && lit < 0.12 * 192
     }
     lastAt = Math.max(lastAt + 1, Math.round(at)) // The model wants times that go up.
-    marker.detectForVideo(picture, lastAt, ({ landmarks }) => {
+    if (trial) {
+      if (canvas?.width !== picture.height || canvas.height !== picture.width) canvas = new OffscreenCanvas(picture.height, picture.width)
+      drawPicture(canvas.getContext('2d'), picture, canvas.width, canvas.height, trial)
+    }
+    marker.detectForVideo(trial ? canvas : picture, lastAt, ({ landmarks }) => {
       bodies = landmarks.map(body => body.map(({ x, y, visibility }) => [x * width, y, visibility]))
     })
   } finally {
@@ -58,10 +73,13 @@ function look({ picture, at, playing }) {
   }
   const model = performance.now() - began
   if (!playing) return { joints: bodies[0] ?? null, width, model }
+  const { turn, use } = rotation.see(bodies)
+  if (!use) bodies = []
+  const uprightWidth = turn ? 1 / raw : raw
   reasons.length = 0
   moves ??= createMoves({ arms: playing.arms, outline: true, rejected: why => reasons.push(why) })
-  const pose = moves({ at, width, bodies, dark, rest: playing.rest })
-  return { pose, people: bodies.length, reasons, brightness, width, model }
+  const pose = moves({ at, width: uprightWidth, bodies, dark, rest: playing.rest, meet: playing.meet })
+  return { pose, people: bodies.length, reasons, brightness, width: uprightWidth, turn, model }
 }
 
 onmessage = async ({ data }) => {
