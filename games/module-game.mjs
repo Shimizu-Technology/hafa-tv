@@ -55,6 +55,8 @@
 // panel gets it with ctx.photo(photoId, photoStep). A phone's view must never have the photoId, nor a name or
 // year that's still to be guessed. How far the round is, `photoStep`, is no secret.
 //
+// A game with `"body"` is played in front of a camera. games/body/body.mjs makes everything it exports, `body` too.
+//
 // A live game (kind "live") also exports world, step, frame, scene and over, and may export note: games/modules/README.md. When a
 // round's world is over, `advance` is called with its `outcome` as well, and a new stage always begins.
 // A game with `"points": false` in game.json has no points and no places: returning either is an error, every
@@ -343,6 +345,7 @@ export function moduleGame({ manifest, rules, data = {}, year = yearNow }) {
     title,
     goal: manifest.goal,
     group: manifest.group,
+    body: manifest.body ?? null, // Somebody plays it in front of a camera.
     order: manifest.order,
     needs: manifest.needs,
     min,

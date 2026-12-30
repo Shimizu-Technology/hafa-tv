@@ -1,0 +1,389 @@
+// The rules every game for somebody in front of the TV shares: a phone or iPad under the TV is the camera, and a game
+// writes only its own round. games/modules/README.md, "Body games", says how. games/samples/reach/ is one to copy.
+//
+// ready (what it is) -> camera (who's the camera?) -> meet (find your place) -> play (3-2-1 and the round) -> rest -> play
+//   -> ... six rounds at the most. A thumb, in a game that has one, goes from `camera` straight to `play`.
+//
+// `meet`, `play` and `rest` are live rounds, so the outline always moves with whoever stands there. None may last over
+// 150 s, so each of them ends itself. A camera that goes away never ends one through `seat`: the world sees it.
+
+import { BACK_AGAIN, FAR, FEET, HEAD, MIDDLE, OUT_MS, SLOW, STOPS, canPlay, follow, newCrowd, placeOf, steps, takeMiddles } from './people.mjs'
+import { STEP_MS } from '../live/world.mjs'
+
+export * from './people.mjs'
+
+// The same row in every game for one or two, word for word: modules.mjs checks it. Put it first in `options`.
+export const PEOPLE_ROW = Object.freeze({
+  key: 'people',
+  label: 'Who plays',
+  value: 'one',
+  values: Object.freeze([
+    Object.freeze({ value: 'one', label: 'One at a time' }),
+    Object.freeze({ value: 'two', label: 'Two side by side' }),
+  ]),
+})
+
+export const ROUNDS = 6
+const COUNT_STEPS = 3 * 30 // 3, 2, 1
+const READY_MS = 6_000
+const CAMERA_MS = 180_000
+const SOON_MS = 90_000 // A camera that's getting ready keeps the others out for this long.
+const CAMERA_BREATH_MS = 10_000
+const THUMB_BREATH_MS = 4_000
+
+const MEET_MOST = steps(120_000)
+const PLAY_MOST = steps(145_000)
+const REST_MOST = steps(45_000)
+const GONE_MS = 25_000 // Nobody there for so long, in one go.
+const GONE = steps(GONE_MS)
+const SILENT_MS = 3_000 // In the last rest: no word from the camera for so long, and it isn't on any more.
+const OUT = steps(OUT_MS)
+const BACK = steps(700)
+const GLIMPSE = steps(300) // Seen again for so long, and those 25 s start over.
+const NICER = [FAR, MIDDLE, FEET, HEAD]
+const ASK_MOST = steps(6_000) // What only makes it nicer is asked for this long, and then it's good enough.
+const SECOND = steps(8_000) // The first of two waits this long for the other one.
+const HELLO_STEPS = 45
+const MIDDLE_MOST = steps(5_000) // The 3-2-1 waits this long for somebody who isn't in the middle.
+const ARMS_UP = 75
+const ARMS_STEPS = 30
+export const MOST_SECONDS = 90
+
+const isHere = (seats, id) => seats.some(seat => seat.id === id && !seat.away)
+const slotOf = (seats, id) => seats.find(seat => seat.id === id)?.colorSlot
+const clean = value => JSON.parse(JSON.stringify(value))
+
+// Returns everything a rules.mjs must export. The game's own part:
+//
+//   sit       true when somebody on a chair can play all of it. The same as "body": { "sit" } in game.json
+//   seconds   how long a round is, 30 to 90
+//   unit      ['bubble', 'bubbles'], what the score counts
+//   thumb     true when it can be played with a thumb too
+//   begin({ people, little, options, random })           -> the round, which `play` may change. `people` is 1 or 2
+//   play(round, places, { at, left, random })            30 times a second while somebody is there. ms since the start, ms left
+//   show(round)                                          -> the numbers the TV's panel gets, lists in lists
+//   isDone(round)                                        optional: true ends the round before its time
+//   result(round)                                        -> { score, each: [a, b], ... } plain data for `line` and the TV
+//   line(results)                                        -> one friendly, true line about the last one of them
+//   tv(state)                                            optional: more for the TV's view, such as an option
+export function bodyGame({ sit, seconds, unit, thumb = false, begin, play, show, isDone = () => false, result, line, tv: own = () => ({}) }) {
+  if (typeof sit !== 'boolean' || !(seconds >= 30 && seconds <= MOST_SECONDS)) throw new TypeError(`a body game needs sit and 30 to ${MOST_SECONDS} seconds`)
+  const PLAY_STEPS = seconds * 30
+
+  // ---------------------------------------------------------------- the room's part
+
+  const actions = {
+    camera: { from: 'any', fields: { on: { words: ['soon', 'yes', 'no'] } } },
+    ...(thumb ? { thumb: { from: 'any', fields: {} } } : {}),
+    again: { from: 'any', fields: {} },
+  }
+
+  const start = ({ seats, options, now }) => ({
+    state: {
+      step: 'ready',
+      options: { ...options },
+      people: options.people === 'two' ? 2 : 1,
+      camera: null, // Whose device is the camera.
+      on: false, // Its first picture has come. Until then the TV says that it's getting ready.
+      off: false, // There was one, and it's gone.
+      turning: false, // To another lens. A few seconds without a word.
+      thumb: null, // Who plays with a thumb.
+      little: false,
+      slot: seats[0]?.colorSlot ?? 0,
+      middles: null, // Only sitting: where each of them sat at the last hello.
+      meets: 0,
+      round: 0,
+      results: [], // { by, camera, ...what the game's `result` said }
+      shown: false, // `rest` has a round to talk about: a skipped one has nothing to say.
+      breathAt: 0,
+      breathMs: 0,
+      dueAt: now + READY_MS,
+    },
+  })
+
+  const deadline = state => state.dueAt
+
+  const isLast = state => state.round >= ROUNDS
+  const toCamera = (state, now, off = false) => ({ ...state, step: 'camera', camera: null, on: false, off, turning: false, thumb: null, dueAt: now + CAMERA_MS })
+  const toMeet = (state, meets = 1) => ({ ...state, step: 'meet', on: true, off: false, thumb: null, middles: null, meets, dueAt: null })
+  const toEnd = state => ({ ...state, step: 'over', dueAt: null })
+  // The only way into a round, so there's never a seventh.
+  const toPlay = state => (isLast(state) ? toEnd(state) : { ...state, step: 'play', round: state.round + 1, shown: false, dueAt: null })
+  const toRest = (state, now, breathMs = state.camera ? CAMERA_BREATH_MS : THUMB_BREATH_MS) => ({ ...state, step: 'rest', breathAt: now + breathMs, breathMs, dueAt: null })
+  // After the last round nobody needs a camera any more, so the rest just goes on without one.
+  const withoutCamera = (state, now) => toRest({ ...state, camera: null, on: false }, now, Math.max(1_000, state.breathAt - now))
+  const hasPlayer = (state, seats) => isHere(seats, state.camera) || isHere(seats, state.thumb)
+
+  function advance(state, { seats, now, outcome }) {
+    const to = next => ({ state: next, window: true })
+    if (state.step === 'ready') return to(toCamera(state, now))
+    // Somebody began to set up a camera and never got there: everybody can choose again.
+    if (state.step === 'camera') return to(state.camera === null ? toEnd(state) : toCamera(state, now, true))
+    // A camera that isn't there any more, or says nothing, and nobody just walked out of its picture.
+    const gone = state.camera !== null && (outcome.quiet || !isHere(seats, state.camera))
+    if (state.step === 'meet') {
+      if (gone) return to(toCamera(state, now, true))
+      if (outcome.why === 'done') return to(toPlay({ ...state, middles: outcome.middles }))
+      return to(state.meets < 2 ? toMeet(state, state.meets + 1) : toEnd(state))
+    }
+    if (state.step === 'play') {
+      const next = { ...state, shown: true, results: [...state.results, { ...outcome.result, by: state.thumb ?? state.camera, camera: state.camera !== null }] }
+      if (gone) Object.assign(next, { camera: null, on: false })
+      if (gone && !isLast(state)) return to(toCamera(next, now, true))
+      return to(toRest({ ...next, thumb: isHere(seats, state.thumb) ? state.thumb : null }, now))
+    }
+    if (gone && !isLast(state)) return to(toCamera(state, now, true))
+    if (outcome.why === 'gone') return to(withoutCamera(state, now))
+    return to(outcome.why === 'again' ? toPlay(state) : toEnd(state))
+  }
+
+  function act(state, { seats, player, action, now }) {
+    const isChoosing = state.step === 'ready' || state.step === 'camera'
+    if (action.type === 'camera') {
+      const mine = state.camera === player.id
+      if (action.on === 'no') {
+        if (!mine) return { state }
+        if (state.step === 'rest' && isLast(state)) return { state: withoutCamera(state, now), window: true }
+        // The round it cuts off doesn't count as one of the six.
+        const round = state.step === 'play' ? state.round - 1 : state.round
+        // Always a new window: within one, the room answers the same tap from memory, and the next "soon" would do nothing.
+        return { state: { ...toCamera(state, now, true), round }, window: true }
+      }
+      if (state.camera !== null && !mine) return { refuse: 'already' }
+      if (!isChoosing) return !mine ? { refuse: 'not-now' } : { state: state.turning === (action.on === 'soon') ? state : { ...state, turning: !state.turning } }
+      if (mine && action.on === 'soon') return { state } // Said twice: its time doesn't start over.
+      const next = { ...state, camera: player.id, slot: player.colorSlot }
+      if (action.on === 'yes') return { state: toMeet(next), window: true }
+      return { state: { ...next, step: 'camera', on: false, off: false, thumb: null, dueAt: now + SOON_MS }, window: state.step === 'ready' }
+    }
+    if (thumb && action.type === 'thumb') {
+      const isNext = state.step === 'rest' && state.camera === null && !isLast(state) && now >= state.breathAt
+      if (!isChoosing && !isNext) return { refuse: 'not-now' }
+      if (state.camera !== null && state.camera !== player.id) return { refuse: 'already' } // Somebody is just setting it up.
+      return { state: toPlay({ ...state, camera: null, on: false, off: false, thumb: player.id, little: player.little, slot: player.colorSlot }), window: true }
+    }
+    if (action.type === 'again') {
+      const isReady = state.step === 'rest' && !isLast(state) && now >= state.breathAt && hasPlayer(state, seats)
+      return isReady ? { state: toPlay(state), window: true } : { refuse: 'not-now' }
+    }
+    return { refuse: 'unknown' }
+  }
+
+  function seat(state, { player, change, now }) {
+    if (!['left', 'removed', 'away'].includes(change)) return { state }
+    if (state.step === 'camera' && state.camera === player.id) return { state: toCamera(state, now, true), window: true }
+    if (state.step === 'rest' && isLast(state) && state.camera === player.id) return { state: withoutCamera(state, now), window: true }
+    // Whoever is still here gets the buttons at once.
+    if (state.step === 'rest' && state.camera === player.id && change !== 'away') return { state: toCamera(state, now, true), window: true }
+    if (state.step === 'rest' && state.thumb === player.id && change !== 'away') return { state: { ...state, thumb: null } }
+    return { state } // In a live round the world sees who's gone.
+  }
+
+  function skip(state, { seats, by, now }) {
+    // The first screen goes by with OK on the remote. A phone has its buttons there.
+    if (state.step === 'ready') return by === 'crown' ? { refuse: 'not-now' } : { state: toCamera(state, now), window: true }
+    if (state.step === 'meet') return { state: toPlay(state), window: true }
+    if (state.step === 'play') return { state: toRest(state, now), window: true }
+    // With nobody to play, the phones have their buttons.
+    if (state.step === 'rest' && (isLast(state) || hasPlayer(state, seats))) return { state: toPlay(state), window: true }
+    return { refuse: 'not-now' }
+  }
+
+  const bestOf = results => (results.length === 0 ? null : Math.max(...results.map(({ score }) => score)))
+  const counted = n => `${n} ${n === 1 ? unit[0] : unit[1]}`
+
+  function finished(state, { seats, early }) {
+    if (state.step !== 'over' && !(early && state.results.length > 0)) return null
+    const { results } = state
+    const best = bestOf(results)
+    const camera = results.findLast(one => one.camera)?.by
+    const note = ({ id }) => {
+      const mine = results.filter(one => one.by === id && !one.camera)
+      if (mine.length > 0) return `Best: ${counted(bestOf(mine))}`
+      return id === camera ? 'Was the camera' : results.length > 0 ? 'Played or cheered' : 'Ready for next time'
+    }
+    return {
+      moment: best === null
+        ? { title: 'See you next time!', text: 'Nobody played this time', ids: [] }
+        : { title: `Best: ${counted(best)}!`, text: results.length === 1 ? 'One round together' : `${results.length} rounds together`, ids: [] },
+      standings: seats.map(player => ({ id: player.id, place: null, note: note(player) })),
+    }
+  }
+
+  // What the TV and the phones both know.
+  function common(state, seats) {
+    const last = state.shown ? state.results.at(-1) : null
+    return {
+      slot: slotOf(seats, state.camera ?? state.thumb) ?? state.slot,
+      actorId: seats.some(({ id }) => id === state.thumb) ? state.thumb : null,
+      round: state.round,
+      score: last?.score ?? null,
+      best: bestOf(state.results),
+      line: last ? line(state.results) : null,
+      last: isLast(state),
+      off: state.off,
+      unit,
+      pill: ['play', 'rest'].includes(state.step) ? `Round ${state.round} of ${ROUNDS}` : '',
+    }
+  }
+  const peopleOf = state => (state.thumb === null ? state.people : 1)
+
+  function tv(state, { seats }) {
+    const view = common(state, seats)
+    return {
+      ...own(state),
+      step: state.step,
+      ...(state.step === 'play' && state.thumb !== null ? { phase: 'thumb-play' } : {}), // For the line at the top.
+      ...view,
+      // The second colour is somebody else's in the room, or one that looks different.
+      slots: [view.slot, seats.find(({ colorSlot }) => colorSlot !== view.slot)?.colorSlot ?? (view.slot + 4) % 8],
+      who: seats.map(({ id, colorSlot }) => ({ id, slot: colorSlot })),
+      result: state.shown ? state.results.at(-1) : null,
+      camera: state.camera !== null && state.on, // The small sign that it's on.
+      soon: state.camera !== null && !state.on,
+      turning: state.turning,
+      byThumb: state.thumb !== null,
+      people: peopleOf(state),
+      sit,
+      thumb,
+      breath: steps(state.breathMs),
+    }
+  }
+
+  // For the camera page (games/camera/) too: `body` is what it goes by. Its `step` is never 'ready', because the buttons
+  // are there from the first moment.
+  function phone(state, { seats, player, now }) {
+    const isChoosing = state.step === 'ready' || state.step === 'camera'
+    const role = state.camera === player.id ? 'camera' : state.thumb === player.id ? 'thumb' : isChoosing ? null : 'watch'
+    const step = isChoosing ? 'camera' : state.step
+    return {
+      step,
+      body: { step, role, people: peopleOf(state), sit },
+      ...common(state, seats),
+      thumb,
+      camera: state.camera !== null && state.on,
+      cameraId: seats.some(({ id }) => id === state.camera) ? state.camera : null,
+      waitMs: state.step === 'rest' ? Math.max(0, state.breathAt - now) : 0,
+    }
+  }
+
+  // ---------------------------------------------------------------- the live rounds
+
+  function world(state, { seats, random }) {
+    if (!['meet', 'play', 'rest'].includes(state.step)) return null
+    const who = state.camera ?? state.thumb
+    const by = state.camera === null ? 'thumb' : 'camera'
+    const count = peopleOf(state)
+    const base = { kind: state.step, who, step: 0, crowd: newCrowd({ by, count, sit, middles: state.middles }), end: null }
+    if (state.step === 'meet') return { ...base, part: 0, inPart: 0, first: 0, asked: Array(count).fill(0), middles: null }
+    if (state.step === 'rest') return { ...base, hold: 0, breath: steps(state.breathMs), last: isLast(state) }
+    const little = by === 'thumb' ? state.little : seats.some(player => player.little)
+    return {
+      ...base,
+      clock: -COUNT_STEPS, // Stands still while nobody's there.
+      waited: 0,
+      still: false,
+      away: 0,
+      round: begin({ people: count, little, options: state.options, random }),
+    }
+  }
+
+  function step(world, inputs, random) {
+    world.step += 1
+    follow(world.crowd, inputs[world.who], world.step * STEP_MS, world.kind !== 'play' || world.clock < 0)
+    if (world.kind === 'meet') meetStep(world)
+    if (world.kind === 'play') playStep(world, random)
+    if (world.kind === 'rest') restStep(world)
+    return world
+  }
+
+  function meetStep(world) {
+    const { crowd } = world
+    if (world.step >= MEET_MOST) { world.end = 'late'; return }
+    if (crowd.quietMs >= GONE_MS) { world.end = 'gone'; return }
+    if (world.part === 0) {
+      // Feet that stay behind a table are no reason to stand there for ever: after 6 s it goes on with whoever is seen.
+      if (!crowd.word) { world.inPart = 0; return }
+      const fine = crowd.people.filter((person, i) => {
+        if (NICER.includes(person.sign)) world.asked[i] += 1
+        return canPlay(person) && (!NICER.includes(person.sign) || world.asked[i] > ASK_MOST)
+      }).length
+      // Whoever came alone plays alone, but not before the other one had time to come too.
+      world.first = fine > 0 ? world.first + 1 : 0
+      world.inPart = fine === crowd.count || world.first > SECOND ? world.inPart + 1 : 0
+      if (world.inPart >= BACK) Object.assign(world, { part: 1, inPart: 0 })
+      return
+    }
+    if (crowd.out >= OUT) { Object.assign(world, { part: 0, inPart: 0, first: 0 }); return }
+    world.inPart += 1
+    if (world.inPart >= HELLO_STEPS) Object.assign(world, { end: 'done', middles: takeMiddles(crowd) })
+  }
+
+  function playStep(world, random) {
+    const { crowd } = world
+    if (world.step >= PLAY_MOST) { world.end = 'time'; return }
+    if (crowd.out > 0) world.away += 1
+    if (world.still) {
+      if (world.away >= GONE) { world.end = 'lost'; return }
+      if (crowd.inPlace >= GLIMPSE) world.away = 0
+      if (crowd.inPlace < BACK) return
+      world.still = false
+    } else if (crowd.out >= OUT) {
+      world.still = true
+      return
+    }
+    if (crowd.out === 0) world.away = 0
+    if (world.clock === -COUNT_STEPS && world.waited < MIDDLE_MOST && crowd.people.some(person => person.sign === MIDDLE)) { world.waited += 1; return }
+    world.clock += 1
+    if (world.clock <= 0) return
+    const at = world.clock * STEP_MS
+    play(world.round, crowd.people.map(person => placeOf(crowd, person, at)), { at, left: (PLAY_STEPS - world.clock) * STEP_MS, random })
+    if (world.clock >= PLAY_STEPS || isDone(world.round)) world.end = 'done'
+  }
+
+  function restStep(world) {
+    const { crowd } = world
+    if (crowd.by === 'camera' && crowd.quietMs >= (world.last ? SILENT_MS : GONE_MS)) { world.end = 'gone'; return }
+    const up = crowd.people.some(({ here, left, right }) => here && left >= ARMS_UP && right >= ARMS_UP)
+    world.hold = up && !world.last && world.step > world.breath ? world.hold + 1 : 0
+    if (world.hold >= ARMS_STEPS) world.end = 'again'
+    else if (world.step >= (world.last ? world.breath : REST_MOST)) world.end = 'enough'
+  }
+
+  function over(world) {
+    if (world.end === null) return null
+    const { crowd } = world
+    const quiet = crowd.by === 'camera' && crowd.quietMs >= OUT_MS
+    if (world.kind === 'meet') return { why: world.end, quiet, middles: world.middles }
+    return world.kind === 'play' ? { why: world.end, quiet, result: clean(result(world.round)) } : { why: world.end, quiet }
+  }
+
+  // [kind, head, a list for each place, mirror, what the game shows]
+  //   kind 1, meet: head is [0 looking for the place or 1 hello, steps in it]
+  //   kind 2, play: [clock, 0 or the sign while it stands still (6: somebody's back, and it's about to go on), steps of a round]
+  //   kind 3, rest: [steps, steps with both arms up, steps to breathe]
+  //     and last in each head: 1 when the line to the camera isn't good
+  //   a place: [1 when seen, calm sign, side, crouch, jumps so far, moved, ...size: 3 numbers, none before anybody was seen]
+  //   mirror: [the picture's width in % of its height, 13 joints of A, 13 of B] as the TV shows them, or [] without a word
+  // The TV's panel makes it all into what `draw` gets: games/body/screen.js.
+  function frame(world) {
+    const { crowd } = world
+    const places = crowd.people.map(person => [
+      person.here ? 1 : 0, person.says, person.side, person.crouch, person.jumps % 100, person.moved,
+      ...(person.size ?? []).map(n => Math.round(n * 100) / 100),
+    ])
+    const mirror = crowd.by === 'camera' && crowd.word
+      ? [crowd.wide, ...crowd.people.map(({ here, joints }) => (here && joints ? joints.flatMap(at => at ?? [-1, -1]) : []))] : []
+    const rest = [places, mirror]
+    const shaky = crowd.shaky > 0 ? 1 : 0
+    if (world.kind === 'meet') return [1, [world.part, world.inPart, shaky], ...rest, []]
+    if (world.kind === 'rest') return [3, [world.step, world.hold, Math.max(0, world.breath - world.step), shaky], ...rest, []]
+    // It stands still and there's no word just now: until that's long enough to say so, it's the line all the same.
+    const why = crowd.people.map(({ sign }) => sign).find(sign => STOPS.includes(sign)) ?? SLOW
+    return [2, [world.clock, world.still ? (crowd.out === 0 ? BACK_AGAIN : why) : 0, PLAY_STEPS, shaky], ...rest, show(world.round)]
+  }
+
+  const scene = () => ({}) // Every frame has everything.
+
+  return { body: { sit, thumb }, actions, start, deadline, advance, act, seat, skip, tv, phone, finished, world, step, frame, scene, over }
+}

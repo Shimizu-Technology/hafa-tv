@@ -1,0 +1,308 @@
+/* The phone panel of every body game. The server writes the game's own id where it says game-body. */
+.game-body .body-page {
+  flex: 1 0 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 8px 4px 16px;
+  text-align: center;
+}
+
+.game-body .body-me {
+  width: 190px;
+  height: 190px;
+  pointer-events: none;
+}
+
+.game-body .body-head {
+  margin: 0;
+  font-size: 29px;
+  line-height: 1.15;
+  font-weight: 900;
+  overflow-wrap: anywhere;
+  text-wrap: balance;
+}
+
+.game-body .body-text {
+  max-width: 21em;
+  min-height: 24px;
+  margin: 0;
+  font-size: 18px;
+  line-height: 24px;
+  overflow-wrap: anywhere;
+  text-wrap: balance;
+}
+
+.game-body .body-more {
+  margin: 6px 0 0;
+  font-size: 16px;
+}
+
+.game-body .body-buttons {
+  width: 100%;
+  max-width: 440px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 10px;
+}
+
+.game-body .body-big {
+  min-height: 84px;
+  padding: 12px;
+  border-radius: 24px;
+  font-size: 21px;
+  font-weight: 900;
+}
+
+.game-body .body-small {
+  width: 100%;
+}
+
+/* Which device is the camera? The one in the hand is the large one. */
+.game-body .body-safe {
+  max-width: 21em;
+  margin: 0;
+  font-size: 18px;
+  line-height: 24px;
+  font-weight: 700;
+  color: var(--gold);
+  text-wrap: balance;
+}
+
+.game-body .body-this {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 150px;
+  font-size: 26px;
+}
+
+.game-body .body-device {
+  position: relative;
+  width: 38px;
+  height: 62px;
+  border-radius: 8px;
+  background: var(--ink-dark);
+}
+
+.game-body .body-device::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 18px;
+  height: 18px;
+  margin: -9px 0 0 -9px;
+  border-radius: 50%;
+  background: var(--gold);
+}
+
+.game-body .body-other {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  width: 100%;
+  min-height: 78px;
+  font-size: 20px;
+}
+
+.game-body .body-other small {
+  font-size: 16px;
+  font-weight: 600;
+  opacity: 0.85;
+}
+
+.game-body .body-steps {
+  margin: 0;
+  padding: 0 0 0 1.4em;
+  font-size: 20px;
+  line-height: 1.35;
+  text-align: left;
+}
+
+.game-body .body-steps li {
+  margin-bottom: 8px;
+}
+
+/* For a thumb, in a game that has one. */
+.game-body .body-pad {
+  position: relative;
+  flex: 1 1 200px;
+  min-height: 190px;
+  overflow: hidden;
+  border-radius: 28px;
+}
+
+.game-body .body-words {
+  margin: 0;
+  padding: 4px 8px 10px;
+  text-align: center;
+  font-size: 21px;
+  line-height: 28px;
+  font-weight: 800;
+}
+
+.game-body .body-press {
+  flex: 0 0 auto;
+  min-height: 128px;
+  margin-top: 12px;
+  border: 0;
+  border-radius: 28px;
+  background: var(--gold);
+  color: var(--ink-dark);
+  font-size: 40px;
+  font-weight: 900;
+  -webkit-tap-highlight-color: transparent;
+  transition: transform 0.08s ease-out;
+}
+
+.game-body .body-press.is-down {
+  transform: scale(0.96);
+}
+
+/* A short phone: the figure is smaller, so that the thumb has its place. */
+@media (max-height: 700px) {
+  .game-body .body-me {
+    width: 104px;
+    height: 104px;
+  }
+
+  .game-body .body-words {
+    font-size: 19px;
+  }
+
+  .game-body .body-press {
+    min-height: 100px;
+  }
+
+  .game-body .body-big {
+    min-height: 68px;
+  }
+
+  .game-body .body-this {
+    min-height: 116px;
+  }
+
+  .game-body .is-which .body-head {
+    font-size: 26px;
+  }
+}
+
+/* On its side: a thumb on each half. */
+@media (orientation: landscape) and (max-height: 500px) {
+  .game-body.is-pad {
+    flex-direction: row;
+  }
+
+  .game-body.is-pad .body-words {
+    flex: 0 0 130px;
+    align-self: center;
+  }
+
+  .game-body .body-pad {
+    min-height: 150px;
+  }
+
+  /* The figure beside the words, so that the buttons are there without scrolling. */
+  .game-body .body-page {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-content: center;
+    gap: 6px 14px;
+    padding: 0 4px;
+  }
+
+  .game-body .body-page > * {
+    grid-column: 2;
+  }
+
+  .game-body .body-page > .body-me {
+    grid-column: 1;
+    grid-row: 1 / span 4;
+    align-self: center;
+  }
+
+  .game-body .body-head {
+    font-size: 24px;
+  }
+
+  .game-body .body-text {
+    max-width: none;
+    font-size: 17px;
+    line-height: 21px;
+  }
+
+  .game-body .body-buttons {
+    max-width: none;
+    flex-direction: row;
+    margin-top: 4px;
+  }
+
+  .game-body .body-buttons > * {
+    flex: 1 1 0%;
+    min-width: 0;
+    min-height: 64px;
+    font-size: 18px;
+  }
+
+  .game-body .body-page.is-which {
+    display: flex;
+    gap: 8px;
+  }
+
+  .game-body .is-which .body-safe {
+    max-width: none;
+  }
+
+  .game-body .is-which .body-buttons > * {
+    min-height: 104px;
+  }
+
+  .game-body .body-steps {
+    font-size: 17px;
+  }
+
+  .game-body .body-more {
+    margin: 0;
+  }
+
+  .game-body .body-press {
+    flex: 0 0 38%;
+    margin: 0 0 0 12px;
+  }
+}
+
+@media (min-width: 700px) and (min-height: 900px) {
+  .game-body .body-me {
+    width: 300px;
+    height: 300px;
+  }
+
+  .game-body .body-head {
+    font-size: 42px;
+  }
+
+  .game-body .body-text,
+  .game-body .body-words {
+    font-size: 25px;
+    line-height: 34px;
+  }
+
+  .game-body .body-press {
+    min-height: 180px;
+    font-size: 54px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .game-body .body-press {
+    transition: none;
+  }
+}
