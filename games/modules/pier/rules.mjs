@@ -429,7 +429,7 @@ export function world(state, { seats, random }) {
       knows: -Infinity, // When the newest picture of them was taken.
       stood: [0, 0], // Side and crouch in it.
       lost: false, // Was there one without them since?
-      gaps: [], // The last few times in which they may have done something nobody saw: { from, to }.
+      gaps: [], // The last few times in which they may have done something nobody saw: { from, to, of }. of: only that kind.
       ducks: [], // The last few: { from, to, on }. `to` is the last picture that showed it.
       leaps: [], // When the last few jumps began.
       aside: { '-1': null, 1: null }, // The last time on each side, the same way.
@@ -553,7 +553,7 @@ function runStep(world, jumped) {
   const made = madeAt(body, now)
   const inAir = world.step * STEP_MS < body.airUntil
   if (jumped) world.leaps = [...world.leaps.slice(-3), made]
-  watch(world, now)
+  watch(world, now, jumped)
   const last = world.ducks.at(-1) ?? null
   const duck = held(last, body, body.crouch >= DUCK && !inAir, now)
   if (duck !== null) world.ducks = [...(last?.on || !duck.on ? world.ducks.slice(0, -1) : world.ducks.slice(-3)), duck]
@@ -568,19 +568,21 @@ function runStep(world, jumped) {
   if (world.clock >= RUN_STEPS) world.end = 'done'
 }
 
-function watch(world, now) {
+function watch(world, now, jumped) {
   const { body } = world
   if (!body.seen) world.lost = true
   const at = takenAt(body, now)
   if (!body.seen || at <= world.knows) return
   const long = at - world.knows
   const hasMoved = Math.abs(body.side - world.stood[0]) + Math.abs(body.crouch - world.stood[1]) >= MOVED
-  if (long > SELDOM_MS || (world.lost && (long > HIDES_MS || hasMoved))) world.gaps = [...world.gaps.slice(-9), { from: world.knows, to: at }]
+  const isLong = long > SELDOM_MS || (world.lost && (long > HIDES_MS || hasMoved))
+  // A jump that shows right after a lost picture may have begun in it.
+  if (isLong || (world.lost && jumped)) world.gaps = [...world.gaps.slice(-9), { from: world.knows, to: at, of: isLong ? null : LOG }]
   Object.assign(world, { knows: at, stood: [body.side, body.crouch], lost: false })
 }
 
 // Could they have done it without anybody seeing it? What's lost lies a little inside the gap.
-const isHidden = ({ gaps, knows }, from, end) => knows <= end || gaps.some(gap => gap.from + STEP_MS < end && gap.to - STEP_MS > from)
+const isHidden = ({ gaps, knows }, kind, from, end) => knows <= end || gaps.some(gap => (gap.of ?? kind) === kind && gap.from + STEP_MS < end && gap.to - STEP_MS > from)
 
 const isWaiting = ({ clock, waited, body }) => clock < 0 && waited < WAITS_MOST && isAside(body)
 // From when the first obstacle is in sight, it may be right to stand at the side.
@@ -618,7 +620,7 @@ function judge(world, thing, { jumped, made, now }) {
   // Later pictures can still tell.
   if (did === 'wait' && (body.unseen > 0 || now < end + DIP_MS + DIP_GAP_MS + STEP_MS * 2 + NEWS_MS)) return undefined
   if (world.knows <= end && (body.unseen > 0 || now < end + NEWS_MS)) return undefined
-  if (did === 'wait' || isHidden(world, from, end)) goAway(world, thing)
+  if (did === 'wait' || isHidden(world, thing.kind, from, end)) goAway(world, thing)
   return miss(world, thing)
 }
 

@@ -501,6 +501,11 @@ test('a bump needs somebody who was seen not doing it: when the looks around the
       }
     }
   }
+  // The camera saw a jump right after one lost look, too late for the log: it may have begun in that look. By itself
+  // such a look hides nothing, a jump without one is just late, and none of it is a duck or a step to the side.
+  const late = (kind, isLost) => watched(kind, 250, ms => (ms === 280 && isLost ? null : { jump: ms === 320 })).state
+  assert.deepEqual([late(LOG, true), late(LOG, false), late(BRANCH, true), late(BARREL, true)], [LET_GO, HIT, HIT, HIT])
+  assert.equal(watched(LOG, 250, ms => (ms === 280 ? null : {})).state, HIT)
   // One lost look is enough for a small jump when they stand differently after it.
   assert.equal(watched(LOG, 83, ms => (ms === -80 ? null : { crouch: isIn(ms, -160, -120) ? 40 : 0 })).state, LET_GO)
 })

@@ -246,8 +246,8 @@ test('nothing ever lies on the figure: what was done is held until it has passed
   let least = 1
   for (const speed of Object.keys(rules.SPEEDS)) {
     for (const [kind, block] of [[rules.LOG, 0], [rules.BRANCH, 0], [rules.BARREL, -1], [rules.BARREL, 1]]) {
-      const does = (from, to) => ms => (kind === rules.LOG ? { jump: from }
-        : kind === rules.BRANCH ? { crouch: between(ms, from, to) ? 100 : 0, jump: to + 67 }
+      const does = (from, to, isUp = false) => ms => (kind === rules.LOG ? { jump: from }
+        : kind === rules.BRANCH ? { crouch: between(ms, from, to) ? 100 : 0, jump: isUp ? to + 67 : NaN }
           : { side: between(ms, from, to) ? -block * 90 : block * 90 }) // And back in its way at once.
       for (const age of [0, 150, 250]) {
         for (const [from, to] of kind === rules.LOG ? [[-600], [-150], [200]] : [[-667, 0], [-100, 160]]) {
@@ -255,6 +255,7 @@ test('nothing ever lies on the figure: what was done is held until it has passed
           assert.equal(state, rules.COUNTED)
           assert.equal(looks.at(-1).size === null || looks.at(-1).size > 1.38, true, 'it has passed')
           if (age <= 150 && from <= -150) least = Math.min(least, slowest(looks))
+          if (kind === rules.BRANCH) assert.equal((await watch({ speed, kind, block, age, look: does(from, to, true), name: `done ${from}, and up` })).state, rules.COUNTED)
         }
       }
       assert.equal((await watch({ speed, kind, block, age: 250, look: () => ({}), name: 'stands' })).state, rules.HIT)

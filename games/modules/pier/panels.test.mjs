@@ -2,6 +2,7 @@
 // than an old TV can. How it looks is for real pages.
 
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { playLiveRound } from '../../live/play.mjs'
 import { pretendTv } from '../../pretend-tv.mjs'
@@ -15,6 +16,8 @@ const { LOG, BRANCH, BARREL } = rules
 // Somebody upright in the middle, but for the arm of theirs that the camera sees on the left of its picture: that's out.
 const BODY = [50, 15, 58, 28, 42, 28, 62, 40, 30, 32, 63, 52, 20, 36, 55, 55, 45, 55, 55, 73, 45, 73, 55, 92, 45, 92]
 const FULL = Math.PI * 2
+const STEP = 1000 / 30
+const { HafaLive } = (window => { new Function('window', readFileSync(new URL('../../live/tv.js', import.meta.url), 'utf8'))(window); return window })({})
 
 function open({ still = false } = {}) {
   const page = pretendTv('pier', folder)
@@ -162,6 +165,98 @@ test('one that is going away: told late it has its star, it is gone in 0.3 s als
   const still = Array.from({ length: 12 }, () => paint(392, 4, 3, 391))
   assert.deepEqual([still[0], still.at(-1)], [1, 0])
   assert.deepEqual([paint(393, 0, 0, 0), paint(394, 0, 0, 0)], [0, 0])
+})
+
+// The real player of the TV, 60 pictures a second. The line is gone while `isGone(ms)`, from when the one thing is here, and
+// then comes a scene. look(ms) is what the body does, without any delay, or `late` ms after it. Returns when each sound was.
+function line({ speed, kind, block = 0, thumb = false, late = 0, isGone = () => false, look, onDraw = () => {}, until = 1_500, page = open() }) {
+  const heard = []
+  page.ctx.sound = name => heard.push([name, Math.round(ms)])
+  const { state, tv } = view('run', thumb ? { camera: null, thumb: 'p1' } : {})
+  state.speed = speed
+  const world = rules.world(state, { seats: SEATS, random: mulberry32(1) })
+  const thing = { n: 9, kind, block, at: 200, practice: false, state: rules.COMING, decided: 0, left: null, shown: true }
+  Object.assign(world, { things: [thing], clock: 160 })
+  page.panel.update({ ...rules.tv(state, { seats: SEATS }), run: tv.run })
+  let ms = 0
+  let picture = null
+  const player = HafaLive.createPlayer({
+    raf: run => { picture = run; return 1 }, cancel: () => { picture = null }, now: () => page.now, broke(error) { throw error }, behind() {},
+  })
+  player.round(1)
+  player.attach(page.panel)
+  let isNext = true
+  let before = -Infinity
+  const from = page.now
+  for (let tick = 1; (ms = (tick - 40) * STEP) < until; tick++) {
+    const pose = look(ms - late)
+    const pressed = pose?.jump > before && pose.jump <= ms - late
+    before = ms - late
+    rules.step(world, { p1: thumb ? { x: 0, y: pose.crouch ? 1 : 0, held: true, button: pressed, pressed, away: false }
+      : { pressed, moreMs: 0, more: [pose ? 0 : 4, 0, pose?.crouch ?? 0, 0, 0, 0, late, 75] } })
+    const f = JSON.parse(JSON.stringify(rules.frame(world)))
+    if (isGone(ms)) isNext = true
+    else {
+      player[isNext ? 'scene' : 'frame']({ r: 1, t: tick, f, ...(isNext ? { s: {} } : {}) })
+      isNext = false
+    }
+    for (const half of [0, 1]) {
+      page.now = from + tick * STEP + half * STEP / 2
+      page.calls.length = 0
+      const run = picture
+      picture = null
+      run?.()
+      onDraw(ms, page, world)
+    }
+  }
+  return { heard, state: thing.state, world, page }
+}
+const when = (heard, name) => heard.filter(([one]) => one === name).map(([, ms]) => ms)
+const isDrawn = (page, wide, high) => page.calls.some(([name, picture]) => name === 'drawImage' && picture.width === wide && picture.height === high)
+
+test('the line was gone for a moment in a run: no hop twice, and none for what was over by then', () => {
+  // The jump is seen, and then nothing for 0.3 s.
+  const early = line({ speed: 'fast', kind: LOG, look: () => ({ jump: -600 }), isGone: ms => ms > -420 && ms < -100 })
+  assert.deepEqual([early.state, when(early.heard, 'hop').length, when(early.heard, 'log').length], [rules.COUNTED, 1, 1])
+  assert.ok(when(early.heard, 'hop')[0] < -400, `${when(early.heard, 'hop')}`)
+  // Jumped, told and passed, all while it was gone.
+  const over = line({ speed: 'fast', kind: LOG, late: 250, look: () => ({ jump: 200 }), isGone: ms => ms > 200 && ms < 1_000 })
+  assert.deepEqual([over.state, when(over.heard, 'hop')], [rules.COUNTED, []])
+})
+
+test('a branch that has gone away stays gone: after a gap in the line, and on a page that has just opened', () => {
+  const nobody = ms => (ms > -1_300 && ms < 1_200 ? null : {})
+  const drawnAt = isGone => {
+    const at = []
+    const { heard } = line({ speed: 'fast', kind: BRANCH, look: nobody, isGone, onDraw: (ms, page) => { if (isDrawn(page, 720, 330)) at.push(ms) } })
+    return { last: Math.max(...at), cues: when(heard, 'branch').length, many: at.length }
+  }
+  const gap = drawnAt(ms => ms > 133 && ms < 1_267)
+  assert.ok(gap.last < 133 && gap.many > 10, `${gap.last}`)
+  assert.equal(gap.cues, 1)
+  // This page opens when it is already on its way out.
+  assert.deepEqual(drawnAt(ms => ms < 300), { last: -Infinity, cues: 0, many: 0 })
+})
+
+test('another run begins from nothing, also when the page missed what was between', () => {
+  const page = open()
+  const look = ms => (ms > -1_300 && ms < 600 ? null : {})
+  line({ speed: 'fast', kind: BRANCH, look, page, until: 800 })
+  let many = 0
+  const next = line({ speed: 'fast', kind: BRANCH, look: () => ({}), page, onDraw: () => { many += isDrawn(page, 720, 330) ? 1 : 0 } })
+  assert.ok(many > 30, `${many}`)
+  assert.deepEqual([when(next.heard, 'branch').length, when(next.heard, 'bonk').length], [1, 1])
+})
+
+test('a jump right after a duck shows at once, and the branch lifts out of its way', () => {
+  for (const speed of ['easy', 'fast']) {
+    for (const thumb of [true, false]) {
+      const { heard, state } = line({ speed, kind: BRANCH, thumb, look: ms => ({ crouch: ms > -667 && ms < 0 ? 100 : 0, jump: 67 }) })
+      const [hop] = when(heard, 'hop')
+      assert.equal(state, rules.COUNTED)
+      assert.ok(hop >= 67 && hop <= 67 + 2 * STEP, `${speed}: ${hop}`)
+    }
+  }
 })
 
 test('at the edge of the picture the frame of the mirror is yellow, and nothing is said', () => {
