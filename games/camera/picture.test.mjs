@@ -23,7 +23,7 @@ function sender({ status = () => 200, takes = () => 0, take = null } = {}) {
       s.most = Math.max(s.most, ++s.waiting)
       if (jpeg) await wait(takes(), signal)
       s.waiting--
-      return signal?.aborted ? 0 : status(to)
+      return { status: signal?.aborted ? 0 : status(to) }
     },
   })
   s.pass = async ms => {

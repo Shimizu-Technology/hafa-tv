@@ -20,6 +20,14 @@ export function isIPad() {
   return /iPad/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1)
 }
 
+export function namedLenses(devices) {
+  const cameras = devices.filter(device => device.kind === 'videoinput' && device.deviceId)
+  const wider = device => /\bultra[ -]*wide\b|\b0[.,]5\s*[x×]/i.test(device.label)
+  const back = cameras.find(device => /^(back|rear|environment)( camera)?$/i.test(device.label))
+    ?? cameras.find(device => /\b(back|rear|environment)\b/i.test(device.label) && !wider(device) && !/telephoto/i.test(device.label))
+  return { wide: cameras.find(device => wider(device) && !/\bfront\b/i.test(device.label))?.deviceId, back: back?.deviceId }
+}
+
 export function createCamera({ video, change, frame, stopped, poses = 1, light = false, rememberChip = false, handsFree = false, previewFirst = false, playing }) {
   const FILES = { library: 'vision_bundle.mjs', loader: 'vision_wasm_module_internal.js', wasm: 'vision_wasm_module_internal.wasm', model: 'pose_landmarker_lite.task' }
   const got = {} // For each: { size, have, bytes }. What has come once stays while this page is open.
@@ -109,7 +117,7 @@ export function createCamera({ video, change, frame, stopped, poses = 1, light =
     }
   }
 
-  async function open(facing, fast = false) {
+  async function open(facing, fast = false, lens = {}) {
     const mine = camera = {
       facing, media: null, worker: null, busy: false, next: null, step: 'get', clock: 'camera',
       asked: fast ? 60 : 30, lastSent: -Infinity, frames: 0, dropped: 0,
@@ -121,6 +129,7 @@ export function createCamera({ video, change, frame, stopped, poses = 1, light =
     try {
       // 4:3 sees more of a person than 16:9, and the model makes it small anyway.
       const size = { facingMode: { ideal: facing }, width: { ideal: 640 }, height: { ideal: 480 } }
+      if (lens.deviceId) size.deviceId = { exact: lens.deviceId }
       const ask = video => navigator.mediaDevices.getUserMedia({ audio: false, video })
       let media
       try {
@@ -129,6 +138,23 @@ export function createCamera({ video, change, frame, stopped, poses = 1, light =
         if (camera !== mine || !previewFirst || !['OverconstrainedError', 'TypeError'].includes(error.name)) throw error
         mine.asked = null
         media = await ask(size)
+      }
+      if (camera === mine && !document.hidden && previewFirst) {
+        mine.media = media
+        let devices = []
+        try { devices = await navigator.mediaDevices.enumerateDevices() } catch {}
+        if (camera !== mine) return
+        mine.lenses = namedLenses(devices)
+        if (lens.preferWide && !lens.deviceId && mine.lenses.wide &&
+          media.getVideoTracks()[0].getSettings().deviceId !== mine.lenses.wide) {
+          for (const track of media.getTracks()) track.stop()
+          try {
+            media = await ask({ ...size, deviceId: { exact: mine.lenses.wide }, frameRate: { ideal: mine.asked ?? 60 } })
+          } catch (error) {
+            if (camera !== mine || document.hidden) return
+            media = await ask(size)
+          }
+        }
       }
       if (camera !== mine || document.hidden) {
         for (const track of media.getTracks()) track.stop()
@@ -180,7 +206,7 @@ export function createCamera({ video, change, frame, stopped, poses = 1, light =
     const worker = mine.worker = new Worker('/camera/worker.js', { type: 'module' })
     worker.onerror = () => { if (camera === mine && mine.worker === worker) finish('The body model could not be loaded.', { again: true }) }
     worker.onmessage = ({ data }) => { if (camera === mine && mine.worker === worker) heard(mine, data) }
-    worker.postMessage({ files: { wasm: got.wasm.bytes, model: got.model.bytes }, poses, light })
+    worker.postMessage({ files: { wasm: got.wasm.bytes, model: got.model.bytes }, poses: typeof poses === 'function' ? poses() : poses, light })
   }
 
   // One thing at a time is waited for, and this is what happens when it doesn't come.
@@ -258,7 +284,7 @@ export function createCamera({ video, change, frame, stopped, poses = 1, light =
     try {
       const picture = await createImageBitmap(video)
       if (camera !== mine || mine.worker !== worker || mine.trying !== trying) return picture.close()
-      worker.postMessage({ picture, at, playing: playing?.() }, [picture])
+      worker.postMessage({ picture, at, playing: playing?.(), running: mine.step === 'ready' }, [picture])
     } catch {
       mine.dropped++
       if (mine.worker === worker && mine.trying === trying) mine.busy = false
