@@ -256,7 +256,8 @@ export function createMoves({ arms = false, outline = false, rejected = () => {}
   function settleChair(look, width, quiet, meet) {
     if (chair !== null && !meet) return
     const size = base?.size ?? look.size
-    if (!quiet || !uprightChair(look) || (chair !== null && Math.abs(look.x - chair * width) <= size * 0.5)) {
+    const upright = chair === null ? look.roll <= CHAIR_ROLL : uprightChair(look)
+    if (!quiet || !upright || (chair !== null && Math.abs(look.x - chair * width) <= size * 0.5)) {
       chairLooks = []
       return
     }
@@ -274,7 +275,7 @@ export function createMoves({ arms = false, outline = false, rejected = () => {}
   }
 
   function placeChairInRest(look, width, raised) {
-    if (!raised || !uprightChair(look)) {
+    if (!raised || look.roll > CHAIR_ROLL) {
       restChair = null
       return
     }

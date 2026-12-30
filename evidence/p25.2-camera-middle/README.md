@@ -62,3 +62,11 @@ Tests drove Pier Run’s hello through the camera-input path. Leaning 25° or 32
 The largest body guides orientation, using shoulder width or torso length. The pose detector still receives all bodies. In tests with one or two players, the largest player held the angle with a smaller person lying behind them. The largest player also recovered the angle within two seconds when the sofa person entered first or stayed behind during a five-second absence.
 
 The camera kept the first settled upright seat through the Pier Run hello, including 25° and 32° leans with shoulders tilted only 12° and 13°. A genuine seat change took 1.5 seconds upright at the new place. Both-arm recalibration in rest also checks that the head is over the hips when both hips are visible. A visible head above both hips held the current angle with a cropped shoulder.
+
+## Comparable body sizes and tilted seats
+
+At the browser angle, an upright player can hold the angle if they are at least three quarters the size of the largest body. At a turned angle, a clearly sideways player of that size keeps the search evidence through a brief missed look. An alternate gets one extra look when it has already seen an upright body. The one- and two-player fixtures covered the sofa person arriving before or after the player, and the player returning after five seconds, with a sofa figure at 1.0× and 1.2× and every tenth look at the player missing. A bigger figure with a cropped shoulder did not interrupt the upright player.
+
+The first seated middle and the arms-up reset use level shoulders. Head-to-hip alignment is checked when replacing an existing middle during hello. The tests acquired the first seat and reset it in rest with seated offsets of 7°, 12°, and 16°, and with phone tilts of 8° and 12°.
+
+The orientation tradeoff remains when a sideways phone shows two similarly sized people at right angles. The browser angle takes priority if a person there qualifies as upright.

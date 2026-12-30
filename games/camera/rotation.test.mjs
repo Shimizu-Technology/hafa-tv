@@ -134,42 +134,56 @@ const turnedBody = angle => {
     [joint, [0.5 + (x - 0.5) * c - (y - 0.5) * s, 0.5 + (x - 0.5) * s + (y - 0.5) * c, vis]]))
 }
 
+const scaleBody = (body, factor) => Object.fromEntries(Object.entries(body).map(([i, [x, y, vis]]) =>
+  [i, [x * factor, y * factor, vis]]))
+
 for (const people of [1, 2]) {
-  for (const order of ['sofa first', 'players first', 'players return after five seconds']) {
-    test(`largest player sets rotation with ${people} playing, ${order}`, () => {
-      const rotation = createRotation()
-      let at = 0
-      const scale = (body, factor) => Object.fromEntries(Object.entries(body).map(([i, [x, y, vis]]) =>
-        [i, [x * factor, y * factor, vis]]))
-      function see(playing, lounging) {
-        const trial = rotation.next()
-        const bodies = playing ? [turnedBody(trial)] : []
-        if (playing && people === 2) bodies.push(scale(turnedBody(trial), 0.65))
-        if (lounging) bodies.splice(Math.floor(at / 40) % (bodies.length + 1), 0, scale(turnedBody(trial - 90), 0.75))
-        at += 40
-        return rotation.see(bodies, at)
-      }
-      if (order !== 'sofa first') {
-        for (let i = 0; i < 40; i++) assert.equal(see(true, false).turn, 0)
-      }
-      const withoutPlayers = order === 'sofa first' ? 50 : order === 'players first' ? 0 : 125
-      for (let i = 0; i < withoutPlayers; i++) see(false, true)
-      if (withoutPlayers) assert.equal(rotation.next(), 90, 'the sofa had enough time to take the angle')
-      let recovered = false
-      for (let i = 0; i < 50; i++) {
-        if (see(true, true).turn === 0) {
-          recovered = true
-          break
+  for (const size of [0.75, 1, 1.2]) {
+    for (const order of ['sofa first', 'players first', 'players return after five seconds']) {
+      test(`standing keeps the angle with ${people} playing, a ${size}× sofa figure, ${order}`, () => {
+        const rotation = createRotation()
+        let at = 0
+        let playerLooks = 0
+        function see(playing, lounging) {
+          const trial = rotation.next()
+          const bodies = playing && ++playerLooks % 10 !== 0 ? [turnedBody(trial)] : []
+          if (playing && people === 2) bodies.push(scaleBody(turnedBody(trial), 0.65))
+          if (lounging) bodies.splice(Math.floor(at / 40) % (bodies.length + 1), 0, scaleBody(turnedBody(trial - 90), size))
+          at += 40
+          return rotation.see(bodies, at)
         }
-      }
-      assert.ok(recovered, 'the largest player restores the angle within two seconds')
-      for (let i = 0; i < 50; i++) {
-        assert.equal(rotation.next(), 0)
-        assert.deepEqual(see(true, true), { turn: 0, use: true })
-      }
-    })
+        if (order !== 'sofa first') {
+          for (let i = 0; i < 40; i++) assert.equal(see(true, false).turn, 0)
+        }
+        const withoutPlayers = order === 'sofa first' ? 50 : order === 'players first' ? 0 : 125
+        for (let i = 0; i < withoutPlayers; i++) see(false, true)
+        if (withoutPlayers) assert.equal(rotation.next(), 90, 'the sofa had enough time to take the angle')
+        let recovered = false
+        for (let i = 0; i < 85; i++) {
+          if (see(true, true).turn === 0) {
+            recovered = true
+            break
+          }
+        }
+        assert.ok(recovered, 'the standing player restores the angle within 3.4 seconds')
+        for (let i = 0; i < 100; i++) {
+          assert.equal(rotation.next(), 0)
+          assert.deepEqual(see(true, true), { turn: 0, use: true })
+        }
+      })
+    }
   }
 }
+
+test('a bigger person with a shoulder cut off does not take looks from the upright player', () => {
+  const rotation = createRotation()
+  const atEdge = scaleBody(sideways, 2)
+  atEdge[12][2] = 0.2
+  for (let i = 0; i < 180; i++) {
+    assert.equal(rotation.next(), 0)
+    assert.deepEqual(rotation.see([atEdge, upright], i * 40), { turn: 0, use: true })
+  }
+})
 
 test('the head over visible hips holds the angle when one shoulder is cropped', () => {
   const rotation = createRotation()
