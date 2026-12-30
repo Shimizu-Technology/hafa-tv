@@ -65,6 +65,7 @@
   function words(text, size, fill) {
     var key = text + size + fill
     if (!wordCache[key]) {
+      forgetWords()
       var font = '900 ' + size + 'px "Helvetica Neue", Helvetica, Arial, sans-serif'
       var probe = g
       probe.save()
@@ -84,6 +85,12 @@
       })
     }
     return wordCache[key]
+  }
+
+  // A number that changes is a new picture each time. Only the last ones are kept: what's still in use comes again.
+  var MOST_WORDS = 80
+  function forgetWords() {
+    if (Object.keys(wordCache).length >= MOST_WORDS) wordCache = {}
   }
 
   function write(text, x, y, size, fill, align, grow) {
@@ -242,15 +249,24 @@
     })
   }
 
-  // The joints are whole numbers, and without a moment of smoothing they'd tremble. One that goes far goes at once.
-  function smooth(before, next, passed) {
+  // The joints are whole numbers, and without a moment of smoothing they'd tremble. But a hand is never painted further
+  // than BEHIND from where the game's rules have it, in pixels of the stage: what one sees is what touches.
+  var BEHIND = 5
+  function smooth(before, next, passed, size) {
     if (!before || passed > 400) return next.slice()
-    return next.map(function (value, i) {
-      var first = i - i % 2
-      if (next[first] < 0 || before[first] < 0) return value
-      var far = Math.abs(next[first] - before[first]) + Math.abs(next[first + 1] - before[first + 1])
-      return mix(before[i], value, 1 - Math.exp(-passed / (far > 5 ? 16 : 45)))
-    })
+    var high = size ? size[0] : 8 // Pixels for 1 %.
+    var wide = high * glass.wide / 100
+    var calm = next.slice()
+    for (var i = 0; i < next.length; i += 2) {
+      if (next[i] < 0 || before[i] < 0) continue
+      var x = before[i] - next[i]
+      var y = before[i + 1] - next[i + 1]
+      var far = Math.sqrt(x * x * wide * wide + y * y * high * high)
+      var keep = Math.min(Math.exp(-passed / 45), far > 0 ? BEHIND / far : 1)
+      calm[i] += x * keep
+      calm[i + 1] += y * keep
+    }
+    return calm
   }
 
   // The places and the mirror of the newest frame. A place without joints for a moment keeps the ones it had.
@@ -280,7 +296,7 @@
       one.size = place.length > 6 ? place.slice(6) : null
       var joints = mirror[i + 1]
       if (joints && joints.length > 0) {
-        one.joints = smooth(one.joints, joints, passed)
+        one.joints = smooth(one.joints, joints, passed, one.size)
         one.at = at
       } else if (at - one.at > 400) one.joints = null
       one.points = one.joints && one.size ? onStage(one, CENTRES[places.length][i]) : null
@@ -504,6 +520,7 @@
     var wide = Math.max(132, Math.round(box[2]))
     var key = 'label' + text + toneOf(sign) + wide
     if (!wordCache[key]) {
+      forgetWords()
       wordCache[key] = drawn(wide * 2, 56, function (c) {
         c.scale(2, 2)
         c.fillStyle = 'rgba(8,19,28,0.86)'
@@ -683,6 +700,9 @@
     if (head[2] > 0) {
       write(view.last ? 'What a team!' : 'Catch your breath', 264, 424, 44, '#ffffff')
       ring(264, 486, 24, 1 - head[2] / view.breath)
+    } else if (view.lost) {
+      write('The camera is away', 264, 412, 48, '#ffffff')
+      write('Look at your phones', 264, 470, 40, '#5ff0c5')
     } else if (view.camera && off === TO_THE_MIDDLE) {
       write('To the middle', 290, 412, 48, '#ffd23f')
       drawArrow(290, 480, 0.7, wayBack())

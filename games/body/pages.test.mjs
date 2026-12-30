@@ -11,7 +11,9 @@ import { openBrowser } from '../test-browser.mjs'
 
 const WATCH = `window.wrong = []; addEventListener('error', ev => wrong.push(ev.message)); addEventListener('unhandledrejection', ev => wrong.push(String(ev.reason)))`
 // This server has no camera page. `there` pretends it does.
-const pretend = there => `const ask = window.fetch; window.fetch = (to, how) => String(to) === '/camera' ? Promise.resolve(new Response('', { status: ${there ? 200 : 404} })) : ask(to, how)`
+// `window.answer` is how it answers from then on: null is not at all.
+const pretend = there => `const ask = window.fetch; window.answer = ${there === null ? null : there ? 200 : 404}
+  window.fetch = (to, how) => String(to) === '/camera' ? new Promise(done => { if (answer) done(new Response('', { status: answer })) }) : ask(to, how)`
 const says = text => `document.body.innerText.includes(${JSON.stringify(text)})`
 const press = text => `(() => { const button = [...document.querySelectorAll('.game-reach button')].find(node => !node.disabled && node.innerText.includes(${JSON.stringify(text)})); button?.click(); return Boolean(button) })()`
 const SIZES = [[320, 568], [390, 844], [844, 390]]
@@ -102,5 +104,43 @@ test('a server without a camera: a thumb plays, rests and goes on', { timeout: 6
   await until(() => state()?.round === 2, 'the second round')
   while (room().status === 'playing') skip()
   await tv.until(says('Results'))
+  for (const page of [tv, phone]) assert.deepEqual(await page.run('wrong'), [])
+})
+
+test('no word about a camera page: a thumb can play at once, and after a few seconds there is a way on', { timeout: 60_000 }, async t => {
+  const all = await open(t, { camera: null })
+  if (!all) return
+  const { phone, state } = all
+  await phone.until(says('One moment'))
+  assert.ok(await phone.run(says('No camera, my thumb')), 'at once')
+  await phone.until(says('The camera page is slow'))
+  await fits(phone, 'slow')
+  await phone.run('window.answer = 200')
+  await phone.until(press('Try again'))
+  await phone.until(says('Which device is the camera?'))
+  await phone.until(press('No camera, my thumb'))
+  await until(() => state().step === 'play' && state().thumb !== null, 'the thumb plays')
+  assert.deepEqual(await phone.run('wrong'), [])
+})
+
+test('a rest whose camera is away: the phones say so, and offer only what works', { timeout: 60_000 }, async t => {
+  const all = await open(t, { camera: true })
+  if (!all) return
+  const { server, phone, tv, room, skip, state } = all
+  const other = server.addBotPlayer({ name: 'Two' })
+  for (const on of ['soon', 'yes']) server.botDispatch(other, { type: 'act', stage: room().stageNumber, action: 'camera', fields: { on } })
+  skip()
+  skip()
+  await phone.until(says('Play again'))
+  server.botDispatch(other, { type: 'disconnect' })
+  await phone.until(says('The camera is away.'), 'the room knows it', 40_000)
+  assert.equal(await phone.run(says('Play again')), false)
+  await phone.until(says('My turn!'))
+  await fits(phone, 'away')
+  await tv.until(`document.querySelector('.game-reach canvas')`)
+  if (process.env.PICTURES) await tv.shot(join(process.env.PICTURES, 'tv-away.png'))
+  await phone.until(press('Choose the camera again'))
+  await until(() => state().step === 'camera' && state().camera === null, 'everybody chooses again')
+  await phone.until(says('Which device is the camera?'))
   for (const page of [tv, phone]) assert.deepEqual(await page.run('wrong'), [])
 })

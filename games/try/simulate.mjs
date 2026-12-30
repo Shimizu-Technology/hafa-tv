@@ -225,7 +225,7 @@ export function simulateOne({ id, module, bot, photos = [] }, { players, seed, s
         }
       }
       now += STEP_MS
-      outcome = round.step(slots.read(state().players, now))
+      outcome = round.step(slots.read(state().players, now), state())
       if (round.tick % 3 !== 1) {
         const next = round.frame(shown)
         scan(next.json)
