@@ -263,7 +263,7 @@ test('a partner who is lost for a second in the middle of a hole for both: what 
 
 // ---------------------------------------------------------------- 6: badges, and a TV that comes late
 
-test('no badge is ever over the score or the small mirror and its line', async () => {
+test('no badge is ever over the score, the small mirror and its line, or a face', async () => {
   const page = await pretendBodyTv(folder)
   const drawn = []
   const remember = element => {
@@ -290,6 +290,11 @@ test('no badge is ever over the score or the small mirror and its line', async (
         badges += 1
         assert.ok(!(x < 198 && y < (people === 2 ? 136 : 104)), `over the score: ${x} ${y}`)
         assert.ok(!(x + 50 > 790 && y < 160), `over the small mirror: ${x} ${y}`)
+      }
+      // A head on the picture is about 90 wide. The hole for a head has its badge over it.
+      const middles = world.crowd.people.filter(({ points }) => points?.[7]).map(({ points }) => 480 + ((points[7][0] + points[8][0]) / 2 - 480) * 0.86)
+      if (!side && !world.round.lanes.some(({ wave }) => wave?.holes.some(({ part }) => part === 5))) for (const [x, y] of drawn) {
+        assert.ok(y > 230 || middles.every(middle => x > middle + 40 || x + 50 < middle - 40), `over a face: ${x} ${y}`)
       }
     } })
   }

@@ -712,14 +712,15 @@
     })
   }
 
-  // Which part goes there. It hops over the hole, and beside it where the score and the small mirror are.
+  // Which part goes there. It hops over the hole, a little to the side where the score and the small
+  // mirror are.
   function badge(g, hole, now, size) {
     var hop = kit.still ? 0 : Math.abs(Math.sin(now.at / 230)) * 6
     var wide = 50 * size
     var x = hole.x, y = hole.y - 74
-    if (y < 176 && (x < 236 || x > 752)) {
-      x += x < MIDDLE ? 66 : -66
-      y = hole.y - 25
+    if (y < 176) {
+      x = clamp(x, 233, 757)
+      if (Math.abs(x - hole.x) > 60) { x = hole.x + (hole.x < MIDDLE ? 66 : -66); y = hole.y - 25 }
     }
     g.drawImage(pictures.parts[hole.part], x - wide / 2, y - hop, wide, wide)
   }
