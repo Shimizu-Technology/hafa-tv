@@ -9,7 +9,8 @@ const TIME = 90
 // End the underlying Body round between throws, with room for a ball already in flight.
 const CHECKPOINT = 81_000
 const AFTER_ROLL = 74_000
-const STALLED_ROUNDS = 5 // Close an unattended live match, even if someone stays in the camera frame.
+const IDLE_LIMIT = 5 * CHECKPOINT
+const COACH_AFTER = 10_000
 export const namedResults = true
 const NUMBERS = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, ten: 10 }
 
@@ -40,6 +41,7 @@ function begin({ options }) {
     frames: NUMBERS[options.frames] ?? 5, cards: [], bowler: 0, frameNo: 0,
     mask: 1023, lane: lane(), release: [], phase: NEXT, since: 0, at: 0, gesture: newSwing(),
     count: 0, cue: PINS, end: false, shown: [], rolls: 0, pinfall: 0,
+    idleAt: 0, waitingAt: 0,
   }
 }
 
@@ -89,21 +91,27 @@ function play(round, [place], { at, random }) {
     else {
       round.lane = lane(round.mask)
       enter(round, handoff && round.cards.length > 1 ? NEXT : SETTLE, at)
+      round.waitingAt = at
       if (at >= AFTER_ROLL) round.end = true
     }
     return
   }
-  if (at >= CHECKPOINT) { round.end = true; return }
+  if (at >= CHECKPOINT || at - round.idleAt >= IDLE_LIMIT) { round.end = true; return }
   const phase = round.phase === NEXT ? 'next' : round.phase === SETTLE ? 'settle' : 'aim'
   const input = pose(round.gesture, place, at, round.since, phase)
+  if (round.gesture.motionAt !== null) round.idleAt = Math.max(round.idleAt, round.gesture.motionAt)
   if (!input) return
-  if (input.ready) enter(round, round.phase === NEXT ? SETTLE : AIM, at)
+  if (input.ready) {
+    if (round.phase === NEXT) round.waitingAt = at
+    enter(round, round.phase === NEXT ? SETTLE : AIM, at)
+  }
   else if (input.settle) enter(round, SETTLE, at)
   else {
     const [x, y] = place.points[LEFT_HAND + input.hand]
     round.release = [Math.round(x), Math.round(y)]
     roll(round.lane, input, random)
     round.rolls++
+    round.idleAt = round.waitingAt = at
     enter(round, ROLL, at)
   }
 }
@@ -111,9 +119,11 @@ function play(round, [place], { at, random }) {
 // The TV gets the lane and scorecard, the release point, and pins so far while bonuses are open.
 function show(round) {
   const { phase, bowler, frameNo, since, at, count, cue, rolls, lane, gesture, frames, shown } = round
+  const help = phase === NEXT ? Number(at - since >= 12_000)
+    : (phase === AIM || phase === SETTLE) && at - round.waitingAt >= COACH_AFTER ? 2 : 0
   return [
     phase, bowler, frameNo, [Math.round((at - since) / 1000 * 30), count, cue, rolls, lane.mask,
-      Math.round(gesture.aim * 100), phase === NEXT && at - since >= 12_000 ? 1 : 0, countPins(lane.down), lane.splash, lane.slow, frames, gesture.hand],
+      Math.round(gesture.aim * 100), help, countPins(lane.down), lane.splash, lane.slow, frames, gesture.hand],
     ...picture(lane), shown, round.release, round.cards.map(card => scoreSoFar(card, frames)),
   ]
 }
@@ -128,13 +138,14 @@ function result(round) {
   return {
     score: Math.max(...scores, 0), each: scores.slice(0, 2), cards, scores, frames, pinfall, rolls,
     bowler, mask, frameNo, phase, done: frameNo >= frames,
+    idleMs: round.at - round.idleAt, waitingMs: round.at - round.waitingAt,
   }
 }
 
 const latest = state => state.results.at(-1)
 const lastRound = state => {
-  const rounds = state.results.slice(-STALLED_ROUNDS)
-  return Boolean(latest(state)?.done) || rounds.length === STALLED_ROUNDS && rounds.every(round => round.rolls === rounds[0].rolls)
+  const last = latest(state)
+  return Boolean(last?.done || last?.idleMs >= IDLE_LIMIT)
 }
 const line = results => {
   const last = results.at(-1)
@@ -174,8 +185,11 @@ export function world(state, args) {
   const { round } = live
   const last = latest(state)
   if (last) {
-    const { bowler, frameNo, mask, rolls, pinfall, phase } = last
-    Object.assign(round, { bowler, frameNo, mask, rolls, pinfall, phase, lane: lane(mask), cards: last.cards.map(card => card.map(row => [...row])) })
+    const { bowler, frameNo, mask, rolls, pinfall, phase, idleMs, waitingMs } = last
+    Object.assign(round, {
+      bowler, frameNo, mask, rolls, pinfall, phase, idleAt: -(idleMs ?? 0), waitingAt: -(waitingMs ?? 0),
+      lane: lane(mask), cards: last.cards.map(card => card.map(row => [...row])),
+    })
   } else {
     round.cards = state.roster.map(() => [])
     if (round.cards.length === 1) round.phase = SETTLE

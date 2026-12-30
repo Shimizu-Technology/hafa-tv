@@ -442,6 +442,39 @@
     if (sub) label(g, sub, x, y + 60, 24, CREAM, 302, 'center')
   }
 
+  function swingCoach(g, person, at) {
+    var p = person && person.points
+    var seated = p && (!p[9] && !p[10] || [0, 1].every(function (side) {
+      var shoulder = p[1 + side], hip = p[7 + side], knee = p[9 + side]
+      return shoulder && hip && knee && knee[1] - hip[1] < (hip[1] - shoulder[1]) * 0.4
+    }))
+    var reach = kit.still ? 1 : smooth((at % 2100 - 420) / 620)
+    var angle = -0.25 + reach * 1.47
+    var x = 839, y = 207
+    box(g, 771, 164, 163, 140, 16, INK)
+    if (seated) {
+      line(g, x - 18, y + 51, x - 22, y + 83, 6, '#d19758')
+      line(g, x + 15, y + 51, x + 15, y + 83, 6, '#d19758')
+      line(g, x - 20, y + 51, x + 16, y + 51, 8, '#f1be76')
+    }
+    var knee = seated ? x + 29 : x + 11
+    line(g, x, y + 43, knee, y + (seated ? 49 : 65), 11, MINT)
+    line(g, knee, y + (seated ? 49 : 65), knee - (seated ? 1 : -3), y + 79, 9, MINT)
+    line(g, x, y + 2, x, y + 44, 19, MINT)
+    oval(g, x + 2, y - 15, 13, 13, CREAM)
+    // The arrow gives a direction even with motion reduced.
+    g.beginPath()
+    g.arc(x, y, 58, 0.04, 1.52)
+    g.strokeStyle = '#638d89'
+    g.lineWidth = 3
+    g.stroke()
+    shape(g, [x+58,y-6,x+51,y+8,x+65,y+8], '#638d89')
+    var handX = x + Math.sin(angle) * 49
+    var handY = y + Math.cos(angle) * 49
+    line(g, x, y, handX, handY, 9, GOLD)
+    oval(g, handX, handY, 7, 7, CREAM)
+  }
+
   function lane(g, values, from, mix, tick) {
     var detail = values[3], ball = values[4], pins = values[5], beforePins = from[5]
     var list = []
@@ -511,7 +544,10 @@
     board(g, view, cards, values[8], row, frameNo, d[10], phase)
     if (now.ms < 0 || now.isStill) return
     if (phase === NEXT) callout(g, d[6] ? 'Hold still' : 'Raise a hand', d[6] ? 'Stay in view for 3 seconds' : 'Step up for your turn', GOLD)
-    else if (phase === SETTLE) callout(g, 'Get set', 'Hands down. Hold still.', CREAM)
+    else if (d[6] === 2 && (phase === SETTLE || phase === AIM)) {
+      callout(g, 'Swing forward', 'Let your arm hang first', MINT)
+      swingCoach(g, now.people[0], now.at)
+    } else if (phase === SETTLE) callout(g, 'Get set', 'Hands down. Hold still.', CREAM)
     else if (phase === AIM) callout(g, 'Lean to aim.', 'Then swing!', MINT)
     else if (phase === ROLL && d[8]) {
       sandBurst(g, tick, tick < 103 ? d[8] : 0, false)

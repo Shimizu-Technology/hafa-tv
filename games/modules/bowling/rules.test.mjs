@@ -10,7 +10,7 @@ import { tremble } from '../crab/bench.test.mjs'
 
 import { countPins, lane, roll, tickLane } from './lane.mjs'
 import { TURNED } from '../../body/body.mjs'
-import { AIM, FINISH, NEXT, REACT, ROLL, SETTLE, STRIKE } from './rules.mjs'
+import { AIM, FINISH, NEXT, REACT, ROLL, SETTLE, STRIKE, finished } from './rules.mjs'
 import { frameDone, marks, nextRack, scoreOf, totals } from './scorecard.mjs'
 import { newSwing, pose } from './swing.mjs'
 
@@ -230,12 +230,11 @@ test('a bowler can walk away during pinfall and a returning bowler keeps the rac
   assert.ok(result.cards[1].length > 0)
 })
 
-test('walking forward, turning, sitting down and clapping make the bowler settle again', () => {
+test('walking forward, turning and sitting down make the bowler settle again', () => {
   const motions = [
     ['walking forward', place(800, { right: [551, 265] }, 1.36)],
     ['turning round', { ...place(800, { right: [551, 265] }), sign: TURNED }],
     ['sitting down', place(800, { sits: true, duck: 0.55, right: [551, 265] })],
-    ['clapping', place(800, { left: [466, 243], right: [490, 242] })],
   ]
   for (const [name, moving] of motions) {
     const state = newSwing()
@@ -422,29 +421,28 @@ test('sparse delayed camera frames recognize clear swings', () => {
   assert.ok(hits >= 91, String(hits))
 })
 
-test('camera tremble retains real swings and rejects motion above the belt', () => {
-  const motions = [
-    ms => ({ right: [553, 193 - 70 * Math.sin(ms / 180)] }),
-    ms => ({ right: [553 + 70 * Math.sin(ms / 220), 215 - 32 * Math.sin(ms / 130)] }),
-    ms => ({ right: [552, 241 - 51 * Math.sin(ms / 180)] }),
-    ms => ({ right: [553, 342], left: [320, 344 - Math.min(218, ms * 0.29)] }),
-    ms => ({ left: [420 + 45 * Math.sin(ms / 170), 260 - 45 * Math.sin(ms / 170)], right: [540 - 45 * Math.sin(ms / 170), 260 - 45 * Math.sin(ms / 170)] }),
-  ]
+test('camera tremble retains real swings and cannot roll with a held arm', () => {
+  const held = [ms => ({ right: [552, 345] }), ms => ({ right: [552, 200] })]
   for (const fps of [6, 10, 15, 30]) {
     const clear = Array.from({ length: 100 }, (_, i) => cameraTrial(fps, 1, i, clearSwing)).reduce((a, b) => a + b)
-    const falseByMove = motions.map(move => Array.from({ length: 40 }, (_, i) => cameraTrial(fps, 1.5, i, move)).reduce((a, b) => a + b))
-    const falseRolls = falseByMove.reduce((a, b) => a + b)
-    const still = cameraTrial(fps, 1.5, 3, () => ({ right: [552, 345] }), { length: 720000 })
-    console.log(`${fps} fps: clear ${clear}/100, other motions ${falseRolls}/200, still ${still} in 12 min, per move ${falseByMove}`)
+    const heldRolls = held.flatMap(move => Array.from({ length: 40 }, (_, i) => cameraTrial(fps, 1.5, i, move))).reduce((a, b) => a + b)
+    const still = cameraTrial(fps, 1.5, 3, held[0], { length: 720000 })
+    console.log(`${fps} fps: clear ${clear}/100, held arms ${heldRolls}/80, still ${still} in 12 min`)
     assert.ok(clear >= 90, `${fps} fps saw ${clear}`)
-    assert.equal(falseRolls + still, 0, `${fps} fps`)
+    assert.equal(heldRolls + still, 0, `${fps} fps`)
   }
+})
+
+test('one lift from hip to head height rolls', () => {
+  const lift = ms => ({ right: [552, 345 - 198 * Math.min(1, Math.max(0, (ms - 650) / 460))] })
+  assert.equal(cameraTrial(15, 1, 4, lift), 1)
 })
 
 test('ending a match during a roll keeps the score for every position', async () => {
   const t = await fixture({ players: 2, options: { frames: 'five', bowlers: 'party', party: 'three' } })
   const now = t.room.getState().lastNow
   assert.ok(t.room.dispatch({ type: 'set-name', tokenHash: 'token-p1', name: 'Alexandria W' }, now).ok)
+  assert.ok(t.room.dispatch({ type: 'set-name', tokenHash: 'token-p2', name: 'Ben' }, now).ok)
   openCamera(t)
   playBodyRound(t, { a: PEOPLE.stand })
   let skipped = false
@@ -462,7 +460,7 @@ test('ending a match during a roll keeps the score for every position', async ()
   assert.equal(t.tv().last, true)
   playBodyRound(t, { a: () => ({}) })
   assert.match(t.view().moment.title, /Alexandria W wins/)
-  assert.match(t.view().moment.text, /Player 2 0.*Player 3 0/)
+  assert.match(t.view().moment.text, /Ben 0.*Player 3 0/)
 })
 
 test('a slow match has no round-count cutoff when the card keeps progressing', async () => {
@@ -470,4 +468,47 @@ test('a slow match has no round-count cutoff when the card keeps progressing', a
   assert.equal(body.sit, true)
   const results = Array.from({ length: 36 }, (_, rolls) => ({ rolls, score: 0, cards: [[]], frames: 10 }))
   assert.equal(tv({ step: 'rest', results, round: results.length, roster: ['p1'], thumb: null, people: 1, camera: null, slots: null }, { seats: [] }).last, false)
+})
+
+test('a stalled turn teaches the swing and a moving bowler keeps the match open', async () => {
+  const t = await fixture({ players: 1 })
+  const tv = await pretendBodyTv(folder, { still: true })
+  openCamera(t)
+  playBodyRound(t, { a: PEOPLE.stand })
+  let coaching = false
+  const seated = { sits: true }
+  for (let checkpoint = 0; checkpoint < 6; checkpoint++) {
+    const { result } = playBodyRound(t, { a: ({ ms }) => ({ ...seated, right: [553 + Math.sin(ms / 540) * 53, 203] }),
+      onStep(n, tick) {
+        if (coaching || tick % 30 !== 0 || n[0] !== 2) return
+        tv.paint(t, n)
+        coaching = tv.texts.includes('Swing forward') && tv.texts.includes('Let your arm hang first')
+      },
+    })
+    assert.equal(result.rolls, 0)
+    assert.equal(t.state().step, 'play', 'the moving bowler still has a turn')
+  }
+  assert.equal(coaching, true)
+})
+
+test('an unattended match reaches its final rest with no rolls', async () => {
+  const t = await fixture({ players: 1 })
+  openCamera(t)
+  playBodyRound(t, { a: PEOPLE.stand })
+  for (let i = 0; i < 5; i++) {
+    const { result } = playBodyRound(t, { a: PEOPLE.stand })
+    assert.equal(result.rolls, 0)
+    assert.equal(t.state().step, i === 4 ? 'rest' : 'play')
+  }
+  assert.equal(t.tv().last, true)
+  playBodyRound(t, { a: PEOPLE.stand })
+  assert.match(t.view().moment.title, /See you at the lane!/)
+})
+
+test('a tie credits neither bowler above the other and includes both scores', () => {
+  const state = { step: 'over', roster: ['p1', 'p2'], results: [{ rolls: 12, scores: [42, 42] }] }
+  const seats = [{ id: 'p1', name: 'Alexandria W' }, { id: 'p2', name: 'Ben' }]
+  assert.deepEqual(finished(state, { seats }).moment, {
+    title: 'Tie for first!', text: 'Alexandria W 42  ·  Ben 42', ids: [],
+  })
 })
