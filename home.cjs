@@ -1314,7 +1314,8 @@
     if (dateLine) dateLine.textContent = date
     if (restClock) {
       restClock.textContent = moment ? moment.text : time
-      restClock.className = look
+      // The greeting starts large in the first seconds of the year only, not whenever a page or a theme comes late.
+      restClock.className = look === 'greets' && toNewYear(clockNow()).left <= -11000 ? 'greets settled' : look
     }
     if (restDate) restDate.textContent = (look === 'greets' ? time + ' · ' : '') + date
     if (greeting) {

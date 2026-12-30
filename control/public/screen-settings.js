@@ -25,7 +25,7 @@ const SPEED_PRESETS = [5, 8, 15, 30, 60]
 const THEMES = [
   ['auto', 'By date', 'Dresses up by itself for the season. Christmas is up from December 1 to 26, New Year from December 30 to January 2.'],
   ['christmas', 'Christmas', 'Snow, lights and “Merry Christmas” until you change it.'],
-  ['newyear', 'New Year', 'A gold garland, confetti and slow fireworks until you change it, and a big count to midnight on December 31.'],
+  ['newyear', 'New Year', 'A gold garland, confetti and slow fireworks until you change it. On December 31, a big count to midnight and “Happy New Year”.'],
   ['none', 'None', 'Just the photos, all year.']
 ]
 

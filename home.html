@@ -79,6 +79,7 @@ background:radial-gradient(farthest-side at 0 100%,rgba(4,9,13,.42),rgba(4,9,13,
 #rest .counts{position:absolute;left:0;bottom:21vh;width:100vw;text-align:center;font-size:20vw;font-weight:700;line-height:1.1;letter-spacing:-.04em;
 text-shadow:0 0 .3vw #04090d,0 .2vw .5vw #04090d,0 0 4vw rgba(4,9,13,.6);animation:beat 1s cubic-bezier(.2,.8,.3,1) infinite}
 #rest .greets{font-size:3.2vw;font-weight:700;margin-top:-1.4vh;transform-origin:0 100%;animation:arrive 11s ease-in-out both}
+#rest .settled,.opening #rest .counts,.opening #rest .greets{animation:none}
 @keyframes beat{0%{transform:scale(1.22);opacity:.4}22%,70%{transform:scale(1);opacity:1}100%{transform:scale(.97);opacity:.85}}
 @keyframes arrive{0%{transform:translate3d(11vw,-38vh,0) scale(1.6);opacity:0}7%,72%{transform:translate3d(11vw,-38vh,0) scale(2.3);opacity:1}100%{transform:translate3d(0,0,0) scale(1);opacity:1}}
 #clock.greets{font-size:4.4vw;letter-spacing:-.03em;line-height:1.1}
