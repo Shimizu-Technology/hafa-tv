@@ -6,6 +6,8 @@ import { mulberry32 } from '../../test-helpers.mjs'
 
 import { PEOPLE, helloThen, jointsOf, newCamera, openCamera, playBodyRound, pretendBodyTv } from '../../test-body.mjs'
 import { bowl } from './bot.test.mjs'
+import { tremble } from '../crab/bench.test.mjs'
+
 import { countPins, lane, roll, tickLane } from './lane.mjs'
 import { TURNED } from '../../body/body.mjs'
 import { AIM, FINISH, NEXT, REACT, ROLL, SETTLE, STRIKE } from './rules.mjs'
@@ -61,7 +63,7 @@ const place = (seenAt, how = {}, scale = 1) => ({
   here: how !== null, seenAt, points: how && jointsOf(how, 480).map(p => p && p.map(value => value * scale)), side: 100 * (how?.side ?? 0), lean: 100 * (how?.lean ?? 0),
 })
 
-test('capture time gates old, repeated and missing pictures, and a seated bowler can lock aim', () => {
+test('capture time gates old, repeated and missing pictures without an aim lock', () => {
   let state = newSwing()
   const late = 500
   for (let ms = 0; ms <= 750; ms += 150) {
@@ -72,30 +74,26 @@ test('capture time gates old, repeated and missing pictures, and a seated bowler
   assert.deepEqual(pose(state, place(1500, still), 2000, 900, 'settle'), { ready: true })
 
   state = newSwing()
-  const lock = { sits: true, lean: 0.38, left: [315, 101] }
-  for (let ms = 100; ms < 1000; ms += 150) assert.equal(pose(state, place(ms, lock), ms + late, 1000, 'aim'), null)
-  assert.equal(state.lock, null)
-  for (let ms = 1000; ms < 1580; ms += 150) pose(state, place(ms, lock), ms + late, 1000, 'aim')
-  assert.equal(state.lock, 1)
+  for (let ms = 100; ms < 1000; ms += 150) pose(state, place(ms, { lean: 0.38 }), ms + late, 1000, 'aim')
+  assert.equal(state.aim, 0)
+  pose(state, place(1000, { lean: 0.38 }), 1500, 1000, 'aim')
   const aim = state.aim
-  const swing = [323, 301, 276, 249]
-  const inputs = swing.map((y, i) => pose(state, place(1600 + i * 150, { ...lock, lean: -0.38, right: [553, y] }, 0.43), 2100 + i * 150, 1000, 'aim'))
-  const thrown = inputs.find(Boolean)
-  assert.equal(thrown.aim, aim)
-  assert.ok(thrown.power >= 0)
-  assert.equal(pose(state, place(2200, null), 2700, 1000, 'aim'), null)
-  assert.deepEqual(pose(state, place(2450, null), 2950, 1000, 'aim'), { settle: true })
+  assert.ok(aim > 0)
+  assert.equal(pose(state, place(1000, { lean: -0.38 }), 1533, 1000, 'aim'), null)
+  assert.equal(state.aim, aim)
+  assert.equal(pose(state, place(1300, null), 1800, 1000, 'aim'), null)
+  assert.deepEqual(pose(state, place(1600, null), 2100, 1000, 'aim'), { settle: true })
 })
 
-test('a short overhand swing survives one missing look at six pictures a second', () => {
+test('a short seated swing survives a missing picture at six pictures a second', () => {
   const state = newSwing()
-  const points = [[0, 199, 259], [167, 193, 258], [334, 193, 256], [501, 166, 242], [835, 120, 214]]
+  const points = [[0, 345], [167, 345], [334, 314], [668, 267]]
   let shot
-  for (const [seenAt, handY, elbowY] of points) {
-    shot = pose(state, place(seenAt, { sits: true, left: [355, handY], elbows: [[398, elbowY]] }, 0.42), seenAt + 500, 0, 'aim')
-    if (seenAt === 501) assert.equal(pose(state, place(668, null), 1168, 0, 'aim'), null)
+  for (const [seenAt, handY] of points) {
+    shot = pose(state, place(seenAt, { sits: true, left: [410, handY] }, 0.42), seenAt + 500, 0, 'aim')
+    if (seenAt === 334) assert.equal(pose(state, place(501, null), 1001, 0, 'aim'), null)
   }
-  assert.ok(shot?.power > 0)
+  assert.ok(shot?.power >= 0)
 })
 
 test('old images and fidgeting cannot start a frame or throw', async () => {
@@ -310,7 +308,7 @@ test('camera replacement returns to the next roll on the saved scorecard', async
 
 test('a small throw is forgiving, an aimed throw rewards timing, and random throws scatter', () => {
   const profiles = [
-    { title: 'Small child', torso: 0.4, lean: 0.23, side: 0.25, spread: 17, lift: 61, speed: 485 },
+    { title: 'Small child', torso: 0.4, lean: 0.23, side: 0.25, spread: 17, lift: 76, speed: 485 },
     { title: 'Careful', torso: 1, lean: 0.095, side: 0.08, spread: 14, lift: 120, speed: 375 },
     { title: 'Random', torso: 1, lean: 0.95, side: 0.58, spread: 124, lift: 96, speed: 460 },
   ]
@@ -332,14 +330,14 @@ test('a small throw is forgiving, an aimed throw rewards timing, and random thro
       const length = speed * (0.72 + random() * 0.58)
       const every = [1000 / 30, 1000 / 15, 1000 / 6][i % 3]
       const age = [100, 250, 500][Math.floor(i / 3) % 3]
-      const ready = { sits: little, side: step, lean: sway, [hand]: [480 + 125 * step + way * 72, 323] }
+      const ready = { sits: little, side: step, lean: sway, [hand]: [480 + 125 * step + way * 72, 346] }
       for (let ms = -800; ms < 0; ms += every) pose(state, place(ms, ready, torso), ms + age, -800, 'settle')
       let shot
       for (let ms = 0; ms < 2200 && !shot; ms += every) {
         const t = Math.max(0, Math.min(1, (ms - 900) / length))
         const tremble = little ? 2 : 1
         const x = 480 + 125 * step + way * 72 + t * cross + (random() - 0.5) * tremble
-        const y = 323 - t * height + (random() - 0.5) * tremble
+        const y = 346 - t * height + (random() - 0.5) * tremble
         const seen = place(ms, { sits: little, side: step, lean: sway, [hand]: [x, y] }, torso)
         shot = pose(state, seen, ms + age, 0, 'aim')
       }
@@ -355,4 +353,121 @@ test('a small throw is forgiving, an aimed throw rewards timing, and random thro
     if (title === 'Careful') assert.ok(pins[10] >= 20 && pins[10] <= 155, `${pins[10]} strikes`)
     if (title === 'Random') assert.ok(pins[0] > 25 && pins[10] < 55, `${pins[0]} misses, ${pins[10]} strikes`)
   }
+})
+
+test('the next bowler may already have either or both hands at shoulder height', () => {
+  for (const how of [{ left: 'up' }, { left: 'up', right: 'up' }, { right: [553, 205] }]) {
+    const state = newSwing()
+    let ready
+    for (let ms = 0; ms <= 1200 && !ready; ms += 100) ready = pose(state, place(ms, how), ms, 0, 'next')
+    assert.deepEqual(ready, { ready: true }, JSON.stringify(how))
+  }
+  const state = newSwing()
+  let readyAt
+  for (let ms = 0; ms <= 15500; ms += 100) {
+    const ready = pose(state, place(ms), ms, 0, 'next')
+    if (ready?.ready) { readyAt = ms; break }
+  }
+  assert.ok(readyAt >= 14900 && readyAt <= 15300, String(readyAt))
+})
+
+// Capture at the requested rate, queue for 500 ms, and step the recognizer at 30 Hz with the latest picture.
+const clearSwing = (ms, i) => {
+  const t = Math.max(0, Math.min(1, (ms - 650 - i * 19 % 170) / (430 + i * 37 % 320)))
+  return { right: [552 - (16 + i % 8) * t, 345 - (80 + i * 17 % 54) * t] }
+}
+
+function cameraTrial(fps, times, i, move, { drop = false, length = 2300 } = {}) {
+  const state = newSwing()
+  const camera = newCamera({ torso: 18 })
+  let next = -900
+  let n = 0
+  let latest
+  let shots = 0
+  let canAim = true
+  for (let tick = -27; tick < length * 0.03; tick++) {
+    const at = tick * 1000 / 30
+    if (at + 1e-6 >= next + 500) {
+      const ms = next
+      next += 1000 / fps
+      const picture = n++
+      if (!drop || (picture + i) % 10 !== 2) {
+        const how = ms < 0 ? { right: [552, 345] } : move(ms, i)
+        const here = place(ms, how)
+        const exact = camera(how)
+        const noisy = exact.slice()
+        tremble(noisy, { picture: picture * 2 + i * 13, times, torso: 18 })
+        here.points = here.points.map((p, j) => p && [p[0] - (noisy[10 + j * 2] - exact[10 + j * 2]) * 125 * 1.33 / 18, p[1] + (noisy[11 + j * 2] - exact[11 + j * 2]) * 125 / 18])
+        latest = here
+      }
+    }
+    if (!latest) continue
+    const phase = latest.seenAt < 0 || !canAim ? 'settle' : 'aim'
+    const result = pose(state, latest, at, -900, phase)
+    if (result?.ready) canAim = true
+    if (result?.settle) canAim = false
+    if (result?.power !== undefined) {
+      shots++
+      if (length < 3000) return shots
+      Object.assign(state, newSwing())
+      canAim = false
+    }
+  }
+  return shots
+}
+
+test('sparse delayed camera frames recognize clear swings', () => {
+  const hits = Array.from({ length: 100 }, (_, i) => cameraTrial(6, 0, i, clearSwing, { drop: true })).reduce((a, b) => a + b)
+  console.log(`6 fps, 500 ms late, 1 in 10 missing: ${hits}/100 clear swings`)
+  assert.ok(hits >= 91, String(hits))
+})
+
+test('camera tremble retains real swings and rejects motion above the belt', () => {
+  const motions = [
+    ms => ({ right: [553, 193 - 70 * Math.sin(ms / 180)] }),
+    ms => ({ right: [553 + 70 * Math.sin(ms / 220), 215 - 32 * Math.sin(ms / 130)] }),
+    ms => ({ right: [552, 241 - 51 * Math.sin(ms / 180)] }),
+    ms => ({ right: [553, 342], left: [320, 344 - Math.min(218, ms * 0.29)] }),
+    ms => ({ left: [420 + 45 * Math.sin(ms / 170), 260 - 45 * Math.sin(ms / 170)], right: [540 - 45 * Math.sin(ms / 170), 260 - 45 * Math.sin(ms / 170)] }),
+  ]
+  for (const fps of [6, 10, 15, 30]) {
+    const clear = Array.from({ length: 100 }, (_, i) => cameraTrial(fps, 1, i, clearSwing)).reduce((a, b) => a + b)
+    const falseByMove = motions.map(move => Array.from({ length: 40 }, (_, i) => cameraTrial(fps, 1.5, i, move)).reduce((a, b) => a + b))
+    const falseRolls = falseByMove.reduce((a, b) => a + b)
+    const still = cameraTrial(fps, 1.5, 3, () => ({ right: [552, 345] }), { length: 720000 })
+    console.log(`${fps} fps: clear ${clear}/100, other motions ${falseRolls}/200, still ${still} in 12 min, per move ${falseByMove}`)
+    assert.ok(clear >= 90, `${fps} fps saw ${clear}`)
+    assert.equal(falseRolls + still, 0, `${fps} fps`)
+  }
+})
+
+test('ending a match during a roll keeps the score for every position', async () => {
+  const t = await fixture({ players: 2, options: { frames: 'five', bowlers: 'party', party: 'three' } })
+  const now = t.room.getState().lastNow
+  assert.ok(t.room.dispatch({ type: 'set-name', tokenHash: 'token-p1', name: 'Alexandria W' }, now).ok)
+  openCamera(t)
+  playBodyRound(t, { a: PEOPLE.stand })
+  let skipped = false
+  const { result } = playBodyRound(t, { a: bowl, onStep(n) {
+    if (!skipped && n[4][0] === ROLL) {
+      skipped = true
+      assert.ok(t.skip().ok)
+      assert.ok(t.leave('p2').ok)
+    }
+  } })
+  assert.equal(skipped, true)
+  assert.equal(result.rolls, 1)
+  assert.ok(result.scores[0] > 0)
+  assert.equal(t.state().step, 'rest')
+  assert.equal(t.tv().last, true)
+  playBodyRound(t, { a: () => ({}) })
+  assert.match(t.view().moment.title, /Alexandria W wins/)
+  assert.match(t.view().moment.text, /Player 2 0.*Player 3 0/)
+})
+
+test('a slow match has no round-count cutoff when the card keeps progressing', async () => {
+  const { body, tv } = await import('./rules.mjs')
+  assert.equal(body.sit, true)
+  const results = Array.from({ length: 36 }, (_, rolls) => ({ rolls, score: 0, cards: [[]], frames: 10 }))
+  assert.equal(tv({ step: 'rest', results, round: results.length, roster: ['p1'], thumb: null, people: 1, camera: null, slots: null }, { seats: [] }).last, false)
 })

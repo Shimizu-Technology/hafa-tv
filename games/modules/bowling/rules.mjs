@@ -1,6 +1,6 @@
 import { LEFT_HAND, bodyGame } from '../../body/body.mjs'
 import { countPins, lane, picture, roll, tickLane } from './lane.mjs'
-import { frameDone, marks, nextRack, scoreOf, totals } from './scorecard.mjs'
+import { frameDone, marks, nextRack, totals } from './scorecard.mjs'
 import { newSwing, pose } from './swing.mjs'
 
 export const [NEXT, SETTLE, AIM, ROLL, REACT, FINISH] = Array.from({ length: 6 }, (_, i) => i)
@@ -9,10 +9,16 @@ const TIME = 90
 // End the underlying Body round between throws, with room for a ball already in flight.
 const CHECKPOINT = 81_000
 const AFTER_ROLL = 74_000
-const MATCH_ROUNDS = 23 // Safety stop after over half an hour of lane time, even if nobody finishes a card.
+const STALLED_ROUNDS = 5 // Close an unattended live match, even if someone stays in the camera frame.
+export const namedResults = true
 const NUMBERS = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, ten: 10 }
 
-const pinsOnCard = card => card.flat().reduce((total, pins) => total + pins, 0)
+function scoreSoFar(card, frames) {
+  const running = totals(card, frames)
+  const settled = running.findLastIndex(total => total !== null)
+  const pinsWithoutBonuses = card.slice(settled + 1).flat().reduce((sum, pins) => sum + pins, 0)
+  return (running[settled] ?? 0) + pinsWithoutBonuses
+}
 
 const packed = (card, frames) => {
   const running = totals(card, frames)
@@ -107,14 +113,14 @@ function show(round) {
   const { phase, bowler, frameNo, since, at, count, cue, rolls, lane, gesture, frames, shown } = round
   return [
     phase, bowler, frameNo, [Math.round((at - since) / 1000 * 30), count, cue, rolls, lane.mask,
-      Math.round(gesture.aim * 100), gesture.lock === null ? 0 : 1, countPins(lane.down), lane.splash, lane.slow, frames, gesture.hand],
-    ...picture(lane), shown, round.release, round.cards.map(pinsOnCard),
+      Math.round(gesture.aim * 100), phase === NEXT && at - since >= 12_000 ? 1 : 0, countPins(lane.down), lane.splash, lane.slow, frames, gesture.hand],
+    ...picture(lane), shown, round.release, round.cards.map(card => scoreSoFar(card, frames)),
   ]
 }
 
 function result(round) {
   const { frames, cards, rolls, pinfall } = round
-  const scores = cards.map(card => scoreOf(card, frames))
+  const scores = cards.map(card => scoreSoFar(card, frames))
   // A stopped camera can interrupt the reaction, after the roll has been scored.
   const continued = round.phase === REACT ? nextTurn(round) : round
   const { bowler, frameNo, mask } = continued
@@ -126,7 +132,10 @@ function result(round) {
 }
 
 const latest = state => state.results.at(-1)
-const lastRound = state => Boolean(latest(state)?.done) || state.round >= MATCH_ROUNDS
+const lastRound = state => {
+  const rounds = state.results.slice(-STALLED_ROUNDS)
+  return Boolean(latest(state)?.done) || rounds.length === STALLED_ROUNDS && rounds.every(round => round.rolls === rounds[0].rolls)
+}
 const line = results => {
   const last = results.at(-1)
   if (last.done) return last.score > 0 ? 'Full scorecard!' : 'You rolled to the end!'
@@ -139,14 +148,24 @@ const base = bodyGame({
   settling: round => round.phase === ROLL || round.phase === REACT || round.phase === FINISH,
 })
 
-export const { body, actions, deadline, advance, act, seat, skip, step, frame, scene, over } = base
+export const { body, actions, deadline, advance, act, skip, step, frame, scene, over } = base
 
 export function start(args) {
   const started = base.start(args)
   const { options, seats } = args
   const count = NUMBERS[options.bowlers === 'party' ? options.party : options.bowlers] ?? Math.max(1, Math.min(seats.length, 6))
   started.state.roster = Array.from({ length: count }, (_, i) => seats[i]?.id ?? null)
+  started.state.names = started.state.roster.map((_, i) => seats[i]?.name || null)
   return started
+}
+
+export function seat(state, args) {
+  const { player, change } = args
+  const result = base.seat(state, args)
+  const i = state.roster.indexOf(player.id)
+  if (i < 0 || !player.name || !['left', 'removed'].includes(change)) return result
+  const names = state.names.map((name, n) => n === i ? player.name : name)
+  return { ...result, state: { ...result.state, names } }
 }
 
 export function world(state, args) {
@@ -167,8 +186,8 @@ export function world(state, args) {
 
 export function tv(state, args) {
   const panel = base.tv(state, args)
-  const card = state.step === 'rest' && latest(state)
-  return { ...panel, roster: state.roster, ...(card ? { card: card.cards.map(row => packed(row, card.frames)) } : {}), pill: '', phase: panel.step === 'rest' && panel.last ? 'rest-last' : panel.phase ?? panel.step }
+  const card = state.step === 'rest' && (latest(state) ?? { cards: state.roster.map(() => []), frames: NUMBERS[state.options?.frames] ?? 5, done: false })
+  return { ...panel, roster: state.roster, names: state.names, ...(card ? { result: card, card: card.cards.map(row => packed(row, card.frames)) } : {}), pill: '', phase: panel.step === 'rest' && panel.last ? 'rest-last' : panel.phase ?? panel.step }
 }
 
 export function phone(state, args) {
@@ -178,8 +197,13 @@ export function phone(state, args) {
 export function finished(state, { seats, early }) {
   if (state.step !== 'over' && !(early && latest(state))) return null
   const last = latest(state)
-  const title = last?.done ? 'Bowling complete!' : 'See you at the lane!'
-  const text = last?.pinfall ? `Top score: ${last.score}` : last?.rolls ? 'Every roll counts as practice' : 'The lane is ready next time'
+  const entries = state.roster.map((id, i) => ({
+    name: seats.find(seat => seat.id === id)?.name || state.names?.[i] || `Player ${i + 1}`,
+    score: last?.scores[i] ?? 0,
+  })).sort((a, b) => b.score - a.score)
+  const title = !last?.rolls ? 'See you at the lane!' : entries[0].score === entries[1]?.score
+    ? 'Tie for first!' : `${entries[0].name} wins!`
+  const text = entries.map(({ name, score }) => `${name} ${score}`).join('  ·  ')
   return {
     moment: { title, text, ids: [] },
     standings: seats.map(({ id }) => {

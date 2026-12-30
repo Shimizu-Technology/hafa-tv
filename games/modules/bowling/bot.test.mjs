@@ -13,15 +13,16 @@ export function bowl({ show, clock, still }, { sits = false, slow = false, speed
   const aim = [0.28, -0.32, 0.7, -0.75, 0.4, -0.3][(rolls + frame + who) % 6]
   const move = Math.max(0, (ms - wait) % 2300)
   const t = Math.max(0, Math.min(1, (move - 300) / (slow ? 500 : 410 / speed)))
-  const lift = (slow ? 58 : 122) * t
+  const lift = (slow ? 78 : 132) * t
   const returnHand = Math.max(0, Math.min(1, (move - 1320) / 230))
-  return { sits, lean: aim * 0.34, [hand]: [480 + side * 71, 324 - lift * (1 - returnHand)] }
+  return { sits, lean: aim * 0.34, [hand]: [480 + side * 71, 343 - lift * (1 - returnHand)] }
 }
 
 export default {
   length: [50, 710],
   pace: { camera: [2, 9] },
-  person: () => bowl,
+  bench: { bowlers: 'one', frames: 'three' },
+  person: () => now => bowl(now, { sits: true, wait: 210, speed: 1.12 }),
   choose({ view, me }) {
     if (view.step !== 'camera') return null
     if (view.cameraId === null) return ['camera', { on: 'soon' }]

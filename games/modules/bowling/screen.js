@@ -257,7 +257,7 @@
     g.restore()
   }
 
-  function marker(g, at, locked) {
+  function marker(g, at) {
     var x = at * 0.01
     for (var i = 1; i < 8; i++) {
       var z = i * 0.95
@@ -266,7 +266,7 @@
     }
     var tip = project(x * 0.90, 7.32)
     shape(g, [tip[0],tip[1]-15,tip[0]-15,tip[1],tip[0],tip[1]+8,tip[0]+15,tip[1]], INK)
-    shape(g, [tip[0],tip[1]-10,tip[0]-10,tip[1],tip[0],tip[1]+5,tip[0]+10,tip[1]], locked ? MINT : GOLD)
+    shape(g, [tip[0],tip[1]-10,tip[0]-10,tip[1],tip[0],tip[1]+5,tip[0]+10,tip[1]], GOLD)
   }
 
   var FRONT_X = 455, FRONT_Y = 524, FRONT_SCALE = 0.51
@@ -280,7 +280,18 @@
     g.translate(FRONT_X, FRONT_Y)
     g.scale(FRONT_SCALE, FRONT_SCALE)
     g.translate(-480, -516)
-    kit.art.drawPuppet(g, one.slot, one.points)
+    var p = one.points
+    if (!p[9] && !p[10] && p[1] && p[2]) {
+      var x = (p[1][0] + p[2][0]) / 2
+      var hip = p[7] && p[8] ? (p[7][1] + p[8][1]) / 2 : 333
+      var seat = Math.min(394, Math.max(291, hip + 20))
+      oval(g, x, 512, 68, 9, 'rgba(79,58,40,.27)')
+      line(g, x - 42, seat, x - 55, 509, 17, '#784c39')
+      line(g, x + 42, seat, x + 55, 509, 17, '#784c39')
+      line(g, x - 48, seat + (509 - seat) * 0.6, x + 48, seat + (509 - seat) * 0.6, 11, '#a97149')
+      box(g, x - 62, seat - 7, 124, 22, 8, '#d19758')
+    }
+    kit.art.drawPuppet(g, one.slot, p)
     g.restore()
     var wrist = one.points[5 + hand]
     if (holding && hand >= 0 && wrist) {
@@ -340,7 +351,7 @@
     for (var j = 0; id && j < players.length; j++) {
       if (players[j].id === id) return kit.name(players[j]) || 'Player ' + (i + 1)
     }
-    return 'Player ' + (i + 1)
+    return view.names && view.names[i] || 'Player ' + (i + 1)
   }
 
   function cells(code) {
@@ -396,11 +407,11 @@
       oval(g, 57, y, 4, 4, COLOURS[i])
       label(g, name(view, i), 69, y, 19, i === bowler ? GOLD : CREAM, 147)
       var pending = cards[i].some(function (code) { return code % 1000 === 0 })
-      label(g, pending ? raw[i] + ' pins' : total(cards[i]), 298, y, 22, pending ? MINT : CREAM, 76, 'right')
+      label(g, pending ? 'So far ' + raw[i] : total(cards[i]), 298, y, 22, pending ? MINT : CREAM, 84, 'right')
     }
   }
 
-  function finalBoard(g, view, cards, num, done) {
+  function finalBoard(g, view, cards, num, done, scores) {
     var width = Math.min(92, Math.floor(495 / num))
     var right = 244 + width * num
     var height = 137 + cards.length * 45
@@ -417,7 +428,7 @@
       oval(g, 72, y + 20, 4, 4, COLOURS[i])
       label(g, name(view, i), 84, y + 20, 18, CREAM, 106)
       for (var j = 0; j < num; j++) cell(g, card[j] || 0, 199 + j * width, y, width - 4, false)
-      label(g, total(card), right, y + 20, 27, GOLD, 40, 'right')
+      label(g, scores ? scores[i] : total(card), right, y + 20, 27, GOLD, 40, 'right')
     })
   }
 
@@ -481,15 +492,15 @@
     g.translate(-575, -252)
     back(g)
     lane(g, to, before, now.mix, tick)
-    if (!now.isStill && (phase === AIM || phase === SETTLE || phase === ROLL && tick < 24)) {
+    if (!now.isStill && (phase === AIM || phase === NEXT || phase === SETTLE || phase === ROLL && tick < 24)) {
       var hand = d[11], person = now.people[0]
       if (hand < 0 && person && person.points) {
         var left = person.points[5], right = person.points[6]
         hand = left && (!right || left[1] > right[1]) ? 0 : right ? 1 : -1
       }
-      bowler(g, person, hand, phase !== ROLL)
+      bowler(g, person, hand, phase === AIM || phase === SETTLE)
     }
-    if (phase === AIM && !now.isStill) marker(g, d[5], d[6])
+    if (phase === AIM && !now.isStill) marker(g, d[5])
     g.restore()
 
     octopus(g, strike || phase === FINISH, now.at)
@@ -498,9 +509,8 @@
       return
     }
     board(g, view, cards, values[8], row, frameNo, d[10], phase)
-    if (now.ms < 0) return
-    if (phase === NEXT) callout(g, 'Raise a hand', 'Step up for your turn', GOLD)
-    else if (now.isStill) callout(g, 'Step into view', '', CORAL)
+    if (now.ms < 0 || now.isStill) return
+    if (phase === NEXT) callout(g, d[6] ? 'Hold still' : 'Raise a hand', d[6] ? 'Stay in view for 3 seconds' : 'Step up for your turn', GOLD)
     else if (phase === SETTLE) callout(g, 'Get set', 'Hands down. Hold still.', CREAM)
     else if (phase === AIM) callout(g, 'Lean to aim.', 'Then swing!', MINT)
     else if (phase === ROLL && d[8]) {
@@ -518,7 +528,7 @@
 
   function rest(g, view, at) {
     octopus(g, Boolean(view.result && view.result.done), at)
-    if (view.card && view.result) finalBoard(g, view, view.card, view.result.frames, view.result.done)
+    if (view.card && view.result) finalBoard(g, view, view.card, view.result.frames, view.result.done, view.result.scores)
   }
 
   function demo(g, ms, view) {
@@ -560,7 +570,7 @@
 
   root.HafaBody.add('bowling', {
     title: 'Coconut Bowling',
-    hideTime: true, keepLane: true, rest: rest,
+    hideTime: true, rest: rest,
     mount: function (tools) {
       kit = tools
       scenery = kit.drawn(960, 540, beach)

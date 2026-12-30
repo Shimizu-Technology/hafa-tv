@@ -114,7 +114,7 @@ export function bodyGame({ sit, seconds, unit, thumb = false, begin, play, show,
     return [first, seats.find(({ colorSlot }) => colorSlot !== first)?.colorSlot ?? (first + 4) % 8]
   }
 
-  const isLast = lastRound
+  const isLast = state => (continuous && Boolean(state.stopping)) || lastRound(state)
   const toCamera = (state, now, off = false) => ({ ...state, step: 'camera', camera: null, on: false, off, closed: false, turning: false, thumb: null, dueAt: now + CAMERA_MS })
   const toMeet = (state, meets = 1) => ({ ...state, step: 'meet', on: true, off: false, thumb: null, middles: null, meets, dueAt: null })
   const toEnd = state => ({ ...state, step: 'over', dueAt: null })
@@ -205,7 +205,7 @@ export function bodyGame({ sit, seconds, unit, thumb = false, begin, play, show,
     if (state.step === 'ready') return by === 'crown' ? { refuse: 'not-now' } : { state: toCamera(state, now), window: true }
     if (state.step === 'meet') return { state: toPlay(state, seats), window: true }
     if (state.step === 'play') {
-      if (continuous) return { refuse: 'not-now' }
+      if (continuous) return state.stopping ? { refuse: 'not-now' } : { state: { ...state, stopping: true }, window: false }
       return { state: toRest(state, now), window: true }
     }
     // With nobody to play, the phones have their buttons.
@@ -323,6 +323,7 @@ export function bodyGame({ sit, seconds, unit, thumb = false, begin, play, show,
   // `room` is this game's state in the room as it is now: a camera that says it's off can't tell the world itself.
   function step(world, inputs, random, room = null) {
     world.step += 1
+    if (world.kind === 'play' && continuous && room?.stopping && !settling(world.round)) { world.end = 'stopped'; return world }
     if (world.kind === 'play' && room?.closed && !settling(world.round)) { world.end = 'closed'; return world }
     follow(world.crowd, inputs[world.who], world.step * STEP_MS, world.kind !== 'play' || world.clock < 0)
     if (world.kind === 'meet') meetStep(world)

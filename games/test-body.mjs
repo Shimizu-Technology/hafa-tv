@@ -212,7 +212,8 @@ async function show({ id, two, out, watch }) {
       void phone.send(stage(), camera(a(now), two ? b(now) : null))
     })
     const start = async () => {
-      if (two) await phone.do({ type: 'set-option', game: id, key: 'people', value: 'two', stage: stage() })
+      const options = bot.bench ?? (two ? { people: 'two' } : {})
+      for (const [key, value] of Object.entries(options)) await phone.do({ type: 'set-option', game: id, key, value, stage: stage() })
       await phone.do({ type: 'start-game', game: id, stage: stage() })
     }
     const setUp = async on => { await phone.act(stage(), 'camera', { on }) }

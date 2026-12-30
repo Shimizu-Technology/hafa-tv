@@ -3,10 +3,10 @@ import { LEFT_SHOULDER, RIGHT_SHOULDER, LEFT_ELBOW, RIGHT_ELBOW, LEFT_HAND, RIGH
 const midpoint = (a, b) => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]
 const distance = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1])
 const ARMS = [[LEFT_SHOULDER, LEFT_ELBOW, LEFT_HAND], [RIGHT_SHOULDER, RIGHT_ELBOW, RIGHT_HAND]]
-const GAP = 420 // A missed look at 6 fps can still be part of a swing.
-const BLINK = 250 // A moment without joints is not yet a new bowler.
+const GAP = 545 // A missed look at 6 fps can still be part of a swing.
+const BLINK = 545 // A moment without joints is not yet a new bowler.
 
-export const newSwing = () => ({ last: null, anchor: null, neutral: false, lock: null, heldAt: null, aim: 0, hand: -1, arms: [null, null] })
+export const newSwing = () => ({ last: null, anchor: null, heldAt: null, aim: 0, hand: -1, arms: [null, null] })
 
 function read(place) {
   if (!place?.here || !place.points) return null
@@ -22,7 +22,7 @@ function read(place) {
     const y = (p[h][1] - p[s][1]) / size
     const elbow = p[e] && (p[e][1] - p[s][1]) / size
     const out = x * (i === 0 ? -1 : 1)
-    return { x, y, elbow, down: y >= 0.28 || out >= 0.46 && y >= -0.52 && elbow !== null && elbow - y >= 0.26 }
+    return { x, y, elbow, out, reach: Math.abs(p[h][0] - shoulders[0]) / size, low: y >= 0.985 && out <= 0.54 }
   })
   return {
     at: place.seenAt, shoulders, size, arms, side: place.side, lean: place.lean,
@@ -32,10 +32,10 @@ function read(place) {
 }
 
 function changesStance(look, anchor) {
-  return anchor && (Math.abs(look.shoulders[1] - anchor.shoulders[1]) > look.size * 0.21
+  return anchor && (Math.abs(look.shoulders[1] - anchor.shoulders[1]) > look.size * 0.31
     || Math.abs(look.crouch - anchor.crouch) > 24
-    || Math.abs(look.width - anchor.width) > 0.24
-    || Math.abs(look.size / anchor.size - 1) > 0.28)
+    || Math.abs(look.width - anchor.width) > 0.4
+    || Math.abs(look.size / anchor.size - 1) > 0.35)
 }
 
 function steady(look, anchor) {
@@ -44,28 +44,28 @@ function steady(look, anchor) {
 }
 
 function swing(from, arm, at) {
-  if (!arm) return null
-  if (!from || arm.y > from.low.y + 0.04) return arm.down ? { low: arm, at, rises: 0, up: 0, down: 0, last: arm } : null
-  const rise = from.last.y - arm.y
-  if (from.rises === 0 && Math.abs(rise) < 0.023 && Math.abs(arm.y - from.low.y) < 0.06 && arm.down) return swing(null, arm, at)
-  const up = from.up + Math.max(0, rise)
-  const down = from.down + Math.max(0, -rise)
-  const lift = from.low.y - arm.y
+  if (!arm || arm.out > 0.66) return null
+  if (!from || arm.low && (from.rises === 0 || arm.y >= from.low.y - 0.07)) {
+    return arm.low ? { low: arm, at, rises: 0, best: arm.y, ready: Boolean(from) } : null
+  }
   const ms = at - from.at
-  if (ms > 900 || down > 0.17) return arm.down ? swing(null, arm, at) : null
-  const rises = from.rises + (rise > 0.018 ? 1 : 0)
-  const clear = lift >= 0.28 && lift > up * 0.73 && lift * 1000 / Math.max(1, ms) >= 0.56
-  const whole = ms >= 110 && rises >= 2 && (lift >= 0.55 || ms >= 310 || rise < 0.025)
-  const elbowMoves = from.low.elbow === null || arm.elbow === null || from.low.elbow - arm.elbow >= 0.06
-  const throwIt = clear && whole && (elbowMoves || lift >= 0.42)
-  return { ...from, rises, up, down, last: arm, throwIt, lift, ms }
+  if (ms > 1000 || from.rises === 0 && ms < 115 && arm.y < 0.73 || arm.y - from.best > 0.19 || Math.abs(arm.x - from.low.x) > 0.40) return swing(null, arm, at)
+  // Count distinct pictures that advanced the wrist by more than the usual jitter.
+  const progress = from.best - arm.y >= 0.075
+  const rises = from.rises + (progress ? 1 : 0)
+  const best = progress ? arm.y : from.best
+  const lift = from.low.y - arm.y
+  const speed = lift * 1000 / Math.max(1, ms)
+  const elbowMoves = from.low.elbow !== null && arm.elbow !== null && from.low.elbow - arm.elbow >= 0.13
+  const clear = lift >= 0.39 && arm.reach <= 0.73 && arm.y <= 0.68 && arm.y >= -0.12 && speed >= 0.49 && speed < 4.4
+  return { ...from, rises, best, lift, ms, throwIt: clear && ms >= 110 && (rises >= 2 || elbowMoves) }
 }
 
 export function pose(state, place, at, since, phase) {
   if (phase === 'aim' && place?.sign === TURNED) return { settle: true }
   const look = read(place)
-  if (!look || at - look.at > 700) {
-    if (state.last ? at - state.last.heardAt < BLINK : at - since < 700) return null
+  if (!look || at - look.at > 1080) {
+    if (state.last ? at - state.last.heardAt < BLINK : at - since < 1080) return null
     Object.assign(state, newSwing())
     return phase === 'aim' ? { settle: true } : null
   }
@@ -81,34 +81,27 @@ export function pose(state, place, at, since, phase) {
   state.hand = left && (!right || left[1] > right[1]) ? 0 : right ? 1 : -1
   const armsUp = look.arms.some(arm => arm && arm.y < -0.55)
   if (phase === 'next') {
-    if (!armsUp || look.arms.every(arm => arm?.y < -0.55)) {
-      state.neutral ||= look.arms.some(arm => arm?.down)
-      state.heldAt = null
-      return null
-    }
-    if (!state.neutral) return null
-    state.heldAt ??= look.at
-    return look.at - state.heldAt >= 150 ? { ready: true } : null
+    const raised = look.arms.some(arm => arm && arm.y <= 0.035)
+    state.heldAt = raised ? state.heldAt ?? look.at : null
+    if (raised && look.at - state.heldAt >= 800) return { ready: true }
+    if (look.at - since < 12_000) return null
+    if (!steady(look, state.anchor)) state.anchor = look
+    return look.at - state.anchor.at >= 3_000 ? { ready: true } : null
   }
   if (phase === 'settle') {
-    if (armsUp || !look.arms.some(arm => arm?.down)) { state.anchor = null; return null }
+    if (armsUp || !look.arms.some(arm => arm && arm.y >= 0.56)) { state.anchor = null; return null }
     if (!steady(look, state.anchor)) state.anchor = look
     return look.at - state.anchor.at >= 600 ? { ready: true } : null
   }
   // The camera sees arms during a turn or a change of seat too. Re-arm after the new stance.
   const bothRising = was && look.arms.every((arm, i) => arm && was.arms[i] && was.arms[i].y - arm.y > 0.055)
   const handsTogether = left && right && distance(left, right) < look.size * 0.27
-  if (changesStance(look, state.anchor) || bothRising || handsTogether) return { settle: true }
+  if (changesStance(look, state.anchor) || handsTogether || bothRising && look.arms.every(arm => arm.y < 0.79)) return { settle: true }
+  if (bothRising) return null
 
   const target = clamp(look.side * 0.018 + look.lean * 0.023, -2.45, 2.45)
-  if (state.lock === null) state.aim += (target - state.aim) * Math.min(1, (was ? look.at - was.at : 33) / 370)
-  const locking = look.arms.findIndex((arm, i) => arm?.y < -0.62 && Math.abs(arm.x) > 0.78 && look.arms[1 - i]?.down)
-  state.heldAt = locking < 0 ? null : state.heldAt ?? look.at
-  if (state.lock === null && state.heldAt !== null && look.at - state.heldAt >= 260) state.lock = 1 - locking
-
-  state.hand = state.lock ?? state.hand
+  state.aim += (target - state.aim) * Math.min(1, (was ? look.at - was.at : 33) / 370)
   for (const [i, arm] of look.arms.entries()) {
-    if (state.lock !== null && state.lock !== i || locking === i) { state.arms[i] = null; continue }
     const moved = state.arms[i] = swing(state.arms[i], arm, look.at)
     if (moved?.lift > 0.08 && moved.rises > 0) state.hand = i
     if (!moved?.throwIt) continue
