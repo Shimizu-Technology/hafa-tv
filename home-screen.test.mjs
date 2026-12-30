@@ -241,6 +241,20 @@ test('the photo screen by keys', { timeout: 150000 }, async t => {
     tv.message = null
   })
 
+  await t.test('midnight comes by the Mac’s clock, however wrong the TV’s own is', async () => {
+    tv.theme = 'newyear'
+    await tvRemote.open(url)
+    const ahead = Date.parse('2027-01-01T00:00:00+10:00') - 8000 - Date.now()
+    tv.clock = () => Date.now() + ahead
+    await tvRemote.until("/^[1-6]$/.test(document.getElementById('clock').textContent)")
+    await tvRemote.until("document.getElementById('clock').textContent === 'Happy New Year 2027'")
+    const late = tv.clock() - Date.parse('2027-01-01T00:00:00+10:00')
+    assert.ok(late > -100 && late < 2000, `${late} ms after midnight`)
+    assert.equal(await tvRemote.run("document.getElementById('date').textContent"), 'Friday, January 1')
+    tv.clock = () => Date.now()
+    tv.theme = 'none'
+  })
+
   await t.test('without the Mac the photo stays, with one larger line', async () => {
     await tvRemote.open(url)
     tv.down = true
