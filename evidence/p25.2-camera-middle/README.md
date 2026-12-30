@@ -38,3 +38,5 @@ After 30 upright looks at 40 ms intervals, the fixture changes the body’s dire
 An 800 ms sideways lean produced the same moves with the rotation gate enabled and bypassed. An upright player sharing the frame with a sideways body held the angle.
 
 Chromium with the pinned model and a fixed 480 × 640 synthetic camera frame recovered in 1,454 ms when laid one way, 1,277 ms on the return, 1,264 ms when laid the other way, and 1,442 ms on the second return. The times run from changing the source content to the corrected preview and a seen player.
+
+A two-subject replay with the pinned model and two pose slots exposed an empty first look after an angle change. When the second look found an upright body, the camera now takes one more look to confirm it. The fixture accepted the new angle at 1,560 ms after the source changed.

@@ -103,6 +103,20 @@ for (const direction of [90, -90]) {
   }
 }
 
+test('an alternate gets a confirming look when its first picture was lost to tracking', () => {
+  const rotation = createRotation()
+  let last = 0
+  for (let look = 0; look < 30; look++) rotation.see([upright], look * 40)
+  for (let elapsed = 0; elapsed < 4_000; elapsed += 40) {
+    const trial = rotation.next()
+    const bodies = trial === -90 && trial === last ? [upright] : []
+    last = trial
+    const result = rotation.see(bodies, 1_200 + elapsed)
+    if (result.turn === -90 && result.use) return
+  }
+  assert.fail('the right angle did not get a confirming look')
+})
+
 test('an upright player wins over someone lying in the same picture', () => {
   const rotation = createRotation()
   for (let look = 0; look < 180; look++) {

@@ -78,6 +78,8 @@ export function createRotation(preferred = 0) {
 
     if (!use && bodies.some(upright)) {
       if (++found >= 2) return keepTrial()
+      // The model can spend its first look at the new angle dropping the old tracks.
+      if (SEARCH[searchAt] === 0) return { turn: active, use: false }
     } else found = 0
 
     const next = SEARCH[searchAt]
