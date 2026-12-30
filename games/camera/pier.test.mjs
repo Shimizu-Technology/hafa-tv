@@ -207,6 +207,15 @@ test('the mirror sends only its live seat’s game numbers and outline, and turn
     await page.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] })
     await page.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
   }
+  // On a slow computer the words above the switch can change between looking where it is and the tap, and the tap lands beside it.
+  const outlineOnly = async on => {
+    const isSo = () => page.run(`document.getElementById('outline-only').getAttribute('aria-checked') === '${on}'`)
+    for (let tries = 0; tries < 5 && !await isSo(); tries++) {
+      await click('outline-only')
+      await delay(300)
+    }
+    assert.ok(await isSo(), 'the switch')
+  }
   const actionReady = () => page.until("!document.getElementById('action').disabled", 'the camera button')
   const track = state => page.until(`tracks.at(-1)?.readyState === '${state}'`, `track ${state}`)
   const navigate = () => page.send('Page.navigate', { url: origin + '/camera' })
@@ -320,13 +329,13 @@ test('the mirror sends only its live seat’s game numbers and outline, and turn
   }
   assert.ok(small.every(({ n }, i) => i === 0 || n === 1 || n > small[i - 1].n), 'counted up, for each connection')
   assert.match(await page.run("document.getElementById('privacy').textContent"), /only to your TV. Nothing is saved/)
-  await click('outline-only')
+  await outlineOnly(true)
   await until(() => small.at(-1).off, 'the TV’s picture taken away')
   assert.equal(await page.run("document.getElementById('privacy').textContent"), 'No picture leaves this device.')
   await delay(600)
   assert.ok(small.at(-1).off, 'and none comes after it')
   await shot('04-outline-only')
-  await click('outline-only')
+  await outlineOnly(false)
   await until(() => !small.at(-1).off, 'the picture again')
 
   await page.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true })
