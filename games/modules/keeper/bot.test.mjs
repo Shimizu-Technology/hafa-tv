@@ -3,7 +3,7 @@ import { CENTRES } from '../../body/body.mjs'
 import { helloThen, newCamera, PEOPLE } from '../../test-body.mjs'
 import { BALLOON } from './rules.mjs'
 
-export function person(place, count, { arm = 145, reaction = 390, sits = false, catches = true, rest = false } = {}) {
+export function person(place, count, { arm = 145, reaction = 390, sits = false, catches = true, rest = false, overshoot = 0 } = {}) {
   const centre = CENTRES[count][place]
   let shot = 0
   let first = 0
@@ -30,7 +30,8 @@ export function person(place, count, { arm = 145, reaction = 390, sits = false, 
     hands = hands.map((hand, i) => {
       const way = i ? 1 : -1
       const mark = goes && !foot ? balls.find(([x]) => hold || (x >= centre ? 1 : -1) === way) : null
-      const wanted = mark ? [mark[0] + (hold ? way * 22 : 0), mark[1]] : down[i]
+      const stumble = mark && !hold ? overshoot * Math.max(0, 1 - Math.abs(ms - impact - 45) / 240) : 0
+      const wanted = mark ? [mark[0] + way * (hold ? 22 : stumble * 0.7), mark[1] + stumble] : down[i]
       const start = [centre + way * 46 + lean * 50, 205]
       const reached = goTo(start, wanted, arm)
       return goTo(hand, reached, dt * 0.33)

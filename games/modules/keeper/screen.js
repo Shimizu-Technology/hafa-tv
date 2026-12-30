@@ -2,7 +2,7 @@
 (function (root) {
   'use strict'
 
-  var kit, art, beach, nets, spectators, shooters, gloves, chair, heard
+  var kit, art, beach, nets, spectators, shooters, gloves, ballArt, sparks, chair, heard
   var INK = '#172e3a'
   var CREAM = '#fff5d9'
   var GOLDEN = '#ffcf59'
@@ -13,6 +13,7 @@
   var TAU = 2 * Math.PI
   var ROLL = 2, BOUNCE = 3, CURVE = 4, DOUBLE = 5, BALLOON = 6, GOLD = 7
   var SAVE = 1, CATCH = 2, GOAL = 3, OUT = 4
+  var HAND = 1, HEAD = 2, BODY = 3, FOOT = 4
   var GOALS = { 1: [[175, 785]], 2: [[58, 461], [499, 902]] }
   var ANIMALS = ['Crab', 'Bird', 'Pig']
   var SHOTS = ['', '', 'Low roller', 'Bounce', 'Curve', 'Double shot', 'Balloon', 'Gold ball']
@@ -454,12 +455,11 @@
     }
   }
 
-  function ball(g, x, y, r, kind, roll) {
+  function paintBall(g, kind) {
     var gold = kind === GOLD
     var float = kind === BALLOON
-    g.save()
-    g.translate(x, y)
-    g.rotate(roll)
+    var r = 42
+    g.translate(54, 54)
     if (float) {
       line(g, [0, r * 0.8, -r * 0.22, r * 1.24, r * 0.14, r * 1.68], INK, 2.5)
       oval(g, 0, 0, r * 0.88, r * 1.08, '#cb6ca1', 3.4)
@@ -473,6 +473,23 @@
       shape(g, [r * 0.73, r * 0.47, r * 0.49, r * 0.55, r * 0.34, r * 0.87, r * 0.58, r * 0.75], trim)
       oval(g, -r * 0.41, -r * 0.38, r * 0.17, r * 0.1, '#ffffff')
     }
+  }
+
+  function ball(g, x, y, r, kind, roll) {
+    var image = ballArt[kind === GOLD ? 1 : kind === BALLOON ? 2 : 0]
+    var scale = r / 42
+    g.save()
+    g.translate(x, y)
+    if (roll) g.rotate(roll)
+    g.drawImage(image, -54 * scale, -54 * scale, 108 * scale, 132 * scale)
+    g.restore()
+  }
+
+  function reactionGlove(g, x, y, scale, way, turn) {
+    g.save()
+    g.translate(x, y)
+    g.rotate(turn)
+    g.drawImage(gloves[way > 0 ? 0 : 1], -44 * scale, -52 * scale, 88 * scale, 104 * scale)
     g.restore()
   }
 
@@ -523,7 +540,7 @@
     line(g, [x + 36, y, x + 46, y], INK, 3)
   }
 
-  function star(g, x, y, r, colour) {
+  function paintStar(g, x, y, r, colour) {
     var edge = []
     for (var j = 0; j < 8; j++) {
       var t = j * TAU / 8
@@ -531,6 +548,10 @@
       edge.push(x + Math.sin(t) * p, y + Math.cos(t) * p)
     }
     shape(g, edge, colour, 2.2)
+  }
+
+  function star(g, x, y, r, colour) {
+    g.drawImage(sparks[colour === GOLDEN ? 1 : 0], x - r * 1.15, y - r * 1.15, r * 2.3, r * 2.3)
   }
 
   function hero(g, shot, balls, count, ms, still) {
@@ -573,6 +594,12 @@
     g.globalAlpha = 1
   }
 
+  function drift(x, y, from, elapsed, still) {
+    var p = ease(bound(elapsed / 900))
+    return [x + (still ? 0 : (x < from[0] ? -1 : 1) * 18 * p),
+      mix(y, Math.min(492, y + 43), p), mix(42, 28, p)]
+  }
+
   function incoming(g, shot, balls, count, ms, still, front) {
     var from = launch(shot, balls, count)
     var kind = shot[2]
@@ -582,7 +609,12 @@
       var x = one[0], y = one[1]
       var out = one[2]
       if (!out || ms < one[3]) {
-        if (front) mark(g, x, y, t)
+        var pending = ms - shot[6]
+        if (front && pending < 420) {
+          g.globalAlpha = 1 - bound((pending - 100) / 320)
+          mark(g, x, y, t)
+          g.globalAlpha = 1
+        }
         if (ms < shot[5]) {
           if (!front) return
           // A short chalk-coloured hint near the ball connects the animal's gaze to that goal.
@@ -594,13 +626,13 @@
           g.globalAlpha = 1
           return
         }
-        var p = flight(kind, x, y, from, t, i, still)
+        var p = pending > 0 ? drift(x, y, from, pending, still) : flight(kind, x, y, from, t, i, still)
         if (!front) {
           var ground = mix(from[1] + 14, Math.max(y + 10, 498), t)
           oval(g, p[0], ground, p[2] * 0.85, 3 + t * 5, 'rgba(77,58,41,.31)')
         }
         // The ball starts beyond the keepers. It only comes in front as it reaches their goal.
-        if ((t >= 0.76) !== front) return
+        if ((t >= 0.76 && pending < 105) !== front) return
         if (!still && t < 1) {
           for (var k = 1; k <= 5; k++) {
             g.globalAlpha = 0.5 - k * 0.078
@@ -611,24 +643,25 @@
           g.globalAlpha = 1
         }
         ball(g, p[0], p[1], p[2], kind, still ? 0 : (t * 7 + i) * from[2])
-      } else if (front === (out !== GOAL)) feedback(g, one, kind, ms, still)
+      } else if (front === (out !== GOAL)) feedback(g, one, shot, from, ms, still)
     })
   }
 
-  function feedback(g, one, kind, ms, still) {
-    var x = one[0], y = one[1], out = one[2]
+  function feedback(g, one, shot, from, ms, still) {
+    var x = one[0], y = one[1], out = one[2], part = one[4], kind = shot[2]
     var elapsed = ms - one[3]
+    var p = drift(x, y, from, one[3] - shot[6], still)
     var t = bound(elapsed / 700)
     var way = x < 480 ? -1 : 1
     if (out === GOAL) {
       var bounce = still ? 0 : Math.sin(t * 9) * (1 - t) * 16
-      ball(g, x + (still ? 0 : way * t * 16), mix(y, Math.min(485, y + 134), still ? 0.76 : ease(t)) - bounce, mix(42, 19, t), kind, t * way)
+      ball(g, p[0] + (still ? 0 : way * t * 16), mix(p[1], Math.min(492, y + 134), still ? 0.76 : ease(t)) - bounce, mix(p[2], 19, t), kind, t * way)
       return
     }
     if (out === OUT) {
       if (t < 1) {
         g.globalAlpha = 1 - t
-        ball(g, x, y - (still ? 38 : t * 88), 42 * (1 - t * 0.4), kind, 0)
+        ball(g, p[0], p[1] - (still ? 38 : t * 88), p[2] * (1 - t * 0.4), kind, 0)
         g.globalAlpha = 1
       }
       return
@@ -636,11 +669,11 @@
 
     if (out === CATCH && elapsed < 820) {
       ball(g, x, y - 5, 38, kind, 0)
-      glove(g, x - 42, y + 20, 0.76, 1, -0.88, CORAL)
-      glove(g, x + 42, y + 20, 0.76, -1, 0.88, CORAL)
+      reactionGlove(g, x - 42, y + 20, 0.76, 1, -0.88)
+      reactionGlove(g, x + 42, y + 20, 0.76, -1, 0.88)
     } else if (out === SAVE && t < 1) {
       if (!still) ball(g, x + way * t * 124, y - t * 142 + t * t * 37, mix(44, 9, t), kind, way * t * 6)
-      glove(g, x - way * 12, y + 19, 0.72, way, way * -0.37, CORAL)
+      if (part === HAND) reactionGlove(g, x - way * 12, y + 19, 0.72, way, way * -0.37)
     }
     if (elapsed < 590) {
       var spread = still ? 0.35 : ease(t)
@@ -658,7 +691,11 @@
     var hits = active.filter(function (one) { return one[2] === SAVE || one[2] === CATCH }).length
     if (hits === 2) return 'Double save!'
     if (active.some(function (one) { return one[2] === CATCH })) return shot[2] === GOLD ? 'Caught! +4' : 'Caught! +2'
-    if (hits) return shot[2] === GOLD ? 'Gold save! +3' : hits < active.length ? 'One saved!' : 'Smack! +1'
+    if (hits) {
+      var saved = active.filter(function (one) { return one[2] === SAVE })[0]
+      var name = saved[4] === HEAD ? 'Header!' : saved[4] === FOOT ? 'Foot save!' : saved[4] === BODY ? 'Body block!' : 'Smack!'
+      return shot[2] === GOLD ? (saved[4] === HAND ? 'Gold save!' : name) + ' +3' : name + ' +1'
+    }
     return active.some(function (one) { return one[2] === GOAL }) ? 'Goal!' : 'Ball out!'
   }
 
@@ -727,7 +764,7 @@
     var shot = [1, 0, 1, 0, 0, 1250, 2850, 0]
     var hand = [x - 138, count === 2 ? 165 : 119]
     var hit = t >= 2850
-    var balls = [[hand[0], hand[1], hit ? SAVE : 0, 2850]]
+    var balls = [[hand[0], hand[1], hit ? SAVE : 0, 2850, HAND]]
     field(g, count, t, [[shot, balls]], kit.still)
     hero(g, shot, balls, count, t, kit.still)
     incoming(g, shot, balls, count, t, kit.still, false)
@@ -775,6 +812,12 @@
       gloves = [1, -1].map(function (side) {
         return kit.drawn(88, 104, function (g) { glove(g, 44, 52, 1, side, 0, CORAL) })
       })
+      ballArt = [ROLL, GOLD, BALLOON].map(function (kind) {
+        return kit.drawn(108, 132, function (g) { paintBall(g, kind) })
+      })
+      sparks = [MINT, GOLDEN].map(function (colour) {
+        return kit.drawn(46, 46, function (g) { paintStar(g, 23, 23, 20, colour) })
+      })
       shooters = [0, 1, 2].map(function (which) {
         return [0, 1].map(function (mood) {
           return [-13, 0, 13].map(function (stride) {
@@ -795,7 +838,7 @@
       })
       reset()
     },
-    unmount: function () { kit = art = beach = nets = spectators = shooters = gloves = chair = heard = null },
+    unmount: function () { kit = art = beach = nets = spectators = shooters = gloves = ballArt = sparks = chair = heard = null },
     back: back, demo: demo, begin: reset, frame: frame, draw: draw
   })
 }(typeof window !== 'undefined' ? window : this))
