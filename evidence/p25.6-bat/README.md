@@ -1,5 +1,25 @@
 # Fruit Bat browser evidence
 
+## Revised flight
+
+[Round contact sheet](review-2/round.png), [first screen](review-2/one-ready.png), [firefly ring](review-2/one-ring.png), [dive](review-2/one-dive.png) and [fruit rain](review-2/one-finish.png). Chrome ran the round with synthetic joints and 345 ms of reported capture age. The phone captures show the [thumb pad](review-2/phone-flight-390x844.png) and the [landscape pad](review-2/phone-flight-844x390.png) with the dive instruction.
+
+Eight routes per pilot through the shared body input path, with 10 synthetic looks a second and 300–395 ms body packet delay:
+
+| Pilot | Mean score | Rings | Fruit in the rain |
+| --- | ---: | ---: | ---: |
+| Standing still | 7.0 | 0.0 | 3.0 |
+| Steers without flapping | 21.4 | 0.0 | 3.9 |
+| Casual thumb | 25.0 | 0.0 | 4.0 |
+| Beginner following cues | 37.1 | 1.5 | 5.4 |
+| Practiced standing | 41.5 | 2.0 | 3.6 |
+| Practiced seated | 41.5 | 2.0 | 3.6 |
+| Flaps continuously without steering | 13.0 | 1.0 | 3.0 |
+
+Practiced pilots spent 31.5 seconds with their arms down and collected 2.3 of the three fruit that follow each ring. The largest frame in the TV bench round was 348 bytes, with 658 drawing calls at peak. The fixtures exercise game input and rendering. A real phone camera and TV remain untested.
+
+## First pass
+
 The [full flight recording](flight.webm) runs from the countdown to the end of the round. The TV captures are 1280 × 720. The body inputs are generated joints. The two-person fixture supplies two sets of joints, and Fruit Bat keeps one flying position.
 
 | Step | One set of joints | Two sets of joints |

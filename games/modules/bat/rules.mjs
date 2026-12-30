@@ -12,36 +12,77 @@ const EDGE_MS = 220
 const LAST_LOOK_MS = 320
 const PASS_MS = 500
 const WING_CHANGE = 9
-const STROKE_MS = 1_600
+const STROKE_MS = 2_300
+const CREST_MS = 670
 const DOUBLE_MS = 2_400
-const FLOAT_MS = 4_500
+const FLOAT_MS = 3_000
 const TUMBLE_MS = 1_030
-const TOP = 239
+const TOP = 258
 const WATER = 432
 
-// [arrival in seconds, x, y, kind]. A row shows where to fly before the next obstacle is in reach.
-// There is fruit along the water throughout. The high rings are optional and have clear runway for two flaps.
-const COURSE = [
-  [3.8, 480, 403, MANGO], [4.5, 480, 418, MANGO], [5.2, 480, 429, MANGO],
-  [8, 449, 416, MANGO], [8.7, 412, 424, MANGO], [9.4, 375, 430, MANGO],
-  [13.1, 578, 386, PALM],
-  [15.5, 386, 406, PAPAYA], [16.2, 344, 418, PAPAYA], [16.9, 308, 427, PAPAYA],
-  [20.5, 300, 380, PALM],
-  [22.8, 444, 418, MANGO], [23.5, 485, 426, MANGO], [24.2, 526, 430, MANGO],
-  [28.4, 540, 295, RING],
-  [31.0, 569, 354, GUAVA], [31.7, 603, 381, GUAVA], [32.4, 636, 407, GUAVA],
-  [35.5, 676, 326, OWL],
-  [37.9, 565, 395, PAPAYA], [38.6, 523, 410, PAPAYA], [39.3, 480, 424, PAPAYA],
-  [42.9, 349, 394, CLIFF],
-  [45.4, 548, 403, GUAVA], [46.1, 593, 418, GUAVA], [46.8, 635, 428, GUAVA],
-  [50.8, 609, 287, RING],
-  [54.4, 557, 410, PAPAYA], [55.1, 516, 423, PAPAYA], [55.8, 475, 429, PAPAYA],
-  [58.3, 534, 350, OWL],
-  [61.7, 340, 392, PALM],
-  [63.6, 439, 410, MANGO], [64.3, 480, 422, PAPAYA], [65.0, 521, 430, GUAVA],
-  [68.5, 521, 388, MANGO], [69.2, 480, 410, PAPAYA], [69.9, 439, 426, GUAVA],
-  [72.4, 465, 420, MANGO], [73.1, 480, 432, PAPAYA], [73.8, 495, 432, GUAVA],
+// [seconds into this stretch, x, y, kind]. The stretches have their own rise and fall, so they also work in
+// a different order. Leave time after the last fruit for a turn into the next stretch.
+const OPENING = [
+  [3.4, 480, 382, MANGO], [4.2, 439, 419, MANGO],
+  [5.9, 413, 335, MANGO], [6.7, 378, 279, MANGO], [7.5, 400, 268, MANGO],
 ]
+const STRETCHES = [
+  [
+    [0.8, 390, 415, PAPAYA], [1.6, 340, 387, PAPAYA], [2.4, 301, 338, PAPAYA],
+    [4.0, 555, 386, PALM], [5.1, 318, 286, GUAVA], [5.9, 366, 338, GUAVA], [6.7, 416, 412, GUAVA],
+  ],
+  [
+    [0.7, 530, 289, GUAVA], [1.5, 571, 268, GUAVA], [2.3, 618, 318, GUAVA],
+    [4.0, 352, 368, PALM], [5.2, 630, 387, PAPAYA], [6.1, 600, 426, PAPAYA], [7.0, 555, 408, PAPAYA],
+  ],
+  [
+    [0.8, 390, 366, MANGO], [1.7, 424, 316, MANGO],
+    [3.7, 474, 275, RING], [4.7, 516, 279, GUAVA], [5.6, 554, 326, GUAVA], [6.5, 594, 374, GUAVA],
+  ],
+  [
+    [0.7, 591, 420, PAPAYA], [1.5, 638, 387, PAPAYA], [2.3, 674, 345, PAPAYA],
+    [4.1, 574, 338, OWL], [5.3, 468, 275, MANGO], [6.2, 413, 282, MANGO], [7.0, 366, 348, MANGO],
+  ],
+  [
+    [0.8, 363, 278, GUAVA], [1.6, 330, 311, GUAVA], [2.4, 303, 365, GUAVA],
+    [4.0, 551, 392, CLIFF], [5.1, 336, 407, MANGO], [5.9, 382, 423, MANGO], [6.7, 423, 376, MANGO],
+  ],
+  [
+    [0.7, 562, 407, PAPAYA], [1.5, 615, 341, PAPAYA],
+    [3.7, 586, 281, RING], [4.7, 545, 284, GUAVA], [5.6, 506, 329, GUAVA], [6.5, 460, 378, GUAVA],
+  ],
+  [
+    [0.8, 405, 312, MANGO], [1.6, 368, 271, MANGO], [2.4, 398, 268, MANGO],
+    [4.0, 429, 337, OWL], [5.1, 535, 341, PAPAYA], [5.9, 592, 387, PAPAYA], [6.7, 627, 423, PAPAYA],
+  ],
+]
+const RAIN = [
+  [0.7, 430, 275, GUAVA], [1.5, 384, 303, MANGO], [2.3, 347, 347, PAPAYA], [3.1, 387, 397, MANGO],
+  [3.9, 464, 426, GUAVA], [4.7, 543, 413, PAPAYA],
+  [5.6, 620, 365, MANGO], [6.4, 593, 317, PAPAYA], [7.2, 548, 273, GUAVA],
+  [8.1, 491, 317, MANGO], [9.0, 447, 381, PAPAYA],
+]
+
+function makeCourse(random) {
+  const pieces = STRETCHES.slice()
+  for (let i = pieces.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(random() * (i + 1))
+    const piece = pieces[i]
+    pieces[i] = pieces[j]
+    pieces[j] = piece
+  }
+  const course = []
+  function add(stretch, start, mirror) {
+    for (const [time, x, y, kind] of stretch) {
+      course.push({ id: course.length, at: start + Math.round(time * 1000),
+        x: mirror ? 960 - x : x, y, kind, state: COMING, leftAt: 0 })
+    }
+  }
+  add(OPENING, 0, random() < 0.5)
+  pieces.forEach((stretch, i) => add(stretch, 8_650 + i * 8_000, random() < 0.5))
+  add(RAIN, SWARM_AT, random() < 0.5)
+  return course
+}
 
 const clamp = (n, low, high) => Math.max(low, Math.min(high, n))
 const ease = (value, target, dt, speed) => target + (value - target) * Math.exp(-dt * speed)
@@ -50,14 +91,11 @@ const near = (x, y, item, wide, high) => Math.hypot((x - item.x) / wide, (y - it
 const hazard = kind => kind >= PALM
 
 export function startFlight(random) {
-  const mirror = random() < 0.5
   return {
-    course: COURSE.map(([time, x, y, kind], id) => ({
-      id, at: Math.round(time * 1000), x: mirror ? 960 - x : x, y, kind, state: COMING, leftAt: 0,
-    })),
+    course: makeCourse(random),
     next: 0, ahead: [], trail: [], events: [], seq: 0,
     at: 0, x: 480, y: 354, height: 354, vx: 0, bank: 0, wings: 0,
-    sample: -Infinity, stroke: null, lastFlap: -Infinity, flapAt: -Infinity, floatTo: 0, bumpTo: 0,
+    sample: -Infinity, stroke: null, lastFlap: -Infinity, flapAt: -Infinity, floatTo: 0, foldedSince: null, bumpTo: 0,
     fruit: 0, rings: 0, catches: 0, flyingHome: false,
   }
 }
@@ -83,7 +121,7 @@ function readWings(round, place) {
   if (seenAt <= round.sample + 10) return
   // A flap is an upstroke and downstroke on both arms. Compare angles, so distance and size don't matter.
   const w = round.stroke
-  if (!w || seenAt - round.sample > 310 || seenAt - w.at > STROKE_MS) {
+  if (!w || seenAt - round.sample > 310 || seenAt - w.at > STROKE_MS || (w.up && seenAt - w.crest > CREST_MS)) {
     round.stroke = { at: seenAt, lowL: left, lowR: right, highL: left, highR: right, up: false }
     return
   }
@@ -91,11 +129,11 @@ function readWings(round, place) {
     // Keep the trough and crest from a single look, so alternating banks don't add up to a flap.
     if (left + right < w.lowL + w.lowR) Object.assign(w, { at: seenAt, lowL: left, lowR: right })
     if (left - w.lowL >= WING_CHANGE && right - w.lowR >= WING_CHANGE) {
-      Object.assign(w, { up: true, highL: left, highR: right })
+      Object.assign(w, { up: true, highL: left, highR: right, crest: seenAt })
     }
     return
   }
-  if (left + right > w.highL + w.highR) Object.assign(w, { highL: left, highR: right })
+  if (left + right > w.highL + w.highR) Object.assign(w, { highL: left, highR: right, crest: seenAt })
   if (w.highL - left < WING_CHANGE || w.highR - right < WING_CHANGE) return
   flap(round, seenAt)
   round.stroke = { at: seenAt, lowL: left, lowR: right, highL: left, highR: right, up: false }
@@ -111,17 +149,27 @@ function fly(round, place, dt) {
   } else {
     round.stroke = null
   }
-  const lean = fresh ? control(place.lean, 10, 62) : 0
-  const wing = arms ? control(place.right - place.left, 12, 44) : 0
-  // Use the stronger cue. A slight opposing movement can't cancel a deliberate lean or raised arm.
+  const lean = fresh ? control(place.lean, 20, 67) : 0
+  const wingsOut = arms && Math.min(place.left, place.right) > 18
+  const points = arms && Math.min(place.left, place.right) <= 15 && Math.max(place.left, place.right) >= 34
+  let wing = 0
+  if (wingsOut) wing = control(place.left - place.right, 11, 45)
+  if (points) wing = control(place.right - place.left, 13, 48)
+  // Both wings out bank toward the lower one. With a folded wing the other one points the way.
   const steer = thumb ? control(place.side, 8, 100) : Math.abs(wing) > Math.abs(lean) ? wing : lean
-  const glide = arms && Math.min(place.left, place.right) > 28
-  round.vx = fresh ? ease(round.vx, steer * 225, dt, 4.9) : 0
+  const folded = arms && Math.max(place.left, place.right) < 20
+  round.foldedSince = folded ? round.foldedSince ?? round.at : null
+  const diving = thumb ? place.crouch > 0
+    : round.foldedSince !== null && round.at - round.foldedSince >= (round.at < round.floatTo ? 680 : 170)
+  const speed = steer * (0.57 + 0.43 * Math.abs(steer)) * 208
+  round.vx = fresh ? ease(round.vx, speed, dt, 5.8) : 0
   round.x = clamp(round.x + round.vx * dt, 156, 804)
-  round.bank = ease(round.bank, round.vx / 225 * 25, dt, 7)
-  round.wings = ease(round.wings, glide ? 0 : 19, dt, 5)
-  if (round.at >= round.floatTo) {
-    round.height = Math.min(WATER, round.height + dt * (!fresh || glide || thumb ? 9 : 23))
+  round.bank = ease(round.bank, round.vx / 208 * 25, dt, 7)
+  round.wings = ease(round.wings, diving ? 34 : wingsOut ? 0 : 19, dt, 5)
+  if (diving || round.at >= round.floatTo) {
+    if (diving) round.floatTo = 0
+    const sink = diving ? 59 : thumb ? 24 : 13
+    round.height = Math.min(WATER, round.height + dt * sink)
   }
   round.y = ease(round.y, round.height, dt, 4.6)
   return fresh
@@ -145,7 +193,7 @@ function meetItem(round, item, seenAt, fresh) {
   if (seenAt < item.at - EDGE_MS) return
   const past = round.trail.find(p => p.at >= seenAt)
   if (item.kind <= RING) {
-    if (past && near(past.x, past.y, item, 62, item.kind === RING ? 49 : 52)) {
+    if (past && near(past.x, past.y, item, item.kind === RING ? 90 : 85, item.kind === RING ? 75 : 63)) {
       const bonus = item.kind === RING
       round.fruit += bonus ? 3 : 1
       round.rings += Number(bonus)
@@ -190,12 +238,22 @@ export function flyStep(round, [place], { at }) {
   }
 }
 
+// The first reachable target is also the cue on TV. Its height is measured from the bat, not the horizon.
+function hint(round) {
+  const next = round.ahead.find(item => item.state === COMING && !hazard(item.kind) && item.at >= round.at - 200)
+  if (!next || next.at - round.at < 400) return 0
+  if (round.y - next.y > 42) return 1
+  return next.y - round.y > 58 ? -1 : 0
+}
+
 // [flight, fruit, objects, reactions]. Positions and times are integers, and only nearby objects ride in a frame.
 export const showFlight = round => [
   [round.x, round.y, round.bank, round.wings, Math.max(0, 430 - (round.at - round.flapAt)), Math.max(0, round.bumpTo - round.at)].map(Math.round),
   round.fruit,
-  round.ahead.map(({ id, kind, x, y, at, state, leftAt }) => [id, kind, x, y, at - round.at, state, state ? round.at - leftAt : 0]),
-  round.events,
+  round.ahead.filter(item => item.state !== TAKEN).slice(0, 5)
+    .map(({ id, kind, x, y, at, state, leftAt }) => [id, kind, x, y, at - round.at, state, state ? round.at - leftAt : 0]),
+  round.events.filter(event => round.at - event[4] < 1_150).slice(-2),
+  hint(round),
 ]
 
 export const { body, actions, start, deadline, advance, act, seat, skip, tv, phone, finished, world, step, frame, scene, over } = bodyGame({

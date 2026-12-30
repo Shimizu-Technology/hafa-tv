@@ -330,10 +330,12 @@
   }
 
   function readyPose(g, x, y, name, t, kind) {
-    var hand = kind === 0 ? 0 : kind === 1 ? -19 + 17 * Math.sin(t / 200) : 10
+    var hand = kind === 1 ? -19 + 17 * Math.sin(t / 200) : 0
     oval(g, x, y, 40, 39, '#55394c', '#d1a18c')
     var dx = kind === 2 ? 11 : 0
-    line(g, [x-23,y+hand,x-13+dx,y,x+13+dx,y,x+23,y+(kind === 2 ? -14 : hand)], CREAM, 5)
+    var left = kind === 2 ? [x-26,y-10] : kind === 3 ? [x-15,y+22] : [x-23,y+hand]
+    var right = kind === 2 ? [x+32,y+13] : kind === 3 ? [x+15,y+22] : [x+23,y+hand]
+    line(g, [left[0],left[1],x-13+dx,y,x+13+dx,y,right[0],right[1]], CREAM, 5)
     line(g, [x+dx,y,x,y+21], CREAM, 6)
     oval(g, x+dx, y-12, 7, 7, CREAM)
     kit.write(name, x, y + 63, 26, CREAM)
@@ -350,9 +352,10 @@
     g.scale(1.36, 1.36)
     bat(g, -7 + 9 * Math.sin(t / 320), 0.1 * Math.sin(t / 660), false, false)
     g.restore()
-    readyPose(g, 304, 439, 'Glide', t, 0)
-    readyPose(g, 480, 439, 'Flap', t, 1)
-    readyPose(g, 656, 439, 'Lean', t, 2)
+    readyPose(g, 232, 439, 'Glide', t, 0)
+    readyPose(g, 397, 439, 'Flap', t, 1)
+    readyPose(g, 563, 439, 'Tilt', t, 2)
+    readyPose(g, 728, 439, 'Dive', t, 3)
   }
 
   function flightOf(now) {
@@ -361,7 +364,7 @@
     return a.map(function (n, i) { return mix(n, b[i], now.mix) })
   }
 
-  function drawThing(g, item, from, to, p, x, y, ms) {
+  function drawThing(g, item, from, to, p, x, ms) {
     var kind = item[1], state = item[5], since = item[6]
     if (state === 2) return
     var left = item[4]
@@ -370,12 +373,8 @@
     var depth = 0.17 + 0.83 * d * d
     var px = mix(480, item[2], depth)
     var py = mix(HORIZON, item[3], depth)
-    var nudge = kind < 3 ? smooth((d - 0.69) / 0.31) : 0
-    var dx = x - px, dy = y - py
-    if (dx * dx + dy * dy < 92 * 92) {
-      px = mix(px, x, nudge * 0.31)
-      py = mix(py, y, nudge * 0.27)
-    }
+    var rain = kind < 3 && ms + item[4] >= SWARM
+    if (rain) py -= 96 * (1 - d) * d
     var pass = state ? smooth(since / 500) : 0
     if (pass) {
       px += (px < x ? -1 : 1) * pass * (kind >= 4 ? 240 : 125)
@@ -383,6 +382,13 @@
     }
     g.save()
     g.globalAlpha = Math.min(1, d * 8) * (1 - pass)
+    if (kind <= 3) {
+      var ground = mix(HORIZON + 18, 462, depth)
+      var half = (kind === 3 ? 38 : 18) * depth
+      line(g, [px, py + half, px, ground], 'rgba(255,230,182,.27)', 1.3)
+      oval(g, px, ground, half + 5, 3 + 3 * depth, 'rgba(17,38,54,.33)')
+      line(g, [px-half,ground-1,px+half,ground-1], 'rgba(240,211,167,.59)', 1.6)
+    }
     var scale = depth * (kind === 3 ? 1.92 : 1) * (1 + pass * 0.65)
     if (kind === 3 && !kit.still) {
       g.translate(px, py)
@@ -392,7 +398,7 @@
     g.restore()
   }
 
-  function swarm(g, ms, x) {
+  function swarm(g, ms, x, y, bank) {
     var t = smooth((ms - SWARM) / 10000)
     stamp(g, tree, 480 - (x - 480) * 0.17, 224 + t * 31, 0.32 + t * 1.28)
     g.save()
@@ -401,8 +407,11 @@
       var side = i % 2 ? -1 : 1
       var p = kit.still ? 0.42 : clamp((ms - SWARM - i * 145) / 6500, 0, 1)
       if (!kit.still && p === 0) continue
+      var follow = smooth(p * 2.6) * (1 - smooth((p - 0.46) / 0.54))
       var px = mix(480 + side * (520 - i * 12), 480 + side * (26 + i * 4), smooth(p))
       var py = mix(342 + i * 7 % 137, 177 + i * 19 % 85, p)
+      px += (x - 480) * follow * 0.82
+      py += (y - 355 + side * bank * 1.35) * follow * 0.72
       if (!kit.still) py += 9 * Math.sin(i + ms / 200)
       var wing = kit.still ? 1 : (Math.floor(ms / 105) + i * 3) % flock.length
       stamp(g, flock[wing], px, py, (1 - p) * 0.38 + 0.085)
@@ -429,6 +438,8 @@
         if (kind === 3) oval(g, u, v, 8, 4, i % 2 ? '#9aba72' : '#d5c479', INK)
         else poly(g, [u-4,v,u,v-7,u+4,v,u,v+7], kind === 2 ? '#ffe38e' : '#fff2c8')
       }
+      if (kind === 1 && p < 0.48) stamp(g, sprites[event[5]], mix(event[2], x, smooth(p / 0.48)),
+        mix(event[3], y, smooth(p / 0.48)), 0.7 * (1 - p))
       if (kind === 3 && event[5]) stamp(g, sprites[0], px + 25 + spread * 63, py + 19 + spread * spread * 85, 0.55)
       if (kind === 2) kit.write('+3', px, py - 42 - spread * 16, 34, CREAM)
       g.restore()
@@ -447,19 +458,22 @@
     var f = flightOf(now)
     var x = f[0], y = f[1]
     back(g, ms, x)
-    if (ms >= SWARM) swarm(g, ms, x)
+    if (ms >= SWARM) swarm(g, ms, x, y, f[2])
     var before = now.from[2] || []
     var after = now.to[2] || []
-    for (var i = show[2].length - 1; i >= 0; i -= 1) {
-      var item = show[2][i]
-      var a = before.filter(function (row) { return row[0] === item[0] })[0]
-      var b = after.filter(function (row) { return row[0] === item[0] })[0]
-      drawThing(g, item, a, b, now.mix, x, y, ms)
+    var path = show[2]
+    function objects(near) {
+      for (var i = path.length - 1; i >= 0; i -= 1) {
+        var item = path[i]
+        if ((item[1] <= 3 && item[4] < 560) !== near) continue
+        var a = before.filter(function (row) { return row[0] === item[0] })[0]
+        var b = after.filter(function (row) { return row[0] === item[0] })[0]
+        drawThing(g, item, a, b, now.mix, x, ms)
+      }
     }
-    if (y > 369) {
-      oval(g, x + 8, 460, 58, 9, 'rgba(25,40,55,.25)')
-      line(g, [x-67,457,x-23,454,x+21,454,x+61,456], 'rgba(204,240,220,.40)', 2)
-    }
+    objects(false)
+    oval(g, x + 8, 462, 42 + (y - 250) / 10, 7, 'rgba(25,40,55,.31)')
+    line(g, [x-49,461,x+62,461], 'rgba(204,240,220,.43)', 2)
     var flap = Math.max(0, f[4]) / 430
     var tumble = clamp(1 - f[5] / 1030, 0, 1)
     g.save()
@@ -472,15 +486,17 @@
     var wing = f[3] - (kit.still ? 0 : 32 * Math.sin(flap * Math.PI))
     bat(g, wing, kit.still ? 0 : f[2] * Math.PI / 180, f[5] > 0, false)
     g.restore()
+    objects(true)
     effects(g, show[3], ms, x, y)
 
     badge(g, show[1])
-    if (ms < 12000) {
-      var thumb = now.people[0] && now.people[0].joints === null && now.people[0].here
-      if (!thumb) kit.write(ms < 4300 ? 'Arms out' : ms < 8300 ? 'Flap to rise' : 'Lean to steer', 480, 500, 28, CREAM)
-    } else if ((ms >= 25200 && ms < 28000) || (ms >= 47700 && ms < 50400)) {
-      kit.write('Firefly ring', 480, 501, 28, CREAM)
-    } else if (ms >= SWARM && ms < 70100) kit.write('Fly home!', 480, 503, 34, CREAM)
+    var thumb = now.people[0] && now.people[0].joints === null && now.people[0].here
+    if (ms >= SWARM && ms < 69100) kit.write('Fruit rain!', 480, 82, 31, CREAM)
+    var next = path.filter(function (row) { return row[1] < 4 && row[4] > 400 && !row[5] })[0]
+    var cue = show[4] > 0 ? 'Flap to rise' : show[4] < 0 ? (thumb ? 'Slide down to dive' : 'Arms down to dive')
+      : next && next[1] === 3 ? 'Firefly ring'
+      : !thumb && ms < 3700 ? 'Arms out to glide' : !thumb && ms < 9500 ? 'Dip a wing to turn' : ''
+    if (cue) kit.write(cue, 480, 501, 28, CREAM)
   }
 
   root.HafaBody.add('bat', {

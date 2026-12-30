@@ -27,17 +27,26 @@ function see(tick, until, pose, { start = 0, delay = 225, hz = 12 } = {}) {
   }
 }
 
-test('two small slow flaps at 12 looks per second lift the bat and buy four seconds of rest', () => {
+test('two small flaps lift the bat, hold a glide, and leave room for an intentional dive', () => {
   const { round, tick } = pilot()
   const stroke = seenAt => Math.round(48 - 8 * Math.cos((seenAt - 200) * 2 * Math.PI / 1250))
   see(tick, 3050, seen => ({ left: stroke(seen), right: stroke(seen) }))
   assert.ok(round.height < 280, round.height)
-  assert.ok(round.floatTo > round.at + 3900, round.floatTo)
+  assert.ok(round.floatTo > round.at + 2400, round.floatTo)
   const height = round.height
-  see(tick, 6900, () => ({ left: 2, right: 2 }), { start: 3100 })
+  see(tick, 3900, () => ({}), { start: 3100 })
   assert.equal(round.height, height)
-  see(tick, 7600, () => ({ left: 2, right: 2 }), { start: 6950 })
-  assert.ok(round.height > height)
+  see(tick, 4460, () => ({ left: 2, right: 2 }), { start: 3933 })
+  assert.equal(round.height, height, 'a brief pause with arms folded keeps the lift')
+  see(tick, 5400, () => ({ left: 2, right: 2 }), { start: 4500 })
+  assert.ok(round.height > height + 30, 'holding arms down dives through the float')
+})
+
+test('a 2.2-second flare of both wings still counts at 10 looks a second', () => {
+  const { round, tick } = pilot()
+  const angle = seenAt => Math.round(50 - 16 * Math.cos(seenAt * 2 * Math.PI / 2200))
+  see(tick, 2400, seen => ({ left: angle(seen), right: angle(seen) }), { delay: 370, hz: 10 })
+  assert.ok(Number.isFinite(round.lastFlap))
 })
 
 test('gliding holds height longer than resting, and folded wings eventually skim the lagoon', () => {
@@ -79,12 +88,21 @@ test('lean and arm bank steer in either direction, the stronger cue wins, and ab
     see(leaning.tick, 1000, () => ({ lean: side * 65, left: 48 + side * 7, right: 48 - side * 7 }))
     assert.ok((leaning.round.x - 480) * side > 120)
     const banking = pilot()
-    see(banking.tick, 1000, () => ({ lean: -side * 18, left: 50 - side * 20, right: 50 + side * 20 }))
+    see(banking.tick, 1000, () => ({ lean: -side * 18, left: 50 + side * 20, right: 50 - side * 20 }))
     assert.ok((banking.round.x - 480) * side > 90)
+    const pointing = pilot()
+    see(pointing.tick, 1000, () => ({ left: 31 - side * 28, right: 31 + side * 28 }))
+    assert.ok((pointing.round.x - 480) * side > 140)
     const x = banking.round.x
     banking.tick(1033, missing(banking.round.sample), look(900, { lean: side * 100 }))
     assert.equal(banking.round.x, x)
   }
+})
+
+test('small camera leans leave the bat on course', () => {
+  const { round, tick } = pilot()
+  see(tick, 20000, seen => ({ lean: 12 + 8 * Math.sin(seen / 162) }))
+  assert.equal(round.x, 480)
 })
 
 const obstacle = (kind, at = 2000, y = 373, x = 480) => ({ id: 0, kind, at, x, y, state: 0, leftAt: 0 })
@@ -105,6 +123,14 @@ test('palms, cliff and owl require a post-contact look and a close flight, then 
     see(tick, 4400, () => ({ lean: 65 }), { start: 2866, delay: 500 })
     assert.ok(round.at > round.bumpTo && round.x > 650)
     assert.equal(round.fruit, 1)
+  }
+})
+
+test('a palm bumps at 88 px but clears at 90 px on the same flight line', () => {
+  for (const distance of [88, 90]) {
+    const { round, tick } = pilot([obstacle(PALM, 2000, 380, 480 + distance)])
+    see(tick, 2800, () => ({}), { delay: 375, hz: 10 })
+    assert.equal(round.events.some(event => event[1] === 3), distance < 89)
   }
 })
 
@@ -147,16 +173,28 @@ test('there is a margin for fruit, rings give three, and the same object never s
   assert.deepEqual(round.events.map(event => event[1]), [1, 2])
 })
 
-test('thumb flap and steering use the same flight, and the route mirrors without changing its timing', () => {
+test('the visible inner ring and a near-wing fruit count at their approach positions', () => {
+  for (const item of [
+    obstacle(RING, 2000, 380, 554),
+    obstacle(RING, 2000, 319),
+    obstacle(MANGO, 2000, 380, 558),
+  ]) {
+    const { round, tick } = pilot([item])
+    see(tick, 2800, () => ({}), { delay: 370, hz: 10 })
+    assert.equal(round.fruit, item.kind === RING ? 3 : 1)
+  }
+})
+
+test('thumb flap and steering use the same flight and slide down dives', () => {
   const { round, tick } = pilot()
   const at = 100
   tick(at, look(at - 40, { side: -100, jumped: true, joints: null }))
   assert.ok(round.x < 480)
   assert.ok(round.height < 305)
   assert.equal(round.lastFlap, at - 40)
-  const one = startFlight(() => 0.1)
-  const other = startFlight(() => 0.9)
-  assert.deepEqual(one.course.map(({ at, x, y, kind }) => [at, 960 - x, y, kind]), other.course.map(({ at, x, y, kind }) => [at, x, y, kind]))
+  const initial = round.height
+  for (let time = 200; time <= 900; time += 100) tick(time, look(time - 40, { side: 0, joints: null, crouch: 100 }))
+  assert.ok(round.height > initial + 42)
 })
 
 test('a small seated player flies 75 seconds at 12 looks/s, even with a second person and a missed stretch', async t => {
@@ -208,9 +246,9 @@ test('a small seated player flies 75 seconds at 12 looks/s, even with a second p
   assert.equal(lastFrame[2].length, 1)
   assert.ok(result.score >= 12, JSON.stringify(result))
   assert.ok(result.rings >= 1, JSON.stringify(result))
-  assert.ok(rest >= 750, rest)
+  assert.ok(rest >= 390, String(rest))
   assert.ok(peakDraw < 1500, peakDraw)
-  assert.ok(peakFrame < 1024, peakFrame)
+  assert.ok(peakFrame <= 400, String(peakFrame))
   assert.ok(peakShow < 500, peakShow)
   assert.ok(page.sounds.includes('pop') && page.sounds.includes('gold') && page.sounds.includes('good'))
   assert.equal(showFlight(pilot().round)[1], 0)

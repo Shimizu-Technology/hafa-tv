@@ -12,7 +12,9 @@
     "ready": "Everybody: pick a camera phone",
     "camera": "Everybody: pick a camera phone",
     "meet": "One at a time: find your place",
+    "meet-two": "One at a time: find your place",
     "play": "One at a time: fly the bat!",
+    "play-two": "One at a time: fly the bat!",
     "thumb-play": "{actorId}: slide to steer and tap to flap",
     "rest": "Everybody: who flies next?"
   },

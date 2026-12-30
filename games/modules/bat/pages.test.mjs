@@ -49,7 +49,7 @@ async function openMatch(t, cameraAvailable = false) {
   return { server, tv, phone, go }
 }
 
-test('the thumb can slide right and tap Flap twice on the same target', { timeout: 50_000 }, async t => {
+test('the thumb can steer, flap twice from one spot and dive', { timeout: 50_000 }, async t => {
   const match = await openMatch(t)
   if (!match) return
   const { tv, phone } = match
@@ -98,6 +98,11 @@ test('the thumb can slide right and tap Flap twice on the same target', { timeou
   await flap()
   assert.ok(await tv.run('batFrame[4][0][1]') < height - 42)
   assert.deepEqual(await phone.run(bounds('.body-press')), button)
+  const lifted = await tv.run('batFrame[4][0][1]')
+  await point(phone, 'touchStart', x, y)
+  await point(phone, 'touchMove', x, pad.top + pad.height * 0.9)
+  await tv.until(`batFrame[4][0][3] >= 28 && batFrame[4][0][1] > ${lifted + 17}`, 'sliding down dives')
+  await point(phone, 'touchEnd')
   for (const page of [tv, phone]) assert.deepEqual(await page.run('errors'), [])
 })
 
