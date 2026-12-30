@@ -183,6 +183,16 @@ test('in a game one can sit in, whoever stands has the middle everybody has, and
   assert.equal(seen.at(-1).places[0].side, 70)
 })
 
+test('somebody on a chair far beside the middle moves as far to both sides as anybody', () => {
+  const { seen, play } = watched({ sit: true })
+  const camera = newCamera({ wide: 178, torso: 20 })
+  // They sit 1.5 torsos to the right. The page says 100 for that, and for everything further out.
+  const at = way => ({ side: 1.5 + way, sits: true })
+  play({ steps: 400, give: n => sent(camera(at(n < 150 ? 0 : n < 250 ? 0.6 : -0.6))) })
+  const [out, back] = [seen[130], seen.at(-1)].map(({ places: [one] }) => one.side)
+  assert.ok(seen[0].places[0].side === 0 && Math.abs(out - 60) <= 8 && Math.abs(back + 60) <= 8, `${out} ${back}`)
+})
+
 // ---------------------------------------------------------------- somebody goes away
 
 test('without somebody in the picture their place says so at once, with the time of the last one they were in', () => {

@@ -132,6 +132,7 @@ const newPerson = (centre, fixed, middle) => ({
   jumps: 0, // All of them so far.
   count: null, // The page's own.
   looks: [],
+  said: 0, // The page's own `side`.
   middle, // null until it's clear whether they sit.
   isSettled: middle !== null, // Said at the hello, or the same for everybody.
   fixed,
@@ -197,7 +198,8 @@ function followCamera(crowd, input, time, quick) {
     if (!person.here) { person.count = null; return }
     person.late = crowd.late
     if (!person.isSettled && (quick || person.middle === null)) settle(person, pose.side, joints, crowd.wide)
-    Object.assign(person, pose, { joints, side: clamp(pose.side - person.middle.side, -100, 100) })
+    person.said = pose.side
+    Object.assign(person, pose, { joints, side: sideOf(pose.side, person.middle, joints, crowd.wide) })
     const leaps = person.count === null ? 0 : (jumps - person.count + 100) % 100
     person.count = jumps
     person.jumped = leaps > 0 && leaps < 50 // More than that is a page that began to count again.
@@ -210,6 +212,14 @@ function followCamera(crowd, input, time, quick) {
     sizeUp(person, crowd.wide, quick)
     person.points = person.size && onStage(person, crowd.wide)
   })
+}
+
+// The page counts from the middle of the picture and stops at 100, which would cut off somebody who sits far beside it. So
+// for them it's how far their shoulders are from where they sat, in torsos.
+function sideOf(said, middle, joints, wide) {
+  const [x, torso] = [shouldersX(joints), torsoOf(joints, wide)]
+  const side = middle.sits && x !== null && torso !== null ? (x - middle.x) * wide / torso : said - middle.side
+  return Math.round(clamp(side, -100, 100))
 }
 
 const shouldersX = joints => (joints[LEFT_SHOULDER] && joints[RIGHT_SHOULDER] ? middleOf(joints[LEFT_SHOULDER], joints[RIGHT_SHOULDER])[0] : null)
@@ -238,7 +248,7 @@ export function takeMiddles(crowd) {
   if (!crowd.sit) return null
   for (const person of crowd.people) {
     if (!person.here || !person.joints || !person.middle.sits) continue
-    person.middle = { side: clamp(person.side + person.middle.side, -100, 100), x: shouldersX(person.joints) ?? person.middle.x, sits: true }
+    person.middle = { side: person.said, x: shouldersX(person.joints) ?? person.middle.x, sits: true }
     person.side = 0
   }
   return crowd.people.map(({ middle }) => middle)
