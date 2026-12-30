@@ -1032,7 +1032,9 @@
     var lanes = show.slice(LANES)
     if (age >= 0 && age < 1900) {
       var grow = kit.still ? 1 : age < 200 ? 0.5 + 0.6 * age / 200 : age < 300 ? 1.1 - (age - 200) / 1000 : 1
-      kit.write(CHAPTERS[show[0]], MIDDLE, 118, 76, show[0] >= WAVE ? '#9fe8ff' : GOLD, null, grow)
+      // At the end somebody who sits has a hole over the head, where the words would hide what goes there.
+      var isLow = show[0] === FINAL && lanes.some(function (lane) { return NAMES[lane[KIND]] === 'Lighthouse!' })
+      kit.write(CHAPTERS[show[0]], MIDDLE, isLow ? 440 : 118, 76, show[0] >= WAVE ? '#9fe8ff' : GOLD, null, grow)
       return
     }
     var both = lanes.length === 2 && lanes[0][BOTH] && lanes[1][BOTH] && lanes[0][STATE] !== SHUT
@@ -1046,7 +1048,8 @@
         if (i === 0) kit.write(NAMES[lane[KIND]], MIDDLE, 118, 76, GOLD, null, size)
         return
       }
-      kit.write(NAMES[lane[KIND]], clamp(toX(MIDDLES[count][i]), 200, 620), 118, count === 1 ? 72 : 52, GOLD, null, size)
+      // Two of them fit between the score and the small mirror.
+      kit.write(NAMES[lane[KIND]], count === 1 ? MIDDLE : [346, 642][i], 118, count === 1 ? 72 : 46, GOLD, null, size)
     })
   }
 
