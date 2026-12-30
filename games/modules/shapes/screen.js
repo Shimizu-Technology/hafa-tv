@@ -267,10 +267,9 @@
     }
   }
 
-  function drawFigure(g, one, pose, outcome, overlay) {
+  function drawFigure(g, one, pose, outcome) {
     if (!one || !pose) return
     g.save()
-    g.globalAlpha = overlay ? 0.48 : 1
     g.translate(0, TOP)
     g.scale(SCALE, SCALE)
     var points = pose.map(function (point) { return point && [point[0] / SCALE, (point[1] - TOP) / SCALE] })
@@ -284,20 +283,16 @@
     var pose = bodyAt(one, count, i)
     var outcome = item[2]
     var reaction = Math.min(1, item[7] / 77)
-    var distant = !outcome && !kit.still && advance < 0.56
-    var inFront = distant || outcome >= 3
-    if (!inFront) drawFigure(g, one, pose, outcome, false)
     coral(g, x, item, pose, advance, contact, reaction, colours)
-    if (inFront) {
-      g.save()
-      if (!kit.still && outcome >= 3) {
-        var hop = Math.sin(reaction * Math.PI)
-        g.translate(0, -hop * 21)
-        shift(g, x, HIP, 1 + hop * 0.075)
-      }
-      drawFigure(g, one, pose, outcome, false)
-      g.restore()
-    } else if (!outcome) drawFigure(g, one, pose, outcome, true)
+    g.save()
+    if (!kit.still && outcome >= 3) {
+      var hop = Math.sin(reaction * Math.PI)
+      g.translate(0, -hop * 21)
+      shift(g, x, HIP, 1 + hop * 0.075)
+    }
+    // The wall and its hole are a different size until contact. Never draw coral over the live figure.
+    drawFigure(g, one, pose, outcome)
+    g.restore()
     if (!outcome && !kit.still && advance < 0.78) {
       guide(g, target(x, item, pose), item[1], Math.min(0.65, (0.78 - advance) * 3))
     }
@@ -312,10 +307,12 @@
       polygon(g, [x - 79, 74, x + 79, 74, x + 88, 91, x + 79, 108, x - 79, 108, x - 88, 91], '#78496c', 4)
       kit.write('Switch!', x, 91, 30, CREAM)
     }
-    if (grand && outcome >= 3) {
-      for (var iFish = 0; iFish < 5; iFish++) {
+    if ((grand && outcome >= 3) || outcome === 4) {
+      var cheer = kit.still ? 0.45 : Math.min(1, item[7] / 170)
+      var school = grand ? 5 : 3
+      for (var iFish = 0; iFish < school; iFish++) {
         var side = iFish % 2 ? -1 : 1
-        fish(g, x + side * (62 + 16 * iFish + 40 * reaction), 423 - iFish * 12 - reaction * 35,
+        fish(g, x + side * (62 + 16 * iFish + 78 * cheer), 423 - iFish * 17 - Math.sin(cheer * Math.PI) * 55,
           0.8 + iFish * 0.11, CREAM, side)
       }
     }
@@ -350,7 +347,7 @@
         var previous = same && heard.lanes[i]
         if (item[2] && item[8] && previous && !previous.outcome) kit.sound(SOUNDS[item[2]])
         if (item[9] && previous && previous.id !== item[0] && !announced) {
-          kit.sound('pop')
+          kit.sound('side')
           announced = true
         }
         var lit = previous && previous.id === item[0] ? previous.lit : 0
@@ -368,7 +365,7 @@
       back(g, now.ms, Math.floor(Math.max(0, wall) / 2))
       if (wall < 0) {
         now.people.forEach(function (one, i) {
-          drawFigure(g, one, bodyAt(one, now.people.length, i), 0, false)
+          drawFigure(g, one, bodyAt(one, now.people.length, i), 0)
         })
         return
       }

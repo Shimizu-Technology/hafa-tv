@@ -3,7 +3,7 @@ import test from 'node:test'
 import { mulberry32 } from '../../test-helpers.mjs'
 import { openCamera, helloThen, newCamera, playBody, playBodyRound, pretendBodyTv } from '../../test-body.mjs'
 import { startTable } from '../../table.mjs'
-import { BONK, PENDING, PERFECT, SHAPES, SINK, THROUGH, measure, playWall, showWall, startRound } from './rules.mjs'
+import { BONK, PENDING, PERFECT, SHAPES, SINK, THROUGH, measure, playWall, showWall, startRound, frame, step, world } from './rules.mjs'
 import bot from './bot.test.mjs'
 
 const folder = new URL('.', import.meta.url)
@@ -36,10 +36,21 @@ function game(people = 1, random = () => 0) {
   return { round, tick, arrival: round.arrival, outcome: () => round.lanes[0].outcome }
 }
 
+// Photos during the preview establish that the person has been there long enough to see the shape.
+function preview(run, ...poses) {
+  const { arrival } = run.round
+  for (let offset = -2500; offset <= -550; offset += 325) {
+    run.tick(arrival + offset, ...poses.map(p => p ? look(arrival + offset - 100, p) : absent(arrival + offset)))
+  }
+}
+
 test('a perfect fit lands at contact or as soon as a late picture arrives, including both edges', () => {
   for (const offset of [-500, 0, 450]) {
-    const { tick, arrival, outcome, round } = game()
+    const run = game()
+    const { tick, arrival, outcome, round } = run
+    preview(run, [0, 0, 0, 0])
     const seen = arrival + offset
+    for (let time = arrival - 350; time < seen; time += 300) tick(time + 60, look(time, [0, 0, 0, 0]))
     const picture = look(seen, [-90, -90, 0, 0])
     tick(seen + 350, picture)
     if (offset < 0) {
@@ -56,7 +67,9 @@ test('a perfect fit lands at contact or as soon as a late picture arrives, inclu
 test('the first fresh picture after the window settles both an ordinary fit and a bonk', () => {
   const wrong = [0, 0, 0, 0]
   for (const intended of [BONK, THROUGH]) {
-    const { tick, arrival, outcome, round } = game()
+    const run = game()
+    const { tick, arrival, outcome, round } = run
+    preview(run, wrong)
     tick(arrival - 300, look(arrival - 501, [-90, -90, 0, 0]))
     tick(arrival + 200, look(arrival + 1, intended === BONK ? wrong : [-120, -120, 0, 0]))
     assert.equal(outcome(), PENDING)
@@ -74,10 +87,11 @@ test('a miss needs a usable look at or after contact, and an absent lane stays h
     at => { const sample = look(at, wrong); sample.points[5] = null; return sample },
     at => look(at + 451, wrong),
   ]) {
-    const next = game()
-    next.tick(next.arrival - 10, look(next.arrival - 200, wrong))
-    next.tick(next.arrival + 850, post(next.arrival + 45))
-    next.tick(next.arrival + 1100, absent(next.arrival + 850))
+    const next = game(2)
+    preview(next, wrong, wrong)
+    next.tick(next.arrival - 10, look(next.arrival - 200, wrong), look(next.arrival - 200, wrong))
+    next.tick(next.arrival + 850, post(next.arrival + 245), look(next.arrival + 600, wrong))
+    next.tick(next.arrival + 1100, absent(next.arrival + 850), look(next.arrival + 850, wrong))
     assert.equal(next.outcome(), SINK)
     assert.deepEqual(next.round.each, [0, 0])
   }
@@ -107,14 +121,24 @@ test('hands together, hands on the head and straight-up arms all fit', () => {
   }
 })
 
-test('the correct arms without a lean do not fit, even with a tilted camera', () => {
-  for (const tilt of [-8, 0, 8]) {
-    const rotate = points => points.map(([x, y]) =>
-      [x * Math.cos(radians(tilt)) - y * Math.sin(radians(tilt)), y * Math.cos(radians(tilt)) + x * Math.sin(radians(tilt))])
-    assert.equal(measure(rotate(look(0, [-18, 78, 0, 0]).points), 4).mask, 3)
-    assert.equal(measure(rotate(look(0, [-18, 78, 0, 0]).points), 4).grade, BONK)
-    assert.ok(measure(rotate(look(0, [-18, 78, -21, 0]).points), 4).grade >= THROUGH)
-    assert.ok(measure(rotate(look(0, [78, -18, 21, 0]).points), 5).grade >= THROUGH)
+test('the correct arms without a lean do not pass jittery hips, but a ten degree lean fits', () => {
+  for (const camera of [-8, 0, 8]) for (const way of [-1, 1]) for (const degrees of [0, 10]) {
+    const run = game(1, () => way < 0 ? 0 : 0.99)
+    while (run.round.index < 3) run.tick(run.round.next, absent(run.round.next))
+    const { arrival } = run.round
+    const arms = way < 0 ? [-18, 78] : [78, -18]
+    assert.equal(run.round.lanes[0].id, way < 0 ? 4 : 5)
+    for (let offset = -4250, n = 0; offset < 900; offset += 67, n++) {
+      const seen = arrival + offset - 150
+      const photo = look(seen, [...arms, way * degrees, 0], { scale: 0.25 })
+      const jitter = (n % 2 ? -1 : 1) * 2.1
+      photo.points[7][1] += jitter
+      photo.points[8][1] -= jitter
+      const c = Math.cos(radians(camera)), s = Math.sin(radians(camera))
+      photo.points = photo.points.map(([x, y]) => [x * c - y * s, y * c + x * s])
+      run.tick(arrival + offset, photo)
+    }
+    assert.equal(run.outcome() >= THROUGH, degrees > 0, `${camera}° roll, ${way * degrees}° lean`)
   }
 })
 
@@ -155,16 +179,20 @@ test('ten seeded walls get quicker, vary sides, and keep leg poses for verified 
     arrivals.push(round.arrival)
   } while (round.index < 9)
   const gaps = arrivals.slice(1).map((at, i) => at - arrivals[i])
-  assert.ok(gaps.slice(1).every((gap, i) => gap < gaps[i]))
+  assert.ok(gaps.slice(1).every((gap, i) => i === 5 || gap < gaps[i]))
+  assert.equal(gaps[6], 7000, 'the switch wall gives extra preview time')
   assert.ok(round.next >= 60000 && round.next <= 80000)
 })
 
 test('both mirrored mixed poses score only on the matching side', () => {
-  const { round, tick } = game(2)
+  const run = game(2)
+  const { round, tick } = run
   tick(round.next, absent(round.next), absent(round.next))
   tick(round.next, absent(round.next), absent(round.next))
   const ids = round.lanes.map(({ id }) => id)
   assert.deepEqual(ids, [2, 3])
+  preview(run, [0, 0, 0, 0], [0, 0, 0, 0])
+  tick(round.arrival - 200, look(round.arrival - 400, SHAPES[2]), look(round.arrival - 400, SHAPES[2]))
   tick(round.arrival + 260, look(round.arrival + 10, SHAPES[2]), look(round.arrival + 10, SHAPES[2]))
   assert.deepEqual(round.lanes.map(({ mask }) => mask), [3, 0])
   tick(round.arrival + 700, look(round.arrival + 500, SHAPES[2]), look(round.arrival + 500, SHAPES[2]))
@@ -223,18 +251,34 @@ function openStar() {
   return playing
 }
 
-test('a star can swap after a player sits down early, or sink if they sit at contact', () => {
+test('a star can swap if someone sits early or count their arms if they sit at contact', () => {
   for (const early of [true, false]) {
     const { round, tick } = openStar()
-    const at = early ? round.arrival - 2000 : round.arrival - 320
-    for (let i = 0; i < 12; i++) {
-      const capture = at - 200 + i * 50
-      tick(at + i * 50, look(capture, [-36, -36, 0, 0], { seatedLegs: true }))
+    const arrival = round.arrival
+    const sitsAt = arrival - (early ? 4200 : 420)
+    for (let at = round.opened + 67; at < arrival + 800; at += 67) {
+      tick(at, look(at - 170, [-36, -36, 0, 0], { seatedLegs: at - 170 >= sitsAt }))
     }
     if (early) {
       assert.notEqual(round.lanes[0].id, 7)
-      assert.equal(showWall(round)[5][0][9], 1)
-    } else assert.equal(round.lanes[0].outcome, SINK)
+    } else {
+      assert.equal(round.lanes[0].id, 7)
+      assert.equal(round.lanes[0].outcome, THROUGH)
+    }
+  }
+})
+
+test('a wide standing star stays a star through contact, even if both feet leave the picture', () => {
+  for (const spread of [22, 30, 36, 50, 65]) for (const crop of [false, true]) {
+    const { round, tick } = openStar()
+    for (let at = round.opened + 67; at <= round.arrival + 850; at += 67) {
+      const seen = at - 200
+      const photo = look(seen, [-36, -36, 0, spread], { scale: 0.4 })
+      if (crop && seen >= round.arrival - 2500) photo.points[11] = photo.points[12] = null
+      tick(at, photo)
+    }
+    assert.equal(round.lanes[0].id, 7, `${spread}°`)
+    assert.equal(round.lanes[0].outcome, crop ? THROUGH : PERFECT, `${spread}°, cropped ${crop}`)
   }
 })
 
@@ -254,7 +298,7 @@ test('the second-half switch warns before contact and never replaces a shape ins
   assert.equal(round.lanes[0].id, before)
   tick(round.swap, absent(round.swap - 10))
   assert.notEqual(round.lanes[0].id, before)
-  assert.ok(round.arrival - round.at > 2000)
+  assert.equal(round.arrival - round.at, 3500)
   assert.equal(showWall(round)[5][0][9], 1)
   const changed = round.lanes[0].id
   tick(round.arrival - 600, absent(round.arrival - 800))
@@ -277,4 +321,62 @@ test('a short shin, bent knees or one straight glimpse cannot unlock a star', ()
     }
     assert.equal(round.stars[0], 0)
   }
+})
+
+test('a new arrival just before contact sinks, while the other lane can clear', () => {
+  const run = game(2)
+  preview(run, [0, 0, 0, 0], null)
+  for (let offset = -400; offset < 800; offset += 67) {
+    run.tick(run.arrival + offset, look(run.arrival + offset - 220, [-90, -90, 0, 0]), look(run.arrival + offset - 220, [0, 0, 0, 0]))
+  }
+  assert.deepEqual(run.round.lanes.map(lane => lane.outcome), [PERFECT, SINK])
+})
+
+test('a whole-room camera or player pause backs up the wall and gives everybody time to fit', () => {
+  for (const interruption of ['camera', 'person', 'cached photo']) for (const before of [1000, 1500]) {
+    const random = () => 0
+    const room = world({ step: 'play', people: 1, camera: 'p1', thumb: null, options: {} }, { seats: [], random })
+    const camera = newCamera({ age: 220 })
+    const feed = how => step(room, how === undefined ? {} : { p1: { more: camera(how), moreMs: 0 } }, random)
+    for (let n = 0; n < 300 && (room.round.index < 0 || room.round.arrival - room.clock * 1000 / 30 > before); n++) feed({})
+    const arrival = room.round.arrival
+    const time = frame(room)[1][2]
+    const cached = camera({})
+    for (let i = 0; i < 100; i++) {
+      if (interruption === 'cached photo' && i < 25) {
+        step(room, { p1: { more: cached, moreMs: (i + 1) * 1000 / 30 } }, random)
+      } else feed(interruption === 'person' ? null : undefined)
+    }
+    assert.equal(room.still, true)
+    assert.equal(room.round.lanes[0].outcome, PENDING)
+    for (let n = 0; n < 90 && room.still; n++) feed({})
+    assert.equal(room.still, false)
+    assert.ok(room.round.arrival > arrival)
+    assert.ok(frame(room)[1][2] > time)
+    assert.ok(room.round.arrival - room.round.at >= 2150)
+    for (let i = 0; i < 36; i++) feed({})
+    for (let n = 0; n < 150 && room.round.lanes[0].outcome === PENDING && room.end === null; n++) feed({ left: 'up', right: 'up' })
+    assert.equal(room.round.lanes[0].outcome, PERFECT)
+  }
+})
+
+test('hands at chest height and strong arms with elbows tucked fail', () => {
+  const chest = look(0, [65, 65, 0, 0]).points
+  assert.equal(measure(chest, 0).grade, BONK)
+  const tucked = look(0, [-55, -55, 0, 0]).points
+  tucked[3] = [tucked[1][0], tucked[1][1] + 22]
+  tucked[4] = [tucked[2][0], tucked[2][1] + 22]
+  assert.equal(measure(tucked, 6).grade, BONK)
+})
+
+test('switching discards the old pose and its score', () => {
+  const run = game()
+  while (run.round.index < 7) run.tick(run.round.next, absent(run.round.next))
+  const lane = run.round.lanes[0]
+  lane.best = PERFECT
+  lane.mask = 7
+  const at = run.round.swap
+  run.tick(at, look(at - 200, SHAPES[lane.id]))
+  assert.notEqual(lane.best, PERFECT)
+  assert.notEqual(lane.mask, 7)
 })

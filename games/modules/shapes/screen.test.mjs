@@ -11,13 +11,14 @@ function screen() {
     return {
       name,
       globalCompositeOperation: 'source-over',
+      globalAlpha: 1,
       beginPath() { this.path = [] },
       moveTo(x, y) { this.path.push([x, y]) },
       lineTo(x, y) { this.path.push([x, y]) },
       fill() { paints.push({ context: name, mode: this.globalCompositeOperation, path: this.path, colour: this.fillStyle }) },
       stroke() { paints.push({ context: name, mode: this.globalCompositeOperation, path: this.path, colour: this.strokeStyle }) },
-      save() { saved.push(this.globalCompositeOperation) },
-      restore() { this.globalCompositeOperation = saved.pop() },
+      save() { saved.push([this.globalCompositeOperation, this.globalAlpha]) },
+      restore() { [this.globalCompositeOperation, this.globalAlpha] = saved.pop() },
       scale(x, y) { paints.push({ context: name, scale: [x, y] }) },
       translate() {},
       rotate() {},
@@ -41,7 +42,7 @@ function screen() {
       dot() {},
       clamp: (value, low, high) => Math.max(low, Math.min(value, high)),
       mix: (a, b, t) => a + (b - a) * t,
-      drawPuppet(g, slot, points) { paints.push({ slot, points }) },
+      drawPuppet(g, slot, points) { paints.push({ slot, points, opacity: g.globalAlpha }) },
     },
   })
   const draw = (items, people = [], advance = 100, wall = 2) => {
@@ -120,4 +121,44 @@ test('each newly matching arm plays a cue once, even while the wall is distant',
   frame(matching(1), 26)
   frame(matching(3), 30)
   assert.deepEqual(sounds, ['pop', 'pop'])
+})
+
+test('the player stays opaque in front throughout the approach and the distant guide is visible', () => {
+  for (const advance of [5, 55, 70, 92, 100]) {
+    const { draw, paints } = screen()
+    draw([[0, 0, 0, -89, -89, 0, 0, 0, 1, 0]], [shifted(0, 480)], advance)
+    const wall = paints.findIndex(p => p.bitmap)
+    const figure = paints.findIndex(p => p.points)
+    assert.ok(wall >= 0 && figure > wall)
+    assert.equal(paints.filter(p => p.points).length, 1)
+    assert.equal(paints[figure].opacity, 1)
+    if (advance < 78) assert.ok(paints.slice(figure + 1).some(p => p.context === 'tv' && p.path?.y === 166))
+  }
+})
+
+test('Strong arms has two bent elbows and the star cutout opens around spread legs', () => {
+  const { draw, paints } = screen()
+  draw([[6, 0, 0, -27, -27, 0, 0, 0, 1, 0], [7, 0, 0, -36, -36, 0, 22, 0, 1, 0]])
+  const cut = paints.filter(p => p.mode === 'destination-out' && Array.isArray(p.path))
+  const arms = cut.filter(p => p.path.length === 3 && p.path[0][1] === 217)
+  assert.equal(arms.length, 2)
+  assert.ok(arms.every(({ path }) => path[1][1] > path[0][1] && path[2][1] < path[0][1]))
+  const legs = cut.filter(p => p.path[0][1] === 311 && p.path[1][1] === 442)
+  assert.equal(legs.length, 2)
+  assert.ok(legs[0].path[0][0] - legs[0].path[1][0] > 40 && legs[1].path[1][0] - legs[1].path[0][0] > 40)
+})
+
+test('three approach beats and the switch cue are distinct from the fit and bonk cues', () => {
+  const { draw, frame, sounds, words, paints } = screen()
+  const lane = [0, 0, 0, -89, -89, 0, 0, 0, 1, 0]
+  frame([lane], 16)
+  frame([[6, 0, 0, -27, -27, 0, 0, 0, 1, 1]], 41)
+  for (const approach of [71, 78, 83, 89, 94, 99]) frame([[6, 0, 0, -27, -27, 0, 0, 0, 1, 0]], approach)
+  assert.deepEqual(sounds, ['side', 'tick', 'tick', 'tick'])
+
+  const passed = [0, 3, 4, -89, -89, 0, 0, 93, 1, 0]
+  const bonk = [0, 0, 2, -89, -89, 0, 0, 33, 1, 0]
+  draw([passed, bonk], [shifted(0, 245), shifted(1, 605)], 100, 9)
+  assert.deepEqual(words.filter(w => ['Perfect!', 'Bonk!', 'Golden wall'].includes(w)), ['Perfect!', 'Bonk!', 'Golden wall'])
+  assert.ok(paints.some(p => p.context === 'tv' && p.colour === '#fff2be'), 'the cheer remains visible after the gold wall lifts')
 })

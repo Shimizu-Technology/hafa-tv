@@ -14,9 +14,9 @@ const BODIES = [
 ]
 const EASY_POSES = [[-72, -72], [0, 0], [-72, 0], [0, -72], [-18, 78], [78, -18], [43, 43], [-36, -36]]
 
-function pose(body, id, errors, idle, old = false) {
+function pose(body, id, errors, idle, old = false, leanOverride) {
   const { hip, torso, width, reach, chair, stool } = body
-  const lean = idle || (id !== 4 && id !== 5) ? 0 : id === 4 ? -21 : 21
+  const lean = leanOverride ?? (idle || (id !== 4 && id !== 5) ? 0 : id === 4 ? -21 : 21)
   const top = hip + torso
   const tilt = Math.tan(radians(lean)) * torso
   const shoulders = [[tilt - width / 2, top, 0], [tilt + width / 2, top, 0]]
@@ -49,14 +49,15 @@ function pose(body, id, errors, idle, old = false) {
   return [[tilt, top + torso * 0.43, -0.015], ...shoulders, ...arms.map(a => a[0]), ...arms.map(a => a[1]), ...hips, ...knees, ...feet]
 }
 
-function picture(points, distance, height, rng, dropout, hands = 0.12) {
+function picture(points, distance, height, rng, dropout, hands = 0.12, roll = 0, jitter = 1.2) {
   const pitch = Math.atan2(0.97 - height, distance)
   return points.map(([x, y, z], i) => {
     if (i >= 5 && i <= 6 && rng() < hands || i >= 7 && rng() < dropout) return null
     const depth = (z + distance) * Math.cos(pitch) + (y - height) * Math.sin(pitch)
     const up = (y - height) * Math.cos(pitch) - (z + distance) * Math.sin(pitch)
-    const px = Math.round(50 + 87 * x / depth + (rng() - 0.5) * 1.2)
-    const py = Math.round(50 - 87 * up / depth + (rng() - 0.5) * 1.2)
+    const c = Math.cos(radians(roll)), s = Math.sin(radians(roll))
+    const px = Math.round(50 + 87 * (x * c + up * s) / depth + (rng() - 0.5) * jitter)
+    const py = Math.round(50 + 87 * (x * s - up * c) / depth + (rng() - 0.5) * jitter)
     return [px, py]
   })
 }
@@ -126,18 +127,18 @@ test('camera model compares held, imperfect tries and idle poses against the pre
   }
 })
 
-test('about 5% lost leg joints still allow standing stars, while a high stool never gets one', t => {
+test('lost leg joints still allow standing stars across camera heights, while a chair or high stool never gets one', t => {
   let sawStar = 0, stoolStar = 0
-  const runs = 24
+  const runs = 48
   for (let seed = 1; seed <= runs; seed++) {
     const random = mulberry32(seed)
     const round = startRound(2)
     const adult = BODIES[seed % 3]
-    const posed = [pose(adult, 1, [0, 0]), pose(BODIES.at(-1), 1, [0, 0])]
+    const posed = [pose(adult, 1, [0, 0]), pose(BODIES[3 + seed % 2], 1, [0, 0])]
     for (let at = 0; at < 67000; at += 67) {
       const places = posed.map(points => ({
         here: true, sign: 0, seenAt: at - 220,
-        points: picture(points, 2.5 + seed % 4 * 0.5, 0.65 + seed % 3 * 0.14, random, 0.05),
+        points: picture(points, [1.8, 2.5, 3.5, 4][seed % 4], [0.6, 0.75, 0.95, 1.3][Math.floor(seed / 4) % 4], random, 0.05),
       }))
       playWall(round, places, { at, random })
     }
@@ -146,5 +147,33 @@ test('about 5% lost leg joints still allow standing stars, while a high stool ne
   }
   assert.ok(sawStar >= runs * 0.8, `standing ${sawStar} of ${runs}`)
   assert.equal(stoolStar, 0)
-  t.diagnostic(`standing ${sawStar}/${runs}; high stool ${stoolStar}/${runs}`)
+  t.diagnostic(`standing ${sawStar}/${runs}; chair or high stool ${stoolStar}/${runs}`)
+})
+
+test('a tilted camera with noisy hips distinguishes a real ten-degree lean from upright', t => {
+  let upright = 0, leaned = 0, runs = 0
+  for (const body of BODIES.slice(0, 4)) for (const distance of [2.5, 3.5]) {
+    for (const roll of [-8, 0, 8]) for (const way of [-1, 1]) for (let seed = 0; seed < 8; seed++) {
+      runs++
+      const random = () => way < 0 ? 0 : 0.99
+      const shape = way < 0 ? 4 : 5
+      for (const degrees of [0, 10]) {
+        const noise = mulberry32(seed + 22)
+        const round = startRound(1)
+        const photo = pose(body, shape, [0, 0], false, false, way * degrees)
+        const tick = at => playWall(round, [{
+          here: true, sign: 0, seenAt: at - 220, points: picture(photo, distance, 0.6, noise, 0, 0.12, roll, 2.1),
+        }], { at, random })
+        tick(0)
+        while (round.index < 3) tick(round.next)
+        for (let at = round.opened + 67; at < round.next; at += 67) tick(at)
+        const fit = round.lanes[0].outcome >= THROUGH
+        if (degrees === 0) upright += Number(fit)
+        else leaned += Number(fit)
+      }
+    }
+  }
+  assert.equal(upright, 0)
+  assert.ok(leaned >= runs * 0.90, `${leaned}/${runs} genuine ten-degree leans`)
+  t.diagnostic(`upright ${upright}/${runs}; ten-degree lean ${leaned}/${runs}`)
 })
