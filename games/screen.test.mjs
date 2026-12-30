@@ -1535,6 +1535,33 @@ test('tv.js retries failed signed requests with exact same bytes after 500 ms, e
     await env.advance(2_000)
     assert.equal(eventCalls, 1, '404 must stop immediately without retrying')
   }
+
+  // C. A page that was playing gets a 404: another page of this browser signed first, or the games are over. Which
+  // one shows on the stream within 2 s, and until then it says nothing, sends nothing and opens nothing.
+  for (const replaced of [true, false]) {
+    let calls = 0
+    let isOver = false
+    const env = bootTvDom({
+      fetchImpl: async path => {
+        calls += 1
+        if (isOver) return { ok: false, status: 404, text: async () => '' }
+        const reply = path === '/begin' ? { id: 's3', challenge: 'c0' } : { state: 'active', challenge: `c${calls}`, stream: 'ab'.repeat(16) }
+        return { ok: true, status: 200, text: async () => JSON.stringify(reply) }
+      },
+    })
+    await env.flushMicrotasks()
+    isOver = true
+    await env.advance(2_000)
+    const before = calls
+    assert.equal(env.getTerminal(), null)
+    await env.advance(1_500)
+    assert.equal(env.getTerminal(), null)
+    if (replaced) env.eventSources[0].emit('replaced', {})
+    else env.eventSources[0].onerror()
+    await env.advance(10_000)
+    assert.equal(env.getTerminal().title, `${replaced ? 'The game is on another page now' : 'The games are over'}. Press Home on the remote.`)
+    assert.deepEqual([calls, env.eventSources.length], [before, 1])
+  }
 })
 
 // The TV at 1920 by 1080, still empty. Null when there's no Chrome, and then the test is skipped.

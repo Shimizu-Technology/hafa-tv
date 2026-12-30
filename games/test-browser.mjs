@@ -1,7 +1,7 @@
 // A headless Chrome for page tests, driven over its debugging socket. No packages needed.
 //
 //   const browser = await openBrowser(t)              null when there's no Chrome: skip the test
-//   const page = await browser.page({ width, height, url, mobile })   its own cookies
+//   const page = await browser.page({ width, height, url, mobile })   its own cookies, or with `beside: page` that page's
 //   await page.run('document.title')                  the value of an expression
 //   await page.until('condition', 'what for')         tries until it's true
 //   await page.block(['*phone.js'])                   these addresses fail, until block([])
@@ -96,8 +96,8 @@ export async function openBrowser(t, { args = [] } = {}) {
     else child.kill('SIGKILL')
   }
 
-  async function page({ width, height, url, mobile = false }) {
-    const { browserContextId } = await send('Target.createBrowserContext')
+  async function page({ width, height, url, mobile = false, beside = null }) {
+    const { browserContextId } = beside ?? await send('Target.createBrowserContext')
     const { targetId } = await send('Target.createTarget', { url: 'about:blank', browserContextId })
     const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true })
     await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile }, sessionId)
@@ -123,7 +123,7 @@ export async function openBrowser(t, { args = [] } = {}) {
       await send('Network.enable', {}, sessionId)
       await send('Network.setBlockedURLs', { urls }, sessionId)
     }
-    return { run, until, block, shot, send: (method, params) => send(method, params, sessionId) }
+    return { browserContextId, run, until, block, shot, send: (method, params) => send(method, params, sessionId) }
   }
   return { page, send, on: listen => listeners.push(listen), pid: child.pid, profile }
 }

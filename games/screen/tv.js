@@ -20,7 +20,9 @@
   var ROUND_OK_GUARD_MS = 600
   var GAME_OVER_HOME_TEXT = 'The games are over. Press Home on the remote.'
   var LOST_KEY_TEXT = 'This game can’t go on. Press Home on the remote.'
+  var REPLACED_TEXT = 'The game is on another page now. Press Home on the remote.'
   var KEY_WAIT_MS = 1500
+  var REPLACED_WAIT_MS = 2000
   var AGAIN_TRIES = 3
   var STAGE_MARKS = 20 // As in screen.mjs.
   var STREAM_KEY_RE = /^[0-9a-f]{32}$/
@@ -83,6 +85,7 @@
     END_GAME_SIGNAL: END_GAME_SIGNAL,
     GAME_OVER_HOME_TEXT: GAME_OVER_HOME_TEXT,
     LOST_KEY_TEXT: LOST_KEY_TEXT,
+    REPLACED_TEXT: REPLACED_TEXT,
     isBackKey: isBackKey,
     isEnterKey: isEnterKey,
     isLeftKey: isLeftKey,
@@ -390,7 +393,7 @@
     closeBoxes()
     closeStream()
     setReconnecting(false)
-    renderer.setTerminalMessage(text === LOST_KEY_TEXT ? text : GAME_OVER_HOME_TEXT, '')
+    renderer.setTerminalMessage(typeof text === 'string' ? text : GAME_OVER_HOME_TEXT, '')
   }
 
   function enterClosing() {
@@ -556,6 +559,11 @@
       }
     })
 
+    // Another page in this browser signs for the game now. This one may not take the stream back.
+    es.addEventListener('replaced', function () {
+      if (stream === es) enterEnded(REPLACED_TEXT)
+    })
+
     es.addEventListener('beat', function () {
       if (stream !== es || ended || closing) return
       heard()
@@ -716,6 +724,12 @@
             sending = false
             session = null
             beginSoon()
+            return
+          }
+          // Either it's over or another page signed first, and then `replaced` is on its way. Nothing more is sent.
+          if (!ended && !document.hidden && err && err.fatal && stream && !closing) {
+            streamKey = null // It would take the stream back from that page.
+            setTimeout(enterEnded, REPLACED_WAIT_MS)
             return
           }
           if (ended || document.hidden || (err && err.fatal)) {
@@ -880,7 +894,9 @@
             throw makeFatalError()
           }
           pair = keys
-          keepKey(session.id, keys.privateKey)
+          // First, so that a page that's loaded again at once finds it. This never fails, and takes KEY_WAIT_MS at most.
+          return keepKey(session.id, keys.privateKey)
+        }).then(function () {
           return api.exportKey('spki', pair.publicKey)
         }).then(function (spki) {
           if (ended || document.hidden) throw makeFatalError()

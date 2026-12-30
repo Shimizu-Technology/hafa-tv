@@ -10,7 +10,7 @@ import { openBrowser } from './test-browser.mjs'
 
 const NEXT_ATTEMPT = '22222222222222222222222222222222'
 const LOST = 'This game can’t go on. Press Home on the remote.'
-const WAITS = 'Waiting for the TV. Stuck? Press Home on the remote.'
+const REPLACED = 'The game is on another page now. Press Home on the remote.'
 
 // Which round and step the TV was sent, from its first event on.
 const LISTEN = `{
@@ -28,19 +28,19 @@ const LISTEN = `{
 }`
 const SCREEN = 'document.getElementById("stage")?.dataset.screen'
 const TEXT = 'document.getElementById("screen-root").textContent'
-const BAR = '(bar => bar.hidden ? "" : bar.textContent.trim())(document.getElementById("reconnect-bar"))'
 
-async function openHouse(t, phoneSizes = [[320, 568], [390, 844]]) {
-  const browser = await openBrowser(t, { args: ['--ignore-certificate-errors', `--host-resolver-rules=MAP ${HOST} 127.0.0.1`] })
+async function openHouse(t, phoneSizes = [[320, 568], [390, 844]], { before = '', browser = null } = {}) {
+  browser ??= await openBrowser(t, { args: ['--ignore-certificate-errors', `--host-resolver-rules=MAP ${HOST} 127.0.0.1`] })
   if (!browser) return t.skip('no Chrome here')
   const server = await startTvServer({ moduleDirs: [MODULES_DIR] })
   t.after(() => server.close())
   const { hub, origin, screenOrigin } = server.games
   const url = `${screenOrigin}/`
-  const openTv = async () => {
-    const page = await browser.page({ width: 1280, height: 720, url: 'about:blank' })
-    await page.send('Page.addScriptToEvaluateOnNewDocument', { source: LISTEN })
+  const openTv = async (beside = null) => {
+    const page = await browser.page({ width: 1280, height: 720, url: 'about:blank', beside })
+    await page.send('Page.addScriptToEvaluateOnNewDocument', { source: LISTEN + before })
     return Object.assign(page, {
+      sibling: () => openTv(page),
       go: to => page.send('Page.navigate', { url: to }),
       // Only the page that comes after it can answer.
       async reload() {
@@ -79,28 +79,19 @@ async function openHouse(t, phoneSizes = [[320, 568], [390, 844]]) {
 test('the TV picks the room up again in the lobby, in a game of turns and in a live one, also twice', { timeout: 120_000 }, async t => {
   const house = await openHouse(t)
   if (!house) return
-  const { tv, phones, hub, state, start, keep, url } = house
+  const { tv, hub, state, start, keep } = house
 
   const room = hub.getRoom()
   await tv.reload()
   await tv.until(`${SCREEN} === "lobby" && ${TEXT}.includes("${state().code}")`, 'the same lobby')
 
-  // Away long enough to see what the phones say.
   start('match')
   await until(() => state().game?.stage === 'question', 'a question')
-  await tv.go('about:blank')
-  for (const phone of phones) await phone.until(`${BAR} === ${JSON.stringify(WAITS)}`, 'the phone to say that the game waits')
-  await keep(phones[0], 'phone-320-waits')
-  await keep(phones[1], 'phone-390-waits')
   const stage = state().stageNumber
-  const left = hub.getRoom().view({ role: 'tv' }, performance.now()).timeLeftMs
-  await new Promise(resolve => setTimeout(resolve, 2_000))
-  assert.equal(hub.getRoom().view({ role: 'tv' }, performance.now()).timeLeftMs, left, 'no time goes by')
-  await tv.go(url)
+  await tv.reload()
   await tv.until(`${SCREEN} === "match-question"`, 'the question')
   assert.equal(state().stageNumber, stage)
   await keep(tv, 'tv-question-again')
-  for (const phone of phones) await phone.until(`${BAR} === ""`, 'the phone to go on')
 
   // Twice in a row, the second time before the first is through.
   await tv.send('Page.reload')
@@ -142,17 +133,13 @@ test('a TV that has forgotten its key says so, the room closes, and the next gam
 
   // The browser forgets everything.
   await tv.run('new Promise(done => { indexedDB.deleteDatabase("hafa-tv").onsuccess = done }).then(() => true)')
-  const stage = state().stageNumber
   await tv.reload()
   await tv.until(`${TEXT} === ${JSON.stringify(LOST)}`, 'the TV to say it')
   await keep(tv, 'tv-forgot')
-  await phones[0].until(`${BAR} === ${JSON.stringify(WAITS)}`, 'the phone to say what to do')
-  assert.equal(state()?.stageNumber, stage, 'the game stands still')
+  assert.equal(hub.getRoom(), room)
 
-  // Home on the remote: the page goes, and the TV service sees it.
-  await tv.go('about:blank')
-  server.tell({ type: 'gone' })
-  await until(() => hub.getRoom() === null, 'the room to close')
+  // Nobody presses Home. The silence closes the room, and the phones hear it.
+  await until(() => hub.getRoom() === null, 'the room to close', 12_000)
   for (const phone of phones) await phone.until('document.body.innerText.includes("The games are over")', 'the phone to say that it is over')
   await keep(phones[1], 'phone-390-over')
 
@@ -168,4 +155,39 @@ test('a TV that has forgotten its key says so, the room closes, and the next gam
   await tv.reload()
   await tv.until(`${TEXT} === "Back to the photos…"`, 'the way back')
   assert.equal(server.said.filter(({ type }) => type === 'finish').length, 1)
+})
+
+test('two pages in the browser of the TV: the newer one has the game, and the other says so and stays quiet', { timeout: 60_000 }, async t => {
+  const house = await openHouse(t, [])
+  if (!house) return
+  const { tv, hub, url, keep } = house
+  const room = hub.getRoom()
+  await tv.run(`window.streams = 0; { const Real = EventSource; window.EventSource = class extends Real { constructor(...all) { super(...all); streams += 1 } } }`)
+  const second = await tv.sibling()
+  await second.go(url)
+  await second.until(`${SCREEN} === "lobby"`, 'the lobby on the newer page')
+  await tv.until(`${TEXT} === ${JSON.stringify(REPLACED)}`, 'the older page to say it')
+  await keep(tv, 'tv-replaced')
+  await new Promise(resolve => setTimeout(resolve, 4_500)) // Longer than it waits between two tries, and two beats.
+  assert.equal(await tv.run('streams'), 0)
+  assert.equal(await tv.run(TEXT), REPLACED)
+  assert.equal(await second.run(SCREEN), 'lobby')
+  assert.equal(hub.getRoom(), room)
+})
+
+test('a page signs in once its key is kept, and also when that never happens', { timeout: 60_000 }, async t => {
+  // Every opening of the store is late, as on a slow TV.
+  const late = ms => `{ const { open } = IDBFactory.prototype; IDBFactory.prototype.open = function (...all) {
+    const asked = {}
+    setTimeout(() => { const real = open.apply(this, all); for (const name of ['onupgradeneeded', 'onsuccess', 'onerror']) real[name] = () => { asked.result = real.result; asked[name]?.() } }, ${ms})
+    return asked } }`
+  const slow = await openHouse(t, [], { before: late(700) })
+  if (!slow) return
+  await slow.tv.reload() // The moment it's in.
+  await slow.tv.until(`${SCREEN} === "lobby"`, 'the same lobby')
+
+  const never = await openHouse(t, [], { before: late(3_600_000), browser: slow.browser })
+  assert.equal(await never.tv.run(SCREEN), 'lobby')
+  await never.tv.reload()
+  await never.tv.until(`${TEXT} === ${JSON.stringify(LOST)}`, 'what is left without a key')
 })

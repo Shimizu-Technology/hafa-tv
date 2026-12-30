@@ -300,7 +300,6 @@ export async function startGames(config, {
     autoTimer,
     allAwayCloseMs: isTv ? null : ALL_AWAY_CLOSE_MS,
     keepsMirror: isTv,
-    waitsForTv: isTv,
     sseHeaders: GAME_SECURITY_HEADERS,
     onSettingsChanged: next => {
       if (isTv) settings = next // Party mode always starts at the defaults.

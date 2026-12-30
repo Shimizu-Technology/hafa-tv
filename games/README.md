@@ -30,7 +30,8 @@ Run the Hafa TV game server on Node 22 or later in either **party mode** (Mac br
 - **The same TV picks up the same room**, as it is now, when its page signs again within 9 s of its last beat. After that the server and the TV service both give the page up, and the room closes (`tv-silent`).
 - **What proves it's the same TV** is the key its page made when it signed in. The browser keeps it in IndexedDB, and nobody can read it out. A second `/begin` gives whoever asks from the TV's address the session and its newest challenge, with `again: true`, and changes nothing. Only a packet signed with that key counts, so an address, being first or an old packet are worth nothing.
 - **When the browser has lost the key** the TV says "This game can’t go on. Press Home on the remote." The room closes when the TV service sees Home, or by itself after the 9 s.
-- **Until the TV is back the game's time stands still** (`waiting-room.mjs`, and `live/world.mjs` for live rounds), up to 10 s, and the phones say "Waiting for the TV."
+- **A second page in the TV's browser** has the same key and takes the game over. The first one says "The game is on another page now. Press Home on the remote." and stays quiet.
+- **Meanwhile** a game of turns goes on. A live round waits for the TV, up to 10 s in all (`live/world.mjs`).
 
 ### The control socket, version 2
 
