@@ -4,7 +4,7 @@ import { CENTRES, LEFT_HAND, RIGHT_HAND } from '../../body/body.mjs'
 import { startTable } from '../../table.mjs'
 import { helloThen, jointsOf, newCamera, openCamera, playBodyRound, pretendBodyTv } from '../../test-body.mjs'
 import { movePose, person } from './bot.test.mjs'
-import { BOTH, DUELS, FISH, HAND, HOP, STRETCH } from './moves.mjs'
+import { BOTH, CLAP, DUELS, HAND, HOP, STRETCH } from './moves.mjs'
 import { beginRound, DRAW, END, FAKE, GO, LEFT, NO_POINT, playRound, REPLAY, RIGHT, SECONDS, showRound, SLOT_MS, TV_DELAY_MS, WAIT, winner } from './rules.mjs'
 
 const folder = new URL('.', import.meta.url)
@@ -109,6 +109,10 @@ test('quiet neutral, half-raised hands, jump spam and several speeds of waving l
     up: constPose({ left: 'up', right: 'up' }),
     half: ({ x }) => ({ left: [x - 92, 215], right: [x + 92, 215] }),
     jumping: ({ t }) => ({ jump: Math.max(0, Math.sin(t / 160)) }),
+    'jump on every cue': ({ t, cue }) => {
+      const elapsed = t - cue - TV_DELAY_MS - 240
+      return { jump: Math.max(0, Math.min(0.85, elapsed / 200, (550 - elapsed) / 210)) }
+    },
   }
   for (const period of [250, 500, 900, 1500, 2450, 4000]) {
     styles[`wave ${period} ms`] = ({ t, x }) => movePose(x, HAND, 1, (1 + Math.sin(t * Math.PI * 2 / period)) / 2)
@@ -167,6 +171,21 @@ test('one bad wrist, a missing wrist, duplicate timestamps and slightly older pi
   assert.equal(result.verdict, RIGHT)
   assert.equal(result.hits[0], null)
   assert.equal(result.strikes[0], 0)
+})
+
+test('at six looks per second a clap can reopen on the next picture, but one wrist cannot mimic it', () => {
+  const clap = real => ({ x, t, cue, kind }) => {
+    if (kind !== CLAP) return {}
+    const at = t - cue - TV_DELAY_MS
+    const amount = Math.max(0, Math.min(1, (at - 220) / 240, (1190 - at) / 200))
+    if (at >= 530 && at < 630) {
+      if (real) return movePose(x, CLAP, 1, 1)
+      return { ...movePose(x, BOTH, 1, 1), left: [x + 48, 75] }
+    }
+    return movePose(x, BOTH, 1, amount)
+  }
+  const { results } = play({ cast: [clap(true), clap(false)], fps: 6, lag: 500 })
+  assert.deepEqual(results[3].hits.map(Number.isFinite), [true, false])
 })
 
 test('a large replacement gets a new quiet origin, and a chair with visible legs gets Stretch', () => {

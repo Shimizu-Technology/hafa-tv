@@ -43,6 +43,7 @@ export function readPose({ joints, points }) {
   return {
     top: top[1], hip: hips?.[1], nose: joints[NOSE]?.[1], feet: [LEFT_FOOT, RIGHT_FOOT].map(i => joints[i]?.[1]),
     span, torso, stands, arms, hands, joints,
+    centre: (points[LEFT_SHOULDER][0] + points[RIGHT_SHOULDER][0]) / 2,
     leftArm: points[LEFT_SHOULDER][0] < points[RIGHT_SHOULDER][0] ? 0 : 1,
     down: arms.every(arm => arm && arm.wrist < -0.63 && arm.elbow < -0.13 && arm.out < 0.5),
   }
@@ -98,4 +99,13 @@ export function progress(kind, way, pose, rest) {
 export function crossed(before, after) {
   if (!before || before.value >= 1 || after.value < 1) return null
   return before.at + (after.at - before.at) * (1 - before.value) / (after.value - before.value)
+}
+
+export function openedClap(closed, open) {
+  // The next picture may already show open hands. Both wrists have to move apart while both elbows stay up.
+  if (progress(BOTH, 0, open, open) < 1) return false
+  return open.hands.every(([x], i) => {
+    const away = i === open.leftArm ? -1 : 1
+    return ((x - open.centre) - (closed.hands[i][0] - closed.centre)) * away >= 9
+  })
 }

@@ -2,7 +2,7 @@
 // count-in, pauses and rest. Seven fixed slots keep a walk-out from extending a round indefinitely.
 import { bodyGame, clamp, steps } from '../../body/body.mjs'
 import { STEP_MS } from '../../live/world.mjs'
-import { changedPlayer, crossed, DUELS, HOP, motion, progress, readPose, STRETCH } from './moves.mjs'
+import { changedPlayer, CLAP, crossed, DUELS, HOP, motion, openedClap, progress, readPose, STRETCH } from './moves.mjs'
 
 export const SLOT_MS = 9_500
 export const SECONDS = 69
@@ -169,11 +169,14 @@ function judge(lane, track, now, duel, i) {
   const sample = { ...now, value }
   const last = lane.last
   lane.last = sample
+  const candidate = lane.candidate
   if (value < 1) {
+    if (candidate && duel.moves[i] === CLAP && agrees(candidate.after, sample) && openedClap(candidate.after.pose, pose)) {
+      lane.hit = candidate
+    }
     lane.candidate = null
     return
   }
-  const candidate = lane.candidate
   if (candidate) {
     if (agrees(candidate.after, sample)) lane.hit = { ...candidate, after: sample }
     else if (sample.at - candidate.after.at > AGREEMENT_MS) lane.candidate = null

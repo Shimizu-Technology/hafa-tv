@@ -245,7 +245,7 @@
     board(g, 7, 5, 230, 186, fill)
     shape(g, [30, 56, 215, 56, 220, 128, 208, 159, 32, 159, 22, 132], on ? '#c9efd1' : '#ffe7b0', INK, 3)
     if (move === 6) {
-      fish(g, 122, 96, way === 0 ? 1 : way, way === 0 ? 0.74 : 0.91)
+      if (!on) fish(g, 122, 96, way === 0 ? 1 : way, way === 0 ? 0.74 : 0.91)
       ;[-1, 1].forEach(function (side) {
         if (way !== 0 && side !== way) return
         var tip = 122 + side * 80
@@ -386,6 +386,16 @@
     kit.write(String(number), x, 63, 37, YELLOW)
   }
 
+  function jumpingFish(g, sides, ms, still) {
+    var t = still ? 0.73 : Math.min(0.78, Math.max(0.18, ms / 690))
+    sides.forEach(function (side) {
+      var x = 480 + side * (12 + t * 60)
+      var y = 223 - Math.sin(t * Math.PI) * 52
+      fish(g, x, y, side, 0.58)
+      oval(g, x - side * 14, y + 17, 2, 5, BLUE, INK, 1)
+    })
+  }
+
   function villageLife(g, show, ms, still) {
     var n = show[0], phase = show[1]
     var t = still ? 0.38 : (ms % 9500) / 9500
@@ -505,6 +515,7 @@
         g.drawImage(tile(move, active, way), 298, 98, 181, 148)
         g.drawImage(tile(show[2][1], active, show[3][1] + 1), 482, 98, 181, 148)
       } else g.drawImage(tile(move, active, way), 358, 96)
+      if (move === 6 && active) jumpingFish(g, show[3], ms - show[10] * 10, still)
       if (phase === WAIT) plaque(g, 'Wait…', 480, 306, 148, 27)
     } else plaque(g, 'Hands down', 480, 187, 235, 34, '#805836')
 
