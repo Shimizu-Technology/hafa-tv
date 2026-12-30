@@ -298,6 +298,20 @@ test('confirmed rotation preserves Pier Run takeoffs, crouches, bows, and croppi
   assert.ok(jumps >= 2)
 })
 
+test('an 800 ms sideways lean stays on the confirmed angle and reaches the move detector', () => {
+  const baseline = createMoves({ outline: true })
+  const rotated = rotationReplay()
+  const width = 1.1
+  const standing = person()
+  const [x0, y0] = [0.55, standing[11][1]]
+  const lean = standing.map(([x, y, visibility]) =>
+    [x0 + (y - y0) * 0.99 + (x - x0) * 0.1, y0 + (y - y0) * 0.1 - (x - x0) * 0.99, visibility])
+  for (let at = 0; at < 2_700; at += 40) {
+    const look = { at, width, bodies: [at >= 1_200 && at < 2_000 ? lean : standing] }
+    assert.deepEqual(rotated(look), baseline(look), 'sideways lean and return at ' + at)
+  }
+})
+
 test('a recorded player returns on the same look after 300 ms and 1,000 ms gaps', async t => {
   const baselineFile = process.env.HAFA_CAMERA_RECOVERY_BASELINE
   const baselineMoves = baselineFile ? (await import(baselineFile)).createMoves : createMoves

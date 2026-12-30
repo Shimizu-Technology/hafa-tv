@@ -66,3 +66,48 @@ test('a JPEG and a model picture rotate around the center and fill a frame of th
     ['drawImage', picture, -120, -160, 240, 320], ['restore'],
   ])
 })
+
+for (const direction of [90, -90]) {
+  for (const fraction of [1, 0.5, 0.1, 0]) {
+    test(`finds ${direction}° and returns to zero when ${fraction * 100}% of old-angle looks find a sideways body`, t => {
+      const rotation = createRotation()
+      const frameMs = 40
+      let at = 0
+      const see = bodies => { at += frameMs; return rotation.see(bodies, at) }
+      const settle = angle => {
+        for (let look = 0; look < 30; look++) {
+          assert.equal(rotation.next(), angle)
+          assert.deepEqual(see([upright]), { turn: angle, use: true })
+        }
+      }
+      function movePhone(from, to) {
+        const every = fraction === 0 ? Infinity : 1 / fraction
+        let oldLooks = 0
+        for (let elapsed = 0; elapsed < 4_000; elapsed += frameMs) {
+          const trial = rotation.next()
+          if (trial === from) oldLooks++
+          const bodies = trial === to ? [upright] : trial === from && oldLooks % every === 0 ? [sideways] : []
+          const result = see(bodies)
+          if (result.turn === to && result.use) return elapsed
+        }
+        assert.fail('the new angle was not found within four seconds')
+      }
+
+      settle(0)
+      const down = movePhone(0, direction)
+      settle(direction)
+      const back = movePhone(direction, 0)
+      settle(0)
+      t.diagnostic(JSON.stringify({ direction, fraction, downMs: down, backMs: back }))
+    })
+  }
+}
+
+test('an upright player wins over someone lying in the same picture', () => {
+  const rotation = createRotation()
+  for (let look = 0; look < 180; look++) {
+    assert.equal(rotation.next(), 0)
+    const bodies = look % 2 ? [sideways, upright] : [upright, sideways]
+    assert.deepEqual(rotation.see(bodies, look * 40), { turn: 0, use: true })
+  }
+})

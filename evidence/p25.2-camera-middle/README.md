@@ -10,7 +10,7 @@ Chromium received a generated person from a canvas camera at the camera page's n
 
 ## Rotation and seated follow-up
 
-The confirmed angle stays in use for three seconds after the last body. If the body is still missing, six of every ten looks use that angle. At the confirmed angle the movement detector receives every body the model gives it, including cropped and bowed poses. The seated middle is taken after a settled stance and can change to a new settled spot during the hello. It stays fixed through play and rest.
+The confirmed angle stays in use through brief gaps. After three seconds without an upright body, or a second of clearly sideways bodies, the camera searches again. Six of every ten looks still use the confirmed angle. At the confirmed angle the movement detector receives every body the model gives it, including cropped and bowed poses. The seated middle is taken after a settled stance and can change to a new settled spot during the hello. It stays fixed through play and rest.
 
 These timings replay the repo’s recorded hop and lunge joints through the rotation gate and move detector. Each row uses ten gaps across the two recordings. The baseline ran the movement detector from `main` at `25cd5e6` on the same frames. Times include the injected gap and are measured from its first omitted look to the first recovered pose. The replay measures the camera logic’s extra delay without measuring a phone’s model inference or reacquisition.
 
@@ -22,3 +22,19 @@ These timings replay the repo’s recorded hop and lunge joints through the rota
 Replayed standing looks produced identical signs, crouches, jumps, and outlines with rotation enabled and with the rotation gate bypassed. A separate sequence based on the Pier Run camera fixture covered takeoffs, deep crouches, bows, and missing head and foot joints.
 
 A Chromium check with the pinned model also removed the generated subject from a sideways source for each gap. The page reported the missing player, held the −90° correction, and showed the upright outline again when the subject returned. The 390 px screenshot shows the updated Tailscale copy.
+
+
+## Laying down a phone already tracking upright
+
+After 30 upright looks at 40 ms intervals, the fixture changes the body’s direction without changing the input dimensions. The tests vary how often the former angle sees the sideways body, lay the phone down each way, then return it upright. The ranges include both directions and returns.
+
+| Former angle sees the sideways body | Time to the new angle |
+| ---: | ---: |
+| 100% | 1,200–1,400 ms |
+| 50% | 1,280–1,480 ms |
+| 10% | 1,760–1,960 ms |
+| 0% | 3,160–3,360 ms |
+
+An 800 ms sideways lean produced the same moves with the rotation gate enabled and bypassed. An upright player sharing the frame with a sideways body held the angle.
+
+Chromium with the pinned model and a fixed 480 × 640 synthetic camera frame recovered in 1,454 ms when laid one way, 1,277 ms on the return, 1,264 ms when laid the other way, and 1,442 ms on the second return. The times run from changing the source content to the corrected preview and a seen player.

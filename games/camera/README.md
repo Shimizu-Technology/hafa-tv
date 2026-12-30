@@ -1,6 +1,6 @@
 # The camera page
 
-Choose "This phone" in Pier Run. The page shows the picture while it gets ready. Choose Front or Back, then lay the device on its side under the TV and step back. Upright works too. If the phone keeps the picture sideways, the model tries quarter turns until it sees an upright player. Once confirmed, the angle stays put for at least three seconds without a body. The model still gives it most looks when checking again. The game keeps the same camera seat when you change lenses. Open `/camera` without `#now` to wait for a tap.
+Choose "This phone" in Pier Run. The page shows the picture while it gets ready. Choose Front or Back, then lay the device on its side under the TV and step back. Upright works too. If the phone keeps the picture sideways, the model tries quarter turns until it sees an upright player. Once confirmed, the angle stays put through brief gaps and leans. After three seconds without an upright body, or a second of clearly sideways bodies, the model checks the other angles and still gives most looks to the confirmed one. The game keeps the same camera seat when you change lenses. Open `/camera` without `#now` to wait for a tap.
 
 `/camera` needs `HAFA_GAMES_CAMERA`, the folder with the body model. If the folder is unset or a file is wrong, the camera routes return 404 and Pier Run offers thumb play. "The camera page" in `games/deploy/README.md` has the install steps. The original jumping trial is at `/camera/test`, including its Reef Run and counting tests.
 
