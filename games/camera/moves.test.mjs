@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { createMoves, createRestGesture, outlineOf, SIGN } from './moves.mjs'
+import { createRotation } from './rotation.mjs'
 
 function person({ x = 0.55, y = 0.68, size = 0.2, down = 0, feet = 0, lean = 0, left = -0.6, right = -0.6, seated = false } = {}) {
   const joints = []
@@ -128,12 +129,36 @@ test('the seated middle is fixed through rest and changes at the next hello', ()
   const look = (x, step = 'play') => see({
     at: at += 40, width: 1.1, bodies: [person({ x, seated: true })], rest: step === 'rest', meet: step === 'meet',
   })
-  assert.equal(look(0.68, 'meet').side, 0)
+  for (let i = 0; i < 15; i++) assert.equal(look(0.68, 'meet').side, 0)
   for (let i = 1; i <= 10; i++) look(0.68 - i * 0.008)
   const atSide = look(0.60).side
   assert.ok(atSide >= 40)
   for (let i = 0; i < 75; i++) assert.equal(look(0.60, 'rest').side, atSide)
   assert.equal(look(0.60, 'meet').side, 0)
+})
+
+test('the seated middle learns a settled position during hello, including a second seat', () => {
+  const see = createMoves({ arms: true })
+  let at = 0
+  const look = (x, step = 'meet') => see({
+    at: at += 40, width: 1.1, bodies: [person({ x, seated: true })], rest: step === 'rest', meet: step === 'meet',
+  })
+
+  for (let i = 0; i < 20; i++) assert.equal(look(0.24 + i * 0.02).side, 0, 'walking in must not become the middle')
+  for (let i = 0; i < 20; i++) assert.equal(look(0.64).side, 0)
+  for (let i = 1; i <= 5; i++) look(0.64 + i * 0.012)
+  for (let i = 0; i < 20; i++) assert.ok(look(0.70).side <= -30, 'a small shift does not teach a new seat')
+
+  for (let i = 1; i <= 8; i++) look(0.70 + i * 0.0125)
+  assert.ok(look(0.8).side <= -80, 'arriving is not enough to teach a new seat')
+  for (let i = 0; i < 20; i++) look(0.8)
+  assert.equal(look(0.8).side, 0, 'the new settled seat is still part of hello')
+
+  for (let i = 1; i <= 12; i++) look(0.8 - i * 0.01, 'play')
+  const atSide = look(0.68, 'play').side
+  for (let i = 0; i < 25; i++) assert.equal(look(0.68, 'play').side, atSide)
+  for (let i = 0; i < 25; i++) assert.equal(look(0.68, 'rest').side, atSide)
+  assert.ok(atSide >= 60, 'play and rest keep the seated middle')
 })
 
 test('seated play uses head and shoulders, counts a slow reach, and re-arms at the chest', () => {
@@ -218,6 +243,92 @@ test('recorded lunges show a lowered pose without a jump', () => {
   })
   assert.ok(out.some(pose => pose.crouch >= 20))
   assert.ok(out.every(pose => !pose.jump))
+})
+
+// At zero degrees the worker gives these same recorded or simulated model joints to createMoves.
+function rotationReplay() {
+  const rotation = createRotation()
+  const moves = createMoves({ outline: true })
+  return look => {
+    assert.equal(rotation.next(), 0, 'no wrong-angle inference during play')
+    const { use } = rotation.see(look.bodies, look.at)
+    return moves({ ...look, bodies: use ? look.bodies : [] })
+  }
+}
+
+test('confirmed rotation preserves signs, crouches, jumps and outlines from the recorded looks', () => {
+  for (const frames of [recording.hops, recording.lunges]) {
+    const baseline = createMoves({ outline: true })
+    const rotated = rotationReplay()
+    for (const [at, numbers] of frames) {
+      const body = recorded(numbers)
+      const look = { at, width: 0.75, bodies: body ? [body] : [] }
+      assert.deepEqual(rotated(look), baseline(look), 'recorded look at ' + at)
+    }
+  }
+})
+
+test('confirmed rotation preserves Pier Run takeoffs, crouches, bows, and cropping', () => {
+  const baseline = createMoves({ outline: true })
+  const rotated = rotationReplay()
+  const counts = new Set()
+  const width = 1.1
+  let jumps = 0
+  for (let at = 0; at < 10_000; at += 33) {
+    const beat = at % 2_500
+    // The 400 ms takeoff follows the Pier browser fixture.
+    const up = beat >= 1_400 && beat <= 1_800 ? 0.11 * Math.sin((beat - 1_400) / 400 * Math.PI) : 0
+    const duck = at >= 3_000 && at < 3_600 ? 0.7 : 0
+    const body = person({ down: duck, feet: up / 0.2 })
+    if (at >= 5_200 && at < 5_600) {
+      const y = body[11][1]
+      body[0] = [0.78, y + 0.01, 1]
+      body[23] = [0.30, y + 0.05, 1]
+      body[24] = [0.24, y + 0.05, 1]
+    }
+    if (at >= 6_900 && at < 7_500) body[0][2] = 0.1
+    if (at >= 8_000 && at < 8_700) body[27][1] = 1.02
+    const look = { at, width, bodies: [body] }
+    const pose = baseline(look)
+    assert.deepEqual(rotated(look), pose, 'made-up look at ' + at)
+    counts.add(pose.sign)
+    jumps += Number(pose.jump)
+  }
+  assert.ok(counts.has(SIGN.head) && counts.has(SIGN.feet))
+  assert.ok(jumps >= 2)
+})
+
+test('a recorded player returns on the same look after 300 ms and 1,000 ms gaps', async t => {
+  const baselineFile = process.env.HAFA_CAMERA_RECOVERY_BASELINE
+  const baselineMoves = baselineFile ? (await import(baselineFile)).createMoves : createMoves
+  const movement = ({ sign, crouch, jump }) => [sign, crouch, jump]
+  for (const duration of [300, 1_000]) {
+    const delays = []
+    for (const frames of [recording.hops, recording.lunges]) {
+      for (const requestedAt of [2_000, 4_000, 6_000, 8_000, 10_000]) {
+        const from = frames.find(([at]) => at >= requestedAt)[0]
+        const until = from + duration
+        const baseline = baselineMoves({ outline: true })
+        const rotated = rotationReplay()
+        let first = null
+        for (const [at, numbers] of frames) {
+          const body = at < from || at >= until ? recorded(numbers) : null
+          const look = { at, width: 0.75, bodies: body ? [body] : [] }
+          const expected = baseline(look)
+          const actual = rotated(look)
+          assert.deepEqual(movement(actual), movement(expected))
+          if (at >= until && body && actual.sign !== SIGN.nobody) {
+            first = at
+            break
+          }
+        }
+        assert.notEqual(first, null)
+        delays.push(first - until)
+      }
+    }
+    t.diagnostic(JSON.stringify({ gapMs: duration, trials: delays.length, earliestMsAfterGap: Math.min(...delays),
+      latestMsAfterGap: Math.max(...delays), addedMsAgainstBaseline: 0 }))
+  }
 })
 
 // A small room seen by a pinhole camera. Metres go in, picture heights come out, just as in the worker.

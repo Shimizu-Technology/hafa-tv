@@ -1,6 +1,6 @@
 import { SIGN } from './moves.mjs'
 
-export const HOME_ONLY = "Your picture isn't on the TV because Tailscale is on. Turn it off at home."
+export const HOME_ONLY = 'Your picture isn’t on the TV because Tailscale is on. Turn it off at home.'
 const INPUT_ERRORS = new Set([
   'old-round', 'old-number', 'not-live', 'slow-down', 'not-connected', 'replaced', 'player-removed', 'not-joined', 'room-closed',
 ])

@@ -34,9 +34,8 @@ async function start(delegate) {
 
 function look({ picture, at, playing }) {
   const raw = picture.width / picture.height
-  const wideFrame = raw >= 1
-  if (playing && shape !== wideFrame) {
-    shape = wideFrame
+  if (playing && shape !== raw) {
+    shape = raw
     rotation = createRotation()
   }
   const trial = playing ? rotation.next() : 0
@@ -73,7 +72,7 @@ function look({ picture, at, playing }) {
   }
   const model = performance.now() - began
   if (!playing) return { joints: bodies[0] ?? null, width, model }
-  const { turn, use } = rotation.see(bodies)
+  const { turn, use } = rotation.see(bodies, at)
   if (!use) bodies = []
   const uprightWidth = turn ? 1 / raw : raw
   reasons.length = 0

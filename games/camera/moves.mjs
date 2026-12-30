@@ -138,7 +138,7 @@ function stance(looks) {
     const ordered = looks.map(look => look[key]).filter(Number.isFinite).sort((a, b) => a - b)
     return ordered.length ? ordered[Math.floor(ordered.length / 2)] : null
   }
-  return { y: centre('y'), head: centre('head'), hip: centre('hip'),
+  return { x: centre('x'), y: centre('y'), head: centre('head'), hip: centre('hip'),
     floor: centre('floor'), axis: centre('axis'), size: centre('size'), span: centre('span') }
 }
 
@@ -220,12 +220,14 @@ export function createMoves({ arms = false, outline = false, rejected = () => {}
   let inRest = false
   let inMeet = false
   let chair = null
+  let chairLooks = []
   let wrists = []
 
   function relearn() {
     base = null
     learningOrigin = null
     learning = []
+    chairLooks = []
     recent = []
     newStance = []
     risen = []
@@ -239,6 +241,23 @@ export function createMoves({ arms = false, outline = false, rejected = () => {}
     wrists = []
     framingSign = heading()
     jumps.reset()
+  }
+
+  function settleChair(look, width, quiet, meet) {
+    if (chair !== null && !meet) return
+    const size = base?.size ?? look.size
+    chairLooks = chairLooks.filter(sample => look.at - sample.at <= 750)
+    const first = chairLooks[0]
+    const last = chairLooks.at(-1)
+    if (!quiet || (first && (!inStance(look, first) || Math.abs(look.x - first.x) > size * 0.18 ||
+      look.at - last.at > STANCE_GAP_MS))) chairLooks = []
+    if (!quiet) return
+
+    chairLooks.push(look)
+    if (!base || look.at - chairLooks[0].at < LEARN_MS) return
+    const x = stance(chairLooks).x
+    if (chair === null || Math.abs(x - chair * width) > size * 0.5) chair = x / width
+    chairLooks = []
   }
 
   function armsJump(at, rise) {
@@ -298,7 +317,10 @@ export function createMoves({ arms = false, outline = false, rejected = () => {}
       relearn()
     }
     oldWidth = width
-    if (meet && !inMeet) chair = null
+    if (meet && !inMeet) {
+      chair = null
+      chairLooks = []
+    }
     inMeet = meet
     const reject = why => { rejected(why); return null }
     if (dark) for (const body of bodies) rejected('Too dark')
@@ -320,7 +342,6 @@ export function createMoves({ arms = false, outline = false, rejected = () => {}
 
     const before = player
     const look = describe(body, at)
-    if (arms) chair ??= look.x / width
     player = follow(look, before)
     // The model sometimes sees one person twice. That's nobody else. Whoever was seen beside the player before is.
     const isBeside = other && at - togetherAt < KEEP_POSE_MS
@@ -348,6 +369,7 @@ export function createMoves({ arms = false, outline = false, rejected = () => {}
       learning.push(look)
       if (at - learning[0].at >= LEARN_MS) base = stance(learning)
     }
+    if (arms) settleChair(look, width, quiet, meet)
     if (newStance.length && at - newStance.at(-1).at > STANCE_GAP_MS) newStance = []
     if (base && quiet && !jumps.inAir() && at - jumpedAt >= 650 && changedHeight(player, base)) {
       newStance.push(look)
@@ -397,7 +419,7 @@ export function createMoves({ arms = false, outline = false, rejected = () => {}
       }
     }
     const inAir = jumps.inAir() || at - jumpedAt < (arms ? 650 : 220)
-    const centre = (arms ? chair : 0.5) * width
+    const centre = arms ? (chair === null ? x : chair * width) : width / 2
     const side = fixed((centre - x) / middle.size * 100)
     const lean = fixed((axis - middle.axis) / middle.size * 230)
 

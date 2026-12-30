@@ -771,7 +771,7 @@ test('with "Outline only" from the last time no picture is ever sent, and away f
   await away.start()
   await away.advance(1_000)
   assert.deepEqual(away.small.map(({ jpeg }) => jpeg), [null], 'and that without a picture')
-  assert.equal(away.privacy(), HOME_ONLY)
+  assert.equal(away.privacy(), 'Your picture isn’t on the TV because Tailscale is on. Turn it off at home.')
   assert.ok(away.inputs().length > 0, 'outline poses still go to the TV')
   assert.ok(away.isHidden('outline-only'))
 })

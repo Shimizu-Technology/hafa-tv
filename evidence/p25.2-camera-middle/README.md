@@ -7,3 +7,18 @@ Chromium received a generated person from a canvas camera at the camera page's n
 - A portrait source sent width 75. The sideways source corrected in each direction. With picture uploads allowed, the opposite turn sent width 133, a nose at (50%, 14%) above the shoulder at (56%, 25%), and a 320 × 240 JPEG, with the shirt above the frame midpoint.
 - With a `home-only` response, the setup proceeded to the upright outline and the phone gave the Tailscale instruction.
 - The older report counted all HTTP refusals together. The API can refuse an expired round, an overtaken number, a missing live world or seat, or a rate-limited request. The baseline regular send interval falls below the server's per-seat limit. The earlier total cannot identify which reasons occurred. The new report counts server reasons by request type and stops input to a round on its first `old-round` answer.
+
+## Rotation and seated follow-up
+
+The confirmed angle stays in use for three seconds after the last body. If the body is still missing, six of every ten looks use that angle. At the confirmed angle the movement detector receives every body the model gives it, including cropped and bowed poses. The seated middle is taken after a settled stance and can change to a new settled spot during the hello. It stays fixed through play and rest.
+
+These timings replay the repo’s recorded hop and lunge joints through the rotation gate and move detector. Each row uses ten gaps across the two recordings. The baseline ran the movement detector from `main` at `25cd5e6` on the same frames. Times include the injected gap and are measured from its first omitted look to the first recovered pose. The replay measures the camera logic’s extra delay without measuring a phone’s model inference or reacquisition.
+
+| Injected gap | Main | Confirmed rotation | Added delay |
+| ---: | ---: | ---: | ---: |
+| 300 ms | 301–333 ms | 301–333 ms | 0 ms |
+| 1,000 ms | 1,000–1,343 ms | 1,000–1,343 ms | 0 ms |
+
+Replayed standing looks produced identical signs, crouches, jumps, and outlines with rotation enabled and with the rotation gate bypassed. A separate sequence based on the Pier Run camera fixture covered takeoffs, deep crouches, bows, and missing head and foot joints.
+
+A Chromium check with the pinned model also removed the generated subject from a sideways source for each gap. The page reported the missing player, held the −90° correction, and showed the upright outline again when the subject returned. The 390 px screenshot shows the updated Tailscale copy.

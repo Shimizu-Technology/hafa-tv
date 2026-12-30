@@ -10,7 +10,11 @@ export function drawPicture(context, picture, width, height, turn) {
 }
 
 const TURNS = [0, 90, -90]
-const LOOKS = 3
+const TRIAL_LOOKS = 3
+const CONFIRM_LOOKS = 10
+const LOST_MS = 3_000
+// A long absence still gives most looks to the last confirmed angle.
+const SEARCH = [0, 0, 0, 1, 1, 0, 0, 0, 2, 2]
 
 // A sideways detection can have shoulders even when its head and hips run across the picture.
 function upright(body) {
@@ -27,29 +31,60 @@ function upright(body) {
 export function createRotation(preferred = 0) {
   let active = TURNS.includes(preferred) ? preferred : 0
   let trial = active
-  let missed = 0
+  let tested = 0
   let found = 0
+  let steady = 0
+  let lastBodyAt = -Infinity
+  let searchAt = 0
+
+  function keepTrial() {
+    active = trial
+    steady = found
+    found = tested = searchAt = 0
+    return { turn: active, use: true }
+  }
+
+  function seeConfirmed(bodies, at) {
+    const use = trial === active
+    if (use && bodies.length) {
+      // Orientation is settled. Framing, jumps and low poses get all the model's joints.
+      lastBodyAt = at
+      searchAt = 0
+      return { turn: active, use: true }
+    }
+    if (at - lastBodyAt < LOST_MS) return { turn: active, use }
+
+    if (!use && bodies.some(upright)) {
+      if (++found >= 2) return keepTrial()
+    } else found = 0
+
+    const next = SEARCH[searchAt]
+    searchAt = (searchAt + 1) % SEARCH.length
+    trial = TURNS[(TURNS.indexOf(active) + next) % TURNS.length]
+    return { turn: active, use }
+  }
+
   return {
     next: () => trial,
-    see(bodies) {
+    see(bodies, at) {
+      if (steady >= CONFIRM_LOOKS) return seeConfirmed(bodies, at)
+
       const seen = bodies.some(upright)
-      const isActive = trial === active
-      if (isActive && seen) {
-        missed = found = 0
-      } else if (!isActive && seen) {
-        if (++found >= 2) {
-          active = trial
-          missed = found = 0
-        }
-      } else {
-        found = 0
+      if (trial === active && seen) {
+        steady++
+        lastBodyAt = at
+        found = tested = 0
+        return { turn: active, use: true }
       }
-      const use = trial === active && seen
-      if (!(seen && use) && ++missed >= LOOKS) {
+      steady = 0
+      if (trial !== active && seen) {
+        if (++found >= 2) return keepTrial()
+      } else found = 0
+      if (++tested >= TRIAL_LOOKS) {
         trial = TURNS[(TURNS.indexOf(trial) + 1) % TURNS.length]
-        missed = found = 0
+        tested = found = 0
       }
-      return { turn: active, use }
+      return { turn: active, use: false }
     },
   }
 }
