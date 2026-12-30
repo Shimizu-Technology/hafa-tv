@@ -415,6 +415,7 @@ function themedPage(at) {
     theme: value => window.hafaBackdrop.theme(value),
     look: () => ({ dressed: elements.theme.innerHTML !== '', greeting: elements.greeting.textContent }),
     drawn: () => drawn,
+    markup: () => elements.theme.markup,
     goTo(later) { now = Date.parse(later + '+10:00'); timers.forEach(fn => fn()) }
   }
 }
@@ -470,12 +471,27 @@ test('New Year is up by date from December 30 to January 2 in Guam, and never on
 
 test('decoration moves only by transform and opacity, and never by percentages, which an older browser does on the main thread', () => {
   const frames = [...html.matchAll(/@keyframes (\w+)\{((?:[^{}]*\{[^{}]*\})*)\}/g)]
-  assert.deepEqual(frames.map(([, name]) => name), ['glow', 'fall', 'drift', 'open', 'sink'])
+  assert.deepEqual(frames.map(([, name]) => name), ['glow', 'fall', 'drift', 'shine', 'flutter', 'tumble', 'open', 'sink', 'beat', 'arrive'])
   for (const [, name, steps] of frames) {
     const moves = [...steps.matchAll(/\{([^{}]*)\}/g)].flatMap(([, step]) => step.split(';').filter(Boolean))
     for (const move of moves) assert.match(move, /^(opacity|transform|animation-timing-function):/, name)
     assert.doesNotMatch(moves.join(), /translate[^)]*%/, name)
   }
+})
+
+test('the garland carries the year that is greeted, whatever its figures are', () => {
+  const figures = year => move.newYear(year).match(/<g class="under">(.*?)<\/g><\/svg>/)[1].match(/scale\(1\.7\)/g)?.length ?? 0
+  assert.deepEqual([2027, 2034, 2058, 2069, 2100, undefined].map(figures), [4, 4, 4, 4, 4, 0])
+  for (const year of [2027, 2034, 2058, 2069, 2100]) assert.doesNotMatch(move.newYear(year), /<img|script|url\(|href|undefined|NaN/)
+  assert.notEqual(move.newYear(2027), move.newYear(2028))
+  // Chosen by hand it may stay for months, and then it's the next year's.
+  const page = themedPage('2027-11-30T23:59:50')
+  page.theme('newyear')
+  assert.equal(page.markup(), move.newYear(2027))
+  page.goTo('2027-12-01T00:00:05')
+  assert.equal(page.markup(), move.newYear(2028))
+  page.goTo('2028-01-01T00:00:05')
+  assert.equal(page.drawn(), 2, 'and stays over midnight')
 })
 
 test('there are never more than six fireworks at a time, and usually two or three', () => {
@@ -499,11 +515,11 @@ test('no firework comes near what is there to read, with the longest message too
   const browser = await openBrowser(t)
   if (!browser) return t.skip('no Chrome here')
   const page = html.replace('<script src="home.cjs" defer></script>', '').replace('</nav>', '</nav><button id="games">Games</button>')
-    .replace('<div id="theme" aria-hidden="true">', '<div id="theme" class="beside rich" aria-hidden="true">' + move.newYear())
+    .replace('<div id="theme" aria-hidden="true">', '<div id="theme" class="beside rich" aria-hidden="true">' + move.newYear(2027))
   for (const [width, height] of [[1920, 1080], [1280, 720], [1440, 900], [1440, 1080], [1024, 768]]) {
     const tab = await browser.page({ width, height, url: 'data:text/html;base64,' + Buffer.from(page).toString('base64') })
     await tab.until("document.readyState === 'complete' && document.querySelectorAll('.burst').length")
-    const { bursts, read } = await tab.run(`(() => {
+    const { bursts, read, year, hidden } = await tab.run(`(() => {
       document.getElementById('check').textContent = 'Favorites · Choose an app'
       document.getElementById('message').textContent = 'W'.repeat(120)
       document.getElementById('clock').textContent = '12:58 AM'
@@ -514,10 +530,20 @@ test('no firework comes near what is there to read, with the longest message too
       const box = node => { const { left, top, right, bottom } = node.getBoundingClientRect(); return { left, top, right, bottom } }
       return {
         bursts: [...document.querySelectorAll('.burst')].map(node => ({ ...box(node), under: node.className.includes('under'), seen: getComputedStyle(node).visibility === 'visible' })),
-        read: Object.fromEntries(['header', '#message', '.clock', 'nav', '.caption', '#games', '#rest-clock', '#rest-date', '#taken>div'].map(name => [name, box(document.querySelector(name))]))
+        // The count is as wide as the screen, and what it says stands in the middle of it.
+        read: Object.fromEntries(['header', '#message', '.clock', 'nav', '.caption', '#games', '#rest-clock', '#rest-date', '#taken>div'].map(name => {
+          const node = document.querySelector(name), words = document.createRange()
+          words.selectNodeContents(node)
+          return [name, box(name === '#rest-clock' ? words : node)]
+        })),
+        year: box(document.querySelector('.garland .under')), hidden: getComputedStyle(document.querySelector('.garland .under')).visibility
       }
     })()`)
     assert.equal(bursts.length, 11)
+    // The year on the garland makes room for a message as the fireworks do, and none of those reaches up to it.
+    assert.equal(hidden, 'hidden')
+    assert.ok(year.top >= 0 && year.left > width * 0.4 && year.right < width * 0.6, JSON.stringify(year))
+    for (const burst of bursts) assert.ok(burst.top + (burst.bottom - burst.top) * 0.04 > year.bottom || burst.left > year.right || burst.right < year.left, `${width}: ${JSON.stringify([burst, year])}`)
     for (const burst of bursts) {
       // The message of a 4:3 screen takes its whole width, so there they all wait for it.
       const waits = burst.under || width / height <= 4 / 3
@@ -570,6 +596,9 @@ test('a firework that waited for a message begins anew, in its turn, and is neve
   assert.equal((await tab.run('at(0)'))[0], '0')
   await tab.run('say(null)')
   assert.equal((await tab.run('at(0)'))[0], '1')
+  // Then three of them stand still, with the garland, and no foil hangs in the air.
+  assert.deepEqual(await tab.run(`['.burst', '.garland', '.bit'].map(what => [...document.querySelectorAll('#theme>' + what)].filter(node => node.getClientRects().length).length)`), [3, 5, 0])
+  assert.equal(await tab.run("document.getAnimations().filter(a => a.playState === 'running').length"), 0)
 })
 
 test('how long ago a photo is from, by today in Guam, never more exactly than it is known', () => {
