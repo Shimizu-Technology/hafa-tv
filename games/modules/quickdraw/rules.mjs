@@ -29,7 +29,7 @@ const hundredths = ms => Math.round(ms / 10)
 const newTrack = () => ({ at: -Infinity, first: Infinity, gone: null, pose: null, changedAt: null, seatSince: null, standing: false })
 const newLane = () => ({
   rest: null, calm: null, armed: false, strikes: 0, early: null, bad: null, last: null, candidate: null,
-  hit: null, entered: false, playableAt: -Infinity, observedAt: -Infinity, history: [],
+  hit: null, entered: false, observedAt: -Infinity, history: [],
 })
 
 export function beginRound({ people, little, random, best = null }) {
@@ -141,7 +141,6 @@ function judge(lane, track, now, duel, i) {
     // Keep a confirmed hit, but never take a lift between two different people to be one person's move.
     resetLane(lane)
     lane.entered = false
-    lane.playableAt = -Infinity
     lane.observedAt = -Infinity
     lane.strikes = 0
   }
@@ -166,7 +165,6 @@ function judge(lane, track, now, duel, i) {
   const { pose } = now
   const value = progress(duel.moves[i], duel.side[i], pose, lane.rest.pose)
   if (value === null) return
-  if (now.at >= from && now.at <= until) lane.playableAt = now.at
 
   const sample = { ...now, value }
   const last = lane.last
@@ -206,7 +204,6 @@ function decide(round, at, cancelled = false) {
   const { lanes, bot } = duel
   const cue = duel.cue + TV_DELAY_MS
   const hits = lanes.map(lane => lane.hit?.time ?? null)
-  const hasLook = lane => lane.playableAt >= cue + REACTION_MS - 520
   const active = (lane, i) => lane.entered && fresh(round.tracks[i], at)
   const forfeits = lanes.map((lane, i) => lane.strikes >= 2 && active(lane, i))
   const awarded = lanes.map((lane, i) => lane.strikes < 2 && lane.rest && active(lane, i))
@@ -214,10 +211,9 @@ function decide(round, at, cancelled = false) {
   if (!cancelled) {
     if (round.people === 1) {
       const [hit] = hits
-      const live = active(lanes[0], 0) && (hasLook(lanes[0]) || forfeits[0])
       // A covered but unarmed lane (hands already up, for example) loses to the villager.
       const visible = active(lanes[0], 0) && lanes[0].observedAt >= cue + REACTION_MS - 520
-      if (hit !== null || live || visible) {
+      if (hit !== null || forfeits[0] || visible) {
         hits[1] = cue + bot
         verdict = winner(hit, hits[1])
       }
@@ -288,7 +284,7 @@ export function playRound(round, places, { at }) {
     // A missing wrist can't say the player refused to move. In a one-hand round a visible other arm is enough.
     const usable = progress(duel.moves[i], duel.side[i], now.pose, lane.rest?.pose ?? now.pose)
     judge(lane, track, now, duel, i)
-    if (lane.entered && usable !== null && !now.uncertain && now.at <= duel.cue + TV_DELAY_MS + REACTION_MS) lane.observedAt = now.at
+    if (lane.entered && usable !== null && now.pose.arms.every(Boolean) && !now.uncertain && now.at <= duel.cue + TV_DELAY_MS + REACTION_MS) lane.observedAt = now.at
     // Keep only the pictures near a decision, and keep both of a confirmed move separately for slow motion.
     lane.history = lane.history.filter(look => look.at >= now.at - 1_100)
     lane.history.push(now)
