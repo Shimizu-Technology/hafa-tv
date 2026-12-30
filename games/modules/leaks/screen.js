@@ -712,17 +712,32 @@
     })
   }
 
-  // Which part goes there. It hops over the hole, a little to the side where the score and the small
-  // mirror are.
+  // Is this over a face? Their noses are in `state.faces`.
+  function hitsFace(left, top, right, bottom) {
+    return state.faces.some(function (at) { return left < at[0] + 42 && right > at[0] - 42 && top < at[1] + 40 && bottom > at[1] - 34 })
+  }
+
+  // The first place that's free, and the one it had for as long as that's free: a face that trembles moves nothing.
+  function place(key, list, isFree) {
+    var had = state.spots[key]
+    if (had !== undefined && isFree(list[had])) return list[had]
+    for (var i = 0; i < list.length; i++) if (isFree(list[i])) { state.spots[key] = i; return list[i] }
+    return list[had || 0]
+  }
+
+  // Which part goes there. It hops over the hole, or beside it: never over the score, the small mirror or a face.
   function badge(g, hole, now, size) {
     var hop = kit.still ? 0 : Math.abs(Math.sin(now.at / 230)) * 6
     var wide = 50 * size
-    var x = hole.x, y = hole.y - 74
-    if (y < 176) {
-      x = clamp(x, 233, 757)
-      if (Math.abs(x - hole.x) > 60) { x = hole.x + (hole.x < MIDDLE ? 66 : -66); y = hole.y - 25 }
-    }
-    g.drawImage(pictures.parts[hole.part], x - wide / 2, y - hop, wide, wide)
+    var out = hole.x < MIDDLE ? -1 : 1
+    var spots = [[clamp(hole.x, 233, 757), hole.y - 74], [clamp(hole.x, 233, 757), hole.y - 94], [hole.x + out * 66, hole.y - 25], [hole.x - out * 66, hole.y - 25], [hole.x, hole.y + 30],
+      [hole.x - 50, hole.y + 26], [hole.x + 50, hole.y + 26], [hole.x, hole.y + 80]]
+    var at = place('badge ' + hole.sx + ' ' + hole.sy, spots, function (spot) {
+      var left = spot[0] - wide / 2, right = left + wide, top = spot[1] - 6, bottom = spot[1] + wide
+      var isBusy = (left < 206 && top < 142) || (right > 782 && top < 168) || left < 4 || right > 956 || top < 48 || Math.abs(spot[0] - hole.x) > 70
+      return !isBusy && !hitsFace(left, top, right, bottom)
+    })
+    g.drawImage(pictures.parts[hole.part], at[0] - wide / 2, at[1] - hop, wide, wide)
   }
 
   function ringOf(g, hole, done, r) {
@@ -924,9 +939,10 @@
     return points
   }
 
-  // Under whoever sits: the rules say so when their legs are in the picture.
-  function stool(g, points, sits) {
-    if (!points[7] || !points[8] || !(sits || (!points[9] && !points[10]))) return
+  // Under whoever sits, and never on a guess: the rules say so when their legs are in the picture (1), or that they were a
+  // moment ago (4). Otherwise it's for whoever has none there.
+  function stool(g, points, says) {
+    if (!points[7] || !points[8] || !(says & 1 || (!(says & 4) && !points[9] && !points[10]))) return
     g.save()
     g.translate((points[7][0] + points[8][0]) / 2, Math.min(FLOOR - 4, (points[7][1] + points[8][1]) / 2 + 128))
     g.scale(1.25, 1)
@@ -936,9 +952,10 @@
     g.restore()
   }
 
-  function drawOne(g, one, lane, i, now, water, sits) {
+  function drawOne(g, one, lane, i, now, water, says) {
     if (!one.points) return null
     var points = glued(one, lane, i, now.passed)
+    if (points[0] && points[1] && points[2]) state.faces.push([toX(points[0][0]), toY(clamp(points[0][1], (points[1][1] + points[2][1]) / 2 - 110, (points[1][1] + points[2][1]) / 2 - 46))])
     var state_ = lane[STATE]
     var holds = false, open = false
     if (state_ === OPEN) holesOf(lane).forEach(function (hole) { if (hole.by > 0) holds = true; if (hole.by === 0) open = true })
@@ -947,7 +964,7 @@
     onto(g)
     // Against the pressure one trembles a little.
     if (holds && !kit.still) g.translate(Math.sin(now.at / 21) * 1.6, 0)
-    stool(g, points, sits)
+    stool(g, points, says)
     art.drawPuppet(g, one.slot, points, { face: face })
     if (water > 0.72 && points[0] && points[1] && points[2]) {
       var y = clamp(points[0][1], (points[1][1] + points[2][1]) / 2 - 110, (points[1][1] + points[2][1]) / 2 - 46)
@@ -1036,6 +1053,12 @@
     })
   }
 
+  // How high a title is: over their heads, higher up when somebody is that near, and else down at their feet.
+  function titleAt(text, x, size, isLow) {
+    var wide = text.length * size * 0.31
+    return place('title ' + text + x, isLow ? [440] : [118, 88, 440], function (y) { return !hitsFace(x - wide, y - size * 0.45, x + wide, y + size * 0.45) })
+  }
+
   function drawWords(g, show, now, count) {
     var age = now.ms - show[1] * 10
     var lanes = show.slice(LANES)
@@ -1043,22 +1066,24 @@
       var grow = kit.still ? 1 : age < 200 ? 0.5 + 0.6 * age / 200 : age < 300 ? 1.1 - (age - 200) / 1000 : 1
       // At the end somebody who sits has a hole over the head, where the words would hide what goes there.
       var isLow = show[0] === FINAL && lanes.some(function (lane) { return NAMES[lane[KIND]] === 'Lighthouse!' })
-      kit.write(CHAPTERS[show[0]], MIDDLE, isLow ? 440 : 118, 76, show[0] >= WAVE ? '#9fe8ff' : GOLD, null, grow)
+      kit.write(CHAPTERS[show[0]], MIDDLE, titleAt(CHAPTERS[show[0]], MIDDLE, 76, isLow), 76, show[0] >= WAVE ? '#9fe8ff' : GOLD, null, grow)
       return
     }
     var both = lanes.length === 2 && lanes[0][BOTH] && lanes[1][BOTH] && lanes[0][STATE] !== SHUT
-    if (both && show[0] < FINAL && now.ms - Math.max(lanes[0][OPENS], lanes[1][OPENS]) * 10 < 1300) return kit.write('Together!', MIDDLE, 118, 68, MINT)
+    if (both && show[0] < FINAL && now.ms - Math.max(lanes[0][OPENS], lanes[1][OPENS]) * 10 < 1300) return kit.write('Together!', MIDDLE, titleAt('Together!', MIDDLE, 68), 68, MINT)
     lanes.forEach(function (lane, i) {
       if (lane[STATE] !== SHUT || !NAMES[lane[KIND]]) return
       if (lane.slice(HOLES).some(function (n, k) { return k % EACH === 4 && n === -1 })) return
       var since = now.ms - lane[SHUT_AT] * 10
       var size = kit.still ? 1 : since < 160 ? 0.4 + 0.75 * since / 160 : 1
       if (lanes.length === 2 && lanes[1 - i][STATE] === SHUT && lanes[1 - i][KIND] === lane[KIND] && lane[BOTH]) {
-        if (i === 0) kit.write(NAMES[lane[KIND]], MIDDLE, 118, 76, GOLD, null, size)
+        if (i === 0) kit.write(NAMES[lane[KIND]], MIDDLE, titleAt(NAMES[lane[KIND]], MIDDLE, 76), 76, GOLD, null, size)
         return
       }
       // Two of them fit between the score and the small mirror.
-      kit.write(NAMES[lane[KIND]], count === 1 ? MIDDLE : [346, 642][i], 118, count === 1 ? 72 : 46, GOLD, null, size)
+      var x = count === 1 ? MIDDLE : [346, 642][i]
+      var high = count === 1 ? 72 : 46
+      kit.write(NAMES[lane[KIND]], x, titleAt(NAMES[lane[KIND]], x, high), high, GOLD, null, size)
     })
   }
 
@@ -1096,7 +1121,8 @@
       if (lane[STATE] === WARNS) drawWarning(g, lane, holes, now)
       if (lane[STATE] === OPEN) drawOpen(g, lane, holes, now, i, count, now.people[i].points, water)
     })
-    var points = now.people.map(function (one, i) { return drawOne(g, one, lanes[i], i, now, water, show[3][0] & (1 << i)) })
+    state.faces = []
+    var points = now.people.map(function (one, i) { return drawOne(g, one, lanes[i], i, now, water, show[3][0] >> i) })
     visitors(g, water, now.at)
     drawWater(g, water, now.at)
     floats(g, water, now.at, count)
@@ -1339,7 +1365,7 @@
     kit.write(isShut ? 'Starfish!' : 'Hold it shut!', MIDDLE, 40, 60, isShut ? GOLD : '#ffffff')
   }
 
-  function freshState() { return { things: [], falls: [], pulls: {}, glue: {}, works: [], done: [0, 0], told: null, at: 0 } }
+  function freshState() { return { faces: [], spots: {}, things: [], falls: [], pulls: {}, glue: {}, works: [], done: [0, 0], told: null, at: 0 } }
 
   root.HafaBody.add('leaks', {
     title: 'Plug the leaks',
@@ -1358,7 +1384,7 @@
       }
     },
     unmount: function () { pictures = walls = state = kit = art = null },
-    begin: function () { state.told = null; state.pulls = {}; state.glue = {}; state.works = [] },
+    begin: function () { state.told = null; state.spots = {}; state.pulls = {}; state.glue = {}; state.works = [] },
     back: back,
     demo: demo,
     frame: frame,

@@ -10,8 +10,8 @@ import { helloThen, openCamera, playBodyRound, pretendBodyTv } from '../../test-
 import { mulberry32 } from '../../test-helpers.mjs'
 import { mean, play, player, table } from './bench.test.mjs'
 import bot from './bot.test.mjs'
-import { BODY, HAND, KINDS, holderOf, pose } from './poses.mjs'
-import { HOME, OPEN, SHUT, WARNS, showRound } from './rules.mjs'
+import { BODY, KINDS, holderOf, pose } from './poses.mjs'
+import { HOME, OPEN, SHUT, WARNS, frame, showRound } from './rules.mjs'
 
 const folder = new URL('.', import.meta.url)
 const still = ({ sits }) => ({ sits })
@@ -131,19 +131,63 @@ test('two before an upright phone get nearly as much as anybody', t => {
 // Of the picture's numbers: knees and feet so many trunks below the hips.
 const legs = (thigh, leg, torso = 21) => more => { for (const [k, down] of [thigh, thigh, leg, leg].entries()) { more[10 + (9 + k) * 2] = 50 + (k % 2 ? -4 : 4); more[11 + (9 + k) * 2] = Math.round(32 + torso + torso * down) } }
 
-test('on a high stool with the legs in the picture: no holes for feet and knees, and there is a stool', () => {
+test('on a chair with the legs in the picture: no holes for feet and knees, and a stool only when it is sure', () => {
   const wrong = []
-  for (const [thigh, leg] of [[0.35, 1.15], [0.45, 1.2], [0.42, 1.3], [0.6, 1.25]]) {
-    let sitting = 0
-    let steps = 0
+  for (const [thigh, leg, isSure] of [[0.3, 1.15, true], [0.35, 0.95, true], [0.5, 0.9, true], [0.48, 1.25, false], [0.55, 1.3, false], [0.6, 1.25, false]]) {
+    let [sitting, steps] = [0, 0]
     play({ people: [still], alter: legs(thigh, leg), onStep: (round, world, show) => {
       const { wave } = round.lanes[0]
       if (wave && KINDS[wave.kind].legs) wrong.push(`${thigh} ${leg}: ${wave.kind}`)
-      if (round.at > 2_000 && round.phase < HOME) { steps += 1; sitting += show[3]?.[0] & 1 }
+      if (round.at > 2_000 && round.phase < HOME) { steps += 1; sitting += show[3][0] & 1 }
     } })
-    assert.equal(sitting, steps, `${thigh} ${leg}: the TV draws the stool`)
+    assert.equal(sitting, isSure ? steps : 0, `${thigh} ${leg}: the TV draws the stool`)
   }
   assert.deepEqual([...new Set(wrong)], [])
+})
+
+test('on a high stool with both legs hanging down it looks like standing: one pose at the most asks for a foot', t => {
+  for (const seed of [1, 2, 3]) {
+    const plays = player()
+    const poses = new Map()
+    let most = 0
+    const { result } = play({
+      // Plays well with everything but the legs.
+      people: [now => { const how = plays(now); return how && { ...how, legs: [] } }], seed, times: 1,
+      onStep: ({ lanes: [{ wave }], at }, world, show) => {
+        assert.equal(show[3][0] & 1, 0, 'and no stool on a guess')
+        if (!wave || !KINDS[wave.kind].legs) return
+        poses.set(wave.id, wave.kind)
+        if (wave.state === OPEN) most = Math.max(most, at - wave.opens)
+      },
+    })
+    t.diagnostic(`${result.score}: ${[...poses.values()]}, open for ${Math.round(most)} ms`)
+    assert.ok(poses.size <= 1, [...poses.values()].join())
+    assert.ok(most <= 4_000, `${most}`)
+    assert.ok(result.score >= 35, `${result.score}`)
+  }
+})
+
+test('a child who stands loses no pose and gets no stool, and a foot that is lifted brings the leg poses back', () => {
+  let stools = 0
+  const kinds = new Set()
+  const { round } = play({
+    people: [player({ slow: 900, moves: 700 })], times: 1.2, torso: 18,
+    onStep: ({ lanes: [{ wave }] }, world, show) => { stools += show[3][0] & 1; if (wave && KINDS[wave.kind].legs) { kinds.add(wave.kind); assert.ok(wave.holes.every(({ part, helped }) => !(helped && [2, 3].includes(part)))) } },
+  })
+  assert.equal(stools, 0)
+  assert.ok(kinds.size >= 4 && round.lanes[0].points >= 34, `${[...kinds]} ${round.lanes[0].points}`)
+  // Does nothing with the first one, and lifts a foot at 40 s.
+  const later = []
+  const plays = player()
+  play({
+    people: [now => {
+      const how = plays(now)
+      if (now.ms > 40_000 && now.ms < 41_500) return { legs: [null, [540, 380], null, [540, 450]] }
+      return now.ms < 40_000 ? { ...how, legs: [] } : how
+    }],
+    onStep: ({ lanes: [{ wave }], at }) => { if (wave && KINDS[wave.kind].legs) later.push(at) },
+  })
+  assert.ok(!later.some(at => at > 20_000 && at < 40_000) && later.some(at => at > 41_000))
 })
 
 test('whoever stands never gets a stool, also with a foot against the wall', () => {
@@ -181,6 +225,43 @@ test('a seated child takes the place of somebody who stands: what does not fit i
     assert.ok(opened && !KINDS[opened.kind].legs, opened?.kind)
     assert.ok(opened.ms < 6_000, `${opened.ms}`)
     assert.ok(Math.abs(opened.points[LEFT_SHOULDER][1] - 205) < 45, 'and the next ones come when the picture has got used to them')
+  }
+})
+
+// Everything `by` times as large, around the middle of their hips.
+const larger = (more, by) => {
+  for (let joint = 0; joint < 13; joint++) {
+    const [x, y] = [more[10 + joint * 2], more[11 + joint * 2]]
+    if (x >= 0) { more[10 + joint * 2] = Math.max(0, Math.min(100, Math.round(50 + (x - 50) * by))); more[11 + joint * 2] = Math.max(0, Math.min(100, Math.round(48 + (y - 48) * by))) }
+  }
+}
+// They walk: from here to there in a second and a half, stay, and go back.
+const walks = ms => { const t = ms % 6_000; return 1 + 0.6 * (t < 1_500 ? t / 1_500 : t < 3_000 ? 1 : t < 4_500 ? (4_500 - t) / 1_500 : 0) }
+
+test('who steps towards the phone again and again is still the same one, also when pictures are lost on the way', t => {
+  for (const [name, how] of Object.entries({ usual: {}, '6 pictures a second': { fps: 6, age: 250 }, 'lost pictures': { lost: ms => ms > 3_000 && ms % 1_100 < 450 } })) {
+    let changes = 0
+    let last = null
+    const { result } = play({
+      people: [player()], torso: 16, times: 1, ...how,
+      alter(more, { ms }) { larger(more, walks(ms)); if (how.lost?.(ms)) more[3] = 4 },
+      onStep: ({ lanes: [lane] }) => { if (lane.anewAt !== null && lane.anewAt !== last) { changes += 1; last = lane.anewAt } },
+    })
+    t.diagnostic(`${name}: ${changes} changes, ${result.score}`)
+    assert.equal(changes, 0, name)
+    if (!how.lost) assert.ok(result.score >= 34, `${name}: ${result.score}`)
+  }
+})
+
+test('and somebody of another size is noticed at once, large or small, also after half a second without a picture', () => {
+  for (const by of [0.58, 1.7]) for (const lost of [0, 500]) for (const fps of [30, 6]) {
+    let noticed = null
+    play({
+      people: [still], torso: by > 1 ? 14 : 22, times: 1, fps,
+      alter(more, { ms }) { if (ms > 20_000 && ms < 20_000 + lost) more[3] = 4; else if (ms > 20_000) larger(more, by) },
+      onStep: ({ lanes: [lane], at }) => { if (lane.anewAt !== null) noticed ??= at },
+    })
+    assert.ok(noticed > 20_000 && noticed < 21_600 + lost, `${by} ${lost} ${fps}: ${noticed}`)
   }
 })
 
@@ -263,12 +344,23 @@ test('a partner who is lost for a second in the middle of a hole for both: what 
 
 // ---------------------------------------------------------------- 6: badges, and a TV that comes late
 
-test('no badge is ever over the score, the small mirror and its line, or a face', async () => {
+// Every badge and every title the panel draws, as [what, left, top, right, bottom], and the faces: [x, y] of the noses.
+async function drawnIn(how, count, onPicture) {
   const page = await pretendBodyTv(folder)
   const drawn = []
   const remember = element => {
-    element.context = new Proxy({ canvas: element }, {
-      get: (own, name) => own[name] ?? ((...args) => { if (name === 'drawImage' && args[3] === 50 && args[4] === 50) drawn.push(args.slice(1, 3)); return name === 'measureText' ? { width: 10 } : { addColorStop() {} } }),
+    element.context = new Proxy({ canvas: element, font: '' }, {
+      get: (own, name) => own[name] ?? ((...args) => {
+        if (name === 'fillText') element.text = args[0]
+        if (name === 'measureText') return { width: args[0].length * parseFloat(/([\d.]+)px/.exec(own.font)?.[1] ?? 10) * 0.55 }
+        if (name === 'drawImage' && args.length === 5) {
+          const [picture, x, y, wide, high] = args
+          if (wide === 50 && high === 50) drawn.push(['badge', x, y, x + 50, y + 50])
+          // The letters themselves are not as high as their picture.
+          else if (/!$/.test(picture?.text ?? '')) drawn.push([picture.text, x + wide * 0.08, y + high * 0.27, x + wide * 0.92, y + high * 0.73])
+        }
+        return { addColorStop() {} }
+      }),
       set(own, name, value) { own[name] = value; return true },
     })
     return element
@@ -276,29 +368,63 @@ test('no badge is ever over the score, the small mirror and its line, or a face'
   const { createElement } = page.window.document
   page.window.document.createElement = tag => remember(createElement(tag))
   page.panel.mount(page.root, { ...page.ctx, el: (...args) => remember(page.ctx.el(...args)), canvas: () => remember(createElement('canvas')).context })
-  let badges = 0
-  for (const [people, side] of [[1, 0], [1, -1.4], [1, 1.4], [2, 0], [2, -0.25]]) {
-    page.panel.update({ step: 'play', slots: [0, 1], people, sit: true, camera: true, turning: false, score: null })
-    page.panel.scene({})
-    play({ people: Array(people).fill(({ i }) => ({ side: people === 2 ? side * (i ? -1 : 1) : side })), onStep: ({ at, phase }, world) => {
-      if (phase === HOME || Math.round(at * 0.03) % 5) return
-      const numbers = [2, [Math.round(at * 0.03), 0, 2_700, 0], world.crowd.people.map(() => [1, 0, 0, 0, 0, 0, 6, 50, 32]), [], showRound(world.round)]
-      page.panel.frame(numbers)
-      drawn.length = 0
-      page.panel.draw(numbers, numbers, 0.5, numbers)
-      for (const [x, y] of drawn) {
+  page.panel.update({ step: 'play', slots: [0, 1], people: count, sit: true, camera: true, turning: false, score: null })
+  page.panel.scene({})
+  play({ ...how, onStep(round, world) {
+    if (round.phase === HOME || world.clock < 1 || world.step % 3) return
+    const numbers = frame(world)
+    page.panel.frame(numbers)
+    drawn.length = 0
+    page.panel.draw(numbers, numbers, 1, numbers)
+    const faces = world.crowd.people.filter(({ points }) => points?.[NOSE] && points[1] && points[2]).map(({ points }) => {
+      const y = (points[1][1] + points[2][1]) / 2
+      return [480 + (points[NOSE][0] - 480) * 0.86, 532 - (532 - Math.max(y - 110, Math.min(y - 46, points[NOSE][1]))) * 0.86]
+    })
+    onPicture(drawn, faces, world)
+  } })
+}
+const isOver = ([, left, top, right, bottom], [x, y]) => left < x + 34 && right > x - 34 && top < y + 32 && bottom > y - 26
+
+test('no badge is ever over the score, the small mirror and its line, or a face', async () => {
+  for (const [name, count, how] of [
+    ['one', 1, {}], ['one at the left', 1, { side: -1.4 }], ['one at the right', 1, { side: 1.4 }], ['two', 2, {}], ['two, closer', 2, { side: 0.25 }],
+    ['two before an upright phone', 2, { side: 0.1, wide: 56, torso: 15 }], ['two close together there', 2, { side: 0.2, wide: 56, torso: 17 }], ['two who play there', 2, { plays: true, wide: 56, torso: 15 }],
+  ]) {
+    let [badges, wrong] = [0, 0]
+    const { side = 0, plays = false, ...more } = how
+    const people = Array.from({ length: count }, () => (plays ? player({ slow: 1_500 }) : ({ i }) => ({ side: count === 2 ? side * (i ? -1 : 1) : side })))
+    await drawnIn({ people, ...more }, count, (drawn, faces) => {
+      for (const one of drawn.filter(([what]) => what === 'badge')) {
+        const [, x, y] = one
         badges += 1
-        assert.ok(!(x < 198 && y < (people === 2 ? 136 : 104)), `over the score: ${x} ${y}`)
-        assert.ok(!(x + 50 > 790 && y < 160), `over the small mirror: ${x} ${y}`)
+        assert.ok(!(x < 198 && y < (count === 2 ? 136 : 104)), `${name}, over the score: ${x} ${y}`)
+        assert.ok(!(x + 50 > 790 && y < 160), `${name}, over the small mirror: ${x} ${y}`)
+        if (faces.some(face => isOver(one, face))) wrong += 1
       }
-      // A head on the picture is about 90 wide. The hole for a head has its badge over it.
-      const middles = world.crowd.people.filter(({ points }) => points?.[7]).map(({ points }) => 480 + ((points[7][0] + points[8][0]) / 2 - 480) * 0.86)
-      if (!side && !world.round.lanes.some(({ wave }) => wave?.holes.some(({ part }) => part === 5))) for (const [x, y] of drawn) {
-        assert.ok(y > 230 || middles.every(middle => x > middle + 40 || x + 50 < middle - 40), `over a face: ${x} ${y}`)
-      }
-    } })
+    })
+    assert.ok(badges > 100, `${name}: ${badges}`)
+    assert.equal(wrong, 0, `${name}: ${wrong} of ${badges} over a face`)
   }
-  assert.ok(badges > 500, `${badges}`)
+})
+
+test('no title is ever over a face, also of somebody who walks', async () => {
+  for (const [name, count, how] of [
+    ['one', 1, {}], ['one who steps nearer', 1, { alter: (more, { ms }) => larger(more, walks(ms)), torso: 16 }],
+    ['one who walks to and fro', 1, { walk: 1.6 }], ['two', 2, {}], ['two who walk', 2, { walk: 0.5 }],
+  ]) {
+    let [titles, wrong] = [0, []]
+    const { walk = 0, ...more } = how
+    const people = Array.from({ length: count }, () => { const plays = player(); return now => { const it = plays(now); return walk ? { ...it, side: (it.side ?? 0) + Math.sin(now.ms / 900) * walk, left: null, right: null, elbows: [], legs: [] } : it } })
+    await drawnIn({ people, ...more }, count, (drawn, faces, world) => {
+      for (const one of drawn.filter(([what]) => what !== 'badge')) {
+        titles += 1
+        if (faces.some(face => isOver(one, face))) wrong.push(`${one[0]} at ${Math.round(world.round.at)}`)
+        assert.ok(one[2] > 45, 'and never over the bar with the time')
+      }
+    })
+    assert.ok(titles > 30, `${name}: ${titles}`)
+    assert.deepEqual([wrong.length, wrong.slice(0, 3)], [0, []], name)
+  }
 })
 
 test('a TV that comes at any time has every plug in the wall with its first picture', async () => {
