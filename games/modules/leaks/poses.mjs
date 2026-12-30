@@ -86,35 +86,53 @@ export const KINDS = {
   windmill: { legs: true, goes: true, how: way => ({ x: STEP * way, arms: arms(way, 'up', 'low'), leg: 'wide', way }), holes: way => [hand(way), hand(-way), foot(way)] },
   lighthouse: { goes: true, how: way => ({ x: HEAD_STEP * way, over: HEAD_LEAN * way, arms: arms(way, 'low', 'out'), way }), holes: way => [head, hand(-way), hand(way)] },
   robot: { goes: true, how: way => ({ x: HEAD_STEP * way, over: HEAD_LEAN * way, arms: arms(way, 'wing', 'up'), way }), holes: way => [head, hand(-way), elbow(way)] },
+  // Two again, for somebody on a chair who has only one arm just now.
+  lookout: { goes: true, how: way => ({ x: HEAD_STEP * way, over: HEAD_LEAN * way, arms: arms(way, 'hang', 'up'), way }), holes: way => [head, hand(-way)] },
 }
 export const NAMES = Object.keys(KINDS) // A kind's number in a frame.
 
-// Two people side by side stay out of each other's way: nothing nearer to the middle than this, from where each stands.
-const INNER = 132
-// Up there on the right is the small mirror.
-const UP_THERE = 118
-const OUTER = 214
-
-// Where the holes are, from somebody's middle: [[x, y, part], …]. `inner` is the side with the other one, or 0 when alone.
-export function holesFor(name, way, body = BODY, inner = 0) {
+// Where the holes are, from somebody's middle: [[x, y, part, the joint it's meant for], …].
+export function holesFor(name, way, body = BODY) {
   const { how, holes } = KINDS[name]
   const points = pose(how(way), body)
-  return holes(way).map(([part, joint]) => {
-    const [x, y] = points[joint]
-    const [most, least] = [y < 190 ? UP_THERE : OUTER, inner === 0 ? null : INNER]
-    const side = Math.sign(x)
-    return [Math.round(clamp(Math.abs(x), 0, side === inner ? Math.min(most, least) : most) * side), Math.round(y), part]
-  })
+  return holes(way).map(([part, joint]) => [Math.round(points[joint][0]), Math.round(points[joint][1]), part, joint])
 }
 
-// The same pose with each of those joints right on its hole, which may have moved a little nearer than the pose has it.
+const NARROWER = 0.05
+const NARROWEST_POSE = 0.6
+const APART = 100 // One hand never holds two.
+const TREMBLES = 12 // And whoever just stands there doesn't hold one either, also when the camera trembles.
+
+// The same for somebody at `x` who has only so much room: the whole pose moves a little, or gets narrower, with its arms
+// more bent, until all of it fits. So it always stays a pose, and no hole is further away than before. null: it can't.
+//   move: how far they can step or lean to it. room(y): [from, to] at that height. wish: where they'd better stand.
+export function fit(name, way, body, { x, wish = x, move, room }) {
+  const holes = holesFor(name, way, body)
+  const rest = pose({}, body)
+  const steps = [...new Set([-1, -0.67, -0.33, 0, 0.33, 0.67, 1].map(share => share * move).concat(clamp(wish - x, -move, move)))]
+    .sort((a, b) => Math.abs(x + a - wish) - Math.abs(x + b - wish))
+  for (let share = 1; share > NARROWEST_POSE - 0.01; share -= NARROWER) for (const step of steps) {
+    const now = holes.map(([hx, hy, part, joint]) => [x + step + hx * share, hy, part, joint])
+    const isIn = now.every(([hx, hy]) => hx >= room(hy)[0] && hx <= room(hy)[1])
+    if (!isIn || now.some((a, i) => now.slice(i + 1).some(b => Math.hypot(a[0] - b[0], a[1] - b[1]) <= APART))) continue
+    if (now.every(([hx, hy]) => holderOf(rest, [hx - x, hy], null, TREMBLES) === null)) return now
+  }
+  return null
+}
+
+// The same pose with each of those joints on its hole, as far as an arm goes: they step there first.
 export function onto(name, way, holes, body = BODY) {
   const points = pose(KINDS[name].how(way), body)
-  KINDS[name].holes(way).forEach(([part, joint], n) => {
+  const joints = KINDS[name].holes(way)
+  const step = clamp(joints.reduce((sum, [, joint], n) => sum + holes[n][0] - points[joint][0], 0) / joints.length, -40, 40)
+  for (const at of points) if (at) at[0] += step
+  joints.forEach(([part, joint], n) => {
     points[joint] = [holes[n][0], holes[n][1]]
     if (part !== HAND) return
     const from = points[joint - 4]
-    points[joint - 2] = [(from[0] + holes[n][0]) / 2 + Math.sign(holes[n][0]) * 8, (from[1] + holes[n][1]) / 2 + 8]
+    const far = Math.hypot(holes[n][0] - from[0], holes[n][1] - from[1])
+    if (far > body.arm + 4) points[joint] = from.map((value, k) => value + (holes[n][k] - value) * (body.arm + 4) / far)
+    points[joint - 2] = [(from[0] + points[joint][0]) / 2 + Math.sign(joint === LEFT_HAND ? -1 : 1) * 8, (from[1] + points[joint][1]) / 2 + 8]
   })
   return points
 }
@@ -175,9 +193,3 @@ export function measure(body, points) {
   if (feet.length > 0) learn('floor', Math.max(...feet), 0.05)
   return next
 }
-
-// On a chair the thighs come towards the camera, and behind a table there are none.
-export const hasLegs = points => [0, 1].some(side => {
-  const [hip, bend, end] = [LEFT_HIP, LEFT_KNEE, LEFT_FOOT].map(joint => points[joint + side]?.[1])
-  return end !== undefined && bend !== undefined && hip !== undefined && bend - hip > 50 && end - hip > 140
-})

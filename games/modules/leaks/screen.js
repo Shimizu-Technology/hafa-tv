@@ -10,7 +10,7 @@
   var WARNS = 1, OPEN = 2, SHUT = 3
   var STATE = 1, KIND = 2, WAY = 3, BY = 4, OPENS = 5, SHUT_AT = 6, DONE = 7, BOTH = 8, HOLES = 9, EACH = 5
   var LANES = 4 // Where the places begin in `show`.
-  var NAMES = ['', '', '', '', '', 'Hooray!', 'Airplane!', 'Disco!', 'Chicken!', 'Karate!', 'Flamingo!', 'Peekaboo!', 'Starfish!', 'Surfer!', 'Windmill!', 'Lighthouse!', 'Robot!']
+  var NAMES = ['', '', '', '', '', 'Hooray!', 'Airplane!', 'Disco!', 'Chicken!', 'Karate!', 'Flamingo!', 'Peekaboo!', 'Starfish!', 'Surfer!', 'Windmill!', 'Lighthouse!', 'Robot!', 'Lookout!']
   var CHAPTERS = ['', 'Drip, drip!', 'Sawfish!', 'Octopus!', 'Big wave!', 'Hold it!', '']
   var HOLDERS = [0, 3, 4, 5, 6, 9, 10, 11, 12] // The joints that can hold a hole.
   var MIDDLES = { 1: [480], 2: [270, 690] }
@@ -663,6 +663,8 @@
     var t = clamp(1 - left / long, 0, 1)
     if (holes.length > 1 && by !== OCTOPUS) for (var k = 1; k < holes.length; k++) crack(g, holes[k - 1], holes[k], t, k + lane[OPENS])
     holes.forEach(function (hole, n) {
+      // A crab does this one by itself: whoever stands there can't.
+      if (hole.by === -1) { g.drawImage(pictures.things[hole.thing], hole.x - 36, hole.y - 36, 72, 72); return }
       if (by === SAWFISH) {
         // The saw comes through the wood and goes round. The line that's sawn already is dark, and the rest is dashed.
         var from = -Math.PI / 2
@@ -710,11 +712,16 @@
     })
   }
 
-  // Which part goes there. It hops, and stands on the side where the water doesn't go.
+  // Which part goes there. It hops over the hole, and beside it where the score and the small mirror are.
   function badge(g, hole, now, size) {
     var hop = kit.still ? 0 : Math.abs(Math.sin(now.at / 230)) * 6
     var wide = 50 * size
-    g.drawImage(pictures.parts[hole.part], hole.x - wide / 2, hole.y - 74 - hop, wide, wide)
+    var x = hole.x, y = hole.y - 74
+    if (y < 176 && (x < 236 || x > 752)) {
+      x += x < MIDDLE ? 66 : -66
+      y = hole.y - 25
+    }
+    g.drawImage(pictures.parts[hole.part], x - wide / 2, y - hop, wide, wide)
   }
 
   function ringOf(g, hole, done, r) {
@@ -916,8 +923,9 @@
     return points
   }
 
-  function stool(g, points) {
-    if (points[9] || points[10] || !points[7] || !points[8]) return
+  // Under whoever sits: the rules say so when their legs are in the picture.
+  function stool(g, points, sits) {
+    if (!points[7] || !points[8] || !(sits || (!points[9] && !points[10]))) return
     g.save()
     g.translate((points[7][0] + points[8][0]) / 2, Math.min(FLOOR - 4, (points[7][1] + points[8][1]) / 2 + 128))
     g.scale(1.25, 1)
@@ -927,7 +935,7 @@
     g.restore()
   }
 
-  function drawOne(g, one, lane, i, now, water) {
+  function drawOne(g, one, lane, i, now, water, sits) {
     if (!one.points) return null
     var points = glued(one, lane, i, now.passed)
     var state_ = lane[STATE]
@@ -938,7 +946,7 @@
     onto(g)
     // Against the pressure one trembles a little.
     if (holds && !kit.still) g.translate(Math.sin(now.at / 21) * 1.6, 0)
-    stool(g, points)
+    stool(g, points, sits)
     art.drawPuppet(g, one.slot, points, { face: face })
     if (water > 0.72 && points[0] && points[1] && points[2]) {
       var y = clamp(points[0][1], (points[1][1] + points[2][1]) / 2 - 110, (points[1][1] + points[2][1]) / 2 - 46)
@@ -974,7 +982,7 @@
     show.slice(LANES).forEach(function (lane) { for (var i = HOLES; i < lane.length; i += EACH) busy[lane[i] + ' ' + lane[i + 1]] = true })
     for (var n = 0; n < state.things.length; n++) {
       var thing = state.things[n]
-      if (!thing || thing[3] || busy[thing[0] + ' ' + thing[1]]) continue
+      if (busy[thing[0] + ' ' + thing[1]]) continue
       g.drawImage(pictures.things[thing[2]], toX(thing[0]) - 31, toY(thing[1]) - 31, 62, 62)
     }
     drawFalls(g, now)
@@ -1087,7 +1095,7 @@
       if (lane[STATE] === WARNS) drawWarning(g, lane, holes, now)
       if (lane[STATE] === OPEN) drawOpen(g, lane, holes, now, i, count, now.people[i].points, water)
     })
-    var points = now.people.map(function (one, i) { return drawOne(g, one, lanes[i], i, now, water) })
+    var points = now.people.map(function (one, i) { return drawOne(g, one, lanes[i], i, now, water, show[3][0] & (1 << i)) })
     visitors(g, water, now.at)
     drawWater(g, water, now.at)
     floats(g, water, now.at, count)
@@ -1095,7 +1103,7 @@
       if (lane.length < HOLES) return
       var holes = holesOf(lane)
       // Never under water: where the next one is has to be seen.
-      if (lane[STATE] === WARNS && lane[BY] !== OCTOPUS) holes.forEach(function (hole) { badge(g, hole, now, 1) })
+      if (lane[STATE] === WARNS && lane[BY] !== OCTOPUS) holes.forEach(function (hole) { if (hole.by !== -1) badge(g, hole, now, 1) })
       if (lane[STATE] === OPEN) drawHeld(g, lane, holes, now, i, count, points[i])
       if (lane[STATE] === SHUT) drawShut(g, lane, holes, now)
     })
@@ -1178,7 +1186,6 @@
     g.drawImage(pictures.boat, -410, -116)
     // Everything that keeps the water out.
     state.things.forEach(function (thing, n) {
-      if (!thing || thing[3]) return
       var tx = clamp((MIDDLE - toX(thing[0])) * 0.88, -300, 300)
       var ty = clamp(-34 + (toY(thing[1]) - 180) * 0.42, -34, 82)
       g.save()
@@ -1231,18 +1238,18 @@
 
   function frame(show, how) {
     var lanes = show.slice(LANES)
-    var thing = show[3]
     var first = !state.told
     if (first) state.told = { chapter: 0, lanes: [], beat: 0, hiss: 0, water: 0 }
     var told = state.told
     // A new round: none of the last one's things are in the wall.
     if (how.ms < 500 && told.chapter !== show[0] && show[0] === DRIPS) { state.things = []; state.falls = []; told.lanes = [] }
-    if (thing.length) {
-      var had = state.things[thing[0]]
-      var isPulled = lanes.some(function (lane) { return lane[BY] === OCTOPUS && lane.some(function (x, k) { return k >= HOLES && (k - HOLES) % EACH === 0 && x === thing[2] && lane[k + 1] === thing[3] }) })
-      if (had && !had[3] && thing[5] && !isPulled) state.falls.push({ x: thing[2], y: thing[3], thing: thing[4], ms: how.ms })
-      state.things[thing[0]] = thing.slice(2, 6)
-    }
+    // All that's in the wall, with every frame. What isn't there any more falls out, or the octopus has it.
+    var things = show[3].slice(1).map(function (n) { return [Math.floor(n / 1890) * 4, Math.floor(n % 1890 / 14) * 4, n % 14] })
+    var there = {}
+    things.forEach(function (one) { there[one[0] + ' ' + one[1]] = true })
+    lanes.forEach(function (lane) { if (lane[BY] === OCTOPUS) for (var k = HOLES; k < lane.length; k += EACH) there[lane[k] + ' ' + lane[k + 1]] = true })
+    if (!first) state.things.forEach(function (one) { if (!there[one[0] + ' ' + one[1]]) state.falls.push({ x: one[0], y: one[1], thing: one[2], ms: how.ms }) })
+    state.things = things
     if (told.chapter !== show[0]) {
       if (!first) kit.sound(['', 'pop', 'saw', 'laugh', 'wake', 'go', 'win'][show[0]])
       told.chapter = show[0]

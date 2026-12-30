@@ -3,9 +3,9 @@
 // they have to be held together, and poses.mjs makes them so that it's a pose. games/body/body.mjs does everything but the
 // round itself.
 
-import { CENTRES, LEFT_HIP, LEFT_SHOULDER, MOST_SECONDS, RIGHT_HIP, RIGHT_SHOULDER, bodyGame, clamp, follow } from '../../body/body.mjs'
+import { CENTRES, LEFT_ELBOW, LEFT_FOOT, LEFT_HAND, LEFT_HIP, LEFT_KNEE, LEFT_SHOULDER, MOST_SECONDS, RIGHT_HIP, RIGHT_SHOULDER, bodyGame, clamp, follow } from '../../body/body.mjs'
 import { STEP_MS } from '../../live/world.mjs'
-import { BODY, KINDS, NAMES, hasLegs, holderOf, holesFor, measure } from './poses.mjs'
+import { BODY, FOOT, HEAD, KINDS, KNEE, NAMES, fit, holderOf, measure } from './poses.mjs'
 
 // ---------------------------------------------------------------- the chapters
 
@@ -15,6 +15,8 @@ const FINAL_FROM = 71_000 // Whoever is free from here on gets the last ones,
 const FINAL_AT = 74_500 // and from here on everybody.
 const LAST_MS = 82_000
 const HOME_MS = 6_800 // The boat from outside, with everything that's stuck in it.
+const WORLD_MS = 143_000 // The whole live round with all its pauses. The base ends one at 145 s, and at 150 s the server stops the game.
+const SHORTEST_RIDE_MS = 2_000
 const TOGETHER = [14_000, 31_000, 51_000] // Two of them: from here on the next ones need both at the same time.
 
 // warn: how long one sees where it will be. hold: how long it takes a crab.
@@ -39,7 +41,8 @@ const SURGE = 0.28 // What a great wave washes in.
 // ---------------------------------------------------------------- holding, water and help
 
 const LOST_MS = 400 // A hand that isn't seen for a moment still holds.
-const SLIPS_MS = 150 // One that's seen somewhere else for a moment too: a camera is wrong now and then.
+const SLIPS_MS = 150 // One that's seen somewhere else for a moment too: a camera is wrong now and then,
+const SLIPS = 2 // and one picture alone never says so.
 const LETS_GO = 0.6 // How fast it's undone while they don't hold everything.
 const HELP_MS = [6_000, 3_500] // So long open, and a crab does the first one by itself, and then the next.
 const GONE_MS = 1_500
@@ -49,18 +52,24 @@ const PUMPS = 0.05
 const SLOWER = 0.6 // In high water the crabs swim, and it takes so much longer.
 export const THINGS = 14 // What a crab puts in: screen.js draws them.
 const NEAR = 72 // Something in the wall nearer to a new hole than this falls out.
-const LEGS_MS = 2_500
-const AWAY = { 1: [150, 150], 2: [28, 14] } // The holes are around where somebody stands, up to so far outward and inward.
+const AWAY = { 1: [150, 150], 2: [28, 14] } // They'd better stand no further than this from the middle of their place, outward and inward.
+const MOVES = { stands: 32, sits: 8 } // So far somebody steps or leans for a pose.
 
 export const [NOTHING, WARNS, OPEN, SHUT] = Array(4).keys()
 
+const newArm = () => ({ seenAt: null, isGone: false, fails: 0, back: 0, out: 0 })
 const newLane = () => ({
-  points: 0, poses: 0, idle: 0, body: { ...BODY }, x: 0, sees: [-Infinity, Infinity], seenAt: -Infinity, stood: [], hereMs: 0, lostMs: Infinity,
+  points: 0, poses: 0, idle: 0, hereMs: 0, lostMs: Infinity, seenAt: -Infinity, isFresh: false,
+  body: { ...BODY }, x: null, sees: [-Infinity, Infinity], arms: [newArm(), newArm()],
+  legs: [], calmMs: 0, looks: 0, size: null, scale: 8, otherSince: null, anewAt: null, isFitted: true,
+  sat: false, stoodStill: false, isNew: false, // How they were at the hello, and that it's somebody else since then, or may be.
   wave: null, freeAt: FIRST_MS, decks: {}, past: [], way: 1, count: 0,
 })
 
 const chapterAt = at => CHAPTERS.findLast(([, from]) => at >= from)[0]
-const stands = lane => lane.stood.length >= 5
+// After long pauses the last ones come earlier, so that there's always time for the way home.
+const lastOf = round => Math.min(LAST_MS, round.until - HOME_MS - REST_MS - 300)
+const earlier = (round, ms) => ms - LAST_MS + lastOf(round)
 
 export function beginRound({ people, little, random }) {
   // One number for everything that differs from round to round: play() may be called without a `random` of its own.
@@ -69,46 +78,180 @@ export function beginRound({ people, little, random }) {
     people, little, at: 0, phase: DRIPS, since: 0, water: 0, highest: 0, surge: 0,
     lanes: Array.from({ length: people }, newLane),
     joint: null, joints: 0, ids: 0, final: false,
-    things: [], thing: Math.floor(random() * THINGS), latest: -Infinity, // `latest`: when the last one was hammered in.
+    things: [], thing: Math.floor(random() * THINGS),
+    until: Infinity, // When all of it has to be over, on this round's own clock. Every pause brings it nearer.
     home: null, seeds, drawn: 0,
   }
 }
 const chance = round => round.seeds[round.drawn++ % round.seeds.length]
 
-// How far to both sides the camera sees, on the stage and from their centre: a hand out there couldn't hold anything.
+// ---------------------------------------------------------------- who stands there
+
+const FRESH_MS = 1_200 // Without a picture for so long it may be somebody else who comes.
+const LEGS_MS = 2_500
+const CALM_MS = 450 // So long after a foot was in the air both are down again.
+const OTHER = 1.28 // So many times larger or smaller, their shoulders and their trunk, for OTHER_MS: that's somebody else.
+const OTHER_MS = 400
+const LOOKS = 5 // Pictures to know how somebody is.
+const SETTLES_MS = 4_000 // The stage takes a while to get used to somebody else's size. Nobody waits longer than this.
+const [UNSEEN_MS, SEEN_AGAIN] = [4_000, 4] // A hand that isn't there for so long, and in how many pictures in a row it is again.
+const FAILS = 2 // So often in a row a crab had to help the same arm: they have only one just now.
+
+const between = (a, b) => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]
+const trunkOf = points => {
+  const [a, b, c, d] = [LEFT_SHOULDER, RIGHT_SHOULDER, LEFT_HIP, RIGHT_HIP].map(joint => points[joint])
+  if (!a || !b || !c || !d) return null
+  const [top, low] = [between(a, b), between(c, d)]
+  return Math.max(1, Math.hypot(top[0] - low[0], top[1] - low[1]))
+}
+
+// How large somebody is in the picture: their trunk and how broad their shoulders are. A crouch or a turn changes one of
+// them, a child in an adult's place both.
+function isSomebodyElse(lane, points, joints, seenAt, ms) {
+  const other = joints.findIndex((at, n) => at && points[n] && Math.abs(at[1] - joints[LEFT_SHOULDER][1]) >= 5)
+  if (other >= 0) lane.scale = (points[other][1] - points[LEFT_SHOULDER][1]) / (joints[other][1] - joints[LEFT_SHOULDER][1])
+  const trunk = trunkOf(points)
+  if (trunk === null) return false
+  const now = [trunk, Math.max(1, Math.abs(points[LEFT_SHOULDER][0] - points[RIGHT_SHOULDER][0]))].map(size => size / lane.scale)
+  if (lane.size === null) { lane.size = now; return false }
+  const more = now.map((size, i) => size / lane.size[i])
+  if (more.every(n => n > OTHER) || more.every(n => n < 1 / OTHER)) return seenAt - (lane.otherSince ??= seenAt) >= OTHER_MS
+  lane.otherSince = null
+  lane.size = lane.size.map((size, i) => size + (now[i] - size) * (1 - Math.exp(-0.5 * ms / 1000)))
+  return false
+}
+
+// From here on as if they had just come.
+const measureAnew = (lane, at) => Object.assign(lane, {
+  body: { ...BODY }, x: null, arms: [newArm(), newArm()], legs: [], looks: 0, size: null, otherSince: null, anewAt: at, isFitted: false, isNew: true, stoodStill: false,
+})
+
+// Do they stand? On a chair the thighs come towards the camera, and behind a table there are none. As strict as the base
+// when it decides it (games/body/people.mjs), for every leg there is, and over some seconds: one picture trembles too much.
+// Whoever may be sitting is taken to sit.
+function stands({ legs, sat, isNew }) {
+  if (sat && !isNew) return false
+  const seen = [1, 2].map(side => legs.filter(one => one.trunk !== null && one[side] !== null)).map((looks, i) => {
+    const sum = of => looks.reduce((all, one) => all + of(one), 0)
+    return { count: looks.length, trunk: sum(one => one.trunk), knee: sum(one => one[i + 1][0]), foot: sum(one => one[i + 1][1]) }
+  }).filter(({ count }) => count >= LOOKS)
+  return seen.length > 0 && seen.every(({ trunk, knee, foot }) => knee / trunk > 0.5 && foot / trunk > 1.35)
+}
+const tallOf = points => {
+  const [a, b, c, d] = [LEFT_SHOULDER, RIGHT_SHOULDER, LEFT_HIP, RIGHT_HIP].map(joint => points[joint])
+  return a && b && c && d ? between(c, d)[1] - between(a, b)[1] : null
+}
+const legOf = (points, side) => {
+  const [hip, knee, foot] = [LEFT_HIP, LEFT_KNEE, LEFT_FOOT].map(joint => points[joint + side]?.[1])
+  return hip === undefined || knee === undefined || foot === undefined ? null : [knee - hip, foot - hip]
+}
+// While a foot is on a hole in the wall, it says nothing about chairs.
+const isCalm = ({ wave, isFitted }, seenAt) => !isFitted || wave === null || !KINDS[wave.kind].legs || (wave.state === SHUT && seenAt > wave.shutAt + CALM_MS)
+
+// Which arms can they use? Not one that nobody sees, and not one that a crab had to help again and again. As soon as it's
+// there, or reaches out for something, it can again.
+function followArms(lane, points, seenAt) {
+  lane.arms.forEach((arm, side) => {
+    const [shoulder, hand] = [points[LEFT_SHOULDER + side], points[LEFT_HAND + side]]
+    arm.seenAt ??= seenAt
+    if (!hand) { arm.back = 0; if (seenAt - arm.seenAt > UNSEEN_MS) arm.isGone = true; return }
+    arm.seenAt = seenAt
+    arm.back += 1
+    if (arm.isGone && arm.back >= SEEN_AGAIN) arm.isGone = false
+    // Up, or out to its own side. In a sling it's at the chest, or on the other side.
+    const [out, down] = shoulder ? [(hand[0] - shoulder[0]) * (side ? 1 : -1), hand[1] - shoulder[1]] : [0, 0]
+    const isOut = down < lane.body.arm * -0.3 || (out > lane.body.arm * 0.5 && down < lane.body.arm * 0.65)
+    arm.out = isOut ? arm.out + 1 : 0
+    if (arm.out >= SEEN_AGAIN) arm.fails = 0
+  })
+}
+const armOf = joint => (joint >= LEFT_ELBOW && joint < LEFT_HIP ? (joint - LEFT_ELBOW) % 2 : null)
+// Whoever does nothing with either of them has two all the same.
+function isWithout({ arms }, joint) {
+  const side = armOf(joint)
+  const isOff = arm => arm.isGone || arm.fails >= FAILS
+  return side !== null && isOff(arms[side]) && !isOff(arms[1 - side])
+}
+
+// How far to both sides the camera sees, on the stage and from their centre: a hand out there couldn't hold anything. Two
+// of them have half of the picture each.
 const EDGE = 4 // In % of the picture.
-function edges(points, joints, centre) {
+const LINE = 2
+function edges(points, joints, i, people) {
   const seen = points.flatMap((at, n) => (at && joints[n] ? [[joints[n][0], at[0]]] : [])).sort((a, b) => a[0] - b[0])
   const [[from, left], [to, right]] = [seen[0], seen.at(-1)]
   if (to - from < 4) return null
   const scale = (right - left) / (to - from)
-  return [left - (from - EDGE) * scale - centre, right + (100 - EDGE - to) * scale - centre]
+  const [low, high] = [people === 2 && i === 1 ? 50 + LINE : EDGE, people === 2 && i === 0 ? 50 - LINE : 100 - EDGE]
+  return [low, high].map(x => left + (x - from) * scale)
 }
 
-function look(round, lane, i, { here, points, joints, seenAt }) {
+function look(round, lane, i, { here, points, joints, seenAt }, at) {
+  lane.isFresh = false
   if (!here || !points) { lane.lostMs += STEP_MS; lane.hereMs = 0; return }
   lane.lostMs = 0
   lane.hereMs += STEP_MS
   if (seenAt <= lane.seenAt) return
-  lane.seenAt = seenAt
+  const gap = seenAt - lane.seenAt
+  // While nobody's there the clock stands still, so a long absence looks like a short one.
+  if ((gap > FRESH_MS || lane.stoodStill) && lane.size !== null) measureAnew(lane, at)
+  Object.assign(lane, { seenAt, isFresh: true, stoodStill: false })
+  const [a, b] = [points[LEFT_SHOULDER], points[RIGHT_SHOULDER]]
+  if (!a || !b) return
+  if (isSomebodyElse(lane, points, joints ?? points, seenAt, Math.min(gap, 200))) measureAnew(lane, at)
+  lane.looks += 1
   lane.body = measure(lane.body, points)
-  if (joints) lane.sees = edges(points, joints, CENTRES[round.people][i]) ?? lane.sees
-  lane.stood = lane.stood.filter(at => at > seenAt - LEGS_MS)
-  if (hasLegs(points)) lane.stood.push(seenAt)
+  followArms(lane, points, seenAt)
+  if (joints) lane.sees = edges(points, joints, i, round.people) ?? lane.sees
+  if (isCalm(lane, seenAt)) {
+    lane.calmMs += Math.min(gap, 200)
+    lane.legs = lane.legs.filter(one => one.at > lane.calmMs - LEGS_MS)
+    // How tall the trunk is, and not how long: whoever leans has no shorter legs.
+    lane.legs.push({ at: lane.calmMs, trunk: tallOf(points), 1: legOf(points, 0), 2: legOf(points, 1) })
+  }
   // The hips stay when somebody leans.
   const pair = points[LEFT_HIP] && points[RIGHT_HIP] ? [LEFT_HIP, RIGHT_HIP] : [LEFT_SHOULDER, RIGHT_SHOULDER]
-  if (!points[pair[0]] || !points[pair[1]]) return
-  lane.x += ((points[pair[0]][0] + points[pair[1]][0]) / 2 - CENTRES[round.people][i] - lane.x) * 0.25
+  const x = between(points[pair[0]], points[pair[1]])[0]
+  lane.x = lane.x === null ? x : lane.x + (x - lane.x) * 0.25
+  // The stage is right for them when their trunk is about as long and their shoulders as high as everybody's.
+  if (lane.anewAt !== null && (at - lane.anewAt > SETTLES_MS || (Math.abs((trunkOf(points) ?? 125) / 125 - 1) < 0.2 && Math.abs(between(a, b)[1] - 205) < 30))) lane.anewAt = null
+  if (!lane.isFitted && lane.looks >= LOOKS) { lane.isFitted = true; takeOver(round, lane, points, at) }
+}
+
+// Somebody else stands there now: what they can't reach, a crab shuts at once.
+function takeOver(round, lane, points, at) {
+  const { wave } = lane
+  if (wave === null || wave.state === SHUT) return
+  const trunk = trunkOf(points) ?? 125
+  const isNear = (from, to, far) => from && Math.hypot(from[0] - to[0], from[1] - to[1]) <= far
+  for (const hole of wave.holes) {
+    const to = [hole.x, hole.y]
+    const fits = hole.part === FOOT || hole.part === KNEE ? stands(lane)
+      : hole.part === HEAD ? isNear(points[0], to, trunk * 0.9)
+        : isNear(points[LEFT_SHOULDER], to, trunk * 1.4) || isNear(points[RIGHT_SHOULDER], to, trunk * 1.4)
+    if (!fits) Object.assign(hole, { helped: true, by: null })
+  }
+  if (wave.holes.every(({ helped }) => helped)) shut(round, lane, at)
 }
 
 // ---------------------------------------------------------------- new holes
 
 const outward = i => (i === 0 ? -1 : 1)
 
-function anchorOf(round, lane, i) {
+// Where a hole may be: in their own part of the camera's picture and of the wall. Up there on the right is the small mirror.
+const WALL = [50, 910]
+const MIRROR = 836
+const BESIDE = 62 // Between two of them nothing is nearer to the middle.
+function roomOf(round, lane, i) {
+  const low = Math.max(lane.sees[0], round.people === 2 && i === 1 ? 480 + BESIDE : WALL[0])
+  const high = Math.min(lane.sees[1], round.people === 2 && i === 0 ? 480 - BESIDE : WALL[1])
+  return y => [low, y < 190 ? Math.min(high, MIRROR) : high]
+}
+
+function wishOf(round, lane, i) {
   const [out, inner] = AWAY[round.people]
-  if (round.people === 1) return clamp(Math.round(lane.x), -out, out)
-  return Math.round(clamp(lane.x * outward(i), -inner, out)) * outward(i)
+  const centre = CENTRES[round.people][i]
+  return centre + clamp((lane.x - centre) * outward(i), round.people === 1 ? -out : -inner, out) * outward(i)
 }
 
 // The next kind, never the same ones in the same order, and all of a deck before one comes again.
@@ -128,49 +271,82 @@ function nextKind(round, lane, chapter) {
   return deck.shift()
 }
 
-// The octopus pulls out what's in the wall already: the ones from longest ago, that are where they stand now.
-function pulledOut(lane, anchor) {
-  const could = lane.past.filter(({ kind, at, holes }) => holes.length > 1 && Math.abs(at - anchor) <= 45 && (stands(lane) || !KINDS[kind].legs))
+// The octopus pulls out what's in the wall already: the ones from longest ago, that they can reach from where they are now.
+function pulledOut(lane, room) {
+  const isUp = stands(lane)
+  const could = lane.past.filter(({ kind, at, holes }) => holes.length > 1 && Math.abs(at - lane.x) <= (isUp ? 40 : 20) && (isUp || !KINDS[kind].legs) &&
+    holes.every(({ x, y, joint }) => !isWithout(lane, joint) && x >= room(y)[0] && x <= room(y)[1]))
   if (could.length === 0) return null
   const [first] = could
   lane.past = lane.past.filter(one => one !== first)
   return first
 }
 
+// The pose that's due, to the side that's due. When it doesn't fit there, the other side, and then another pose: any that
+// takes as much, and at last a single hole. Whoever has only one arm gets one with head and feet, where that arm is enough.
+function choose(round, lane, i, kind, way, room, isFixed) {
+  const isUp = stands(lane)
+  const body = { ...lane.body, floor: isUp ? lane.body.floor ?? BODY.floor : null }
+  const where = { x: lane.x, wish: wishOf(round, lane, i), move: isUp ? MOVES.stands : MOVES.sits, room }
+  const good = holes => holes.filter(([, , , joint]) => !isWithout(lane, joint)).length
+  const best = name => {
+    const ways = isFixed || (round.people === 2 && KINDS[name].goes) ? [outward(i)] : [way, -way]
+    return ways.map(to => ({ kind: name, way: to, holes: fit(name, to, body, where) }))
+      .filter(({ holes }) => holes !== null && good(holes) > 0).sort((a, b) => good(b.holes) - good(a.holes))[0] ?? null
+  }
+  const first = best(kind)
+  const wanted = Math.min(2, KINDS[kind].holes(way).length)
+  if (first !== null && good(first.holes) >= wanted) return first
+  if (lane.arms.some((_, side) => isWithout(lane, LEFT_HAND + side))) {
+    const list = isUp ? ['karate', 'flamingo', 'windmill', 'starfish', 'peek'] : ['peek', 'lookout', 'lighthouse', 'robot']
+    const from = lane.count % list.length
+    for (const name of [...list.slice(from), ...list.slice(0, from)]) {
+      const other = best(name)
+      if (other !== null && good(other.holes) >= wanted) return other
+    }
+  }
+  if (first !== null) return first
+  for (const name of [...(isUp ? ['karate', 'flamingo', 'hooray', 'disco', 'peek'] : ['hooray', 'disco', 'peek', 'chicken']), ...ONE]) {
+    const other = best(name)
+    if (other !== null) return other
+  }
+  return null
+}
+
+const GRID = 4 // Every place in the wall is a multiple of this, so that a frame has room for all the plugs.
+const onGrid = n => Math.round(n / GRID) * GRID
+
+// true when there's one now. In a corner where nothing fits there's none.
 function open(round, lane, i, at, joint = null) {
   const chapter = joint?.final ? FINAL : round.phase === FINAL ? FINAL : chapterAt(at)
   const { warn, hold } = HOLES[chapter]
-  const anchor = anchorOf(round, lane, i)
-  const centre = CENTRES[round.people][i]
-  const inner = round.people === 1 ? 0 : -outward(i)
-  lane.count += 1
-  let kind, way
-  let holes = null
-  const old = chapter === OCTOPUS ? pulledOut(lane, anchor) : null
-  if (old) ({ kind, way } = old)
-  else {
+  const room = roomOf(round, lane, i)
+  const old = chapter === OCTOPUS ? pulledOut(lane, room) : null
+  let made = old
+  if (!old) {
+    lane.count += 1
     // For both the same one, as in a mirror, if both can do it.
     const isShared = joint?.kind && (stands(lane) || !KINDS[joint.kind].legs)
-    kind = isShared ? joint.kind : nextKind(round, lane, chapter === OCTOPUS ? SAWFISH : chapter)
+    const kind = isShared ? joint.kind : nextKind(round, lane, chapter === OCTOPUS ? SAWFISH : chapter)
     lane.way = -lane.way
-    way = round.people === 2 && (KINDS[kind].goes || joint) ? outward(i) : lane.count === 1 && chance(round) < 0.5 ? -lane.way : lane.way
+    const isFixed = round.people === 2 && Boolean(KINDS[kind].goes || joint)
+    made = choose(round, lane, i, kind, isFixed ? outward(i) : lane.count === 1 && chance(round) < 0.5 ? -lane.way : lane.way, room, isFixed)
+    if (made === null) { lane.freeAt = at + REST_MS; return false }
+    made.holes = made.holes.map(([x, y, part, hand]) => ({ x: onGrid(x), y: onGrid(y), part, joint: hand, thing: round.thing++ % THINGS }))
   }
-  if (joint) joint.kind ??= kind
-  const body = stands(lane) ? { ...lane.body, floor: lane.body.floor ?? BODY.floor } : { ...lane.body, floor: null }
-  holes = old ? old.holes.map(({ x, y, part, thing }) => ({ x, y, part, thing }))
-    : holesFor(kind, way, body, inner).map(([x, y, part]) => ({ x: Math.round(clamp(x + anchor, ...lane.sees)) + centre, y, part, thing: round.thing++ % THINGS }))
+  if (joint) joint.kind ??= made.kind
+  const holes = made.holes.map(({ x, y, part, joint: hand, thing }) => ({ x, y, part, joint: hand, thing, by: null, lost: 0, misses: 0, helped: isWithout(lane, hand) }))
   for (const one of round.things) if (!one.gone && holes.some(({ x, y }) => Math.hypot(one.x - x, one.y - y) < NEAR)) one.gone = true
-  round.latest = at // The TV hears of what's gone.
   lane.wave = {
-    id: ++round.ids, chapter, kind, way, anchor, state: WARNS, by: old ? OCTOPUS : chapter === OCTOPUS ? DRIPS : chapter,
-    opens: at + warn, need: hold * (round.little ? 0.8 : 1), done: 0, shutAt: 0, openMs: 0, helps: 0, joint,
-    holes: holes.map(hole => ({ ...hole, by: null, lost: 0, helped: false })),
+    id: ++round.ids, chapter, kind: made.kind, way: made.way, state: WARNS, by: old ? OCTOPUS : chapter === OCTOPUS ? DRIPS : chapter,
+    opens: at + warn, need: hold * (round.little ? 0.8 : 1), done: 0, shutAt: 0, openMs: 0, helps: 0, joint, holes,
   }
+  return true
 }
 
 function openNext(round, lane, i, at) {
-  if (lane.wave !== null || at < lane.freeAt || lane.hereMs < 300) return
-  const isFinal = at >= FINAL_FROM
+  if (lane.wave !== null || at < lane.freeAt || lane.hereMs < 300 || lane.x === null || lane.anewAt !== null) return
+  const isFinal = at >= earlier(round, FINAL_FROM)
   if (isFinal && lane.hadFinal) return
   const isDue = isFinal || round.phase === WAVE || at >= TOGETHER[round.joints]
   if (round.people === 1) {
@@ -186,10 +362,11 @@ function openNext(round, lane, i, at) {
   if (!isDue) return open(round, lane, i, at)
   // Whoever is free first begins, and the other one comes as soon as theirs are shut.
   const left = round.lanes.flatMap((other, n) => (n !== i && other.lostMs < GONE_MS ? [n] : []))
-  if (!isFinal && round.phase !== WAVE) round.joints += 1
   if (isFinal) { enter(round, FINAL, at); lane.hadFinal = true }
-  round.joint = { final: isFinal, left }
-  open(round, lane, i, at, round.joint)
+  const joint = { final: isFinal, left }
+  if (!open(round, lane, i, at, joint)) return
+  if (!isFinal && round.phase !== WAVE) round.joints += 1
+  round.joint = joint
 }
 
 function enter(round, phase, at) {
@@ -206,10 +383,12 @@ function hold(round, lane, { here, points }) {
   for (const hole of wave.holes) {
     if (hole.helped) continue
     const joint = here && points ? holderOf(points, [hole.x, hole.y], hole.by, more) : null
-    if (joint !== null) { hole.by = joint; hole.lost = 0; continue }
+    if (joint !== null) { Object.assign(hole, { by: joint, lost: 0, misses: 0 }); continue }
     if (hole.by === null) continue
     hole.lost += STEP_MS
-    if (hole.lost > (here && points?.[hole.by] ? SLIPS_MS : LOST_MS)) hole.by = null
+    if (lane.isFresh) hole.misses += 1
+    const isThere = here && points
+    if (hole.lost > (isThere && points[hole.by] ? SLIPS_MS : LOST_MS) && (!isThere || hole.misses >= SLIPS)) hole.by = null
   }
 }
 
@@ -223,9 +402,9 @@ function shut(round, lane, at) {
   lane.idle = mine > 0 ? 0 : lane.idle + 1
   Object.assign(wave, { state: SHUT, shutAt: at })
   lane.freeAt = at + REST_MS
-  round.latest = at
+  for (const { joint, helped } of wave.holes) if (!helped && armOf(joint) !== null) lane.arms[armOf(joint)].fails = 0
   for (const { x, y, thing } of wave.holes) round.things.push({ x, y, thing, gone: false })
-  lane.past.push({ kind: wave.kind, way: wave.way, at: wave.anchor, holes: wave.holes })
+  lane.past.push({ kind: wave.kind, way: wave.way, at: lane.x ?? 0, holes: wave.holes })
 }
 
 // The crabs do all that are left by themselves.
@@ -242,20 +421,26 @@ function work(round, lane, at) {
   // Whoever has let the crabs do everything for a while just watches, and nobody waits for them.
   const counts = other => other === lane || other.idle < IDLE
   const group = wave.joint ? round.lanes.filter(other => other.wave?.joint === wave.joint && counts(other)) : [lane]
-  const waits = wave.joint ? wave.joint.left.some(n => round.lanes[n].lostMs < GONE_MS && counts(round.lanes[n])) : false
+  const waits = wave.joint ? wave.joint.left.some(n => round.lanes[n].lostMs < GONE_MS && round.lanes[n].anewAt === null && counts(round.lanes[n])) : false
   if (!waits && group.every(other => other.wave.state !== WARNS && (other.wave.state === SHUT || isHeld(other.wave)))) {
     wave.done += STEP_MS / (1 + SLOWER * round.water)
     if (wave.done >= wave.need) shut(round, lane, at)
     return
   }
+  // The other one is lost for a moment, and it's all held here: it waits.
+  if (isHeld(wave) && group.every(other => other === lane || other.lostMs > 0 || other.wave.state === SHUT || isHeld(other.wave)) && group.some(other => other.lostMs > 0)) return
   wave.done = Math.max(0, wave.done - STEP_MS * LETS_GO)
   // Nobody waits long for the other one: help comes twice as fast to whoever isn't there yet.
   const isAwaited = group.length > 1 && !isHeld(wave) && group.some(other => other !== lane && other.wave.state === OPEN && isHeld(other.wave))
   wave.openMs += STEP_MS * (isAwaited ? 2 : 1)
-  if (wave.openMs < HELP_MS[0] * (round.little ? 0.75 : 1) + wave.helps * HELP_MS[1]) return
   const open = wave.holes.filter(({ by, helped }) => by === null && !helped)
   if (open.length === 0) return
-  open.at(-1).helped = true // The feet and the like come last in a pose, and they're the hardest.
+  const hole = open.at(-1) // The feet and the like come last in a pose, and they're the hardest.
+  const arm = lane.arms[armOf(hole.joint)]
+  // An arm that couldn't the last time either gets it sooner.
+  if (wave.openMs < (arm?.fails > 0 ? HELP_MS[1] : HELP_MS[0] * (round.little ? 0.75 : 1)) + wave.helps * HELP_MS[1]) return
+  hole.helped = true
+  if (arm) arm.fails += 1
   wave.helps += 1
   if (wave.holes.every(({ helped }) => helped)) shut(round, lane, at)
 }
@@ -278,7 +463,7 @@ export function playRound(round, places, { at }) {
   if (round.home !== null) return
   if (round.phase !== FINAL) enter(round, chapterAt(at), at)
   round.lanes.forEach((lane, i) => {
-    look(round, lane, i, places[i])
+    look(round, lane, i, places[i], at)
     const { wave } = lane
     if (wave?.state === WARNS && at >= wave.opens) wave.state = OPEN
     if (wave?.state === SHUT && at >= lane.freeAt) lane.wave = null
@@ -286,34 +471,36 @@ export function playRound(round, places, { at }) {
   })
   for (const lane of round.lanes) if (lane.wave?.state === OPEN) work(round, lane, at)
   // Time's up for whatever is still open: for the last ones, and at the very end.
+  const last = lastOf(round)
   const isFinal = lane => Boolean(lane.wave?.joint?.final)
   for (const lane of round.lanes) {
-    if (lane.wave && lane.wave.state !== SHUT && (at >= LAST_MS || (at >= FINAL_AT && !isFinal(lane)))) shutWithout(round, lane, at)
+    if (lane.wave && lane.wave.state !== SHUT && (at >= last || (at >= earlier(round, FINAL_AT) && !isFinal(lane)))) shutWithout(round, lane, at)
   }
-  if (at < LAST_MS) round.lanes.forEach((lane, i) => openNext(round, lane, i, at))
+  if (at < last) round.lanes.forEach((lane, i) => openNext(round, lane, i, at))
   flow(round, at)
   if (round.phase === FINAL && !round.lanes.some(({ wave }) => wave) && !round.joint?.left.some(i => round.lanes[i].hereMs > 0)) goHome(round, at)
-  else if (at >= LAST_MS + REST_MS) goHome(round, at)
+  else if (at >= last + REST_MS) goHome(round, at)
 }
 
 function goHome(round, at) {
   round.home = at
   Object.assign(round, { phase: HOME, since: at })
 }
-const isOver = ({ home, at }) => home !== null && at >= home + HOME_MS
+// Whatever the pauses took: a shorter ride, or none.
+const isOver = ({ home, at, until }) => home !== null && (at >= Math.min(home + HOME_MS, until) || until - home < SHORTEST_RIDE_MS)
 
 const tenth = ms => Math.round(ms / 10)
 
-// [chapter, since when, water 0 to 100, one of the things in the wall, a list for each place]. Times in 10 ms.
-//   a thing: [number, how many there are, x, y, what it is, 1 when it's gone]. They come one after the other, again and
-//     again, so a TV that comes late has them all too. Just after a change it's the last few.
+// [chapter, since when, water 0 to 100, [who sits: 1 for the first and 2 for the second one, ...the things in the wall], a list
+// for each place]. Times in 10 ms.
+//   a thing: x / 4, y / 4 and what it is as one number, so that all of them fit in every frame, and a TV that comes late has
+//     them too.
 //   a place: [points], and with holes: [points, state, kind, way, who made them, when they open, when they were shut,
 //     how far the crab is 0 to 100, 1 when both have to hold, and for each hole x, y, which part, thing, held by joint + 1, 0 or -1 for a crab]
+const packed = ({ x, y, thing }) => (x / GRID * 135 + y / GRID) * THINGS + thing
 export function showRound(round) {
-  const { things, at } = round
-  const n = at - round.latest < 500 && things.length > 8 ? things.length - 1 - Math.floor(at / STEP_MS) % 8 : Math.floor(at / STEP_MS) % Math.max(1, things.length)
-  const thing = things[n]
-  return [round.phase, tenth(round.since), Math.round(round.water * 100), thing ? [n, things.length, thing.x, thing.y, thing.thing, thing.gone ? 1 : 0] : [],
+  const sitting = round.lanes.reduce((bits, lane, i) => bits | (lane.looks >= LOOKS && lane.legs.length >= LOOKS && !stands(lane) ? 1 << i : 0), 0)
+  return [round.phase, tenth(round.since), Math.round(round.water * 100), [sitting, ...round.things.filter(({ gone }) => !gone).map(packed)],
     ...round.lanes.map(({ points, wave }) => (wave === null ? [points] : [
       points, wave.state, NAMES.indexOf(wave.kind), wave.way, wave.by, tenth(wave.opens), tenth(wave.shutAt), Math.min(100, Math.round(wave.done / wave.need * 100)), round.people === 2 && wave.joint ? 1 : 0,
       ...wave.holes.flatMap(({ x, y, part, thing: what, by, helped }) => [x, y, part, what, helped ? -1 : by === null ? 0 : by + 1]),
@@ -347,7 +534,15 @@ export const { body, actions, start, deadline, advance, act, seat, skip, tv, pho
 // While the boat sails home nobody has to stand anywhere.
 export function step(state, inputs, random, room = null) {
   const { round } = state
-  if (state.kind !== 'play' || round.home === null) return game.step(state, inputs, random, room)
+  if (state.kind !== 'play' || round.home === null) {
+    if (state.kind === 'play') {
+      if (state.still) for (const lane of round.lanes) lane.stoodStill = true
+      round.until = (state.clock - state.step) * STEP_MS + WORLD_MS
+      // Whoever sat at the hello, or wasn't seen to stand.
+      state.crowd.people.forEach(({ middle }, i) => { round.lanes[i].sat = middle?.stands === false })
+    }
+    return game.step(state, inputs, random, room)
+  }
   state.step += 1
   if (room?.closed) { state.end = 'closed'; return state }
   follow(state.crowd, inputs[state.who], state.step * STEP_MS, false)
@@ -360,6 +555,6 @@ export function step(state, inputs, random, room = null) {
 // The bar at the top runs out when the boat sails home.
 export function frame(state) {
   const numbers = game.frame(state)
-  if (state.kind === 'play') numbers[1][2] = Math.round((state.round.home ?? LAST_MS) / STEP_MS)
+  if (state.kind === 'play') numbers[1][2] = Math.round((state.round.home ?? lastOf(state.round)) / STEP_MS)
   return numbers
 }

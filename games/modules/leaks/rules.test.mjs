@@ -3,35 +3,15 @@ import test from 'node:test'
 import { CENTRES, LEFT_ELBOW, LEFT_FOOT, LEFT_HAND, RIGHT_ELBOW, RIGHT_FOOT, RIGHT_HAND } from '../../body/body.mjs'
 import { startTable } from '../../table.mjs'
 import { helloThen, openCamera, playBody, playBodyRound, pretendBodyTv } from '../../test-body.mjs'
-import { mulberry32 } from '../../test-helpers.mjs'
-import { LAZY, lazy, mean, play, player } from './bench.test.mjs'
+import { LAZY, lazy, mean, play, player, table } from './bench.test.mjs'
 import bot from './bot.test.mjs'
-import { KINDS, NAMES, onto, pose } from './poses.mjs'
-import { FINAL, HOME, OCTOPUS, OPEN, SAWFISH, SHUT, WARNS, WAVE, beginRound, playRound, showRound } from './rules.mjs'
+import { KINDS, NAMES, pose } from './poses.mjs'
+import { FINAL, HOME, OCTOPUS, OPEN, SAWFISH, SHUT, WARNS, WAVE, showRound } from './rules.mjs'
 
 const folder = new URL('.', import.meta.url)
 
 // ---------------------------------------------------------------- one picture at a time, without a camera
 
-// Places for `playRound`, exactly as a test wants them. looks: for each place its points from its centre, or null for nobody.
-function table({ people = 1, seed = 1, little = false } = {}) {
-  const round = beginRound({ people, little, random: mulberry32(seed) })
-  const show = (at, ...looks) => playRound(round, Array.from({ length: people }, (_, i) => {
-    const points = looks[i] ?? null
-    if (!points) return { here: false, points: null, seenAt: -Infinity }
-    return { here: true, points: points.map(p => p && [p[0] + CENTRES[people][i], p[1]]), seenAt: at - 150 }
-  }), { at })
-  // Goes on step by step for so long, everybody as `look` says.
-  const go = (ms, look = () => pose()) => {
-    for (const to = round.at + ms; round.at < to && round.home === null;) show(round.at + 1000 / 30, ...Array.from({ length: people }, (_, i) => look(i)))
-  }
-  const until = (is, look) => { for (let n = 0; !is(); n++) { assert.ok(n < 3_000, 'it never came'); go(1, look) } }
-  const holds = i => {
-    const { wave } = round.lanes[i]
-    return wave ? onto(wave.kind, wave.way, wave.holes.map(({ x, y }) => [x - CENTRES[people][i], y])) : pose()
-  }
-  return { round, show, go, until, holds }
-}
 const waveOf = (round, i = 0) => round.lanes[i].wave
 
 test('a hole is shut by holding it, not by touching it, and it takes as long as a crab needs', () => {
@@ -261,19 +241,6 @@ test('a frame stays under 1 KiB and a picture under 1,500 calls, also in the ful
     assert.ok(bytes < 1_000, bytes)
     assert.ok(draws > 100 && draws < 1_500, draws)
   }
-})
-
-test('the TV hears of everything in the wall, also one that comes late', () => {
-  const { round, go, holds } = table()
-  go(50_000, () => holds(0))
-  const there = new Map()
-  for (let n = 0; n < round.things.length * 2 + 30; n++) {
-    go(1, () => holds(0))
-    const thing = showRound(round)[3]
-    there.set(thing[0], thing.slice(2))
-  }
-  assert.ok(there.size >= round.things.length - 2)
-  for (const [n, [x, y, thing]] of there) assert.deepEqual([x, y, thing], [round.things[n].x, round.things[n].y, round.things[n].thing])
 })
 
 test('a whole game in the room: rounds, a rest with a true line, results', async () => {
