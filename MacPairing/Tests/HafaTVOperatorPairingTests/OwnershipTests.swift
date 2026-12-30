@@ -28,7 +28,7 @@ private func otherProcess(_ directory: URL) throws -> Int32 {
     return process.terminationStatus
 }
 
-@Test func oneOwnerUntilReleaseOrProcessExit() throws {
+@Test(.timeLimit(.minutes(2))) func oneOwnerUntilReleaseOrProcessExit() throws {
     let parent = try temporaryParent()
     defer { try? FileManager.default.removeItem(at: parent) }
     let directory = parent.appendingPathComponent("Hafa TV Pairing Owner")
@@ -40,7 +40,7 @@ private func otherProcess(_ directory: URL) throws -> Int32 {
     _ = try PairingOwnership(parent: parent)
 }
 
-@Test func releasingOwnerUnlocksEvenWithAnOutstandingDescriptorCopy() throws {
+@Test(.timeLimit(.minutes(2))) func releasingOwnerUnlocksEvenWithAnOutstandingDescriptorCopy() throws {
     let parent = try temporaryParent()
     defer { try? FileManager.default.removeItem(at: parent) }
     let directory = parent.appendingPathComponent("Hafa TV Pairing Owner")
@@ -57,7 +57,7 @@ private func otherProcess(_ directory: URL) throws -> Int32 {
     _ = try PairingOwnership(parent: parent)
 }
 
-@Test func refuseSharedDirectoryOrRedirectedOwner() throws {
+@Test(.timeLimit(.minutes(2))) func refuseSharedDirectoryOrRedirectedOwner() throws {
     let parent = try temporaryParent()
     defer { try? FileManager.default.removeItem(at: parent) }
     let path = parent.appendingPathComponent("Hafa TV Pairing Owner")
@@ -70,7 +70,7 @@ private func otherProcess(_ directory: URL) throws -> Int32 {
     #expect(throws: OwnershipError.unavailable) { try PairingOwnership(parent: parent) }
 }
 
-@Test(arguments: [OwnershipError.occupied, .unavailable]) @MainActor
+@Test(.timeLimit(.minutes(2)), arguments: [OwnershipError.occupied, .unavailable]) @MainActor
 func ownershipFailurePrecedesDiscovery(_ error: OwnershipError) async throws {
     var calls = 0
     let adapter = VizioPairingAdapter(coordinator: PairingCoordinator()) {
@@ -98,7 +98,7 @@ private final class EmptyBrowser: CandidateBrowser {
     func stop() {}
 }
 
-@Test @MainActor func successfulSearchKeepsOwnershipThroughDiscoveryTeardown() async throws {
+@Test(.timeLimit(.minutes(2))) @MainActor func successfulSearchKeepsOwnershipThroughDiscoveryTeardown() async throws {
     let parent = try temporaryParent()
     defer { try? FileManager.default.removeItem(at: parent) }
     let browser = EmptyBrowser()
@@ -119,7 +119,7 @@ private final class EmptyBrowser: CandidateBrowser {
     _ = try PairingOwnership(parent: parent)
 }
 
-@Test func accountHomeResolvesWithoutCreatingAReservation() throws {
+@Test(.timeLimit(.minutes(2))) func accountHomeResolvesWithoutCreatingAReservation() throws {
     let home = try PairingOwnership.accountHome()
     #expect(home.isFileURL && home.path.hasPrefix("/") && home.path != "/")
 }

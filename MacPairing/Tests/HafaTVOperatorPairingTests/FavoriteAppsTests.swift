@@ -16,6 +16,7 @@ private func scratch() throws -> URL {
     return dir
 }
 
+@Suite(.timeLimit(.minutes(2)))
 struct FavoriteAppsTests {
     @Test func savedAppsRoundTripForTheSameTVAndFirmwareOnly() throws {
         let dir = try scratch()

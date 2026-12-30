@@ -96,7 +96,7 @@ private func pending(_ session: OperatorSession, _ host: FakeHost, _ launcher: F
 
 // MARK: Protocol and machine
 
-@Test func launchReportsCarryOnlyActionAndRevision() throws {
+@Test(.timeLimit(.minutes(2))) func launchReportsCarryOnlyActionAndRevision() throws {
     for report in LaunchReport.allCases {
         let line = report.line(revision: 7)
         #expect(String(decoding: line, as: UTF8.self) == "{\"action\":\"\(report.rawValue)\",\"revision\":7}\n")
@@ -110,7 +110,7 @@ private func pending(_ session: OperatorSession, _ host: FakeHost, _ launcher: F
     }
 }
 
-@Test func unsupervisedMachineRefusesLaunchPending() throws {
+@Test(.timeLimit(.minutes(2))) func unsupervisedMachineRefusesLaunchPending() throws {
     let origin = ContinuousClock.now
     var m = OperatorMachine()
     try m.receive(Data(#"{"revision":0,"state":"idle"}"#.utf8), at: origin)
@@ -122,7 +122,7 @@ private func pending(_ session: OperatorSession, _ host: FakeHost, _ launcher: F
     #expect(report == nil)
 }
 
-@Test func supervisedMachineReportsOnceBeforeTheCutoff() throws {
+@Test(.timeLimit(.minutes(2))) func supervisedMachineReportsOnceBeforeTheCutoff() throws {
     let origin = ContinuousClock.now
     func at(_ ms: Int) -> Instant { origin + .milliseconds(ms) }
     func line(_ text: String) -> Data { Data(text.utf8) }
@@ -165,7 +165,7 @@ private func pending(_ session: OperatorSession, _ host: FakeHost, _ launcher: F
     #expect(!m.allows(.match, at: at(9999)) && afterPage == nil)
 }
 
-@Test func notSentEndsQuietlyAndAllowsOnlyRelaunch() throws {
+@Test(.timeLimit(.minutes(2))) func notSentEndsQuietlyAndAllowsOnlyRelaunch() throws {
     let origin = ContinuousClock.now
     func line(_ text: String) -> Data { Data(text.utf8) }
     var m = OperatorMachine(supervised: true)
@@ -188,7 +188,7 @@ private func pending(_ session: OperatorSession, _ host: FakeHost, _ launcher: F
 
 // MARK: Session
 
-@MainActor @Test func rehearsalWithoutInjectionTreatsLaunchPendingAsViolation() async throws {
+@MainActor @Test(.timeLimit(.minutes(2))) func rehearsalWithoutInjectionTreatsLaunchPendingAsViolation() async throws {
     let host = FakeHost()
     let session = OperatorSession(configuration: configuration, open: { _ in host })
     session.perform(.start)
@@ -200,7 +200,7 @@ private func pending(_ session: OperatorSession, _ host: FakeHost, _ launcher: F
     #expect(!host.sent.contains { $0.contains("launch") })
 }
 
-@MainActor @Test func acceptedLaunchStillNeedsAnExplicitMatch() async throws {
+@MainActor @Test(.timeLimit(.minutes(2))) func acceptedLaunchStillNeedsAnExplicitMatch() async throws {
     let (session, host, launcher, clock) = make()
     try await pending(session, host, launcher)
     let copy = Copy(session: session)
@@ -233,7 +233,7 @@ private func pending(_ session: OperatorSession, _ host: FakeHost, _ launcher: F
     #expect(session.notice == .stopped && host.closed == 1)
 }
 
-@MainActor @Test func provenNotSentShowsUnavailableAndOnlyRelaunchCallsAgain() async throws {
+@MainActor @Test(.timeLimit(.minutes(2))) func provenNotSentShowsUnavailableAndOnlyRelaunchCallsAgain() async throws {
     let (session, host, launcher, _) = make()
     try await pending(session, host, launcher)
     launcher.reply(.notSent)
@@ -259,7 +259,7 @@ private func pending(_ session: OperatorSession, _ host: FakeHost, _ launcher: F
     #expect(host.sent.filter { $0.contains("launchNotSent") }.count == 1)
 }
 
-@MainActor @Test func uncertainReplyStopsTheChildAndRecoveryNeedsTwoActions() async throws {
+@MainActor @Test(.timeLimit(.minutes(2))) func uncertainReplyStopsTheChildAndRecoveryNeedsTwoActions() async throws {
     let (session, host, launcher, _) = make()
     try await pending(session, host, launcher)
     launcher.reply(.uncertain)
@@ -286,7 +286,7 @@ private func pending(_ session: OperatorSession, _ host: FakeHost, _ launcher: F
     await session.stop()
 }
 
-@MainActor @Test func stopInvalidatesSynchronouslyAndJoinsTheLauncher() async throws {
+@MainActor @Test(.timeLimit(.minutes(2))) func stopInvalidatesSynchronouslyAndJoinsTheLauncher() async throws {
     let (session, host, launcher, _) = make()
     try await pending(session, host, launcher)
     let earliestTimeout = ContinuousClock.now + .seconds(1)
@@ -312,7 +312,7 @@ private func pending(_ session: OperatorSession, _ host: FakeHost, _ launcher: F
     #expect(!host.sent.contains { reports.contains(where: $0.contains) } && launcher.calls == 1)
 }
 
-@MainActor @Test func eofBeforeTheReplyKeepsTheWarningAndDropsTheResult() async throws {
+@MainActor @Test(.timeLimit(.minutes(2))) func eofBeforeTheReplyKeepsTheWarningAndDropsTheResult() async throws {
     let (session, host, launcher, _) = make()
     try await pending(session, host, launcher)
     host.end()
@@ -323,7 +323,7 @@ private func pending(_ session: OperatorSession, _ host: FakeHost, _ launcher: F
     #expect(!host.sent.contains { reports.contains(where: $0.contains) })
 }
 
-@MainActor @Test func cutoffWinsAgainstAReplyArrivingAtTheDeadline() async throws {
+@MainActor @Test(.timeLimit(.minutes(2))) func cutoffWinsAgainstAReplyArrivingAtTheDeadline() async throws {
     // Reply first, at exactly ten seconds from the press, before any tick.
     let (session, host, launcher, clock) = make()
     try await pending(session, host, launcher)
@@ -343,7 +343,7 @@ private func pending(_ session: OperatorSession, _ host: FakeHost, _ launcher: F
     #expect(other.notice == .launchUnresolved && !otherHost.sent.contains { reports.contains(where: $0.contains) })
 }
 
-@MainActor @Test func replyJustBeforeCutoffIsSentButNodeMustStillAnswerInTime() async throws {
+@MainActor @Test(.timeLimit(.minutes(2))) func replyJustBeforeCutoffIsSentButNodeMustStillAnswerInTime() async throws {
     let (session, host, launcher, clock) = make()
     try await pending(session, host, launcher)
     clock.value += .milliseconds(9999)
@@ -361,7 +361,7 @@ private func pending(_ session: OperatorSession, _ host: FakeHost, _ launcher: F
     #expect(session.machine.state == nil && host.sent.count == 3)
 }
 
-@MainActor @Test func nodeWarningBeforeTheReplyRejectsTheStaleCompletion() async throws {
+@MainActor @Test(.timeLimit(.minutes(2))) func nodeWarningBeforeTheReplyRejectsTheStaleCompletion() async throws {
     let (session, host, launcher, _) = make()
     try await pending(session, host, launcher)
     host.emit(#"{"revision":2,"state":"warning"}"#)
@@ -378,7 +378,7 @@ private func pending(_ session: OperatorSession, _ host: FakeHost, _ launcher: F
     await session.stop()
 }
 
-@MainActor @Test func offContractLaunchTransitionsStopTheHost() async throws {
+@MainActor @Test(.timeLimit(.minutes(2))) func offContractLaunchTransitionsStopTheHost() async throws {
     let cases: [(reply: LauncherReply?, lines: [String])] = [
         (nil, [#"{"revision":2,"state":"comparing","comparison":"abcdefabcdef"}"#]),
         (nil, [#"{"revision":2,"state":"ended"}"#]),
@@ -406,14 +406,14 @@ private func pending(_ session: OperatorSession, _ host: FakeHost, _ launcher: F
     }
 }
 
-@MainActor @Test func launchCopyIsFixed() {
+@MainActor @Test(.timeLimit(.minutes(2))) func launchCopyIsFixed() {
     #expect(Countdown.text(remaining: .seconds(4), kind: .launch) == "4 s left to finish the simulated launch and match")
     #expect(Countdown.text(remaining: .zero, kind: .launch) == "Time is up. The host stops and keeps the warning.")
     #expect(Countdown.kind(.comparing) == .match && Countdown.kind(.confirmingJellyfin) == .confirmJellyfin)
 }
 
 @MainActor
-@Test(arguments: [LauncherReply.accepted, .notSent])
+@Test(.timeLimit(.minutes(2)), arguments: [LauncherReply.accepted, .notSent])
 func pendingEchoAfterReportCannotInvokeLauncherAgain(_ reply: LauncherReply) async throws {
     let (session, host, launcher, _) = make()
     try await pending(session, host, launcher)
@@ -427,7 +427,7 @@ func pendingEchoAfterReportCannotInvokeLauncherAgain(_ reply: LauncherReply) asy
 }
 
 @MainActor
-@Test(arguments: [false, true])
+@Test(.timeLimit(.minutes(2)), arguments: [false, true])
 func queuedLaunchRechecksStopAndDeadlineBeforeInvocation(stop: Bool) async throws {
     let (session, host, launcher, clock) = make()
     session.perform(.start)
@@ -445,7 +445,7 @@ func queuedLaunchRechecksStopAndDeadlineBeforeInvocation(stop: Bool) async throw
     #expect(host.sent.count == 2 && host.sent.last?.contains("stopBeforeLaunch") == true)
 }
 
-@MainActor @Test func timelyNonDispatchCanSettleAfterCutoff() async throws {
+@MainActor @Test(.timeLimit(.minutes(2))) func timelyNonDispatchCanSettleAfterCutoff() async throws {
     let (session, host, launcher, clock) = make()
     try await pending(session, host, launcher)
     clock.value += .milliseconds(9999)
@@ -462,7 +462,7 @@ func queuedLaunchRechecksStopAndDeadlineBeforeInvocation(stop: Bool) async throw
     #expect(session.notice == .stopped)
 }
 
-@MainActor @Test(arguments: ["warning", "failed"])
+@MainActor @Test(.timeLimit(.minutes(2)), arguments: ["warning", "failed"])
 func invalidatedHostCancelsPendingLauncher(_ state: String) async throws {
     let (session, host, launcher, _) = make()
     try await pending(session, host, launcher)
@@ -474,7 +474,7 @@ func invalidatedHostCancelsPendingLauncher(_ state: String) async throws {
     await session.stop()
 }
 
-@MainActor @Test func warningBeforeQueuedLaunchDoesNotLockRelaunch() async throws {
+@MainActor @Test(.timeLimit(.minutes(2))) func warningBeforeQueuedLaunchDoesNotLockRelaunch() async throws {
     let (session, host, launcher, _) = make()
     session.perform(.start)
     host.emit(#"{"revision":0,"state":"idle"}"#)
@@ -492,7 +492,7 @@ func invalidatedHostCancelsPendingLauncher(_ state: String) async throws {
     await session.stop()
 }
 
-@MainActor @Test(arguments: [false, true])
+@MainActor @Test(.timeLimit(.minutes(2)), arguments: [false, true])
 func grantAtCutoffCannotLaunch(tickFirst: Bool) async throws {
     let (session, host, launcher, clock) = make()
     session.perform(.start)
@@ -512,7 +512,7 @@ func grantAtCutoffCannotLaunch(tickFirst: Bool) async throws {
     #expect(session.allows(.start))
 }
 
-@MainActor @Test(arguments: [false, true], [false, true])
+@MainActor @Test(.timeLimit(.minutes(2)), arguments: [false, true], [false, true])
 func cleanupCutoffWinsOverLateTerminalLine(reported: Bool, tickFirst: Bool) async throws {
     let (session, host, launcher, clock) = make()
     if reported {
@@ -536,7 +536,7 @@ func cleanupCutoffWinsOverLateTerminalLine(reported: Bool, tickFirst: Bool) asyn
     #expect(launcher.calls == (reported ? 1 : 0))
 }
 
-@MainActor @Test(arguments: [false, true], [false, true])
+@MainActor @Test(.timeLimit(.minutes(2)), arguments: [false, true], [false, true])
 func acceptedOpeningExpiresLocally(comparing: Bool, tickFirst: Bool) async throws {
     let (session, host, launcher, clock) = make()
     try await pending(session, host, launcher)
@@ -560,13 +560,17 @@ func acceptedOpeningExpiresLocally(comparing: Bool, tickFirst: Bool) async throw
     #expect(host.sent.last == "{\"action\":\"stop\",\"revision\":2}\n")
 }
 
-@MainActor @Test func stuckLauncherCannotHoldQuitOrOverlapAnotherStart() async throws {
+@MainActor @Test(.timeLimit(.minutes(1))) func stuckLauncherCannotHoldQuitOrOverlapAnotherStart() async throws {
     let (session, host, launcher, _) = make()
     try await pending(session, host, launcher)
     defer { launcher.reply(.uncertain) }
+    let started = ContinuousClock.now
     session.perform(.stop)
-    try await settle { session.phase == .stopped }
     await session.stop()
+    // The product waits one second for a non-cooperative launcher. Allow scheduler
+    // delay while still requiring Quit to return with the callback held.
+    #expect(ContinuousClock.now - started < .seconds(5))
+    #expect(session.phase == .stopped)
     #expect(host.closed == 1 && session.notice == .launcherStuck)
     #expect(!session.allows(.start) && !session.allows(.relaunch))
     session.perform(.start)
@@ -576,7 +580,7 @@ func acceptedOpeningExpiresLocally(comparing: Bool, tickFirst: Bool) async throw
     #expect(launcher.calls == 1 && host.sent.count == 2)
 }
 
-@MainActor @Test func slowPreflightKeepsTheCleanUnsentResultAfterShutdown() async throws {
+@MainActor @Test(.timeLimit(.minutes(2))) func slowPreflightKeepsTheCleanUnsentResultAfterShutdown() async throws {
     let (session, host, launcher, clock) = make()
     try await pending(session, host, launcher)
     defer { launcher.reply(.notSent) }
@@ -595,7 +599,7 @@ func acceptedOpeningExpiresLocally(comparing: Bool, tickFirst: Bool) async throw
     #expect(Countdown.text(remaining: .zero, kind: .launch, fixedPage: true).contains("may have been sent"))
 }
 
-@MainActor @Test func stalledMatchKeepsOriginalCleanupLimit() async throws {
+@MainActor @Test(.timeLimit(.minutes(2))) func stalledMatchKeepsOriginalCleanupLimit() async throws {
     let (session, host, launcher, clock) = make()
     try await pending(session, host, launcher)
     launcher.reply(.accepted)
@@ -613,7 +617,7 @@ func acceptedOpeningExpiresLocally(comparing: Bool, tickFirst: Bool) async throw
     #expect(session.notice == .launchUnresolved)
 }
 
-@Test func fixedComparisonHasOneIndependentWindow() throws {
+@Test(.timeLimit(.minutes(2))) func fixedComparisonHasOneIndependentWindow() throws {
     let start = ContinuousClock.now
     let ready = start + .milliseconds(9999)
     var m = OperatorMachine(supervised: true, separateMatch: true)
@@ -639,7 +643,7 @@ func acceptedOpeningExpiresLocally(comparing: Bool, tickFirst: Bool) async throw
     #expect(m.openingTimedOut(at: ready + .seconds(30)))
 }
 
-@Test @MainActor func countdownUsesTheCurrentWindow() {
+@Test(.timeLimit(.minutes(2))) @MainActor func countdownUsesTheCurrentWindow() {
     #expect(Countdown(remaining: .seconds(24), kind: .match, fixedPage: true).fractionRemaining == 0.8)
     #expect(Countdown(remaining: .seconds(5), kind: .launch, fixedPage: true).fractionRemaining == 0.5)
     #expect(Countdown(remaining: .seconds(5), kind: .match).fractionRemaining == 0.5)

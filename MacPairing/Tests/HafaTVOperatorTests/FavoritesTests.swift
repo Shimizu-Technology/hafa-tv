@@ -36,7 +36,7 @@ private func activeFavoritesMachine() throws -> OperatorMachine {
     return m
 }
 
-@Test func favoritesModeIsDefaultOffAndRequiresSupervisedAwaitsActivation() throws {
+@Test(.timeLimit(.minutes(2))) func favoritesModeIsDefaultOffAndRequiresSupervisedAwaitsActivation() throws {
     // No new operator actions exist.
     #expect(OperatorAction.allCases == [.start, .relaunch, .match, .confirmJellyfin, .acknowledge, .stop])
 
@@ -84,7 +84,7 @@ private func activeFavoritesMachine() throws -> OperatorMachine {
     }
 }
 
-@Test(arguments: [HostState.nativeVerified, .nativeAlreadyOpen, .nativeNotSent])
+@Test(.timeLimit(.minutes(2)), arguments: [HostState.nativeVerified, .nativeAlreadyOpen, .nativeNotSent])
 func nativePendingBlocksRelaunchAndSettlesForSameTileOnly(_ terminal: HostState) throws {
     var m = try activeFavoritesMachine()
     try m.receive(tileLine(6, .nativePending, .youTube), at: at(2000))
@@ -126,7 +126,7 @@ func nativePendingBlocksRelaunchAndSettlesForSameTileOnly(_ terminal: HostState)
     #expect(m.state == .active && m.allows(.relaunch, at: at(4400)))
 }
 
-@Test func fastNativeTransitionsDirectlyFromActiveAndMatchSaved() throws {
+@Test(.timeLimit(.minutes(2))) func fastNativeTransitionsDirectlyFromActiveAndMatchSaved() throws {
     for tile in nonJellyfinTiles {
         // Fast nativePending directly from matchSaved -> terminal.
         var pendingFromSaved = try matchSavedMachine()
@@ -150,7 +150,7 @@ func nativePendingBlocksRelaunchAndSettlesForSameTileOnly(_ terminal: HostState)
     }
 }
 
-@Test func racingRelaunchFromActiveAcceptsNativePendingOrFastTerminal() throws {
+@Test(.timeLimit(.minutes(2))) func racingRelaunchFromActiveAcceptsNativePendingOrFastTerminal() throws {
     for state in nativeStates {
         var m = try activeFavoritesMachine()
         #expect(m.command(.relaunch, at: at(2000)) != nil)
@@ -163,7 +163,7 @@ func nativePendingBlocksRelaunchAndSettlesForSameTileOnly(_ terminal: HostState)
     }
 }
 
-@Test func warningAndFailedAreAllowedDuringNativePending() throws {
+@Test(.timeLimit(.minutes(2))) func warningAndFailedAreAllowedDuringNativePending() throws {
     // Warning during nativePending blocks relaunch until acknowledged, then permits relaunch.
     for (setExtra, canAcknowledge) in [("", true), (#","set":"this""#, true),
                                        (#","set":"unknown""#, true), (#","set":"other""#, false)] {
@@ -200,7 +200,7 @@ func nativePendingBlocksRelaunchAndSettlesForSameTileOnly(_ terminal: HostState)
     }
 }
 
-@Test func negativePathsRejectSelectedStaleAndOffContractTransitions() throws {
+@Test(.timeLimit(.minutes(2))) func negativePathsRejectSelectedStaleAndOffContractTransitions() throws {
     // 1. Fresh / idle / opening states never accept native states.
     var fresh = OperatorMachine(supervised: true, awaitsActivation: true, favorites: true)
     for state in nativeStates {
@@ -277,7 +277,7 @@ func nativePendingBlocksRelaunchAndSettlesForSameTileOnly(_ terminal: HostState)
     #expect(jelly.state == .confirmedJellyfin && jelly.allows(.relaunch, at: at(2900)))
 }
 
-@Test @MainActor func nativeOperatorViewCopyIsTruthfulAndNeverClaimsFalseCredit() throws {
+@Test(.timeLimit(.minutes(2))) @MainActor func nativeOperatorViewCopyIsTruthfulAndNeverClaimsFalseCredit() throws {
     for page in [OperatorPage.jellyfin, .fixedPage, .simulated] {
         var pending = try activeFavoritesMachine()
         try pending.receive(tileLine(6, .nativePending, .youTube), at: at(2000))
@@ -311,7 +311,7 @@ func nativePendingBlocksRelaunchAndSettlesForSameTileOnly(_ terminal: HostState)
     }
 }
 
-@Test func fastNativeWarningCanArriveBeforeTheActiveUpdate() throws {
+@Test(.timeLimit(.minutes(2))) func fastNativeWarningCanArriveBeforeTheActiveUpdate() throws {
     let warning = line(5, .warning, #","set":"this""#)
     var favorites = try matchSavedMachine()
     try favorites.receive(warning, at: at(1500))
@@ -323,7 +323,7 @@ func nativePendingBlocksRelaunchAndSettlesForSameTileOnly(_ terminal: HostState)
     }
 }
 
-@Test(.enabled(if: EndToEnd.node != nil))
+@Test(.timeLimit(.minutes(2)), .enabled(if: EndToEnd.node != nil))
 func sevenFavoritesOperatorPipe() async throws {
     let script = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
         .deletingLastPathComponent().appendingPathComponent("Fixtures/seven-operator.mjs")

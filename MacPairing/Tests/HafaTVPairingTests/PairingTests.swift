@@ -97,7 +97,7 @@ private func enroll(_ store: Memory, target: Target = first) async throws {
     #expect(await peer.events == ["identity", "request", "pair", "validate", "close"])
 }
 
-@Test func keychainScopeAndPrivacy() throws {
+@Test(.timeLimit(.minutes(2))) func keychainScopeAndPrivacy() throws {
     let record = Record(account: first.account, model: first.model, leafSHA256: first.leafSHA256,
                         clientID: UUID(), token: sample.bytes)
     let fields = try MacKeychain.item(record)
@@ -118,7 +118,7 @@ private func enroll(_ store: Memory, target: Target = first) async throws {
     }
 }
 
-@Test func invalidInput() {
+@Test(.timeLimit(.minutes(2))) func invalidInput() {
     for id in ["", " ", "192.0.2.1", "fake\n", String(repeating:"x", count:513)] {
         #expect(throws: PairingFailure.reconfirmDevice) {
             try Target(stableID: id, model: first.model, leafSHA256: first.leafSHA256)
@@ -134,7 +134,7 @@ private func enroll(_ store: Memory, target: Target = first) async throws {
     #expect(throws: PairingFailure.pairingRejected) { try PairingToken(bytes: Data()) }
 }
 
-@Test func selectedAndFreshIdentityMustAgree() async throws {
+@Test(.timeLimit(.minutes(2))) func selectedAndFreshIdentityMustAgree() async throws {
     let store = Memory()
     let c = PairingCoordinator(store: store)
     let untouched = Peer()
@@ -157,7 +157,7 @@ private func enroll(_ store: Memory, target: Target = first) async throws {
     await c.stop()
 }
 
-@Test func cancelOrRejectLeavesNoProvisionalItem() async throws {
+@Test(.timeLimit(.minutes(2))) func cancelOrRejectLeavesNoProvisionalItem() async throws {
     let store = Memory()
     let c = PairingCoordinator(store: store)
     let peer = Peer()
@@ -172,7 +172,7 @@ private func enroll(_ store: Memory, target: Target = first) async throws {
     #expect(await !c.isConnected)
 }
 
-@Test func outageVersusRejectionAndForget() async throws {
+@Test(.timeLimit(.minutes(2))) func outageVersusRejectionAndForget() async throws {
     let store = Memory()
     try await enroll(store)
     try await enroll(store, target: other)
@@ -195,7 +195,7 @@ private func enroll(_ store: Memory, target: Target = first) async throws {
     try await enroll(store)
 }
 
-@Test func storageFailures() async throws {
+@Test(.timeLimit(.minutes(2))) func storageFailures() async throws {
     let store = Memory()
     let c = PairingCoordinator(store: store)
     store.fail("insert")
@@ -218,7 +218,7 @@ private func enroll(_ store: Memory, target: Target = first) async throws {
     #expect(await !c.isConnected)
 }
 
-@Test func forgetBeatsLateValidation() async throws {
+@Test(.timeLimit(.minutes(2))) func forgetBeatsLateValidation() async throws {
     let store = Memory()
     try await enroll(store)
     let c = PairingCoordinator(store: store)
@@ -234,7 +234,7 @@ private func enroll(_ store: Memory, target: Target = first) async throws {
     #expect(await !c.isConnected)
 }
 
-@Test func stopPreservesSavedPairingUnlessExplicitlyRejected() async throws {
+@Test(.timeLimit(.minutes(2))) func stopPreservesSavedPairingUnlessExplicitlyRejected() async throws {
     for outcome: Validation? in [.accepted, nil, .explicitlyRejected] {
         let store = Memory()
         try await enroll(store)
@@ -256,7 +256,7 @@ private func enroll(_ store: Memory, target: Target = first) async throws {
     }
 }
 
-@Test func stoppingDuringPINPreventsLateSubmission() async throws {
+@Test(.timeLimit(.minutes(2))) func stoppingDuringPINPreventsLateSubmission() async throws {
     let store = Memory()
     let c = PairingCoordinator(store: store)
     let peer = Peer()
@@ -275,7 +275,7 @@ private func enroll(_ store: Memory, target: Target = first) async throws {
     #expect(try store.read(first.account) == nil)
 }
 
-@Test func fileReservationSurvivesInterruptionButAnExplicitDenialPersists() async throws {
+@Test(.timeLimit(.minutes(2))) func fileReservationSurvivesInterruptionButAnExplicitDenialPersists() async throws {
     let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false,
                                             attributes: [.posixPermissions: 0o700])
@@ -305,7 +305,7 @@ private func enroll(_ store: Memory, target: Target = first) async throws {
     #expect(await retry.events == ["identity", "close"])
 }
 
-@Test func validationDenialWinsWhenTheFileStoreCannotSaveItsMarker() async throws {
+@Test(.timeLimit(.minutes(2))) func validationDenialWinsWhenTheFileStoreCannotSaveItsMarker() async throws {
     let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false,
                                             attributes: [.posixPermissions: 0o700])

@@ -47,7 +47,7 @@ private func drain() async throws {
 
 // MARK: Gate
 
-@Test func onlyASignedPlistBooleanEnablesTheFixedRehearsal() throws {
+@Test(.timeLimit(.minutes(2))) func onlyASignedPlistBooleanEnablesTheFixedRehearsal() throws {
     let script = URL(fileURLWithPath: "/synthetic/fixed-rehearsal.mjs")
     var checks = 0
     let refused: [Any?] = [nil, false, "YES", "true", 1, NSNumber(value: 1), [true], ["HafaTVFixedRehearsal": true]]
@@ -71,7 +71,7 @@ private func drain() async throws {
     #expect(FixedRehearsal.enabled(true) && !FixedRehearsal.enabled(false))
 }
 
-@Test func launcherNameMustMatchTheSharedHostCases() throws {
+@Test(.timeLimit(.minutes(2))) func launcherNameMustMatchTheSharedHostCases() throws {
     let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
         .appendingPathComponent("Fixtures/launcher-hosts.json")
     let cases = try JSONDecoder().decode([String: [String]].self, from: Data(contentsOf: url))
@@ -98,7 +98,7 @@ private func drain() async throws {
     #expect(setup(fixedSettings, script: nil) == nil)
 }
 
-@Test @MainActor func unavailableBuildKeepsPairingOffAndSaysWhy() async throws {
+@Test(.timeLimit(.minutes(2))) @MainActor func unavailableBuildKeepsPairingOffAndSaysWhy() async throws {
     // The test runner's bundle has no HafaTVFixedRehearsal key and no Apple signature.
     let model = FixedRehearsal.model(bundle: .main, environment: fixedSettings)
     #expect(model.step == .off && !model.isAuthorized && model.presentation == .fixedRehearsalUnavailable)
@@ -112,7 +112,7 @@ private func drain() async throws {
     #expect(preview.presentation == .preview && PairingCopy(model: preview).headline == "Pairing is off")
 }
 
-@Test func dispatchReplyMatchesTheTestedJourneyMapping() {
+@Test(.timeLimit(.minutes(2))) func dispatchReplyMatchesTheTestedJourneyMapping() {
     let failures: [PairingFailure] = [.busy, .cancelled, .unconfirmed, .reconfirmDevice, .unavailable,
                                       .pairingRejected, .missingPairing, .forgetRequired, .storageUnavailable,
                                       .deletionFailed]
@@ -124,7 +124,7 @@ private func drain() async throws {
     }
 }
 
-@Test func eachHostEntryAcceptsOnlyItsOwnScript() throws {
+@Test(.timeLimit(.minutes(2))) func eachHostEntryAcceptsOnlyItsOwnScript() throws {
     let files = try FixtureFiles()
     defer { files.remove() }
     let ordinary = try HostConfiguration(node: syntheticNode, script: files.ordinary, from: fixedSettings)
@@ -143,7 +143,7 @@ private func drain() async throws {
     }
 }
 
-@Test @MainActor func productionAdapterBindsNoLaunchWithoutAnInspectedTV() {
+@Test(.timeLimit(.minutes(2))) @MainActor func productionAdapterBindsNoLaunchWithoutAnInspectedTV() {
     let coordinator = PairingCoordinator(store: FixedStore(), launcher: fixedLauncher)
     let adapter = VizioPairingAdapter(coordinator: coordinator)
     #expect(adapter.fixedLaunch(for: InspectedTV(tv: alphaTV, model: "V655-G9")) == nil)
@@ -151,7 +151,7 @@ private func drain() async throws {
 
 // MARK: Wiring
 
-@Test @MainActor func verifiedSessionOpensOnlyTheFixedPageOnTheVerifiedTV() async throws {
+@Test(.timeLimit(.minutes(2))) @MainActor func verifiedSessionOpensOnlyTheFixedPageOnTheVerifiedTV() async throws {
     let rig = try Rig()
     defer { rig.files.remove() }
     let session = try await rig.verify(alphaTV.id)
@@ -195,7 +195,7 @@ private func drain() async throws {
     #expect(rig.tv.targets == [alpha] && rig.hosts.all.count == 1)
 }
 
-@Test(arguments: [LauncherDispatch.uncertain, .pairingRejected, .notSent(.forgetRequired),
+@Test(.timeLimit(.minutes(2)), arguments: [LauncherDispatch.uncertain, .pairingRejected, .notSent(.forgetRequired),
                   .notSent(.storageUnavailable), .notSent(.reconfirmDevice), .notSent(.unconfirmed)])
 @MainActor
 func terminalOutcomesRetireTheSelectionWithoutRetry(_ outcome: LauncherDispatch) async throws {
@@ -243,7 +243,7 @@ func terminalOutcomesRetireTheSelectionWithoutRetry(_ outcome: LauncherDispatch)
     #expect(rig.tv.targets == [alpha])
 }
 
-@Test(arguments: [false, true]) @MainActor
+@Test(.timeLimit(.minutes(2)), arguments: [false, true]) @MainActor
 func stopOrForgetDuringDispatchStaysUncertain(forget: Bool) async throws {
     let rig = try Rig()
     defer { rig.files.remove() }
@@ -270,7 +270,7 @@ func stopOrForgetDuringDispatchStaysUncertain(forget: Bool) async throws {
     #expect(rig.tv.targets == [alpha] && rig.hosts.all.count == 1)
 }
 
-@Test @MainActor func originalCutoffDuringDispatchIsNeverExtended() async throws {
+@Test(.timeLimit(.minutes(2))) @MainActor func originalCutoffDuringDispatchIsNeverExtended() async throws {
     let rig = try Rig()
     defer { rig.files.remove() }
     let session = try await rig.verify(alphaTV.id)
@@ -289,7 +289,7 @@ func stopOrForgetDuringDispatchStaysUncertain(forget: Bool) async throws {
     #expect(rig.tv.targets == [alpha] && rig.hosts.all.count == 1)
 }
 
-@Test @MainActor func changedIdentityCancelledPairingAndAnIndependentTV() async throws {
+@Test(.timeLimit(.minutes(2))) @MainActor func changedIdentityCancelledPairingAndAnIndependentTV() async throws {
     let rig = try Rig()
     defer { rig.files.remove() }
     // A rotated certificate never receives the saved credential.
@@ -338,7 +338,7 @@ func stopOrForgetDuringDispatchStaysUncertain(forget: Bool) async throws {
     #expect(rig.tv.targets == [beta])
 }
 
-@Test @MainActor func freshPairingThenAReplacedSelectionKeepsItsOwnBinding() async throws {
+@Test(.timeLimit(.minutes(2))) @MainActor func freshPairingThenAReplacedSelectionKeepsItsOwnBinding() async throws {
     let rig = try Rig()
     defer { rig.files.remove() }
     rig.adapter.removeRecord(alpha)
@@ -368,7 +368,7 @@ func stopOrForgetDuringDispatchStaysUncertain(forget: Bool) async throws {
     #expect(rig.tv.targets == [beta])
 }
 
-@Test @MainActor func modelSessionAndCallbackFormNoCycle() async throws {
+@Test(.timeLimit(.minutes(2))) @MainActor func modelSessionAndCallbackFormNoCycle() async throws {
     weak var model: PairingModel?
     weak var session: OperatorSession?
     do {
@@ -759,7 +759,7 @@ func fixedPagePipeRequiresMatchAndEndsWithOnlyASimulation() async throws {
 }
 
 
-@Test @MainActor func fixedJournalIgnoresLaunchEnvironmentHome() throws {
+@Test(.timeLimit(.minutes(2))) @MainActor func fixedJournalIgnoresLaunchEnvironmentHome() throws {
     let settings = try #require(FixedRehearsal.accountSettings(fixedSettings))
     let account = try PairingOwnership.accountHome()
     let matches = settings["HOME"] == account.path
@@ -767,14 +767,14 @@ func fixedPagePipeRequiresMatchAndEndsWithOnlyASimulation() async throws {
     #expect(settings["HOME"] != fixedSettings["HOME"])
 }
 
-@Test func acknowledgmentWarnsAboutDelayedDelivery() {
+@Test(.timeLimit(.minutes(2))) func acknowledgmentWarnsAboutDelayedDelivery() {
     for text in [Copy.acknowledgment, Copy.acknowledged] {
         #expect(text.contains("earlier request may still arrive"))
         #expect(text.contains("no new request"))
     }
 }
 
-@Test(arguments: [true, false]) @MainActor
+@Test(.timeLimit(.minutes(2)), arguments: [true, false]) @MainActor
 func preflightCancellationProvesNoDispatch(atDeadline: Bool) async throws {
     let rig = try Rig()
     defer { rig.files.remove() }
@@ -801,7 +801,7 @@ func preflightCancellationProvesNoDispatch(atDeadline: Bool) async throws {
 
 // MARK: Recovery binding
 
-@Test func recoveryBindingIsOpaqueDomainSeparatedAndFollowsOnlyTheIdentity() throws {
+@Test(.timeLimit(.minutes(2))) func recoveryBindingIsOpaqueDomainSeparatedAndFollowsOnlyTheIdentity() throws {
     let binding = alpha.recoveryBinding
     #expect(binding.utf8.count == 64 && binding.allSatisfy { "0123456789abcdef".contains($0) })
     #expect(binding != beta.recoveryBinding && binding != alpha.account && !binding.contains(alpha.stableID))
@@ -809,7 +809,7 @@ func preflightCancellationProvesNoDispatch(atDeadline: Bool) async throws {
     #expect(binding == rotatedAlpha.recoveryBinding)
 }
 
-@Test func onlySupervisedEntriesTakeAWellFormedBindingAndNeverInheritOne() throws {
+@Test(.timeLimit(.minutes(2))) func onlySupervisedEntriesTakeAWellFormedBindingAndNeverInheritOne() throws {
     let files = try FixtureFiles()
     defer { files.remove() }
     var inherited = fixedSettings
@@ -830,7 +830,7 @@ func preflightCancellationProvesNoDispatch(atDeadline: Bool) async throws {
     #expect(setup.settings[HostConfiguration.bindingKey] == nil)
 }
 
-@Test @MainActor func eachVerifiedSessionCarriesOnlyItsOwnTVBinding() async throws {
+@Test(.timeLimit(.minutes(2))) @MainActor func eachVerifiedSessionCarriesOnlyItsOwnTVBinding() async throws {
     var inherited = fixedSettings
     inherited[HostConfiguration.bindingKey] = beta.recoveryBinding
     let rig = try Rig(settings: inherited)
@@ -864,7 +864,7 @@ func preflightCancellationProvesNoDispatch(atDeadline: Bool) async throws {
     }
 }
 
-@Test @MainActor func anotherTVsWarningOffersNoAcknowledgmentAndSaysWhatToDo() async throws {
+@Test(.timeLimit(.minutes(2))) @MainActor func anotherTVsWarningOffersNoAcknowledgmentAndSaysWhatToDo() async throws {
     let rig = try Rig()
     defer { rig.files.remove() }
     let session = try await rig.verify(betaTV.id)
@@ -892,7 +892,7 @@ func preflightCancellationProvesNoDispatch(atDeadline: Bool) async throws {
     #expect(rig.tv.targets.isEmpty && host.sent == ["stop"])
 }
 
-@Test @MainActor func anUnknownTVWarningNeedsTheExplicitOriginalTVAcknowledgment() async throws {
+@Test(.timeLimit(.minutes(2))) @MainActor func anUnknownTVWarningNeedsTheExplicitOriginalTVAcknowledgment() async throws {
     let rig = try Rig()
     defer { rig.files.remove() }
     let session = try await rig.verify(alphaTV.id)
@@ -913,7 +913,7 @@ func preflightCancellationProvesNoDispatch(atDeadline: Bool) async throws {
     await rig.model.stop()
 }
 
-@Test func supervisedAcknowledgmentNamesTheOriginalTVAndLateArrival() {
+@Test(.timeLimit(.minutes(2))) func supervisedAcknowledgmentNamesTheOriginalTVAndLateArrival() {
     for set in [WarningSet.selected, .unknown] {
         #expect(Copy.acknowledgmentDetail(set).contains("may still arrive later"))
         #expect(Copy.acknowledgmentDetail(set).contains("no new request"))

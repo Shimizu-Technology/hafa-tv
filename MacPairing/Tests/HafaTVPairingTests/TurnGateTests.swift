@@ -315,6 +315,7 @@ private actor TimedPanelTransport: VizioTransport {
 
 // MARK: - Section 2 Table & Lifecycle Tests
 
+@Suite(.timeLimit(.minutes(2)))
 struct TurnGateLifecycleTests {
     @Test func everyRowOfSection2TableTransitionsAndPersistsCorrectly() async throws {
         let (gate, clock, probe) = makeGate()
@@ -592,6 +593,7 @@ struct TurnGateLifecycleTests {
 
 // MARK: - Writer Failure, Hang, Late Return, Older Turn & Recovery Tests
 
+@Suite(.timeLimit(.minutes(2)))
 struct TurnGateWriterTests {
     @Test func saveFailureShutsGateRetriesEvery5sAndRecoversAutomatically() async throws {
         let (gate, clock, probe) = makeGate()
@@ -824,6 +826,7 @@ struct TurnGateWriterTests {
 
 // MARK: - Restart Recovery Tests (All Four Cases)
 
+@Suite(.timeLimit(.minutes(2)))
 struct TurnGateRestartTests {
     @Test func missingFileStartsOpenWithCleanState() async {
         let clock = ManualClock()
@@ -1232,6 +1235,7 @@ struct TurnGateRestartTests {
 
 // MARK: - Pass (`LaunchWindow`) & Gated Coordinator Tests
 
+@Suite(.timeLimit(.minutes(2)))
 struct TurnPassAndCoordinatorTests {
     @Test func passClaimSucceedsAt0Point9sAndFailsAt1Point1sAndRejectsSecondUse() async throws {
         // 0.9 s -> succeeds once, second use fails
@@ -1404,6 +1408,7 @@ struct TurnPassAndCoordinatorTests {
 
 // MARK: - PanelReader Identity & Arrival Time Tests
 
+@Suite(.timeLimit(.minutes(2)))
 struct PanelReaderIdentityTests {
     @Test func sameScreenWithKeysInAnotherOrderHasEqualIdentity() {
         let first = Data(#"{"STATUS":{"RESULT":"SUCCESS"},"ITEM":{"VALUE":{"APP_ID":"synthetic-x","NAME_SPACE":4,"MESSAGE":"opaque","META":{"b":2,"a":1}}}}"#.utf8)
@@ -1630,6 +1635,7 @@ private final class AcceptsPauseHook: @unchecked Sendable {
     }
 }
 
+@Suite(.timeLimit(.minutes(2)))
 struct TurnGateProtectionTests {
     @Test func externalNotReleasedClosesOnlyExternalSendImmediatelyWhileRefuseStaysFalse() async throws {
         let (gate, clock, probe) = makeGate()

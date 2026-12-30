@@ -2914,12 +2914,33 @@ test('overlapping, failed and stuck saves never damage the order file or hold up
   assert.deepEqual(read(), [ID1, ID3, ID2])
   assert.equal(timers.length, before)
 
-  // A disk that never answers.
-  const stuck = createPhotoOrder({ dir, fs: { ...fsPromises, rename: () => new Promise(() => {}) } })
-  stuck.shown(ID1)
-  const began = performance.now()
-  await stuck.flush()
-  assert.ok(performance.now() - began >= 990)
+  // Keep rename blocked until Stop's flush returns, then let the save close its directory handle.
+  const enteredRename = Promise.withResolvers(), releaseRename = Promise.withResolvers()
+  let save
+  const stuck = createPhotoOrder({
+    dir, schedule: fn => { save = fn; return fn }, cancel() {},
+    fs: { ...fsPromises, async rename(...args) {
+      enteredRename.resolve()
+      await releaseRename.promise
+      return fsPromises.rename(...args)
+    } }
+  })
+  const last = syntheticPhotoId(4)
+  stuck.shown(last)
+  const savingWhileStuck = save()
+  try {
+    assert.equal(await Promise.race([enteredRename.promise.then(() => true), savingWhileStuck.then(() => false)]),
+      true, 'the save reached the blocked rename')
+    const began = performance.now()
+    await stuck.flush()
+    assert.ok(performance.now() - began >= 990)
+    assert.deepEqual(read(), [ID1, ID3, ID2], 'Stop returned while the rename was still blocked')
+  } finally {
+    releaseRename.resolve()
+    await savingWhileStuck
+  }
+  assert.deepEqual(read(), [ID1, ID3, ID2, last])
+  assert.deepEqual(readdirSync(dir), [PHOTO_ORDER_FILENAME])
 })
 
 test('the order file is used only when the account owns it and its real directory', async t => {

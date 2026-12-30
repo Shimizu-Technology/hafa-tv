@@ -112,7 +112,7 @@ private func paired(_ fake: FakeAdapter) async throws -> PairingModel {
     return model
 }
 
-@Test @MainActor func gateIsClosedByDefault() async {
+@Test(.timeLimit(.minutes(2))) @MainActor func gateIsClosedByDefault() async {
     let fake = FakeAdapter()
     let model = PairingModel(adapter: fake)
     #expect(model.step == .off && !model.isAuthorized)
@@ -132,7 +132,7 @@ private func paired(_ fake: FakeAdapter) async throws -> PairingModel {
     #expect(!model.canSearch && !model.canStop && model.pairedEndpoint == nil)
 }
 
-@Test @MainActor func nothingStartsWithoutSearch() async {
+@Test(.timeLimit(.minutes(2))) @MainActor func nothingStartsWithoutSearch() async {
     let fake = FakeAdapter()
     let model = PairingModel(adapter: fake, locallyAuthorized: true)
     await model.deactivate()?.value
@@ -144,7 +144,7 @@ private func paired(_ fake: FakeAdapter) async throws -> PairingModel {
     #expect(fake.calls.isEmpty)
 }
 
-@Test @MainActor func firstPairingNeedsSelectionConfirmationAndPIN() async throws {
+@Test(.timeLimit(.minutes(2))) @MainActor func firstPairingNeedsSelectionConfirmationAndPIN() async throws {
     let fake = FakeAdapter()
     fake.found = [tvB]
     fake.errors["resume"] = PairingFailure.missingPairing
@@ -183,7 +183,7 @@ private func paired(_ fake: FakeAdapter) async throws -> PairingModel {
     #expect(model.pairedEndpoint == PairedEndpoint(address: tvB.address, port: tvB.port))
 }
 
-@Test @MainActor func savedPairingResumesWithoutPIN() async throws {
+@Test(.timeLimit(.minutes(2))) @MainActor func savedPairingResumesWithoutPIN() async throws {
     let fake = FakeAdapter()
     let model = try await paired(fake)
     #expect(fake.calls == ["search", "inspect", "resume"])
@@ -194,7 +194,7 @@ private func paired(_ fake: FakeAdapter) async throws -> PairingModel {
     #expect(fake.calls.last == "stop")
 }
 
-@Test @MainActor func cancellingPINEntrySendsNothing() async throws {
+@Test(.timeLimit(.minutes(2))) @MainActor func cancellingPINEntrySendsNothing() async throws {
     let fake = FakeAdapter()
     fake.errors["resume"] = PairingFailure.missingPairing
     let model = PairingModel(adapter: fake, locallyAuthorized: true)
@@ -211,7 +211,7 @@ private func paired(_ fake: FakeAdapter) async throws -> PairingModel {
     #expect(fake.receivedPIN == nil && model.step == .idle)
 }
 
-@Test @MainActor func stopWaitsForLateWorkAndDropsItsResult() async throws {
+@Test(.timeLimit(.minutes(2))) @MainActor func stopWaitsForLateWorkAndDropsItsResult() async throws {
     let fake = FakeAdapter()
     fake.hold = ["resume"]
     fake.ignoresCancel = true
@@ -231,7 +231,7 @@ private func paired(_ fake: FakeAdapter) async throws -> PairingModel {
     #expect(fake.calls.filter { $0 == "stop" }.count == 1)
 }
 
-@Test @MainActor func deactivationEndsUnverifiedWorkOnly() async throws {
+@Test(.timeLimit(.minutes(2))) @MainActor func deactivationEndsUnverifiedWorkOnly() async throws {
     let fake = FakeAdapter()
     fake.hold = ["search"]
     let model = PairingModel(adapter: fake, locallyAuthorized: true)
@@ -251,7 +251,7 @@ private func paired(_ fake: FakeAdapter) async throws -> PairingModel {
     #expect(verified.isVerified && verified.pairedEndpoint != nil)
 }
 
-@Test @MainActor func forgetNeedsExplicitConfirmation() async throws {
+@Test(.timeLimit(.minutes(2))) @MainActor func forgetNeedsExplicitConfirmation() async throws {
     let fake = FakeAdapter()
     let model = try await paired(fake)
     model.forget(confirmed: true)
@@ -270,7 +270,7 @@ private func paired(_ fake: FakeAdapter) async throws -> PairingModel {
     #expect(model.pairedEndpoint == nil && model.inspected == nil)
 }
 
-@Test @MainActor func deletionFailureIsReportedEvenThroughStop() async throws {
+@Test(.timeLimit(.minutes(2))) @MainActor func deletionFailureIsReportedEvenThroughStop() async throws {
     let fake = FakeAdapter()
     fake.errors["forget"] = PairingFailure.deletionFailed
     fake.hold = ["forget"]
@@ -292,7 +292,7 @@ private func paired(_ fake: FakeAdapter) async throws -> PairingModel {
     #expect(model.notice == .forgotten)
 }
 
-@Test @MainActor func failuresMapToFixedGuidance() async throws {
+@Test(.timeLimit(.minutes(2))) @MainActor func failuresMapToFixedGuidance() async throws {
     let cases: [(String, any Error, PairingStep, PairingNotice)] = [
         ("resume", PairingFailure.forgetRequired, .needsForget, .noLongerAccepted),
         ("resume", PairingFailure.reconfirmDevice, .needsForget, .changedIdentity),
@@ -333,7 +333,7 @@ private func paired(_ fake: FakeAdapter) async throws -> PairingModel {
     #expect(model.step == .idle && model.notice == .noneFound)
 }
 
-@Test @MainActor func rejectedPINAllowsOnlyAFreshExplicitAttempt() async throws {
+@Test(.timeLimit(.minutes(2))) @MainActor func rejectedPINAllowsOnlyAFreshExplicitAttempt() async throws {
     let fake = FakeAdapter()
     fake.errors["resume"] = PairingFailure.missingPairing
     fake.errors["pair"] = PairingFailure.pairingRejected
@@ -349,7 +349,7 @@ private func paired(_ fake: FakeAdapter) async throws -> PairingModel {
     #expect(fake.calls.filter { $0 == "pair" }.count == 1)
 }
 
-@Test func privateValuesStayPrivate() {
+@Test(.timeLimit(.minutes(2))) func privateValuesStayPrivate() {
     let inspected = InspectedTV(tv: tvA, model: "V655-G9")
     let endpoint = PairedEndpoint(address: tvA.address, port: tvA.port)
     for value: any PrivateValue in [tvA, inspected, endpoint] {
@@ -366,7 +366,7 @@ private func paired(_ fake: FakeAdapter) async throws -> PairingModel {
     }
 }
 
-@Test @MainActor func productionAdapterRefusesUndiscoveredTargets() async {
+@Test(.timeLimit(.minutes(2))) @MainActor func productionAdapterRefusesUndiscoveredTargets() async {
     let adapter = VizioPairingAdapter(coordinator: PairingCoordinator())
     let stranger = InspectedTV(tv: tvA, model: "V655-G9")
     await #expect(throws: PairingFailure.reconfirmDevice) { try await adapter.inspect(tvA) }
@@ -386,7 +386,7 @@ private final class WaitingHost: HostChannel {
     func close() async {}
 }
 
-@Test(arguments: [true, false]) @MainActor
+@Test(.timeLimit(.minutes(2)), arguments: [true, false]) @MainActor
 func rehearsalFollowsVerifiedSelectionAndClosesFirst(forget: Bool) async throws {
     let fake = FakeAdapter()
     let unused = URL(fileURLWithPath: "/unused")
@@ -426,7 +426,7 @@ func rehearsalFollowsVerifiedSelectionAndClosesFirst(forget: Bool) async throws 
     #expect(model.rehearsal == nil && child.phase == .stopped && model.pairedEndpoint == nil)
 }
 
-@Test(arguments: [true, false]) @MainActor
+@Test(.timeLimit(.minutes(2)), arguments: [true, false]) @MainActor
 func interruptedVerificationCannotOpenARehearsal(cancel: Bool) async throws {
     let fake = FakeAdapter()
     fake.errors["resume"] = PairingFailure.missingPairing
@@ -455,7 +455,7 @@ func interruptedVerificationCannotOpenARehearsal(cancel: Bool) async throws {
     #expect(!fake.calls.contains("forget"))
 }
 
-@Test(arguments: [NSWindow.didResignKeyNotification, NSWindow.willMiniaturizeNotification])
+@Test(.timeLimit(.minutes(2)), arguments: [NSWindow.didResignKeyNotification, NSWindow.willMiniaturizeNotification])
 @MainActor func onlyThePanelWindowCancelsPIN(_ notification: Notification.Name) async throws {
     let fake = FakeAdapter()
     fake.errors["resume"] = PairingFailure.missingPairing
@@ -480,7 +480,7 @@ func interruptedVerificationCannotOpenARehearsal(cancel: Bool) async throws {
     focus.observe(nil)
 }
 
-@Test @MainActor func forgetConfirmationExcludesPINAndCannotSurviveFocusLoss() async throws {
+@Test(.timeLimit(.minutes(2))) @MainActor func forgetConfirmationExcludesPINAndCannotSurviveFocusLoss() async throws {
     let fake = FakeAdapter()
     fake.errors["resume"] = PairingFailure.missingPairing
     let model = PairingModel(adapter: fake, locallyAuthorized: true)
@@ -496,7 +496,7 @@ func interruptedVerificationCannotOpenARehearsal(cancel: Bool) async throws {
     #expect(!fake.calls.contains("pair") && !fake.calls.contains("forget"))
 }
 
-@Test @MainActor func closingPanelImmediatelyEndsVerifiedSessionAndQuitJoins() async throws {
+@Test(.timeLimit(.minutes(2))) @MainActor func closingPanelImmediatelyEndsVerifiedSessionAndQuitJoins() async throws {
     let fake = FakeAdapter()
     let model = try await paired(fake)
     let focus = PairingFocus()

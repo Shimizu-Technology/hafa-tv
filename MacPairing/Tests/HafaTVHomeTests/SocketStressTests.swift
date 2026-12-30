@@ -444,7 +444,8 @@ private func runOneStressCase(_ cmd: StressCommand, loopDuration: Duration = .se
     )
 }
 
-@Suite(.serialized)
+@Suite(.serialized,
+       .timeLimit(.minutes(2)))
 struct SocketStressTests {
     @Test func realSocketFourCallersLoopAllCommandsWithoutSlowingReturnOrStop() async throws {
         var results: [StressResult] = []

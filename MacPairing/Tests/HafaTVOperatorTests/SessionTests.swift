@@ -72,14 +72,14 @@ private func advanceToActive(_ session: OperatorSession, _ host: FakeHost, _ clo
     try await settle { session.machine.state == .active }
 }
 
-@MainActor @Test func unconfiguredBuildCannotStart() {
+@MainActor @Test(.timeLimit(.minutes(2))) func unconfiguredBuildCannotStart() {
     let session = OperatorSession(configuration: nil, open: { _ in FakeHost() })
     #expect(session.notice == .notConfigured && !session.allows(.start))
     session.perform(.start)
     #expect(session.phase == .stopped)
 }
 
-@MainActor @Test func startLaunchesThenSendsOneStart() async throws {
+@MainActor @Test(.timeLimit(.minutes(2))) func startLaunchesThenSendsOneStart() async throws {
     let (session, host, opened) = make()
     #expect(!session.allows(.match) && !session.allows(.confirmJellyfin)
             && !session.allows(.relaunch) && !session.allows(.stop))
@@ -106,7 +106,7 @@ private func advanceToActive(_ session: OperatorSession, _ host: FakeHost, _ clo
     #expect(session.machine.state == nil && !session.allows(.stop))
 }
 
-@MainActor @Test func recoveredWarningIsNeverStartedPast() async throws {
+@MainActor @Test(.timeLimit(.minutes(2))) func recoveredWarningIsNeverStartedPast() async throws {
     let (session, host, _) = make()
     session.perform(.start)
     host.emit(#"{"revision":9,"state":"warning"}"#)
@@ -123,7 +123,7 @@ private func advanceToActive(_ session: OperatorSession, _ host: FakeHost, _ clo
     await session.stop()
 }
 
-@MainActor @Test func violationsAndEOFStopTheHost() async throws {
+@MainActor @Test(.timeLimit(.minutes(2))) func violationsAndEOFStopTheHost() async throws {
     for bad in [#"{"revision":0,"state":"idle","text":"x"}"#, #"{"revision":0,"state":"waiting"}"#,
                 #"{"revision":0,"state":"confirmingJellyfin"}"#, #"{"revision":0,"state":"confirmedJellyfin"}"#] {
         let (session, host, _) = make()
@@ -152,7 +152,7 @@ private func advanceToActive(_ session: OperatorSession, _ host: FakeHost, _ clo
     await other.stop()
 }
 
-@MainActor @Test func missingIdleTimesOut() async throws {
+@MainActor @Test(.timeLimit(.minutes(2))) func missingIdleTimesOut() async throws {
     let (session, host, clock) = makeControlled()
     session.perform(.start)
     clock.value += .seconds(5)
@@ -161,7 +161,7 @@ private func advanceToActive(_ session: OperatorSession, _ host: FakeHost, _ clo
     #expect(session.notice == .unavailable && host.sent.isEmpty)
 }
 
-@MainActor @Test func pendingOpenStopsAtDeadlineWithoutRetry() async throws {
+@MainActor @Test(.timeLimit(.minutes(2))) func pendingOpenStopsAtDeadlineWithoutRetry() async throws {
     let (session, host, clock) = makeControlled()
     session.perform(.start)
     host.emit(#"{"revision":0,"state":"idle"}"#)
@@ -180,7 +180,7 @@ private func advanceToActive(_ session: OperatorSession, _ host: FakeHost, _ clo
 
 @MainActor private final class Box { var value: Instant; init(_ value: Instant) { self.value = value } }
 
-@MainActor @Test func quitJoinsTheStopAlreadyRequested() async throws {
+@MainActor @Test(.timeLimit(.minutes(2))) func quitJoinsTheStopAlreadyRequested() async throws {
     let (session, host, _) = make()
     session.perform(.start)
     host.emit(#"{"revision":1,"state":"idle"}"#)
@@ -192,7 +192,7 @@ private func advanceToActive(_ session: OperatorSession, _ host: FakeHost, _ clo
     #expect(session.phase == .stopped && host.closed == 1)
 }
 
-@MainActor @Test func synchronousChildSetupCountsAgainstMatchDeadline() async throws {
+@MainActor @Test(.timeLimit(.minutes(2))) func synchronousChildSetupCountsAgainstMatchDeadline() async throws {
     let start = ContinuousClock.now
     let clock = Box(start)
     let host = FakeHost()
@@ -212,7 +212,7 @@ private func advanceToActive(_ session: OperatorSession, _ host: FakeHost, _ clo
     await session.stop()
 }
 
-@MainActor @Test func delayedReplyAtCutoffCannotBeatNextTick() async throws {
+@MainActor @Test(.timeLimit(.minutes(2))) func delayedReplyAtCutoffCannotBeatNextTick() async throws {
     let (session, host, clock) = makeControlled()
     session.perform(.start)
     host.emit(#"{"revision":1,"state":"idle"}"#)
@@ -224,7 +224,7 @@ private func advanceToActive(_ session: OperatorSession, _ host: FakeHost, _ clo
     #expect(host.closed == 1 && session.notice == .refused)
 }
 
-@MainActor @Test func jellyfinConfirmBlocksDoublePressAndAllowsRelaunch() async throws {
+@MainActor @Test(.timeLimit(.minutes(2))) func jellyfinConfirmBlocksDoublePressAndAllowsRelaunch() async throws {
     let (session, host, clock) = makeControlled()
     try await advanceToActive(session, host, clock)
 
@@ -257,7 +257,7 @@ private func advanceToActive(_ session: OperatorSession, _ host: FakeHost, _ clo
     #expect(host.sent.last == "{\"action\":\"stop\",\"revision\":6}\n")
 }
 
-@MainActor @Test func jellyfinExpiryTransitionsToWarningWithoutKillingHost() async throws {
+@MainActor @Test(.timeLimit(.minutes(2))) func jellyfinExpiryTransitionsToWarningWithoutKillingHost() async throws {
     let (session, host, clock) = makeControlled()
     try await advanceToActive(session, host, clock)
 
@@ -280,7 +280,7 @@ private func advanceToActive(_ session: OperatorSession, _ host: FakeHost, _ clo
     await session.stop()
 }
 
-@MainActor @Test func unsolicitedConfirmedJellyfinStopsHostWithViolation() async throws {
+@MainActor @Test(.timeLimit(.minutes(2))) func unsolicitedConfirmedJellyfinStopsHostWithViolation() async throws {
     let (session, host, clock) = makeControlled()
     try await advanceToActive(session, host, clock)
 
@@ -293,7 +293,7 @@ private func advanceToActive(_ session: OperatorSession, _ host: FakeHost, _ clo
     #expect(!host.sent.contains { $0.contains("confirmJellyfin") })
 }
 
-@MainActor @Test func unansweredConfirmJellyfinReportsRefusedWithoutImplicitRetry() async throws {
+@MainActor @Test(.timeLimit(.minutes(2))) func unansweredConfirmJellyfinReportsRefusedWithoutImplicitRetry() async throws {
     let (session, host, clock) = makeControlled()
     try await advanceToActive(session, host, clock)
 
@@ -324,7 +324,7 @@ private func advanceToActive(_ session: OperatorSession, _ host: FakeHost, _ clo
     await session.stop()
 }
 
-@MainActor @Test func stopWorksDuringConfirmingAndConfirmedJellyfin() async throws {
+@MainActor @Test(.timeLimit(.minutes(2))) func stopWorksDuringConfirmingAndConfirmedJellyfin() async throws {
     let (first, firstHost, firstClock) = makeControlled()
     try await advanceToActive(first, firstHost, firstClock)
     firstHost.emit(#"{"revision":4,"state":"confirmingJellyfin"}"#)
@@ -346,7 +346,7 @@ private func advanceToActive(_ session: OperatorSession, _ host: FakeHost, _ clo
     #expect(second.phase == .stopped && second.notice == .stopped)
 }
 
-@MainActor @Test func fixedSimulationCopyForJellyfinStates() async throws {
+@MainActor @Test(.timeLimit(.minutes(2))) func fixedSimulationCopyForJellyfinStates() async throws {
     let (session, host, clock) = makeControlled()
     try await advanceToActive(session, host, clock)
 
@@ -374,7 +374,7 @@ private func advanceToActive(_ session: OperatorSession, _ host: FakeHost, _ clo
     await session.stop()
 }
 
-@MainActor @Test(arguments: [WarningSet.selected, .other, .unknown])
+@MainActor @Test(.timeLimit(.minutes(2)), arguments: [WarningSet.selected, .other, .unknown])
 func recoveredFavoritesWarningGivesOneTVSpecificInstruction(_ set: WarningSet) async throws {
     let host = FakeHost()
     let config = HostConfiguration(node: configuration.node,

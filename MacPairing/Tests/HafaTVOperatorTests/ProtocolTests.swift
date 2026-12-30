@@ -4,7 +4,7 @@ import Testing
 
 private func event(_ text: String) throws -> HostEvent { try HostEvent(line: Data(text.utf8)) }
 
-@Test func acceptsEveryContractState() throws {
+@Test(.timeLimit(.minutes(2))) func acceptsEveryContractState() throws {
     for state in HostState.allCases where state != .comparing && state != .selected && !state.isNative {
         let parsed = try event(#"{"revision":4,"state":"\#(state.rawValue)"}"#)
         #expect(parsed.state == state && parsed.revision == 4 && parsed.comparison == nil && parsed.tile == nil)
@@ -26,7 +26,7 @@ private func event(_ text: String) throws -> HostEvent { try HostEvent(line: Dat
     }
 }
 
-@Test func rejectsAnythingOutsideTheContract() {
+@Test(.timeLimit(.minutes(2))) func rejectsAnythingOutsideTheContract() {
     let malformed = [
         "", "[]", "null", "1", #"{"revision":1}"#, #"{"state":"idle"}"#,
         #"{"revision":true,"state":"idle"}"#, #"{"revision":1.0,"state":"idle"}"#,
@@ -84,7 +84,7 @@ private func event(_ text: String) throws -> HostEvent { try HostEvent(line: Dat
     }
 }
 
-@Test func actionLinesCarryOnlyActionAndRevision() throws {
+@Test(.timeLimit(.minutes(2))) func actionLinesCarryOnlyActionAndRevision() throws {
     for action in OperatorAction.allCases {
         let line = action.line(revision: 12)
         #expect(String(decoding: line, as: UTF8.self) == "{\"action\":\"\(action.rawValue)\",\"revision\":12}\n")
@@ -95,7 +95,7 @@ private func event(_ text: String) throws -> HostEvent { try HostEvent(line: Dat
             == "{\"action\":\"confirmJellyfin\",\"revision\":4}\n")
 }
 
-@Test func supervisedWarningsNameOnlyWhoseTVTheyBelongTo() throws {
+@Test(.timeLimit(.minutes(2))) func supervisedWarningsNameOnlyWhoseTVTheyBelongTo() throws {
     #expect(try event(#"{"revision":1,"state":"warning"}"#).set == nil)
     for set in WarningSet.allCases {
         let parsed = try event(#"{"revision":1,"state":"warning","set":"\#(set.rawValue)"}"#)

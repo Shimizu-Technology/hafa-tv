@@ -20,7 +20,7 @@ private actor DeniedPanel: VizioTransport {
     func close() {}
 }
 
-@Test(arguments: [["record", "hulu"], ["record-home"]])
+@Test(.timeLimit(.minutes(2)), arguments: [["record", "hulu"], ["record-home"]])
 func firstPanelDenialBlocksBothRecordingCommands(arguments: [String]) async throws {
     let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false,
@@ -53,6 +53,7 @@ func firstPanelDenialBlocksBothRecordingCommands(arguments: [String]) async thro
 }
 
 /// What `connect` makes of the saved files, for the service and for the record commands.
+@Suite(.timeLimit(.minutes(2)))
 struct SavedAppsAndHomeTests {
     private final class Setup {
         let root: URL

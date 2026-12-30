@@ -140,10 +140,7 @@ private actor BridgePeer: NativeAppChannel {
     func setClosePaused(_ paused: Bool) { pauseClose = paused }
     func close() async {
         closing = true
-        let end = ContinuousClock.now + .seconds(3)
-        while pauseClose, ContinuousClock.now < end {
-            try? await Task.sleep(for: .milliseconds(5))
-        }
+        while pauseClose { try? await Task.sleep(for: .milliseconds(5)) }
         closed = true
     }
     func release() { holdRead = false; holdLaunchBeforeClaim = false; holdLaunchAfterClaim = false }
@@ -274,9 +271,10 @@ private func eventually(
 private func connectedCoordinator(
     peer: BridgePeer,
     store: BridgeStore = BridgeStore(),
-    registry: VerifiedNativeAppRegistry = bridgeRegistry
+    registry: VerifiedNativeAppRegistry = bridgeRegistry,
+    stopGrace: Duration = .seconds(1)
 ) async throws -> PairingCoordinator {
-    let coordinator = PairingCoordinator(store: store, launcher: nil, nativeApps: registry)
+    let coordinator = PairingCoordinator(store: store, launcher: nil, nativeApps: registry, stopGrace: stopGrace)
     try await coordinator.pair(selected: bridgeAlpha, confirmed: true, peer: peer) { bridgePIN }
     #expect(await coordinator.isConnected)
     return coordinator
@@ -284,6 +282,7 @@ private func connectedCoordinator(
 
 // MARK: - Always-On Swift Protocol & Coordinator Unit Tests (No Node Required)
 
+@Suite(.timeLimit(.minutes(2)))
 struct NativeBridgeProtocolTests {
     @Test func requestParserEnforcesBoundsAndStrictAllowlists() throws {
         // Valid messages for each allowlisted op.
@@ -376,6 +375,7 @@ struct NativeBridgeProtocolTests {
     }
 }
 
+@Suite(.timeLimit(.minutes(1)))
 struct NativeBridgeHostUnitTests {
     @Test func interruptedAcceptanceAfterCoordinatorReturnEndsTheSession() {
         #expect(LauncherDispatch.acceptedByTV.interruptedResult == .uncertain)
@@ -387,24 +387,31 @@ struct NativeBridgeHostUnitTests {
     @Test(arguments: [true, false])
     func bridgeJoinsExistingCloseBeforeReportingStopped(childStop: Bool) async throws {
         let peer = BridgePeer()
-        let coordinator = try await connectedCoordinator(peer: peer)
+        // This case tests which event ends shutdown. Separate tests cover the real grace.
+        let coordinator = try await connectedCoordinator(peer: peer, stopGrace: .seconds(30))
         let channel = FakeBridgeChannel()
         let host = NativeBridgeHost(coordinator: coordinator, target: bridgeAlpha,
             registry: bridgeRegistry, generation: 1, channel: channel)
         try await host.start()
         await peer.setClosePaused(true)
         let first = Task { await coordinator.stop() }
-        try #require(await eventually { await peer.closing })
-        if childStop {
-            channel.sendChildJSON(#"{"op":"stop","seq":1,"generation":1}"#)
-        } else {
-            Task { await host.stop() }
+        do {
+            try #require(await eventually { await peer.closing })
+            if childStop {
+                channel.sendChildJSON(#"{"op":"stop","seq":1,"generation":1}"#)
+            } else {
+                Task { await host.stop() }
+            }
+            try #require(await eventually { await coordinator.waitingForStopCount == 2 })
+            #expect(await host.state == .stopped)
+            #expect(!channel.exitedCleanly)
+            #expect(try !channel.decodedSent().contains { $0["op"] as? String == "stopped" })
+        } catch {
+            await peer.setClosePaused(false)
+            await first.value
+            await host.stop()
+            throw error
         }
-        try #require(await eventually { await host.state == .stopped })
-        // Give the bridge time to join the blocked close before releasing the peer.
-        try await Task.sleep(for: .milliseconds(40))
-        #expect(!channel.exitedCleanly)
-        #expect(try !channel.decodedSent().contains { $0["op"] as? String == "stopped" })
         await peer.setClosePaused(false)
         await first.value
         await host.waitUntilStopped()

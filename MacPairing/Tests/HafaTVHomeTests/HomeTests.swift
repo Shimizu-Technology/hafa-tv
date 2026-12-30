@@ -4,7 +4,7 @@ import Testing
 import HafaTVPairing
 import HafaTVOperator
 
-@Test func homeNeedsContinuousDwellAndFreshInput() {
+@Test(.timeLimit(.minutes(2))) func homeNeedsContinuousDwellAndFreshInput() {
     for protected in [Screen.otherInput, .native, .unknown, .web, .launcher, .jellyfin, .unreachable] {
         var watcher = Watcher()
         #expect(watcher.shouldLaunch(.home, at: 0, paused: false) == false)
@@ -15,7 +15,7 @@ import HafaTVOperator
     }
 }
 
-@Test func powerEdgeWaitsForReadyHomeAndNeverTakesOverAnApp() {
+@Test(.timeLimit(.minutes(2))) func powerEdgeWaitsForReadyHomeAndNeverTakesOverAnApp() {
     var watcher = Watcher()
     #expect(watcher.shouldLaunch(.off, at: 0, paused: false) == false)
     #expect(watcher.interval == 1.5)
@@ -30,7 +30,7 @@ import HafaTVOperator
     #expect(watcher.shouldLaunch(.home, at: 32, paused: false) == true)
 }
 
-@Test func pauseExpiryStartsNewDwell() {
+@Test(.timeLimit(.minutes(2))) func pauseExpiryStartsNewDwell() {
     var watcher = Watcher()
     #expect(watcher.shouldLaunch(.home, at: 0, paused: true) == false)
     #expect(watcher.shouldLaunch(.home, at: 899, paused: true) == false)
@@ -38,7 +38,7 @@ import HafaTVOperator
     #expect(watcher.shouldLaunch(.home, at: 902, paused: false) == true)
 }
 
-@Test func boundedFailuresAndRepairLatch() {
+@Test(.timeLimit(.minutes(2))) func boundedFailuresAndRepairLatch() {
     var watcher = Watcher()
     #expect(watcher.shouldLaunch(.home, at: 0, paused: false) == false)
     #expect(watcher.shouldLaunch(.home, at: 2, paused: false) == true)
@@ -72,7 +72,7 @@ import HafaTVOperator
     #expect(watcher.shouldNormalize(.bootHome, at: 10100, paused: false) == false)
 }
 
-@Test func commandVocabulary() throws {
+@Test(.timeLimit(.minutes(2))) func commandVocabulary() throws {
     #expect(try Command(["pair"]) == .pair(nil))
     #expect(try Command(["pause"]) == .pause(15))
     #expect(try Command(["pause", "30"]) == .pause(30))
@@ -90,7 +90,7 @@ import HafaTVOperator
     }
 }
 
-@Test func recordedHomeIsBoundAndDisjoint() throws {
+@Test(.timeLimit(.minutes(2))) func recordedHomeIsBoundAndDisjoint() throws {
     let target = try Target(stableID: "synthetic-A", model: "V655-G9", leafSHA256: Data(repeating: 1, count: 32))
     let runtime = try VizioAppIdentifier(appID: "17", namespace: 4)
     let favorite = try VizioAppIdentifier(appID: "synthetic-video", namespace: 2)
@@ -115,7 +115,7 @@ import HafaTVOperator
 }
 
 @MainActor
-@Test func tlsNoticesDoNotAdvanceRevisionAndVizioHomeEscapeFailsClosed() {
+@Test(.timeLimit(.minutes(2))) func tlsNoticesDoNotAdvanceRevisionAndVizioHomeEscapeFailsClosed() {
     let feed = HostFeed()
     feed.consume(.line(Data(#"{"notice":"tlsRetained"}"#.utf8)))
     #expect(!feed.failed && feed.event == nil)
@@ -125,7 +125,7 @@ import HafaTVOperator
     #expect(feed.failed)
 }
 
-@Test func screenAndPowerChangesSignalAutomaticTryReset() {
+@Test(.timeLimit(.minutes(2))) func screenAndPowerChangesSignalAutomaticTryReset() {
     for screen in [Screen.off, .otherInput, .native, .jellyfin] {
         #expect(Watcher.resetsAutomaticTries(for: screen) == true)
     }
@@ -134,7 +134,7 @@ import HafaTVOperator
     }
 }
 
-@Test func onlyExactLauncherCanMatchAndHomeIsRecognizedBySlot() throws {
+@Test(.timeLimit(.minutes(2))) func onlyExactLauncherCanMatchAndHomeIsRecognizedBySlot() throws {
     let target = try Target(stableID: "synthetic-A", model: "V655-G9", leafSHA256: Data(repeating: 1, count: 32))
     let runtime = try VizioAppIdentifier(appID: "17", namespace: 4)
     let registry = try VerifiedNativeAppRegistry(target: target, firmware: "syn", runtime: [runtime], mappings: [:])
@@ -167,14 +167,14 @@ import HafaTVOperator
     #expect(slotOnly(plain.slot, nil) == .unknown)
 }
 
-@Test func powerOnHomeDescriptorKeepsItsSlot() throws {
+@Test(.timeLimit(.minutes(2))) func powerOnHomeDescriptorKeepsItsSlot() throws {
     let body = #"{"STATUS":{"RESULT":"SUCCESS"},"ITEM":{"TYPE":"T_APP_V1","VALUE":{"APP_ID":"synthetic-home","MESSAGE":"{\"app\":\"home\",\"bundle\":\"bundles/home\"}","NAME_SPACE":4}}}"#
     let data = Data(body.utf8)
     #expect(PanelReader.slot(data) == (try VizioAppIdentifier(appID: "synthetic-home", namespace: 4)).slot)
     #expect(PanelReader.slot(Data(#"{"STATUS":{"RESULT":"SUCCESS"},"ITEM":{"VALUE":{"APP_ID":"x"}}}"#.utf8)) == nil)
 }
 
-@Test func statusKeepsReconnectAndJournalStatesThroughLongWaits() {
+@Test(.timeLimit(.minutes(2))) func statusKeepsReconnectAndJournalStatesThroughLongWaits() {
     for mode in [Report.Mode.reconnecting, .journalBlocked] {
         let status = Report(screen: .unreachable, mode: mode, listening: false)
         #expect(status.takeover(live: false, paused: false) == mode.rawValue)
@@ -184,7 +184,7 @@ import HafaTVOperator
     #expect(blocked.takeover(live: false, paused: false) == "stopped")
 }
 
-@Test func powerOnHomeNeverCountsAsALaunchAndKeepsTheWakeEdge() {
+@Test(.timeLimit(.minutes(2))) func powerOnHomeNeverCountsAsALaunchAndKeepsTheWakeEdge() {
     var watcher = Watcher()
     #expect(watcher.shouldLaunch(.off, at: 0, paused: false) == false)
     for t in stride(from: 8.0, through: 40, by: 2) {
@@ -194,7 +194,7 @@ import HafaTVOperator
     #expect(watcher.shouldLaunch(.home, at: 42, paused: false) == true)
 }
 
-@Test func fastTakeoverKeepsTheConfirmingSampleAndBacksOffWhenOffline() {
+@Test(.timeLimit(.minutes(2))) func fastTakeoverKeepsTheConfirmingSampleAndBacksOffWhenOffline() {
     var watcher = Watcher()
     #expect(watcher.shouldLaunch(.native, at: 0, paused: false) == false)
     #expect(watcher.interval == 0.75)
@@ -209,7 +209,7 @@ import HafaTVOperator
     }
 }
 
-@Test func normalizationIsBoundedBySentTriesAndReadyHomeCanLaunchImmediately() {
+@Test(.timeLimit(.minutes(2))) func normalizationIsBoundedBySentTriesAndReadyHomeCanLaunchImmediately() {
     var watcher = Watcher()
     for screen in [Screen.native, .otherInput, .web, .jellyfin, .launcher, .unknown, .off, .home] {
         #expect(watcher.shouldNormalize(screen, at: 0, paused: false) == false)
@@ -236,7 +236,7 @@ import HafaTVOperator
     #expect(watcher.shouldLaunch(.home, at: 65, paused: false) == false)
 }
 
-@Test func iconDirectoryDefaultsToStateAndAcceptsAnOverride() throws {
+@Test(.timeLimit(.minutes(2))) func iconDirectoryDefaultsToStateAndAcceptsAnOverride() throws {
     var settings = Dictionary(uniqueKeysWithValues: ["hostname", "localAddress", "certificate", "key",
         "jellyfinServer", "reviewFile", "photosDir"].map { ($0, "synthetic") })
     settings["stateDir"] = "/synthetic/state"
@@ -261,7 +261,7 @@ import HafaTVOperator
     #expect(withPublished.statusDir == "/synthetic/shared/status")
 }
 
-@Test func publishedAndStatusConfigurationPassThroughAndFailClosed() throws {
+@Test(.timeLimit(.minutes(2))) func publishedAndStatusConfigurationPassThroughAndFailClosed() throws {
     let fm = FileManager.default
     let root = fm.temporaryDirectory.appendingPathComponent("hafatv-home-pub-" + UUID().uuidString)
     try fm.createDirectory(at: root, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])

@@ -6,7 +6,8 @@ private let confirmNode = ProcessInfo.processInfo.environment["HAFATV_E2E_NODE"]
 
 /// Opt in with HAFATV_E2E_NODE set to an absolute path to Node 22.13 or later.
 /// The same disposable HOME follows three real children to test journal recovery.
-@Suite(.enabled(if: confirmNode != nil, "Set HAFATV_E2E_NODE to an absolute Node path"))
+@Suite(.enabled(if: confirmNode != nil, "Set HAFATV_E2E_NODE to an absolute Node path"),
+       .timeLimit(.minutes(2)))
 struct ConfirmEndToEndTests {
     @Test @MainActor func blockedPreflightNeverSendsStart() async throws {
         let home = FileManager.default.temporaryDirectory

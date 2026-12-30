@@ -152,6 +152,7 @@ private func connected(_ peer: LaunchPeer, store: Memory = Memory(),
     return coordinator
 }
 
+@Suite(.timeLimit(.minutes(2)))
 struct FixedLauncherTests {
     @Test func matchesNodeLauncherNames() throws {
         let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
@@ -273,6 +274,7 @@ struct FixedLauncherTests {
 
 }
 
+@Suite(.timeLimit(.minutes(2)))
 struct LauncherChannelTests {
     @Test func launchNeedsAcceptedValidationForTheSameTarget() async throws {
         let pad = Pad([.reply(success)], replies: [deviceInfo, denied])
@@ -378,6 +380,7 @@ struct LauncherChannelTests {
     }
 }
 
+@Suite(.timeLimit(.minutes(2)))
 struct LauncherCoordinatorTests {
     @Test func dispatchClaimRequiresTimeAndSurvivesNoReplay() async throws {
         let store = Memory()
@@ -568,7 +571,7 @@ struct LauncherCoordinatorTests {
     }
 }
 
-@Test func fileReservationDoesNotEraseCredentialsDuringLaunch() async throws {
+@Test(.timeLimit(.minutes(2))) func fileReservationDoesNotEraseCredentialsDuringLaunch() async throws {
     let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false,
                                             attributes: [.posixPermissions: 0o700])

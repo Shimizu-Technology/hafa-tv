@@ -152,10 +152,10 @@ private final class DuplexPipeRecorder: HostChannel, @unchecked Sendable {
     var sentFrames: [Data] { lock.withLock { toChild } }
     var receivedOutputs: [HostOutput] { lock.withLock { fromChild } }
 
-    private let withholdGrant: Bool
+    private let withheldState: HostState?
 
-    init(_ configuration: HostConfiguration, withholdGrant: Bool = false) {
-        self.withholdGrant = withholdGrant
+    init(_ configuration: HostConfiguration, withholding withheldState: HostState? = nil) {
+        self.withheldState = withheldState
         self.process = HostProcess(
             configuration,
             lineLimit: SevenDuplexChannel.childLineLimit,
@@ -169,9 +169,9 @@ private final class DuplexPipeRecorder: HostChannel, @unchecked Sendable {
         Task {
             for await output in inner {
                 lock.withLock { fromChild.append(output) }
-                if withholdGrant, case .line(let frame) = output,
+                if let withheldState, case .line(let frame) = output,
                    frame.first == SevenDuplexChannel.operatorPrefix,
-                   (try? HostEvent(line: Data(frame.dropFirst())))?.state == .launchPending {
+                   (try? HostEvent(line: Data(frame.dropFirst())))?.state == withheldState {
                     continue
                 }
                 continuation.yield(output)
@@ -317,6 +317,7 @@ private func buildFullSyntheticRegistry() throws -> (VerifiedNativeAppRegistry, 
 
 // MARK: - Always-On Adapter & LineReader Unit Tests (No Node Required)
 
+@Suite(.timeLimit(.minutes(2)))
 struct SevenDuplexAdapterUnitTests {
     @Test(arguments: HostEntry.allCases.filter { $0 != .favorites }) @MainActor
     func favoritesRejectsPackagedHosts(_ entry: HostEntry) {
@@ -541,18 +542,20 @@ struct SevenDuplexAdapterUnitTests {
         }
     }
 
-    @Test func nativeCanSendStoppedDuringOperatorShutdownAndCloseIsBounded() async throws {
+    @Test(.timeLimit(.minutes(1))) @MainActor
+    func nativeCanSendStoppedDuringOperatorShutdownAndCloseIsBounded() async throws {
         // 1. Operator closes first; native still sends N stopped before closing cleanly.
         do {
             let raw = FakeRawTransport()
-            let duplex = SevenDuplexChannel(transport: raw, handoffGrace: .seconds(2))
+            let duplex = SevenDuplexChannel(transport: raw, handoffGrace: .seconds(15))
             _ = try duplex.nativeChannel.launch()
             #expect(duplex.nativeChannel.send(Data("{\"op\":\"ready\"}\n".utf8)))
             _ = try duplex.operatorChannel.launch()
 
             let opClosing = Task { await duplex.operatorChannel.close() }
-            try await Task.sleep(for: .milliseconds(30))
+            let joined = await waitUntil { duplex.isWaitingForNativeClose }
             // Underlying stdin is still open while nativeChannel finishes N stopped.
+            #expect(joined)
             #expect(raw.closeCount == 0)
             let stopped = Data("{\"generation\":1,\"op\":\"stopped\",\"seq\":1}\n".utf8)
             #expect(duplex.nativeChannel.send(stopped))
@@ -572,7 +575,9 @@ struct SevenDuplexAdapterUnitTests {
             _ = try duplex.operatorChannel.launch()
             let started = ContinuousClock.now
             await duplex.operatorChannel.close()
-            #expect(ContinuousClock.now - started < .seconds(1))
+            // The 100 ms handoff is real. Give the scheduler room, but require
+            // close to finish unaided while the native side remains open.
+            #expect(ContinuousClock.now - started < .seconds(3))
             #expect(raw.exitedCleanly)
             #expect(!duplex.exitedCleanly)
             #expect(raw.closeCount == 1)
@@ -655,7 +660,12 @@ private struct SevenFavoritesRun {
         try await coordinator.pair(selected: duplexAlpha, confirmed: true, peer: peer) { duplexPIN }
         #expect(await coordinator.isConnected)
 
-        self.recorder = DuplexPipeRecorder(configuration, withholdGrant: stopOnBoot == "unread")
+        let withheldState: HostState? = switch stopOnBoot {
+        case "immediate": .idle
+        case "unread": .launchPending
+        default: nil
+        }
+        self.recorder = DuplexPipeRecorder(configuration, withholding: withheldState)
         self.duplex = SevenDuplexChannel(transport: recorder)
         self.nativeHost = NativeBridgeHost(
             coordinator: coordinator,
@@ -692,7 +702,8 @@ private struct SevenFavoritesRun {
 
 // MARK: - Opt-In Real Swift + Node Duplex Integration Suite
 
-@Suite(.enabled(if: duplexNode != nil, "Set HAFATV_E2E_NODE to an absolute Node 22.13+ path"))
+@Suite(.enabled(if: duplexNode != nil, "Set HAFATV_E2E_NODE to an absolute Node 22.13+ path"),
+       .timeLimit(.minutes(2)))
 struct SevenDuplexEndToEndTests {
     @Test(.timeLimit(.minutes(1)), arguments: ["immediate", "refused", "unread"]) @MainActor
     func stopDuringStartup(scenario: String) async throws {
@@ -701,6 +712,12 @@ struct SevenDuplexEndToEndTests {
                                       open: { _ in run.duplex.operatorChannel },
                                       launch: { Issue.record("Unexpected launcher call"); return .notSent })
         do {
+            if scenario == "immediate" {
+                // Wait for the child to boot, holding its idle frame back. Stop
+                // still goes over the real pipe before Swift has read any status.
+                let idle = Data(#"O{"revision":1,"state":"idle"}"#.utf8)
+                try #require(await waitUntil { run.startupReplies.contains(.line(idle)) })
+            }
             session.perform(.start)
             try #require(session.phase == .launching)
             if scenario != "immediate" {
@@ -716,7 +733,7 @@ struct SevenDuplexEndToEndTests {
                 }
                 #expect(session.machine.awaitingGrant)
             } else {
-                // Without suspension even a buffered idle is still unread.
+                // The recorder has seen idle, but deliberately never gave it to Swift.
                 #expect(session.machine.state == nil)
             }
             #expect(session.allows(.stop))
@@ -725,6 +742,7 @@ struct SevenDuplexEndToEndTests {
         } catch {
             await session.stop()
             await run.nativeHost.stop()
+            await run.duplex.operatorChannel.close()
             throw error
         }
         await run.nativeHost.waitUntilStopped()
