@@ -193,7 +193,8 @@ private func waitUntil(timeout: Duration = .seconds(3), _ condition: @Sendable (
     return await condition()
 }
 
-@Suite(.serialized)
+@Suite(.serialized,
+       .timeLimit(.minutes(2)))
 struct ControlSocketTests {
 
     @Test func phoneActionsConfigurationDefaultsValidatesAndExcludesUnsupported() throws {

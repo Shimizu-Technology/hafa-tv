@@ -44,7 +44,7 @@ private func eventually(_ condition: @Sendable () async -> Bool) async throws {
     let end = ContinuousClock.now + .seconds(15)
     while !(await condition()) {
         guard ContinuousClock.now < end else { throw PairingFailure.unavailable }
-        await Task.yield()
+        try await Task.sleep(for: .milliseconds(5))
     }
 }
 
@@ -181,6 +181,7 @@ private actor NativePeer: LauncherChannel, NativeAppChannel {
     private let onCloseRead: CurrentAppRead
     private let onCloseLaunch: LauncherDispatch
     private(set) var holding = false
+    private(set) var waitingForReadRelease = false
     private(set) var closed = false
     private(set) var reads: [(Target, String)] = []
     private(set) var launches: [(NativeApp, Target, String)] = []
@@ -226,9 +227,13 @@ private actor NativePeer: LauncherChannel, NativeAppChannel {
         if holdRead {
             holding = true
             let end = ContinuousClock.now + .seconds(15)
-            while holdRead, !closed, ContinuousClock.now < end { await Task.yield() }
+            while holdRead, !closed, ContinuousClock.now < end {
+                try? await Task.sleep(for: .milliseconds(5))
+            }
             holding = false
+            waitingForReadRelease = holdResult
             while holdResult { try? await Task.sleep(for: .milliseconds(5)) }
+            waitingForReadRelease = false
             if closed { return onCloseRead }
         }
         return readResults.isEmpty ? .reading(.app(startingApp)) : readResults.removeFirst()
@@ -257,14 +262,16 @@ private func connectedNative(
     _ peer: NativePeer,
     store: Memory = Memory(),
     launcher: FixedLauncher? = fixed,
-    nativeApps: VerifiedNativeAppRegistry? = registry
+    nativeApps: VerifiedNativeAppRegistry? = registry,
+    stopGrace: Duration = .seconds(1)
 ) async throws -> PairingCoordinator {
-    let coordinator = PairingCoordinator(store: store, launcher: launcher, nativeApps: nativeApps)
+    let coordinator = PairingCoordinator(store: store, launcher: launcher, nativeApps: nativeApps, stopGrace: stopGrace)
     try await coordinator.pair(selected: alpha, confirmed: true, peer: peer) { try PIN("0000") }
     #expect(await coordinator.isConnected)
     return coordinator
 }
 
+@Suite(.timeLimit(.minutes(2)))
 struct NativeAppRegistryTests {
     @Test func closedEnumMatchesSpecOrderAndExcludesJellyfin() {
         #expect(NativeApp.allCases == [.youtube, .disneyPlus, .netflix, .hulu, .spotify, .peacock, .paramountPlus, .starz])
@@ -440,6 +447,7 @@ struct NativeAppRegistryTests {
     }
 }
 
+@Suite(.timeLimit(.minutes(2)))
 struct NativeAppTransportTests {
     @Test func defaultEndpointRefusesNativeCurrentAppAndArbitraryCanonicalPUT() throws {
         let defaultEndpoint = try PairingEndpoint(address: address, port: 7345, pin: alpha.leafSHA256)
@@ -504,6 +512,7 @@ struct NativeAppTransportTests {
     }
 }
 
+@Suite(.timeLimit(.minutes(2)))
 struct NativeAppChannelTests {
     @Test func pinChangeWinsOverCancellationOnReadAndDefiniteNonDispatch() async throws {
         let (reader, readPad) = try await authorizedNative(
@@ -671,6 +680,7 @@ struct NativeAppChannelTests {
     }
 }
 
+@Suite(.timeLimit(.minutes(2)))
 struct NativeAppCoordinatorTests {
     @Test(arguments: [true, false]) func stalledNativeWorkDoesNotBlockForget(stallClose: Bool) async throws {
         let store = Memory()
@@ -718,27 +728,42 @@ struct NativeAppCoordinatorTests {
         #expect(await launch.value == .uncertain)
     }
 
-    @Test func stopJoinsCloseAndDrainsTheInterruptedRead() async throws {
+    @Test(.timeLimit(.minutes(1))) func stopJoinsCloseAndDrainsTheInterruptedRead() async throws {
         let store = Memory()
         let peer = NativePeer(holdRead: true)
         await peer.delayShutdown()
-        let coordinator = try await connectedNative(peer, store: store)
+        let coordinator = try await connectedNative(peer, store: store, stopGrace: .seconds(30))
         let read = Task { await coordinator.readCurrentApp(on: alpha, firmware: firmware) }
-        try await eventually { await peer.holding }
+        do {
+            try await eventually { await peer.holding }
+        } catch {
+            await peer.finishClose()
+            await peer.finishRead()
+            await coordinator.stop()
+            throw error
+        }
         let first = Task {
             await coordinator.stop()
             guard case .credential? = try store.read(alpha.account) else { return false }
             return true
         }
-        try await eventually { await peer.closing }
         let second = Task {
             await coordinator.stop()
             return await peer.closed
         }
-        try await Task.sleep(for: .milliseconds(30))
-        await peer.finishClose()
-        try await eventually { await peer.closed }
-        try await Task.sleep(for: .milliseconds(30))
+        do {
+            try await eventually { await coordinator.waitingForStopCount == 2 }
+            await peer.finishClose()
+            try await eventually { await peer.waitingForReadRelease }
+            #expect(await peer.closed)
+            #expect(await coordinator.waitingForStopCount == 2)
+        } catch {
+            await peer.finishClose()
+            await peer.finishRead()
+            _ = await first.result
+            _ = await second.value
+            throw error
+        }
         await peer.finishRead()
         #expect(await read.value == .failed(.cancelled))
         #expect(try await first.value)
@@ -924,6 +949,7 @@ struct NativeAppCoordinatorTests {
     }
 }
 
+@Suite(.timeLimit(.minutes(2)))
 struct RecordedHomeTests {
     private let home = try! VizioAppIdentifier(appID: "synthetic-home", namespace: 2,
                                                message: "https://placeholder.shimizu-technology.com/home")

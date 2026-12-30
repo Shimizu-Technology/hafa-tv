@@ -15,6 +15,8 @@ public actor PairingCoordinator {
     private var deleting = 0
     private var drainingNativeOperation = false
     private var stopWaiters: [CheckedContinuation<Void, Never>] = []
+    private let stopGrace: Duration
+    var waitingForStopCount: Int { stopWaiters.count }
     private var stopTimeout: Task<Void, Never>?
     private var working = false
     private var validatingAccount: String?
@@ -43,19 +45,18 @@ public actor PairingCoordinator {
         }
     }
 
-    public init() { store = MacKeychain(); launcher = nil; nativeApps = nil; gate = nil }
-    public init(launcher: FixedLauncher) { store = MacKeychain(); self.launcher = launcher; nativeApps = nil; gate = nil }
+    public init() { self.init(store: MacKeychain()) }
+    public init(launcher: FixedLauncher) { self.init(store: MacKeychain(), launcher: launcher) }
     package init(launcher: FixedLauncher? = nil, nativeApps: VerifiedNativeAppRegistry, gate: TurnGate? = nil) {
-        store = MacKeychain()
-        self.launcher = launcher
-        self.nativeApps = nativeApps
-        self.gate = gate
+        self.init(store: MacKeychain(), launcher: launcher, nativeApps: nativeApps, gate: gate)
     }
-    init(store: any PairingStore, launcher: FixedLauncher? = nil, nativeApps: VerifiedNativeAppRegistry? = nil, gate: TurnGate? = nil) {
+    init(store: any PairingStore, launcher: FixedLauncher? = nil, nativeApps: VerifiedNativeAppRegistry? = nil,
+         gate: TurnGate? = nil, stopGrace: Duration = .seconds(1)) {
         self.store = store
         self.launcher = launcher
         self.nativeApps = nativeApps
         self.gate = gate
+        self.stopGrace = stopGrace
     }
 
     private func check() throws {
@@ -384,7 +385,7 @@ public actor PairingCoordinator {
     private func waitForStop() async {
         if stopTimeout == nil {
             stopTimeout = Task {
-                do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                do { try await Task.sleep(for: stopGrace) } catch { return }
                 guard !Task.isCancelled else { return }
                 // Release callers only. Keep the operation and peer locked
                 // until their real callbacks return, even after a timeout.

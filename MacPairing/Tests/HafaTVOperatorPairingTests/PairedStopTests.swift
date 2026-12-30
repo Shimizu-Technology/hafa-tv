@@ -185,7 +185,7 @@ private func drainQueue() async throws {
 
 /// Stop or Forget retires a launching child with an idle line queued for its reader.
 /// It must not write the automatic start to the child.
-@Test(arguments: [false, true]) @MainActor
+@Test(.timeLimit(.minutes(2)), arguments: [false, true]) @MainActor
 func queuedHostLineAfterEndWritesNothing(forget: Bool) async throws {
     let rig = try await Rig()
     rig.session.perform(.start)
@@ -198,7 +198,7 @@ func queuedHostLineAfterEndWritesNothing(forget: Bool) async throws {
     try await rig.expectStaleRefuses()
 }
 
-@Test(arguments: [false, true]) @MainActor
+@Test(.timeLimit(.minutes(2)), arguments: [false, true]) @MainActor
 func failedChildCleanupReachesPairedOwner(forget: Bool) async throws {
     let rig = try await Rig()
     rig.host.exitedCleanly = false
@@ -212,7 +212,7 @@ func failedChildCleanupReachesPairedOwner(forget: Bool) async throws {
 }
 
 /// The model learns the terminal result while the launch callback is still suspended.
-@Test(arguments: [false, true]) @MainActor
+@Test(.timeLimit(.minutes(2)), arguments: [false, true]) @MainActor
 func terminalReplyPrecedesRetirement(rejected: Bool) async throws {
     let rig = try await Rig()
     rig.host.exitedCleanly = !rejected
@@ -235,7 +235,7 @@ func terminalReplyPrecedesRetirement(rejected: Bool) async throws {
     }
 }
 
-@Test(arguments: [false, true]) @MainActor
+@Test(.timeLimit(.minutes(2)), arguments: [false, true]) @MainActor
 func deletionRetryPreservesCleanupGuidance(invoked: Bool) async throws {
     let rig = try await Rig()
     rig.host.exitedCleanly = false
@@ -258,7 +258,7 @@ func deletionRetryPreservesCleanupGuidance(invoked: Bool) async throws {
 }
 
 /// beginLaunch queued its task before the operator acted. The launcher must never run.
-@Test(arguments: [false, true]) @MainActor
+@Test(.timeLimit(.minutes(2)), arguments: [false, true]) @MainActor
 func queuedLaunchAfterEndNeverCallsTheLauncher(forget: Bool) async throws {
     let rig = try await Rig()
     try await rig.started()
@@ -277,7 +277,7 @@ func queuedLaunchAfterEndNeverCallsTheLauncher(forget: Bool) async throws {
 }
 
 /// The launcher answered in the same event as Stop or Forget. The reply is dropped.
-@Test(arguments: [false, true]) @MainActor
+@Test(.timeLimit(.minutes(2)), arguments: [false, true]) @MainActor
 func launcherReplyQueuedBeforeEndIsDropped(forget: Bool) async throws {
     let rig = try await Rig()
     try await rig.started()
@@ -293,7 +293,7 @@ func launcherReplyQueuedBeforeEndIsDropped(forget: Bool) async throws {
 }
 
 /// A verified child that never started cannot be started through a stale reference.
-@Test(arguments: [false, true]) @MainActor
+@Test(.timeLimit(.minutes(2)), arguments: [false, true]) @MainActor
 func unstartedChildCannotStartAfterEnd(forget: Bool) async throws {
     let rig = try await Rig()
     rig.end(forget: forget)
@@ -310,7 +310,7 @@ func unstartedChildCannotStartAfterEnd(forget: Bool) async throws {
 }
 
 /// A second Stop or Quit joins the same teardown and does not deadlock.
-@Test @MainActor func repeatedEndJoinsOneTeardown() async throws {
+@Test(.timeLimit(.minutes(2))) @MainActor func repeatedEndJoinsOneTeardown() async throws {
     let rig = try await Rig()
     try await rig.started()
     rig.model.beginStop()
@@ -324,7 +324,7 @@ func unstartedChildCannotStartAfterEnd(forget: Bool) async throws {
 }
 
 /// Unchanged: a standalone session restarts after its own Stop.
-@Test @MainActor func standaloneSessionStillRestartsAfterStop() async throws {
+@Test(.timeLimit(.minutes(2))) @MainActor func standaloneSessionStillRestartsAfterStop() async throws {
     let trail = Trail()
     var hosts: [StopHost] = []
     let unused = URL(fileURLWithPath: "/synthetic/operator.mjs")
@@ -338,7 +338,7 @@ func unstartedChildCannotStartAfterEnd(forget: Bool) async throws {
     await session.stop()
 }
 
-@Test(arguments: [false, true]) @MainActor
+@Test(.timeLimit(.minutes(2)), arguments: [false, true]) @MainActor
 func pairedTeardownWaitsForCloseCompletion(forget: Bool) async throws {
     let rig = try await Rig()
     try await rig.started()

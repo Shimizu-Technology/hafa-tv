@@ -38,7 +38,7 @@ private final class Folder {
     }
 }
 
-@Suite struct LocalInterfaceTests {
+@Suite(.timeLimit(.minutes(2))) struct LocalInterfaceTests {
     private let target = try! Target(stableID: "synthetic-A", model: "V655-G9", leafSHA256: Data(repeating: 2, count: 32))
 
     @Test func fixedAddressKeepsWorkingAsBefore() throws {

@@ -23,7 +23,7 @@ private func collect(_ stream: AsyncStream<HostOutput>) async -> [HostOutput] {
     return all
 }
 
-@Test func configurationIsStrict() throws {
+@Test(.timeLimit(.minutes(2))) func configurationIsStrict() throws {
     let (folder, good) = try fixture("")
     defer { try? FileManager.default.removeItem(at: folder) }
     #expect(good.environment == synthetic)
@@ -50,7 +50,7 @@ private func collect(_ stream: AsyncStream<HostOutput>) async -> [HostOutput] {
 
 private final class BundleMarker {}
 
-@Test func childGetsOnlyTheInheritedEnvironmentAndLineIO() async throws {
+@Test(.timeLimit(.minutes(2))) func childGetsOnlyTheInheritedEnvironmentAndLineIO() async throws {
     let (folder, configuration) = try fixture("""
     /usr/bin/env | /usr/bin/sort
     echo "cwd=$(pwd -P)"
@@ -76,7 +76,7 @@ private final class BundleMarker {}
     #expect(!host.send(OperatorAction.stop.line(revision: 0)))
 }
 
-@Test func closeTerminatesAChildThatIgnoresEOFAndTERM() async throws {
+@Test(.timeLimit(.minutes(2))) func closeTerminatesAChildThatIgnoresEOFAndTERM() async throws {
     let (folder, configuration) = try fixture("trap '' TERM; echo ready; while :; do /bin/sleep 0.1; done")
     defer { try? FileManager.default.removeItem(at: folder) }
     let host = HostProcess(configuration)
@@ -92,7 +92,7 @@ private final class BundleMarker {}
     await host.close()
 }
 
-@Test func lineReaderBoundsInput() async {
+@Test(.timeLimit(.minutes(2))) func lineReaderBoundsInput() async {
     let (stream, continuation) = AsyncStream.makeStream(of: HostOutput.self)
     let reader = LineReader(continuation)
     #expect(reader.consume(Data("{\"a\":".utf8)))
@@ -102,7 +102,7 @@ private final class BundleMarker {}
     #expect(await collect(stream) == [.line(Data("{\"a\":1}".utf8)), .overflow])
 }
 
-@Test func unattendedPublishedConfigurationIsValidated() throws {
+@Test(.timeLimit(.minutes(2))) func unattendedPublishedConfigurationIsValidated() throws {
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent("hafatv-unatt-" + UUID().uuidString)
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
     defer { try? FileManager.default.removeItem(at: folder) }

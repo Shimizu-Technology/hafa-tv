@@ -48,6 +48,7 @@ private actor Script: VizioTransport {
     }
 }
 
+@Suite(.timeLimit(.minutes(2)))
 struct VizioChannelTests {
     private let id = UUID()
     private func start(_ peer: VizioChannel, _ target: Target) async throws {

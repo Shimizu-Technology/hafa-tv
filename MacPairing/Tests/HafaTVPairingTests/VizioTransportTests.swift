@@ -6,7 +6,7 @@ private let pin = Data(repeating: 7, count: 32)
 // Construct a private fixture in memory. Never open a socket.
 private let address = [10, 0, 0, 7].map(String.init).joined(separator: ".")
 
-@Test func onlySelectedPrivateEndpointAndLeaf() throws {
+@Test(.timeLimit(.minutes(2))) func onlySelectedPrivateEndpointAndLeaf() throws {
     for host in ["192.0.2.1", "127.0.0.1", "localhost", "::1", "10.0.0.7@invalid", "10.0.0.007", "10.7"] {
         #expect(throws: PairingFailure.reconfirmDevice) {
             try PairingEndpoint(address: host, port: 7345, pin: pin)
@@ -28,7 +28,7 @@ private let address = [10, 0, 0, 7].map(String.init).joined(separator: ".")
     }
 }
 
-@Test func pairingTransportLimitsHeadersMethodsAndPaths() throws {
+@Test(.timeLimit(.minutes(2))) func pairingTransportLimitsHeadersMethodsAndPaths() throws {
     let endpoint = try PairingEndpoint(address: address, port: 7345, pin: pin)
     let token = try PairingToken(bytes: Data("fixture".utf8))
     let info = "/state/device/deviceinfo"
@@ -58,7 +58,7 @@ private let address = [10, 0, 0, 7].map(String.init).joined(separator: ".")
     }
 }
 
-@Test func sessionDoesNotPersistAndClosedTransportRejectsBeforeIO() async throws {
+@Test(.timeLimit(.minutes(2))) func sessionDoesNotPersistAndClosedTransportRejectsBeforeIO() async throws {
     let config = PinnedTransport.configuration()
     #expect(config.httpCookieStorage == nil)
     #expect(config.urlCache == nil)

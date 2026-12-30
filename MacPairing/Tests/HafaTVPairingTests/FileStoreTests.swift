@@ -10,7 +10,7 @@ private func scratch() throws -> URL {
     return url
 }
 
-@Test func storeRejectsLinksWrongOwnerAndBroadPermissions() throws {
+@Test(.timeLimit(.minutes(2))) func storeRejectsLinksWrongOwnerAndBroadPermissions() throws {
     let url = try scratch()
     defer { try? FileManager.default.removeItem(at: url) }
     let dir = try PrivateDirectory(url.path)
@@ -34,7 +34,7 @@ private func scratch() throws -> URL {
     #expect(throws: PairingFailure.self) { try dir.data("Data.json") }
 }
 
-@Test func replaceUnsafeReplacesBadTurnEntryWithoutFollowingLinksWhileKeepingStrictRead() throws {
+@Test(.timeLimit(.minutes(2))) func replaceUnsafeReplacesBadTurnEntryWithoutFollowingLinksWhileKeepingStrictRead() throws {
     let url = try scratch()
     defer { try? FileManager.default.removeItem(at: url) }
     let dir = try PrivateDirectory(url.path)
@@ -74,7 +74,7 @@ private func scratch() throws -> URL {
     #expect(lstat(turnURL.path, &info) == 0 && (info.st_mode & 0o777) == 0o600 && info.st_nlink == 1)
 }
 
-@Test func credentialSurvivesReopenButNeverChangesIdentity() throws {
+@Test(.timeLimit(.minutes(2))) func credentialSurvivesReopenButNeverChangesIdentity() throws {
     let url = try scratch()
     defer { try? FileManager.default.removeItem(at: url) }
     let dir = try PrivateDirectory(url.path)
@@ -102,7 +102,7 @@ private func scratch() throws -> URL {
     #expect(try !reopened.paired)
 }
 
-@Test func panelParserRejectsUnknownPowerAndAmbiguousInput() {
+@Test(.timeLimit(.minutes(2))) func panelParserRejectsUnknownPowerAndAmbiguousInput() {
     #expect(PanelReader.power(Data(#"{"ITEM":{"VALUE":1}}"#.utf8)) == true)
     #expect(PanelReader.power(Data(#"{"ITEMS":[{"VALUE":0}]}"#.utf8)) == false)
     #expect(PanelReader.power(Data(#"{"ITEM":{"VALUE":2}}"#.utf8)) == nil)
@@ -111,7 +111,7 @@ private func scratch() throws -> URL {
     #expect(PanelReader.smartCast(Data(#"{"ITEMS":[{"VALUE":"Cast"},{"VALUE":"HDMI"}]}"#.utf8)) == nil)
 }
 
-@Test func serviceLogIsAppendOnlyAndRejectsLinksAndUnsafeModes() throws {
+@Test(.timeLimit(.minutes(2))) func serviceLogIsAppendOnlyAndRejectsLinksAndUnsafeModes() throws {
     let url = try scratch()
     defer { try? FileManager.default.removeItem(at: url) }
     let dir = try PrivateDirectory(url.path)
@@ -155,7 +155,7 @@ private let powerOff = #"{"STATUS":{"RESULT":"SUCCESS"},"ITEM":{"VALUE":0}}"#
 private let input = #"{"STATUS":{"RESULT":"SUCCESS"},"ITEMS":[{"VALUE":"CAST"}]}"#
 private let badStatus = #"{"STATUS":{"RESULT":"FAILED"}}"#
 
-@Test func watcherToleratesReadFailuresAndRefreshesTheReaderBeforeTeardown() async throws {
+@Test(.timeLimit(.minutes(2))) func watcherToleratesReadFailuresAndRefreshesTheReaderBeforeTeardown() async throws {
     let first = PollFixture([.failure(.unavailable), .success(powerOff),
                              .success(powerOn), .success(badStatus),
                              .success(powerOn), .success(input), .failure(.unavailable)])
@@ -175,7 +175,7 @@ private let badStatus = #"{"STATUS":{"RESULT":"FAILED"}}"#
     #expect(await second.closes == 1)
 }
 
-@Test func watcherThirdFailureRequiresReconnectAndTrustFailuresAreImmediate() async throws {
+@Test(.timeLimit(.minutes(2))) func watcherThirdFailureRequiresReconnectAndTrustFailuresAreImmediate() async throws {
     let fixture = PollFixture([.success(badStatus), .failure(.unavailable), .success(badStatus),
                                .failure(.reconfirmDevice), .success(#"{"STATUS":{"RESULT":"PAIRING_DENIED"}}"#)])
     let denials = OSAllocatedUnfairLock(initialState: 0)
@@ -190,7 +190,7 @@ private let badStatus = #"{"STATUS":{"RESULT":"FAILED"}}"#
     #expect(denials.withLock { $0 } == 1)
 }
 
-@Test func pauseSnapshotSurvivesReplacementAndRemovalButStillRejectsHardLinks() throws {
+@Test(.timeLimit(.minutes(2))) func pauseSnapshotSurvivesReplacementAndRemovalButStillRejectsHardLinks() throws {
     let url = try scratch()
     defer { try? FileManager.default.removeItem(at: url) }
     let dir = try PrivateDirectory(url.path)

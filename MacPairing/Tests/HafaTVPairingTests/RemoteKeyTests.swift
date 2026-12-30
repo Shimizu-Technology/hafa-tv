@@ -64,6 +64,7 @@ private func eventually(_ condition: @Sendable () async -> Bool) async throws {
     }
 }
 
+@Suite(.timeLimit(.minutes(2)))
 struct RemoteKeyTests {
     @Test func everyKeyIsOneExactPressAndNothingElseLeavesTheMac() throws {
         let expected: [RemoteKey: (Int, Int)] = [

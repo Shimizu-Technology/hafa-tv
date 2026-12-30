@@ -991,7 +991,8 @@ private func reading(at time: ContinuousClock.Instant) -> PanelObservation {
     PanelObservation(reading: .unknown, identity: ReadingIdentity(sha256: "synthetic"), arrivedAt: time)
 }
 
-@Suite(.serialized)
+@Suite(.serialized,
+       .timeLimit(.minutes(2)))
 struct GameServiceTests {
 
     // MARK: Games off

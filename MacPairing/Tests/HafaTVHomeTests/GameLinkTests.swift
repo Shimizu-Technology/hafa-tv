@@ -391,7 +391,7 @@ private func fixedAttempt(_ byte: UInt8) -> GameAttemptID {
     #expect(link.lastShown(for: expectedID) == nil)
 }
 
-@Test func directoryChecksLeftoverCleanupUmaskAndPermissions() throws {
+@Test(.timeLimit(.minutes(2))) func directoryChecksLeftoverCleanupUmaskAndPermissions() throws {
     let sandbox = try SocketSandbox()
     defer { sandbox.cleanup() }
     let fm = FileManager.default
@@ -1149,7 +1149,7 @@ private final class AttemptSequence: @unchecked Sendable {
     #expect(link.lastShown(for: attempt2) == t2)
 }
 
-@Test func rejectsDirectoryWithExtendedACL() throws {
+@Test(.timeLimit(.minutes(2))) func rejectsDirectoryWithExtendedACL() throws {
     let sandbox = try SocketSandbox()
     defer { sandbox.cleanup() }
 
