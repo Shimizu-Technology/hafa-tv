@@ -26,7 +26,7 @@ const VILLAGERS = [840, 725, 660, 595, 525, 465, 390]
 
 const tick = ms => steps(ms) * STEP_MS
 const hundredths = ms => Math.round(ms / 10)
-const newTrack = () => ({ at: -Infinity, first: Infinity, gone: null, pose: null, changedAt: null, seatSince: null, standing: false })
+const newTrack = () => ({ at: -Infinity, first: Infinity, gone: null, pose: null, changedAt: null, stance: null, standing: false })
 const newLane = () => ({
   rest: null, calm: null, armed: false, strikes: 0, early: null, bad: null, last: null, candidate: null,
   hit: null, entered: false, observedAt: -Infinity, history: [],
@@ -60,7 +60,7 @@ function open(round, n, at) {
   }
 }
 
-function look(track, place, at) {
+function look(track, place, at, measureBefore) {
   if (!place.here) {
     track.gone ??= at
     if (at - track.gone >= GONE_MS) track.first = Infinity
@@ -76,7 +76,7 @@ function look(track, place, at) {
     track.first = time
     track.pose = pose
     track.changedAt = null
-    track.seatSince = null
+    track.stance = null
     track.standing = false
   }
   const different = changedPlayer(track.pose, pose)
@@ -85,16 +85,16 @@ function look(track, place, at) {
   const replaced = different && time - track.changedAt >= 330
   if (replaced) {
     // Drop the old person's size and neutral origin before any move is compared.
-    Object.assign(track, { first: time, pose, changedAt: null, standing: false, seatSince: null })
+    Object.assign(track, { first: time, pose, changedAt: null, standing: false, stance: null })
   }
   track.at = time
-  if (pose.down && !different) {
-    if (!pose.stands) Object.assign(track, { standing: false, seatSince: null })
-    else {
-      track.seatSince ??= time
-      track.standing ||= time - track.seatSince >= 500
-    }
-  }
+  // Classify only during the warning and after a steady posture. A duck on "go" must not turn into a chair.
+  if (pose.down && !different && time < measureBefore) {
+    const last = track.stance
+    if (!last || last.stands !== pose.stands || Math.abs(last.top - pose.top) > pose.torso * 0.13) {
+      track.stance = { at: time, stands: pose.stands, top: pose.top }
+    } else if (time - last.at >= 500) track.standing = last.stands
+  } else track.stance = null
   return { at: time, pose, points: place.points, newFace: came || replaced, uncertain: different }
 }
 
@@ -266,7 +266,7 @@ export function playRound(round, places, { at }) {
     return
   }
 
-  const seen = places.map((place, i) => look(round.tracks[i], place, at))
+  const seen = places.map((place, i) => look(round.tracks[i], place, at, duel.cue - 220))
   if (at >= DUELS.length * SLOT_MS) {
     if (round.phase !== END) duel.changed = at
     round.phase = END
@@ -306,7 +306,8 @@ export function showRound(round) {
     if (lane.hit) return HIT
     if (!fresh(track, round.at)) return OUT
     if (track.first > duel.cue - BACK_MS) return RETURNING
-    if (lane.strikes) return lane.strikes === 1 ? EARLY : TWICE
+    if (lane.strikes >= 2) return TWICE
+    if (lane.strikes === 1 && !lane.armed) return EARLY
     return lane.armed ? READY : RESET
   })
   return [round.n, phase, duel.moves, duel.side, flags, round.score, round.wet, duel.verdict,

@@ -269,6 +269,15 @@
     }
   }
 
+  function tile(move, on, way) {
+    // Only Point and Stretch change with direction, and no duel uses more than two signs. The first frame after
+    // changing stations can draw two new cards within the TV budget.
+    var direction = move === 5 || move === 6 ? way : 0
+    var key = move + '/' + on + '/' + direction
+    if (!tiles[key]) tiles[key] = kit.drawn(244, 199, function (g) { paintTile(g, move, on, direction - 1) })
+    return tiles[key]
+  }
+
   function paintFake(g, kind) {
     board(g, 7, 5, 230, 186, RED)
     shape(g, [92, 51, 152, 51, 177, 77, 177, 130, 152, 155, 92, 155, 67, 130, 67, 77], '#ffe6ba', INK, 4)
@@ -307,7 +316,7 @@
     board(g, 265, 79, 430, 330, '#284e49')
     kit.write('Quick Draw', 480, 124, 64, CREAM)
     kit.write('Move on the gecko’s sign', 480, 180, 27, CREAM)
-    g.drawImage(tiles[0][on ? 1 : 0][1], 386, 210, 188, 152)
+    g.drawImage(tile(0, on ? 1 : 0, 1), 386, 210, 188, 152)
     drawGecko(g, on ? 1 : 0, ms, still)
     var left = on ? [194, 116] : null
     g.save()
@@ -471,7 +480,7 @@
       kit.fit(end, 480, 168, 55, 368, CREAM)
       kit.write('Seven duels', 480, 223, 27, YELLOW)
     } else if (phase === REPLAY) {
-      var said = verdict === DRAW ? 'Both soaked!' : verdict === LEFT ? labels[0] + ' wins!' : verdict === RIGHT ? labels[1] + ' wins!' : 'Hold that pose!'
+      var said = verdict === DRAW ? 'Both soaked!' : verdict === LEFT ? labels[0] + ' wins!' : verdict === RIGHT ? labels[1] + ' wins!' : 'No splash!'
       if (solo && verdict === LEFT) said = 'You win!'
       board(g, 330, 113, 300, 120, verdict ? GREEN : '#805836')
       kit.write(replay ? 'SLOW MOTION' : 'DUEL ' + (n + 1), 480, 139, 18, YELLOW)
@@ -493,9 +502,9 @@
       if (move === 6 && !solo) way = 1
       var active = phase === GO ? 1 : 0
       if (!solo && show[2][1] !== move) {
-        g.drawImage(tiles[move][active][way], 298, 98, 181, 148)
-        g.drawImage(tiles[show[2][1]][active][show[3][1] + 1], 482, 98, 181, 148)
-      } else g.drawImage(tiles[move][active][way], 358, 96)
+        g.drawImage(tile(move, active, way), 298, 98, 181, 148)
+        g.drawImage(tile(show[2][1], active, show[3][1] + 1), 482, 98, 181, 148)
+      } else g.drawImage(tile(move, active, way), 358, 96)
       if (phase === WAIT) plaque(g, 'Wait…', 480, 306, 148, 27)
     } else plaque(g, 'Hands down', 480, 187, 235, 34, '#805836')
 
@@ -519,11 +528,7 @@
       stool = kit.drawn(100, 121, paintStool)
       geckos = [0, 1, 2, 3].map(function (mood) { return kit.drawn(216, 156, function (g) { paintGecko(g, mood) }) })
       hats = HATS.map(function (colour) { return kit.drawn(121, 63, function (g) { paintHat(g, colour) }) })
-      tiles = WORDS.map(function (_, move) {
-        return [0, 1].map(function (live) {
-          return [-1, 0, 1].map(function (way) { return kit.drawn(244, 199, function (g) { paintTile(g, move, live, way) }) })
-        })
-      })
+      tiles = {}
       fakeTiles = [1, 2].map(function (kind) { return kit.drawn(244, 199, function (g) { paintFake(g, kind) }) })
     },
     unmount: function () { kit = art = village = geckos = stool = tiles = fakeTiles = hats = null },

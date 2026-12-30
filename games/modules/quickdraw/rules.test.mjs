@@ -175,6 +175,7 @@ test('a large replacement gets a new quiet origin, and a chair with visible legs
     cast: [replaced, reacts(480, { chair: true })],
     onStep(round) {
       if (round.n === 4 && round.duel.peek) assert.deepEqual(round.duel.moves, [HOP, STRETCH])
+      if (round.n === 2 && round.phase === GO) assert.deepEqual(showRound(round)[13], [0, 1])
     },
   })
   assert.ok(results.every(({ hits }) => hits.every(Number.isFinite)), JSON.stringify(results))
@@ -274,4 +275,25 @@ test('the solo camera best follows the room from one game to the next', async ()
   playBodyRound(table, { a: constPose() })
   const next = playBodyRound(table, { a: constPose() })
   assert.equal(next.result.best, first.result.best)
+})
+
+test('a late TV can draw both standing players and two jets halfway through a tied replay', async t => {
+  const table = await startTable({ folder, players: 2, options: { people: 'two' } })
+  const cold = await pretendBodyTv(folder)
+  const a = helloThen(person(0, 2, { sits: false, miss: false, reaction: 275 }))
+  const b = helloThen(person(1, 2, { sits: false, miss: false, reaction: 275 }))
+  openCamera(table)
+  playBodyRound(table, { a, b })
+  let sampled = false
+  playBodyRound(table, { a, b, onStep(numbers, tick, live) {
+    const show = numbers[4]
+    if (sampled || show[1] !== REPLAY || show[7] !== DRAW || numbers[1][0] * STEP - show[11] * 10 < 1050) return
+    sampled = true
+    cold.paint(table, numbers)
+    const bytes = Buffer.byteLength(live.frame(tick).json)
+    assert.ok(cold.draws < 1500 && bytes < 1024, `${cold.draws} calls, ${bytes} bytes`)
+    assert.equal(cold.sounds.filter(name => name === 'drawGo').length, 0)
+    t.diagnostic(`late TV, tied replay in two: ${cold.draws} calls, ${bytes} bytes`)
+  } })
+  assert.ok(sampled)
 })
