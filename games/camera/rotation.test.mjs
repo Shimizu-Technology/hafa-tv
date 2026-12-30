@@ -175,6 +175,23 @@ for (const people of [1, 2]) {
   }
 }
 
+for (const [from, to] of [[90, -90], [-90, 90]]) {
+  for (const size of [0.5, 1]) {
+    test(`two people, the second ${size}× as large: the phone laid on its other side is found again, ${from}° to ${to}°`, () => {
+      const rotation = createRotation()
+      let at = 0
+      const see = right => {
+        const body = turnedBody(rotation.next() - right)
+        return rotation.see([body, scaleBody(body, size)], at += 40)
+      }
+      for (let i = 0; i < 100; i++) see(from)
+      assert.equal(see(from).turn, from)
+      for (let i = 0; i < 100; i++) see(to)
+      assert.deepEqual(see(to), { turn: to, use: true }, 'within four seconds')
+    })
+  }
+}
+
 test('a bigger person with a shoulder cut off does not take looks from the upright player', () => {
   const rotation = createRotation()
   const atEdge = scaleBody(sideways, 2)

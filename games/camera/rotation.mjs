@@ -137,7 +137,7 @@ export function createRotation(preferred = 0) {
       // Prefer the browser angle for a sizable standing player. A sideways rival can reopen the search.
       if (trial === active && trial !== 0 && bodies.length > 1 && rivals.some(wrongWay)) lastSidewaysAt = at
       const seen = trial === 0 ? rivals.some(stands)
-        : leader !== null && stands(leader) && at - lastSidewaysAt >= SIDEWAYS_GRACE_MS
+        : leader !== null && stands(leader) && (trial !== active || at - lastSidewaysAt >= SIDEWAYS_GRACE_MS)
       if (uprightLooks >= CONFIRM_LOOKS) return seeConfirmed(leader, seen, at)
 
       const use = trial === active
