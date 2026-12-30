@@ -1,4 +1,5 @@
-// The shared phone panel and set-up on real pages, in a headless Chrome. Skipped where there is none. The game is Star Reach.
+// The shared phone panel and set-up on real pages, in a headless Chrome. Skipped where there is none. The game is Star Reach,
+// and Bubble Pop for one that nobody can play with a thumb.
 // PICTURES=<folder> keeps a picture of the phone at every size.
 
 import assert from 'node:assert/strict'
@@ -6,20 +7,20 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { startFixtureServer } from '../fixture-server.mjs'
 import { until } from '../live/tv-server.mjs'
-import { SAMPLES_DIR } from '../modules.mjs'
+import { MODULES_DIR, SAMPLES_DIR } from '../modules.mjs'
 import { openBrowser } from '../test-browser.mjs'
 
 const WATCH = `window.wrong = []; addEventListener('error', ev => wrong.push(ev.message)); addEventListener('unhandledrejection', ev => wrong.push(String(ev.reason)))`
 // This server has no camera page. `there` pretends it does.
 const pretend = there => `const ask = window.fetch; window.fetch = (to, how) => String(to) === '/camera' ? Promise.resolve(new Response('', { status: ${there ? 200 : 404} })) : ask(to, how)`
 const says = text => `document.body.innerText.includes(${JSON.stringify(text)})`
-const press = text => `(() => { const button = [...document.querySelectorAll('.game-reach button')].find(node => !node.disabled && node.innerText.includes(${JSON.stringify(text)})); button?.click(); return Boolean(button) })()`
+const press = text => `(() => { const button = [...document.querySelectorAll('.game-reach button, .game-bubbles button')].find(node => !node.disabled && node.innerText.includes(${JSON.stringify(text)})); button?.click(); return Boolean(button) })()`
 const SIZES = [[320, 568], [390, 844], [844, 390]]
 
-async function open(t, { camera }) {
+async function open(t, { camera, game = 'reach' }) {
   const browser = await openBrowser(t)
   if (!browser) { t.skip('no Chrome here'); return null }
-  const server = await startFixtureServer({ moduleDirs: [SAMPLES_DIR], restartDelayMs: null })
+  const server = await startFixtureServer({ moduleDirs: [MODULES_DIR, SAMPLES_DIR], restartDelayMs: null })
   t.after(() => server.close())
   const tv = await browser.page({ width: 1280, height: 720, url: 'about:blank' })
   const phone = await browser.page({ width: 320, height: 568, mobile: true, url: 'about:blank' })
@@ -32,7 +33,7 @@ async function open(t, { camera }) {
   await phone.until(`document.querySelector('.btn-who')?.click() || document.querySelector('.player-bar, .play-shell') !== null`)
   const room = () => server.getRoom().getState()
   const go = command => assert.ok(server.hub.dispatch(command).ok, command.type)
-  go({ type: 'start-game', tokenHash: room().players[0].tokenHash, game: 'reach', stage: room().stageNumber })
+  go({ type: 'start-game', tokenHash: room().players[0].tokenHash, game, stage: room().stageNumber })
   return { server, tv, phone, room, skip: () => go({ type: 'operator-skip', stage: room().stageNumber }), state: () => room().game.state }
 }
 
@@ -41,7 +42,7 @@ async function fits(page, name) {
   for (const [width, height] of SIZES) {
     await page.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: true })
     await page.until(`innerWidth === ${width}`)
-    const boxes = await page.run(`[...document.querySelectorAll('.game-reach button')].map(node => { const box = node.getBoundingClientRect(); return [node.innerText, Math.round(box.left), Math.round(box.top), Math.round(box.right), Math.round(box.bottom)] })`)
+    const boxes = await page.run(`[...document.querySelectorAll('.game-reach button, .game-bubbles button')].map(node => { const box = node.getBoundingClientRect(); return [node.innerText, Math.round(box.left), Math.round(box.top), Math.round(box.right), Math.round(box.bottom)] })`)
     if (process.env.PICTURES) await page.shot(join(process.env.PICTURES, `phone-${name}-${width}x${height}.png`))
     assert.ok(boxes.length > 0)
     for (const [name, left, top, right, bottom] of boxes) {
@@ -103,4 +104,32 @@ test('a server without a camera: a thumb plays, rests and goes on', { timeout: 6
   while (room().status === 'playing') skip()
   await tv.until(says('Results'))
   for (const page of [tv, phone]) assert.deepEqual(await page.run('wrong'), [])
+})
+
+test('a game nobody can play with a thumb says kindly what it needs, on the phone and the TV', { timeout: 60_000 }, async t => {
+  const all = await open(t, { camera: false, game: 'bubbles' })
+  if (!all) return
+  const { tv, phone, skip } = all
+  await phone.until(says('This game needs a camera'))
+  for (const words of ['thumb', 'This phone']) assert.equal(await phone.run(says(words)), false, words)
+  for (const [width, height] of SIZES) {
+    await phone.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: true })
+    await phone.until(`innerWidth === ${width}`)
+    if (process.env.PICTURES) await phone.shot(join(process.env.PICTURES, `phone-no-camera-${width}x${height}.png`))
+    assert.equal(await phone.run('document.documentElement.scrollWidth <= innerWidth'), true, `${width}`)
+  }
+  skip()
+  await tv.until(says('This game needs a camera.'))
+  for (const page of [tv, phone]) assert.deepEqual(await page.run('wrong'), [])
+})
+
+test('with a camera page the same game has only cameras to choose from', { timeout: 60_000 }, async t => {
+  const all = await open(t, { camera: true, game: 'bubbles' })
+  if (!all) return
+  const { phone } = all
+  await phone.until(says('Which device is the camera?'))
+  for (const words of ['This phone', 'Another phone or iPad']) assert.ok(await phone.run(says(words)), words)
+  assert.equal(await phone.run(says('thumb')), false)
+  await fits(phone, 'which-bubbles')
+  assert.deepEqual(await phone.run('wrong'), [])
 })
