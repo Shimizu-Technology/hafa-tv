@@ -260,5 +260,7 @@ async function show({ id, two, out, watch }) {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const [id, ...args] = process.argv.slice(2)
   const value = name => (args.includes(name) ? args[args.indexOf(name) + 1] : null)
-  await show({ id, two: args.includes('--two'), out: resolve(value('--out') ?? '.'), watch: Number(value('--watch') ?? 0) })
+  // Not awaited here: a game's bot may import this file, and would wait for it for ever.
+  show({ id, two: args.includes('--two'), out: resolve(value('--out') ?? '.'), watch: Number(value('--watch') ?? 0) })
+    .catch(error => { console.error(error); process.exitCode = 1 })
 }
