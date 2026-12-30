@@ -46,7 +46,16 @@ text-align:center;font-size:2.1vw;line-height:1.35;word-wrap:break-word;overflow
 @keyframes glow{0%,100%{opacity:1}50%{opacity:.35}}
 @keyframes fall{0%{transform:translate3d(0,0,0)}25%{transform:translate3d(1.6vw,29vh,0) rotate(45deg)}50%{transform:translate3d(0,58vh,0) rotate(90deg)}75%{transform:translate3d(-1.6vw,87vh,0) rotate(135deg)}100%{transform:translate3d(0,116vh,0) rotate(180deg)}}
 @keyframes drift{0%{transform:translate3d(0,0,0)}33%{transform:translate3d(-2.4vw,38vh,0) rotate(-40deg)}66%{transform:translate3d(-.6vw,77vh,0) rotate(-80deg)}100%{transform:translate3d(-3vw,116vh,0) rotate(-120deg)}}
-/* Fireworks: thin rays that open and go, and soft sparks that stay a little longer and sink. */
+/* New Year: the garland, foil that turns as it falls, and fireworks: trails that open and go, and soft sparks that stay a little longer and sink. */
+#theme .garland{height:6.875vw}
+#theme .shine{animation:shine 6s ease-in-out infinite}
+#theme .shine.late{animation-delay:-3s}
+#theme .bit{position:absolute;top:-3vw;border-radius:.06vw;box-shadow:0 0 .1vw rgba(4,9,13,.55);animation:flutter 18s linear infinite;will-change:transform}
+#theme .other{animation-name:tumble}
+#theme.beside~main #message{background:rgba(4,9,13,.92)} /* Nothing shines through where somebody reads. */
+@keyframes shine{0%,30%,100%{opacity:0}12%{opacity:1}}
+@keyframes flutter{0%{transform:translate3d(0,0,0) rotate3d(1,.3,.5,0deg)}25%{transform:translate3d(1.8vw,29vh,0) rotate3d(1,.3,.5,500deg)}50%{transform:translate3d(-.4vw,58vh,0) rotate3d(1,.3,.5,1000deg)}75%{transform:translate3d(-2vw,87vh,0) rotate3d(1,.3,.5,1500deg)}100%{transform:translate3d(0,116vh,0) rotate3d(1,.3,.5,2000deg)}}
+@keyframes tumble{0%{transform:translate3d(0,0,0) rotate3d(.4,1,-.6,0deg)}33%{transform:translate3d(-2.6vw,38vh,0) rotate3d(.4,1,-.6,560deg)}66%{transform:translate3d(.6vw,77vh,0) rotate3d(.4,1,-.6,1120deg)}100%{transform:translate3d(-2.4vw,116vh,0) rotate3d(.4,1,-.6,1700deg)}}
 #theme .burst{position:absolute}
 #theme .burst svg{height:100%;opacity:0}
 #theme .rays{animation:open 15s linear infinite}
@@ -64,9 +73,14 @@ text-align:center;font-size:2.1vw;line-height:1.35;word-wrap:break-word;overflow
 text-shadow:0 0 .1vw #04090d,0 0 .16vw #04090d,0 0 .2vw #04090d,0 0 .4vw rgba(4,9,13,.7);
 background:radial-gradient(farthest-side at 0 100%,rgba(4,9,13,.42),rgba(4,9,13,.36) 50%,rgba(4,9,13,.12) 80%,rgba(4,9,13,0))}
 #rest-clock{font-size:2.4vw;line-height:1.1}
-/* The last ten seconds of the year and the minute after it stand where the clock is, and grow upwards from there. */
-#rest .counts{font-size:5vw;line-height:1;margin-top:-4.6vh}
-#rest .greets{font-size:3.2vw;margin-top:-1.4vh}
+/* The last ten seconds of the year stand large in the middle, between the fireworks. The greeting begins there too, and then
+   goes to where the clock is, off the faces, for the rest of its minute. */
+#rest .counts,#rest .greets{color:#ffd968}
+#rest .counts{position:absolute;left:0;bottom:21vh;width:100vw;text-align:center;font-size:20vw;font-weight:700;line-height:1.1;letter-spacing:-.04em;
+text-shadow:0 0 .3vw #04090d,0 .2vw .5vw #04090d,0 0 4vw rgba(4,9,13,.6);animation:beat 1s cubic-bezier(.2,.8,.3,1) infinite}
+#rest .greets{font-size:3.2vw;font-weight:700;margin-top:-1.4vh;transform-origin:0 100%;animation:arrive 11s ease-in-out both}
+@keyframes beat{0%{transform:scale(1.22);opacity:.4}22%,70%{transform:scale(1);opacity:1}100%{transform:scale(.97);opacity:.85}}
+@keyframes arrive{0%{transform:translate3d(11vw,-38vh,0) scale(1.6);opacity:0}7%,72%{transform:translate3d(11vw,-38vh,0) scale(2.3);opacity:1}100%{transform:translate3d(0,0,0) scale(1);opacity:1}}
 #clock.greets{font-size:4.4vw;letter-spacing:-.03em;line-height:1.1}
 .rest-how{margin-left:2vw;padding:.45vw 1.1vw;border-radius:.8vw;background:rgba(4,9,13,.46);font-size:1.9vw;white-space:nowrap}
 /* Left on the remote: when this photo was on. It stands where "Press OK for apps" was. */
@@ -141,7 +155,7 @@ button[data-unavailable="true"] .art{opacity:.32;filter:grayscale(1)}
 .reconnecting #games{opacity:.45;transform:none;transition:none;box-shadow:none}
 /* What it is about is not in the row but above its right end. */
 .caption.aside{left:auto;right:5vw;top:74.6vh;width:auto;max-width:19.4vw;padding:.4vw .8vw;border-radius:.8vw;background:rgba(4,9,13,.62);text-align:right}
-@media(prefers-reduced-motion:reduce){#theme .flake{display:none}#theme .glow{animation:none}#theme .burst svg{animation:none;opacity:.7}#theme .burst:nth-child(n+4){display:none}#theme:not(.beside) .wait{visibility:visible}button,#backdrop>img,#backdrop>.portrait{transition:none}button:focus{transform:none}.resting:before,.resting header,.resting .clock,.resting nav,.resting .caption,.resting #rest,.resting #taken{transition:none}}
+@media(prefers-reduced-motion:reduce){#theme .flake,#theme .bit{display:none}#theme .glow,#theme .shine,#rest .counts,#rest .greets{animation:none}#theme .burst svg{animation:none;opacity:.7}#theme .burst:nth-child(n+4){display:none}#theme:not(.beside) .wait{visibility:visible}button,#backdrop>img,#backdrop>.portrait{transition:none}button:focus{transform:none}.resting:before,.resting header,.resting .clock,.resting nav,.resting .caption,.resting #rest,.resting #taken{transition:none}}
 @media(prefers-reduced-motion:reduce){#games:focus{transform:none}.resting #games{transition:none}}
 @media(max-aspect-ratio:4/3){
   .brand{font-size:3vw}.brand svg{width:5vw;margin-right:1.4vw}#check{font-size:2.3vw}
