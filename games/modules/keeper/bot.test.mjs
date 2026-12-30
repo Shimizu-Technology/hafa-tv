@@ -17,7 +17,7 @@ export function person(place, count, { arm = 145, reaction = 390, sits = false, 
     if (ms < last || clock <= 0) { shot = 0; hands = down; side = 0 }
     last = ms
     hands = hands.length ? hands : down
-    const [, turn = [], balls = []] = show
+    const [turn = [], balls = []] = show[1]?.[place] ?? []
     const [n, who, kind, , , , impact] = turn
     if (n && n !== shot) { shot = n; first = ms }
     const goes = who === place && ms - first >= reaction && ms < impact + 520

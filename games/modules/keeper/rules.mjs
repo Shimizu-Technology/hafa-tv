@@ -18,32 +18,50 @@ const SHOULDERS = 205
 export const LANES = { 1: [[175, 785]], 2: [[58, 461], [499, 902]] }
 const PATTERN = [
   [ARC, 'high'], [ROLL, 'low'], [BOUNCE, 'wide'], [ARC, 'cup'],
-  [CURVE, 'high'], [BOUNCE, 'low'], [DOUBLE, 'high', 'wide'], [BALLOON, 'cup'],
-  [CURVE, 'wide'], [ROLL, 'low'], [GOLD, 'high'], [DOUBLE, 'wide', 'low'],
-  [GOLD, 'cup'], [ARC, 'wide'],
+  [CURVE, 'high'], [BOUNCE, 'low'], [DOUBLE, 'high', 'wide'], [BALLOON, 'cup'], [CURVE, 'wide'],
+  [ROLL, 'low'], [GOLD, 'high'], [DOUBLE, 'wide', 'low'], [BOUNCE, 'high'],
+  [ARC, 'wide'], [ROLL, 'low'], [ARC, 'high'], [GOLD, 'cup'], [ARC, 'wide'],
 ]
+const SOLO = [
+  1100, 6200, 11300, 16400, 21100, 25150, 29200, 33250, 37300,
+  41350, 44800, 48250, 51700, 55150, 58480, 61810, 65450, 69750,
+]
+const DOUBLES_OFFSET = 2000
+
+function timetable(people, first) {
+  if (people === 1) return SOLO.map((from, i) => [from, 0, i])
+  const alternating = Array.from({ length: 30 }, (_, n) => {
+    const i = Math.floor(n / 2)
+    const second = n % 2
+    const from = 1100 + Math.min(i, 4) * 4350 + Math.max(0, i - 4) * 4100
+    return [from + second * DOUBLES_OFFSET, second ? 1 - first : first, i]
+  })
+  return alternating.concat([[65800, first, 16], [69750, 1 - first, 17]])
+}
 
 const average = (a, b) => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]
 const gap = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1])
 
 export function begin({ people, little, random }) {
   const first = random() < 0.5 ? 0 : 1
-  let way = random() < 0.5 ? -1 : 1
-  const turns = PATTERN.map(([kind, aim, other], i) => {
-    const from = i < 12 ? 1_100 + i * 5_100 : i === 12 ? 63_200 : 68_700
-    const kick = from + (i < 4 ? 1_300 : 1_180)
-    const impact = kick + Math.round((Math.max(1_040, 1_620 - i * 49) + (little ? 130 : 0)) / 10) * 10
-    if (i < 2 || random() < 0.73) way *= -1
-    const who = people === 1 ? 0 : (i + first) % 2
+  const ways = Array.from({ length: people }, () => random() < 0.5 ? -1 : 1)
+  const turns = timetable(people, first).map(([from, who, i], n) => {
+    const [kind, aim, other] = PATTERN[i]
+    // Faster wind-ups make room for the same capture-time decision window on the busy end of the pitch.
+    const windUp = i < 4 ? 1300 : i < 9 || i >= 16 ? 1180 : i < 13 ? 850 : 880
+    const kick = from + windUp
+    const impact = kick + Math.round((Math.max(1040, 1620 - i * 49) + (little ? 130 : 0)) / 10) * 10
+    if (i < 2 || random() < 0.73) ways[who] *= -1
+    const way = ways[who]
     return {
-      n: i + 1, who, from, kick, impact, kind,
-      shooter: i < 4 ? 0 : i < 9 ? 1 : 2, penalty: i >= 12,
+      n: n + 1, who, from, kick, impact, kind,
+      shooter: i < 4 ? 0 : i < 9 ? 1 : 2, penalty: i >= 16,
       aims: other ? [[aim, way], [other, -way]] : [[aim, way]],
       balls: null,
     }
   })
   return {
-    at: 0, turns, next: 0, current: null, people, little, each: [0, 0],
+    at: 0, turns, next: 0, current: Array(people).fill(null), people, little, each: [0, 0],
     saves: 0, catches: 0, goals: 0, outs: 0,
     keepers: Array.from({ length: people }, () => ({ seenAt: -Infinity, points: null, arms: [ARM, ARM], standing: false })),
   }
@@ -104,10 +122,10 @@ function target(round, turn, keeper, [aim, way]) {
   // Preserve the two distinct sides of a double, even when one side has less room.
   if (turn.kind !== DOUBLE && (x < min + 30 || x > max - 30 || (x > 775 && y < 188))) [x, y] = spot(-way)
   // Respect both the score board and the base's camera mirror, including the target ring.
-  const roomAtTop = round.people === 2 && turn.who === 1 && y < 188 ? 752 : max - 30
-  x = clamp(x, min + 30, roomAtTop)
+  x = clamp(x, min + 30, max - 30)
+  const top = x < 254 ? 165 : x > 739 ? 218 : 102
   return {
-    x: Math.round(x), y: Math.round(clamp(y, x < 240 ? 148 : 102, 484)),
+    x: Math.round(x), y: Math.round(clamp(y, top, 484)),
     out: 0, ended: 0, touch: null, caught: false, sawImpact: false,
   }
 }
@@ -165,7 +183,7 @@ function judge(round, turn, ball, place, fresh, at) {
     // At the edges of the time window, require a clearer overlap. A glancing wave well before or
     // after the ball arrives shouldn't count the same as a hand that is there for the ball.
     const earlyOrLate = clamp((Math.abs(seenAt - impact) - 95) / (WINDOW - 95), 0, 1)
-    const hit = touches(ball, points, (round.little ? 6 : 0) - 23 * earlyOrLate)
+    const hit = touches(ball, points, 7 + (round.little ? 6 : 0) - 29 * earlyOrLate)
     if (hit && ball.touch === null) ball.touch = seenAt
     ball.caught ||= hit === CATCH
   }
@@ -186,20 +204,24 @@ export function play(round, places, { at }) {
   if (next && at >= next.from) {
     const keeper = round.keepers[next.who]
     next.balls = next.aims.map(aim => target(round, next, keeper, aim))
-    round.current = next
+    round.current[next.who] = next
     round.next += 1
   }
-  const turn = round.current
-  if (!turn) return
-  for (const ball of turn.balls) judge(round, turn, ball, places[turn.who], fresh[turn.who], at)
+  round.current.forEach((turn, who) => {
+    if (!turn) return
+    for (const ball of turn.balls) judge(round, turn, ball, places[who], fresh[who], at)
+  })
 }
 
 export function show(round) {
-  const turn = round.current
-  const board = [round.each[0] + round.each[1], round.saves, round.next, round.people]
-  if (!turn || turn.balls.every(ball => ball.out && round.at >= ball.ended + SHOW_MS)) return [board, [], []]
-  const { n, who, kind, shooter, from, kick, impact, penalty, balls } = turn
-  return [board, [n, who, kind, shooter, from, kick, impact, Number(penalty)], balls.map(({ x, y, out, ended }) => [x, y, out, ended])]
+  const board = [round.each[0] + round.each[1], round.saves, round.next, round.people, round.turns.length]
+  const latest = round.turns[round.next - 1]
+  const lanes = round.current.map(turn => {
+    if (!turn || (latest.penalty && turn !== latest) || turn.balls.every(ball => ball.out && round.at >= ball.ended + SHOW_MS)) return []
+    const { n, who, kind, shooter, from, kick, impact, penalty, balls } = turn
+    return [[n, who, kind, shooter, from, kick, impact, Number(penalty)], balls.map(({ x, y, out, ended }) => [x, y, out, ended])]
+  })
+  return [board, lanes]
 }
 
 export function result({ each, saves, catches, goals, outs }) {
