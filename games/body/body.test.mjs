@@ -1,13 +1,18 @@
 // The rules every body game shares, played by the made-up people of games/test-body.mjs. The game is Star Reach.
 
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import test from 'node:test'
 import { STEP_MS } from '../live/world.mjs'
 import { MODULES_DIR, loadModules } from '../modules.mjs'
+import { AWAY_MS } from '../room.mjs'
 import { startTable } from '../table.mjs'
+import bot from '../samples/reach/bot.test.mjs'
 import { PEOPLE, helloThen, newCamera, openCamera, playBody, playBodyRound } from '../test-body.mjs'
-import { LEFT_HAND, MIDDLE, NOBODY, SLOW, bodyGame, follow, movedIn, newCrowd, placeOf, readMore } from './body.mjs'
+import { LEFT_HAND, LEFT_SHOULDER, MIDDLE, NOBODY, SLOW, bodyGame, follow, movedIn, newCrowd, placeOf, readMore } from './body.mjs'
 
 const folder = new URL('../samples/reach/', import.meta.url)
 const { stand, up, jump, wave, gone } = PEOPLE
@@ -160,7 +165,55 @@ test('sitting, the middle is where they sat at the hello, and nobody asks for an
   assert.ok(Math.abs((one.points[1][0] + one.points[2][0]) / 2 - 480) < 10, 'and the TV shows them in the middle')
 })
 
+test('in a game one can sit in, whoever stands has the middle everybody has, and whoever sits their own. Each for themselves', () => {
+  const { game, seen, play, seats } = watched({ sit: true })
+  const { state } = game.start({ seats, options: { people: 'two' }, now: 0 })
+  const world = game.world({ ...state, step: 'meet', camera: 'p1' }, { seats })
+  const camera = newCamera({ count: 2, wide: 178, torso: 20 })
+  const says = () => game.frame(world)[2].map(place => place[1])
+  for (let n = 0; n < 60; n++) game.step(world, { p1: sent(camera({ side: 0.7 }, { side: 0.7, sits: true })) })
+  assert.deepEqual(says(), [MIDDLE, 0], 'only the one who stands is asked to come')
+  while (!game.over(world)) game.step(world, { p1: sent(camera({ side: 0.7 }, { side: 0.7, sits: true })) })
+  play({ people: 'two', steps: 300, middles: game.over(world).middles, give: () => sent(camera({ side: 0.7 }, { side: 0.7, sits: true })) })
+  const { places } = seen.at(-1)
+  assert.deepEqual(places.map(({ side }) => side), [70, 0])
+  assert.ok(places[0].points[LEFT_SHOULDER][0] > 270 - 46 + 60, 'and stands beside it on the stage')
+  // Whoever stands and then goes down low in the round doesn't sit all at once.
+  play({ people: 'two', steps: 300, middles: game.over(world).middles, give: n => sent(camera({ side: 0.7, duck: n > 150 ? 1 : 0 }, null)) })
+  assert.equal(seen.at(-1).places[0].side, 70)
+})
+
 // ---------------------------------------------------------------- somebody goes away
+
+test('without somebody in the picture their place says so at once, with the time of the last one they were in', () => {
+  const { seen, play } = watched()
+  const camera = newCamera({ count: 2, age: 100 })
+  play({ people: 'two', steps: 200, give: n => sent(camera({ left: [270, 98] }, {}).map((v, i, all) => (n >= 150 && i >= 3 && i < 36 ? (i === 3 ? 4 : i < 10 ? 0 : -1) : v))) })
+  const last = seen.findLastIndex(({ places: [one] }) => one.here)
+  const [before, first, later] = [seen[last], seen[last + 1], seen[last + 30]]
+  assert.equal(Math.round(before.at - before.places[0].seenAt), 100)
+  assert.ok(first.places[0].points, 'the last pose is still there, for drawing')
+  for (const { places } of [first, later]) assert.equal(places[0].seenAt, before.places[0].seenAt)
+  assert.deepEqual([later.places[0].points, later.places[1].here, later.places[1].seenAt], [null, true, Math.round(later.at - 100)])
+  // Somebody who never came.
+  const alone = watched()
+  alone.play({ people: 'two', steps: 100, give: () => sent(camera({}, null)) })
+  assert.ok(alone.seen.length > 0 && alone.seen.every(({ places: [, b] }) => !b.here && b.seenAt === -Infinity))
+})
+
+test('a phone that goes silent: it stands still 1.2 s after its last word', () => {
+  const { play, game } = watched()
+  const camera = newCamera()
+  const stills = []
+  // As the server gives it: a last word stands for half a second, and then there's none.
+  play({ steps: 260, give(n, world) {
+    stills.push(game.frame(world)[1][1])
+    const ago = Math.max(0, n - 150) * STEP_MS
+    return ago > 500 ? { more: null, moreMs: 0, pressed: false } : sent(camera({}), ago)
+  } })
+  const from = stills.findIndex(sign => sign === SLOW)
+  assert.ok(from - 150 >= 36 && from - 150 <= 38, `${from - 150} steps`)
+})
 
 test('nobody there: everything stands still after 1.2 s, and goes on 0.7 s after they are back', () => {
   const { seen, play, game } = watched()
@@ -192,7 +245,8 @@ test('a glimpse of 0.4 s without anybody takes nothing away, and too near is not
   const { seen, play } = watched()
   const camera = newCamera()
   play({ steps: 160, give: n => sent(camera(n >= 140 && n < 150 ? null : {})) })
-  assert.ok(seen.every(({ places: [one] }) => one.here && one.joints))
+  assert.ok(seen.every(({ places: [one] }) => one.joints && one.points))
+  assert.equal(seen.filter(({ places: [one] }) => !one.here).length, 10, 'and it says from the first look that nobody is there')
   const near = play({ steps: 200, give: n => sent(camera({ sign: n < 100 ? 0 : 1 })) })
   assert.equal(near.still, true)
 })
@@ -260,6 +314,100 @@ test('a camera that never comes, and one that goes away in every step', async ()
   }
 })
 
+// Every way a camera can end in the middle of a round.
+const ENDS = {
+  'it says so': t => t.act('p1', 'camera', { on: 'no' }),
+  'its page is gone': (t, camera) => { camera.isGone = true },
+  'its player leaves': t => t.leave('p1'),
+}
+async function cutAt(clock, end) {
+  const t = await table({}, 3)
+  openCamera(t)
+  meet(t)
+  const real = newCamera()
+  const camera = Object.assign((...who) => (camera.isGone ? undefined : real(...who)), { isGone: false })
+  let had = null
+  const outcome = playBodyRound(t, { a: bot.person(0, 1), camera, onStep(f) {
+    if (had !== null || f[1][0] < clock) return
+    had = f[4][2]
+    end(t, camera)
+  } })
+  return { t, had, outcome }
+}
+
+test('a camera that ends after "go", whichever way: what they have counts, and the round is one of the six', async () => {
+  for (const [name, end] of Object.entries(ENDS)) {
+    const { t, had, outcome } = await cutAt(12 * 30, end)
+    assert.ok(had > 3, `${name}: ${had}`)
+    assert.ok(outcome.result.score >= had, name)
+    assert.deepEqual([t.tv().step, t.tv().off, t.state().camera, t.state().round], ['camera', true, null, 1], name)
+    t.waitForDeadline()
+    assert.equal(t.view().moment.title, `Best: ${outcome.result.score} stars!`, name)
+  }
+})
+
+test('cut off in the 3-2-1, it counts for nothing, and nobody hears a word about it', async () => {
+  for (const [name, end] of Object.entries(ENDS)) {
+    const { t, outcome } = await cutAt(-60, end)
+    assert.equal(outcome.result, null, name)
+    assert.deepEqual([t.tv().step, t.state().round, t.state().results], ['camera', 0, []], name)
+    t.waitForDeadline()
+    assert.equal(t.view().moment.title, 'See you next time!', name)
+  }
+})
+
+test('the colours of a round stay, through its rest too, whoever comes or goes', async () => {
+  const t = await table(two, 3)
+  openCamera(t)
+  meet(t, { b: stand })
+  const { slots } = t.tv()
+  playBodyRound(t, { a: stand, b: stand, onStep(f, tick) {
+    if (tick === 200) t.leave('p2')
+    assert.deepEqual(t.tv().slots, slots)
+  } })
+  assert.equal(t.tv().step, 'rest')
+  assert.deepEqual(t.tv().slots, slots)
+  playBodyRound(t, { a: up, b: stand })
+  assert.notDeepEqual(t.tv().slots, slots, 'and the next round has its own')
+})
+
+test('a rest whose camera is away: it says so, nobody is offered what cannot be, and anybody can go on', async () => {
+  for (const next of ['camera', 'thumb', 'back']) {
+    const t = await table()
+    openCamera(t)
+    meet(t)
+    t.skip()
+    t.wait(10_100)
+    assert.deepEqual([t.phone('p2').lost, t.tv().lost, t.act('p2', 'camera', { on: 'no' }).code, t.tv().step], [false, false, 'not-now', 'rest'], 'nobody else ends a camera that is there')
+    t.lock('p1')
+    t.wait(AWAY_MS)
+    assert.deepEqual([t.phone('p2').lost, t.tv().lost, t.tv().step], [true, true, 'rest'])
+    assert.equal(t.act('p2', 'again').code, 'not-now')
+    if (next === 'camera') {
+      assert.ok(t.act('p2', 'camera', { on: 'no' }).ok)
+      assert.deepEqual([t.tv().step, t.state().camera], ['camera', null])
+      assert.ok(t.act('p2', 'camera', { on: 'soon' }).ok)
+    } else if (next === 'thumb') {
+      assert.ok(t.act('p2', 'thumb').ok)
+      assert.deepEqual([t.state().step, t.state().thumb, t.state().camera], ['play', 'p2', null])
+    } else {
+      t.unlock('p1')
+      assert.equal(t.phone('p2').lost, false)
+      assert.ok(t.act('p2', 'again').ok)
+    }
+  }
+})
+
+test('the line at the top is another one for two who play together', async () => {
+  for (const [options, words] of [[{}, ['meet', 'play']], [two, ['meet-two', 'play-two']]]) {
+    const t = await table(options)
+    openCamera(t)
+    const seen = [t.tv().phase ?? t.tv().step]
+    meet(t, { b: stand })
+    assert.deepEqual([...seen, t.tv().phase ?? t.tv().step], words)
+  }
+})
+
 test('a rest: a breath first, then both arms up or a tap', async () => {
   const t = await table()
   openCamera(t)
@@ -299,14 +447,27 @@ test('with a thumb: no camera, no meet, one person, and the next one can take ov
   assert.equal(game.actions.thumb, undefined, 'only in a game that says so')
 })
 
-test('every body game asks who plays in the same words, and none lets a thumb in without a pad', async () => {
+test('every body game asks who plays in the same words, and has a line for one and for two', async () => {
   const { modules, rejected } = await loadModules([MODULES_DIR, new URL('../samples', import.meta.url).pathname])
   assert.deepEqual(rejected, [])
   const games = modules.filter(({ manifest }) => manifest.body)
   assert.ok(games.length > 0)
-  for (const { manifest, rules, files } of games) {
-    const phone = String(files.phone.get(`/games/${manifest.id}/phone.js`).bytes)
-    assert.equal(rules.body.thumb, /\bthumb: \{/.test(phone), `${manifest.id}: thumb in rules.mjs and phone.js`)
-    assert.equal(manifest.thumb === 'none', !rules.body.thumb, `${manifest.id}: "thumb": "none" in game.json without one`)
+  for (const { manifest: { id, doing }, rules } of games) {
+    for (const step of ['ready', 'camera', 'meet', 'meet-two', 'play', 'play-two', 'rest', ...(rules.body.thumb ? ['thumb-play'] : [])]) assert.ok(doing?.[step], `${id}: "doing" has no line for ${step}`)
+    for (const step of ['meet-two', 'play-two']) assert.doesNotMatch(doing[step], /^One by one/, id)
   }
+})
+
+test('the smallest game in the guide works just as it stands there', async t => {
+  const guide = readFileSync(new URL('../modules/README.md', import.meta.url), 'utf8')
+  const files = Object.fromEntries([...guide.slice(guide.indexOf('**The smallest one there is**')).matchAll(/^`([a-z.]+)`[^\n]*\n\n```[a-z]+\n([^]*?)```$/gm)].map(([, name, text]) => [name, text]))
+  assert.deepEqual(Object.keys(files), ['game.json', 'icon.svg', 'rules.mjs', 'phone.js', 'screen.js', 'rules.test.mjs'])
+  const dir = join(mkdtempSync(join(tmpdir(), 'hafa-guide-')), 'bell')
+  t.after(() => rmSync(join(dir, '..'), { recursive: true }))
+  mkdirSync(dir)
+  const games = new URL('..', import.meta.url).href
+  for (const [name, text] of Object.entries({ ...files, 'phone.css': '', 'screen.css': '' })) writeFileSync(join(dir, name), text.replaceAll("from '../../", `from '${games}`))
+  const { NODE_TEST_CONTEXT, ...env } = process.env // A test in a test says nothing with it.
+  const said = execFileSync(process.execPath, ['--test', join(dir, 'rules.test.mjs')], { encoding: 'utf8', timeout: 60_000, env })
+  assert.match(said, /pass 1\n/)
 })

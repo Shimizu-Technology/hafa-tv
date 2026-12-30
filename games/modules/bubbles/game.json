@@ -13,7 +13,9 @@
     "ready": "Everybody: pick a camera phone",
     "camera": "Everybody: pick a camera phone",
     "meet": "One by one: find your place",
+    "meet-two": "Everybody: two of you, side by side",
     "play": "One by one: pop the bubbles!",
+    "play-two": "Everybody: two of you pop together!",
     "rest": "Everybody: who pops next?"
   },
   "options": [
