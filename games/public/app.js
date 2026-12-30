@@ -70,6 +70,8 @@
     stillOnTv: 'Your drawing is still on the TV. Keep going, or tap Clear.',
     lateJoiner: "You're in next",
     watchTv: 'Watch the TV',
+    lookingForTv: 'Looking for the TV…',
+    tvLoading: 'Waiting for the TV. Stuck? Press Home on the remote.',
   })
 
   const AVATAR_NAMES = Object.freeze({
@@ -1349,7 +1351,16 @@
   // --- Stream, heartbeat & reconnect ---
   function setReconnecting(on) {
     state.reconnecting = on
-    reconnectBar.hidden = !on
+    writeTvBar()
+  }
+
+  // This phone has no line to the TV, or it has one and the TV's own page is gone for a moment.
+  function writeTvBar() {
+    const tvLoading = Boolean(state.view && state.view.tvLoading) && !state.terminal
+    reconnectBar.hidden = !state.reconnecting && !tvLoading
+    if (!reconnectBar.hidden) {
+      reconnectBar.lastElementChild.textContent = state.reconnecting ? MESSAGES.lookingForTv : MESSAGES.tvLoading
+    }
   }
 
   function stopHereTimer() {
@@ -1578,6 +1589,7 @@
   function applyView(nextView) {
     const before = state.view && state.view.you
     state.view = nextView
+    writeTvBar()
     if (!nextView) return render()
     if (nextView.open === false || nextView.status === 'closed') {
       enterTerminal('closed')

@@ -220,6 +220,8 @@ export function createTvScreenController({
         lastContactAt: null,
         trial: null,
         matched: false,
+        sessionId: null,
+        challenge: null, // The newest, once a page has signed in.
         streamKey: null,
         finishing: false,
         finishSent: false,
@@ -401,8 +403,14 @@ export function createTvScreenController({
     }
 
     if (path === '/begin') {
-      if (packet !== null || attempt.began) {
-        return deny(req, res)
+      if (packet !== null) return deny(req, res)
+      if (attempt.began) {
+        // The TV loaded its page again, or somebody says so. Asking changes nothing, and the answer is no secret:
+        // the next packet counts only when it's signed with the key of the page that signed in first.
+        if (attempt.challenge === null || !attempt.trial.live()) return deny(req, res)
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify({ id: attempt.sessionId, challenge: attempt.challenge, again: true }))
+        return { isStream: false }
       }
       attempt.began = true
       attempt.beganAt = now()
@@ -411,6 +419,7 @@ export function createTvScreenController({
       if (!start) {
         return deny(req, res)
       }
+      attempt.sessionId = start.id
       schedule()
       res.writeHead(200, { 'Content-Type': 'application/json' })
       res.end(JSON.stringify(start))
@@ -452,6 +461,7 @@ export function createTvScreenController({
 
     const eventTime = now()
     attempt.lastContactAt = eventTime
+    attempt.challenge = reply.challenge
     const eventName = packet[0]
     if (eventName === 'focus') {
       attempt.focusedAt = eventTime

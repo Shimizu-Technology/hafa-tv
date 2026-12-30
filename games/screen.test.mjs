@@ -288,7 +288,7 @@ test('5.01 screen walls: no attempt, another address, wrong host, TLS, origin, b
   assert.equal((await h.call('/begin', { method: 'POST', rawBody: ' '.repeat(513) })).status, 404)
   assert.equal((await h.call('/begin', { method: 'POST', body: {} })).status, 404)
 
-  // 5. /begin works once per attempt; second /begin (reload or second page) gets 404!
+  // 5. Until a page has signed in, a second /begin gets 404.
   const begin1 = await h.call('/begin', { method: 'POST', body: null })
   assert.equal(begin1.status, 200)
   assert.ok(begin1.data.id && begin1.data.challenge)
@@ -409,6 +409,102 @@ test('a family photo goes only to a TV that is signed in to the running game, an
   onRead = () => {}
   assert.equal(await status(), 404)
   assert.ok(tv.streamKey)
+})
+
+const begins = (h, opts = {}) => h.call('/begin', { method: 'POST', body: null, ...opts })
+const says = (h, body, opts = {}) => h.call('/event', { method: 'POST', body, ...opts })
+
+test('the TV that loads its page again goes on with the key it signed in with, as often as it likes', async () => {
+  const h = makeHarness()
+  const tv = await h.openAndActivate()
+  const room = h.hub.getRoom()
+  let challenge = tv.challenge
+  for (let time = 1; time <= 3; time++) {
+    h.advance(3_000)
+    const told = h.sentToDaemon.length
+    const again = await begins(h)
+    assert.deepEqual(again.data, { id: tv.id, challenge, again: true }, 'and no stream key')
+    assert.equal(h.sentToDaemon.length, told, 'asking is no proof, so the TV service hears nothing')
+    const pulse = await says(h, tv.signer.signPacket(tv.id, challenge, 'pulse'))
+    assert.deepEqual([pulse.data.state, pulse.data.stream], ['active', tv.streamKey])
+    assert.equal(h.sentToDaemon.at(-1).type, 'shown')
+    assert.equal(h.hub.getRoom(), room)
+    challenge = pulse.data.challenge
+  }
+
+  // After End game: the way back to the photos goes on too.
+  const end = await says(h, tv.signer.signPacket(tv.id, challenge, END_GAME_SIGNAL))
+  const closing = await begins(h)
+  assert.equal(closing.data.challenge, end.data.challenge)
+  assert.equal((await says(h, tv.signer.signPacket(tv.id, closing.data.challenge, 'pulse'))).data.closing, true)
+
+  // And when that's over nothing is there for it, nor in the next game, where its key is nobody's.
+  h.controller.handleDaemonMessage({ type: 'gone', attempt: ATTEMPT_1 })
+  assert.equal((await begins(h)).status, 404)
+  h.controller.handleDaemonMessage({ type: 'open', attempt: ATTEMPT_2, tv: TV_IP })
+  const next = await begins(h)
+  assert.equal(next.data.again, undefined)
+  assert.notEqual(next.data.id, tv.id)
+  assert.equal((await says(h, tv.signer.signPacket(next.data.id, next.data.challenge, 'pulse'))).status, 404)
+})
+
+test('while the TV loads its page again nobody else takes its place, hears its stream or presses its buttons', async () => {
+  const h = makeHarness()
+  const tv = await h.openAndActivate()
+  const room = h.hub.getRoom()
+  const oldPulse = tv.signer.signPacket(tv.id, tv.challenge, 'pulse')
+  const { challenge } = (await says(h, oldPulse)).data
+  const told = h.sentToDaemon.length
+  const stranger = makeSigner()
+
+  // From another address, or from another site in the TV's own browser, there's nothing.
+  assert.equal((await begins(h, { peer: OTHER_IP })).status, 404)
+  assert.equal((await begins(h, { origin: 'https://games.example.test:8756' })).status, 404)
+  assert.equal((await begins(h, { headers: { 'sec-fetch-site': 'same-site' } })).status, 404)
+  assert.equal((await begins(h, { body: { again: true } })).status, 404)
+
+  // Somebody who has taken over the TV's address, asks first and asks often gets an answer that's no use to them.
+  for (let time = 0; time < 5; time++) {
+    const { data } = await begins(h)
+    assert.deepEqual(data, { id: tv.id, challenge, again: true })
+    for (const event of ['focus', 'pulse', 'move', END_GAME_SIGNAL, 'Start match', 'Vizio Home']) {
+      const [name, key, signature] = stranger.signPacket(data.id, data.challenge, event)
+      assert.equal((await says(h, [name, key, signature])).status, 404, event)
+      assert.equal((await says(h, [name, stranger.pub, signature])).status, 404, `${event} with a key`)
+      assert.equal((await says(h, [name, tv.signer.pub, signature])).status, 404, `${event} with the TV's key`)
+    }
+  }
+  assert.equal((await says(h, tv.signer.signPacket(tv.id, tv.challenge, 'pulse'))).status, 404, 'an old challenge')
+  assert.equal((await says(h, tv.signer.signPacket('another', challenge, 'pulse'))).status, 404, 'another session')
+  assert.equal((await h.call(`/stream/${tv.id.slice(0, 32)}`)).status, 404)
+  assert.equal(h.sentToDaemon.length, told)
+  assert.equal(h.hub.getRoom(), room)
+
+  // None of it was in the TV's way.
+  const { data } = await begins(h)
+  assert.equal((await says(h, tv.signer.signPacket(tv.id, data.challenge, 'pulse'))).data.stream, tv.streamKey)
+
+  // Nor does asking keep a game going that the TV has left.
+  for (let time = 0; time < 8; time++) {
+    h.advance(1_000)
+    assert.equal((await begins(h)).status, 200)
+  }
+  h.advance(1_000)
+  assert.equal((await begins(h)).status, 404)
+  assert.equal(h.hub.getRoom(), null)
+})
+
+test('before the TV service knows the TV, only the page that signed in first can be loaded again', async () => {
+  const h = makeHarness()
+  h.controller.handleDaemonMessage({ type: 'open', attempt: ATTEMPT_1, tv: TV_IP })
+  const { data: start } = await begins(h)
+  assert.equal((await begins(h)).status, 404, 'nobody has signed in, so there is nobody to be again')
+  const tv = makeSigner()
+  const focus = await says(h, tv.signPacket(start.id, start.challenge, 'focus'))
+  const { data: again } = await begins(h)
+  assert.deepEqual(again, { id: start.id, challenge: focus.data.challenge, again: true })
+  assert.equal((await says(h, makeSigner().signPacket(again.id, again.challenge, 'focus'))).status, 404)
+  assert.equal((await says(h, tv.signPacket(again.id, again.challenge, 'pulse'))).data.state, 'comparing')
 })
 
 test('lost-answer retry cache: exact newest bytes return cached reply with no shown, no new challenge, no effect, and no silence refresh', async () => {

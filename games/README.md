@@ -25,6 +25,13 @@ Run the Hafa TV game server on Node 22 or later in either **party mode** (Mac br
 5. The game server reconnects to `HAFA_GAMES_SOCKET` every 2 s if the TV service is starting or restarting.
 6. The chosen game and the last options of every game live in server memory across rooms and reset to defaults on restart. Each game has its own options, its pack included.
 
+### When the TV loads its page again
+
+- **The same TV picks up the same room**, as it is now, when its page signs again within 9 s of its last beat. After that the server and the TV service both give the page up, and the room closes (`tv-silent`).
+- **What proves it's the same TV** is the key its page made when it signed in. The browser keeps it in IndexedDB, and nobody can read it out. A second `/begin` gives whoever asks from the TV's address the session and its newest challenge, with `again: true`, and changes nothing. Only a packet signed with that key counts, so an address, being first or an old packet are worth nothing.
+- **When the browser has lost the key** the TV says "This game can’t go on. Press Home on the remote." The room closes when the TV service sees Home, or by itself after the 9 s.
+- **Until the TV is back the game's time stands still** (`waiting-room.mjs`, and `live/world.mjs` for live rounds), up to 10 s, and the phones say "Waiting for the TV."
+
 ### The control socket, version 2
 
 `GET /state` and every write give the same answer: `{ v: 2, room, chosen, options, games }`. `room` is `null` or `{ id, status, game, stage, needed, canSkip, turnPlayerId, players }`, each player is `{ id, avatar, name, score, place, isHost, connected, away }`, `options` are the chosen game's rows (`{ key, label, value, values: [{ value, label }] }`), and `games` lists every game with `ok` and `why` (`players`, `photos` or `words`). A game that has some family photos but too few also has `short: { more, what }`, such as `{ more: 2, what: 'photos of 2 more people' }`: say `what` as it is. In the results `players` come in the order of their places, and `place` is the number the TV and phones show. It's `null` at any other time, for someone who joined after the game, and for someone the game ranks nowhere.

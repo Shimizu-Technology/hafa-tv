@@ -140,8 +140,10 @@ select:-webkit-autofill {
   display: flex;
   align-items: center;
   gap: 8px;
+  width: max-content;
+  max-width: calc(100vw - 24px);
   padding: 8px 16px;
-  border-radius: 999px;
+  border-radius: 22px;
   background: rgba(8, 19, 28, 0.94);
   border: 2px solid var(--gold);
   color: #fff6e5;
@@ -151,6 +153,7 @@ select:-webkit-autofill {
 }
 
 .reconnect-dot {
+  flex: none;
   width: 10px;
   height: 10px;
   border-radius: 50%;

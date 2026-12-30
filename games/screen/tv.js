@@ -19,6 +19,9 @@
   var BAR_AUTO_CLOSE_MS = 8000
   var ROUND_OK_GUARD_MS = 600
   var GAME_OVER_HOME_TEXT = 'The games are over. Press Home on the remote.'
+  var LOST_KEY_TEXT = 'This game can’t go on. Press Home on the remote.'
+  var KEY_WAIT_MS = 1500
+  var AGAIN_TRIES = 3
   var STAGE_MARKS = 20 // As in screen.mjs.
   var STREAM_KEY_RE = /^[0-9a-f]{32}$/
 
@@ -79,6 +82,7 @@
     MODAL_AUTO_CLOSE_MS: MODAL_AUTO_CLOSE_MS,
     END_GAME_SIGNAL: END_GAME_SIGNAL,
     GAME_OVER_HOME_TEXT: GAME_OVER_HOME_TEXT,
+    LOST_KEY_TEXT: LOST_KEY_TEXT,
     isBackKey: isBackKey,
     isEnterKey: isEnterKey,
     isLeftKey: isLeftKey,
@@ -113,6 +117,7 @@
   var encoder = null
   var session = null
   var pair = null
+  var againTries = null // Only on a page that was loaded again, until its first packet counted.
 
   var active = false
   var closing = false
@@ -356,7 +361,7 @@
     }, SILENCE_TIMEOUT_MS)
   }
 
-  function enterEnded() {
+  function enterEnded(text) {
     if (ended) return
     ended = true
     closing = true
@@ -385,7 +390,7 @@
     closeBoxes()
     closeStream()
     setReconnecting(false)
-    renderer.setTerminalMessage(GAME_OVER_HOME_TEXT, '')
+    renderer.setTerminalMessage(text === LOST_KEY_TEXT ? text : GAME_OVER_HOME_TEXT, '')
   }
 
   function enterClosing() {
@@ -422,6 +427,42 @@
 
   function base64(buffer) {
     return btoa(String.fromCharCode.apply(null, new Uint8Array(buffer)))
+  }
+
+  // The key of this page stays in the TV's browser, so the page can sign for the same game after it was loaded again.
+  // Nobody can read the key out, not even this script. Gives null when the browser doesn't keep it.
+  function keptKeys(mode, run) {
+    return new Promise(function (resolve) {
+      setTimeout(function () { resolve(null) }, KEY_WAIT_MS)
+      function none() { resolve(null) }
+      try {
+        var opening = root.indexedDB.open('hafa-tv', 1)
+        opening.onupgradeneeded = function () { opening.result.createObjectStore('keys') }
+        opening.onerror = opening.onblocked = none
+        opening.onsuccess = function () {
+          var db = opening.result
+          try {
+            var work = db.transaction('keys', mode)
+            var asked = run(work.objectStore('keys'))
+            work.oncomplete = function () { db.close(); resolve(asked.result) }
+            work.onerror = work.onabort = function () { db.close(); none() }
+          } catch (_) {
+            db.close()
+            none()
+          }
+        }
+      } catch (_) { none() }
+    })
+  }
+
+  function keepKey(id, key) {
+    return keptKeys('readwrite', function (store) { return store.put({ id: id, key: key }, 'tv') })
+  }
+
+  function findKey(id) {
+    return keptKeys('readonly', function (store) { return store.get('tv') }).then(function (kept) {
+      return kept && kept.id === id ? kept.key : null
+    })
   }
 
   function makeFatalError() {
@@ -618,6 +659,15 @@
     }, wait)
   }
 
+  var startSession = null
+  function beginSoon() {
+    if (retryTimer) clearTimeout(retryTimer)
+    retryTimer = setTimeout(function () {
+      retryTimer = null
+      startSession()
+    }, RETRY_DELAY_MS)
+  }
+
   function sendSigned(eventName, publicKey) {
     if (ended || document.hidden || sending || !session || !pair) return
     sending = true
@@ -642,6 +692,7 @@
             throw makeFatalError()
           }
           sending = false
+          againTries = null
           session.challenge = reply.challenge
           armWatchdog()
 
@@ -659,6 +710,14 @@
 
           scheduleNextBeat()
         }).catch(function (err) {
+          // The last packet of the page before this one may have come in between.
+          if (!ended && !document.hidden && err && err.fatal && againTries > 0) {
+            againTries -= 1
+            sending = false
+            session = null
+            beginSoon()
+            return
+          }
           if (ended || document.hidden || (err && err.fatal)) {
             sending = false
             enterEnded()
@@ -797,7 +856,7 @@
     }
     api = window.crypto.subtle
     encoder = new TextEncoder()
-    var startSession = function () {
+    startSession = function () {
       if (ended || document.hidden) return
       postRawJson('/begin', 'null').then(function (start) {
         if (ended || !start || typeof start !== 'object' ||
@@ -807,11 +866,21 @@
         }
         session = start
         armWatchdog()
+        if (start.again === true) {
+          return findKey(start.id).then(function (key) {
+            if (ended) return
+            if (!key) return enterEnded(LOST_KEY_TEXT)
+            pair = { privateKey: key }
+            if (againTries === null) againTries = AGAIN_TRIES
+            return sendSigned('pulse')
+          })
+        }
         return api.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign', 'verify']).then(function (keys) {
           if (ended || !keys || !keys.privateKey || keys.privateKey.extractable !== false) {
             throw makeFatalError()
           }
           pair = keys
+          keepKey(session.id, keys.privateKey)
           return api.exportKey('spki', pair.publicKey)
         }).then(function (spki) {
           if (ended || document.hidden) throw makeFatalError()
@@ -822,11 +891,7 @@
           enterEnded()
           return
         }
-        if (retryTimer) clearTimeout(retryTimer)
-        retryTimer = setTimeout(function () {
-          retryTimer = null
-          startSession()
-        }, RETRY_DELAY_MS)
+        beginSoon()
       })
     }
     startSession()

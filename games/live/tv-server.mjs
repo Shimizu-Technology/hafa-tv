@@ -89,6 +89,7 @@ export async function startTvServer({ report = () => {}, moduleDirs = [SAMPLES_D
   let session = null
   return {
     games, said,
+    tell, // Anything else the daemon says, also about another attempt.
     matched: () => tell({ type: 'matched' }),
     async sign(event) {
       session ??= (await call(games.screenOrigin, '/begin', { body: null, agent })).data

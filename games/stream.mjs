@@ -7,6 +7,7 @@ import { createLiveClock } from './live/world.mjs'
 import { createMirror } from './mirror-picture.mjs'
 import { createPasses } from './passes.mjs'
 import { createPhotoNames } from './photo-names.mjs'
+import { createWaitingRoom } from './waiting-room.mjs'
 
 export const STREAM_HIGH_WATER_BYTES = 256 * 1024
 // The results hold the menu, the options, everyone twice and their notes: up to 10 KiB with 14 games, on the
@@ -73,6 +74,7 @@ export function createRoomHub({
   allAwayCloseMs = ALL_AWAY_CLOSE_MS,
   sseHeaders = {},
   keepsMirror = false, // Only the signed TV page may have the camera's picture, and party mode has none.
+  waitsForTv = false, // The game stands still while the signed TV page is gone: waiting-room.mjs.
 } = {}) {
   let room = initialRoom
   let roomMeta = initialMeta
@@ -111,6 +113,7 @@ export function createRoomHub({
         const behind = screenStream
         detachScreenStream(behind)
         endStreamSafely(behind, true)
+        tellPhonesOfTv()
       },
     },
     others: {
@@ -194,6 +197,7 @@ export function createRoomHub({
   function detachScreenStream(stream) {
     if (screenStream === stream) {
       screenStream = null
+      room?.tvGone?.(now())
       mirror.screenGone()
     }
     if (stream.onClose) {
@@ -246,6 +250,17 @@ export function createRoomHub({
     return true
   }
 
+  // The TV's page has gone or is back, and only the phones' views say which.
+  function tellPhonesOfTv() {
+    if (!room?.tvGone || room.getState().status === 'closed') return
+    const time = now()
+    for (const [tokenHash, stream] of [...playerStreams.entries()]) {
+      if (!room || playerStreams.get(tokenHash) !== stream) continue
+      sendStateToPlayer(tokenHash, stream, room.view({ role: 'player', tokenHash }, time))
+    }
+    schedule()
+  }
+
   const writePlayerEvent = (tokenHash, stream, event, data) => writeChunkToPlayer(tokenHash, stream, formatSSE(event, data))
 
   function writeChunkToPlayer(tokenHash, stream, chunk) {
@@ -270,6 +285,7 @@ export function createRoomHub({
   function writeChunkToScreen(stream, chunk) {
     return writeToStream(stream, chunk, () => {
       detachScreenStream(stream)
+      tellPhonesOfTv()
     })
   }
 
@@ -551,7 +567,7 @@ export function createRoomHub({
 
   function setRoom(nextRoom, meta = null) {
     if (destroyed) return
-    room = nextRoom
+    room = nextRoom && waitsForTv ? createWaitingRoom(nextRoom) : nextRoom
     roomMeta = meta
     lastCloseReason = null
     pendingJoins.clear()
@@ -763,6 +779,7 @@ export function createRoomHub({
       if (stream.closed) return
       stream.closed = true
       detachScreenStream(stream)
+      tellPhonesOfTv()
       schedule()
     }
     stream.onClose = onClose
@@ -770,6 +787,7 @@ export function createRoomHub({
     res.once?.('error', onClose)
     req?.once?.('close', onClose)
     screenStream = stream
+    room?.tvBack?.(time)
     ensureBeatSchedule(time)
 
     if (room && room.getState().status !== 'closed') {
@@ -789,6 +807,7 @@ export function createRoomHub({
       sendStateToScreen(stream, closedView, true)
     }
     live.newScreen()
+    tellPhonesOfTv()
 
     schedule()
     return { ok: true, status: 200 }
