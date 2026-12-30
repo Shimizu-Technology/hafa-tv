@@ -207,6 +207,7 @@ export const GAMES = Object.freeze({
 
   // Not from far away yet: these need more than a list before it's fair or works at all.
   ball: AT_HOME,
+  bat: AT_HOME,
   boom: AT_HOME,
   canoe: AT_HOME,
   eels: AT_HOME,
