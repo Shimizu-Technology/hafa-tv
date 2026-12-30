@@ -39,7 +39,13 @@
     freeze: [['triangle', 880, 880, 0, 320, 0.24], ['triangle', 1109, 1109, 0, 320, 0.16], ['sine', 165, 110, 0, 380, 0.34]],
     laugh: [['triangle', 330, 250, 0, 110, 0.26], ['triangle', 350, 262, 150, 110, 0.26], ['triangle', 330, 240, 300, 110, 0.26], ['triangle', 290, 170, 450, 260, 0.26]],
     win: [['triangle', 523, 523, 0, 150, 0.2], ['triangle', 659, 659, 130, 150, 0.2], ['triangle', 784, 784, 260, 150, 0.2],
-      ['triangle', 1047, 1047, 390, 520, 0.22]]
+      ['triangle', 1047, 1047, 390, 520, 0.22]],
+    // Plug the Leaks: water through a hole, a hand on it, a crab's hammer, a saw, and an octopus that pulls.
+    squirt: [['air', 2600, 1900, 0, 440, 0.07]],
+    smack: [['air', 1500, 420, 0, 90, 0.24], ['sine', 260, 130, 0, 90, 0.24]],
+    knock: [['triangle', 420, 240, 0, 70, 0.2], ['air', 1700, 900, 0, 35, 0.12]],
+    saw: [['sawtooth', 150, 210, 0, 200, 0.06], ['sawtooth', 210, 150, 240, 200, 0.06], ['sawtooth', 150, 210, 480, 200, 0.06], ['air', 2400, 1500, 0, 680, 0.06]],
+    tug: [['sine', 240, 420, 0, 260, 0.2], ['sine', 250, 460, 330, 260, 0.2], ['sine', 260, 520, 660, 300, 0.2]]
   }
   var SAME_AGAIN_MS = 60
   var MOST_AT_ONCE = 8
