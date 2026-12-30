@@ -218,6 +218,7 @@ export const GAMES = Object.freeze({
   quick: AT_HOME,
   reef: AT_HOME,
   shapes: AT_HOME,
+  quickdraw: AT_HOME,
   sumo: AT_HOME,
 
   // Family photos.
