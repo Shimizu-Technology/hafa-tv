@@ -1,6 +1,8 @@
 # Coconut Bowling
 
-The TV captures are 1280×720. The longest supported name length is shown by Alexandria W. Player 2 has no room seat. Names, room codes and camera joints came from a local fixture. Browser captures covered complete five-frame solo and two-bowler matches, including a bowler leaving the frame, recovery and the next handoff.
+The TV captures are 1280×720. The latest build shows the [pin close-up and running points](v2-pins.png), [full-size camera warning](v2-camera-slow.png) and [three-frame bench scorecard](v2-final-rest.png). A two-bowler browser fixture captured [the seated handoff](v2-ready-stool.png), [the three-second stillness prompt](v2-still-handoff.png), [the saved scorecard after Skip](v2-stopped-card.png) and [named results that include Player 2](v2-named-results.png).
+
+The earlier match sequences show the full five-frame flow. The longest supported name length is shown by Alexandria W. Player 2 has no room seat. Names, room codes and camera joints came from a local fixture. Browser captures covered complete five-frame solo and two-bowler matches, including a bowler leaving the frame, recovery and the next handoff.
 
 | What happens | Two bowlers | Solo bowler |
 | --- | --- | --- |
@@ -15,20 +17,30 @@ Phone camera setup [320×568](phone-320x568-camera.png), [390×844](phone-390x84
 
 ## Swing measurements
 
-Each profile used 240 scripted first rolls on a full rack. Capture rates were 6, 15 and 30 pictures per second with 100, 250 or 500 ms of delay. The small-child profile used short, seated poses with small camera-scale joints and tremble.
+Each profile used 240 scripted first rolls on a full rack. Capture rates were 6, 15 and 30 pictures per second with 100, 250 or 500 ms of delay. The synthetic five-year-old profile used short, seated poses with small camera-scale joints and tremble. The pin counts cover released rolls.
 
-| Profile | Pins on rolls 0 through 10 | Hits | Strikes | Average pins |
-| --- | --- | --- | --- | --- |
-| Small child | 0, 0, 0, 4, 14, 4, 53, 31, 78, 51, 5 | 240 | 5 | 7.32 |
-| Careful | 0, 0, 0, 0, 0, 0, 19, 36, 26, 56, 103 | 240 | 103 | 8.78 |
-| Random aim and swing | 63, 32, 9, 29, 12, 8, 30, 11, 15, 22, 9 | 177 | 9 | 3.71 |
+| Profile | Counts for 0 through 10 pins | Attempts without release | Hits | Strikes | Mean pins per attempt |
+| --- | --- | --- | --- | --- | --- |
+| Five-year-old | 0, 0, 0, 5, 9, 6, 45, 35, 53, 67, 10 | 10 | 230/240 | 10 | 7.18 |
+| Careful | 0, 0, 0, 0, 0, 0, 14, 39, 22, 62, 103 | 0 | 240/240 | 103 | 8.84 |
+| Random aim and swing | 39, 23, 8, 16, 11, 7, 20, 16, 12, 9, 7 | 72 | 129/240 | 7 | 2.69 |
 
-Standing still, holding both arms up, waving and flailing scored zero. Walking up, turning, sitting down, handing over and clapping after a strike did not release the coconut. A shot scored even when the bowler walked out, and a replacement camera resumed the saved rack.
+The 39 random zero-pin releases and 72 attempts without release are both included in the mean.
 
-Two bowlers completed five frames each in 208 seconds with synthetic seated poses and 500 ms late pictures. The lane and card stayed on screen across the internal round boundaries, with a single final rest. Six positions filled ten frames each with one camera seat. The largest sampled frame in that run was 803 bytes and the most drawing calls in a sampled frame were 718. Aimed play, real camera tracking and how the picture feels at a distance on a physical TV still need a room trial.
+The clear-swing test used recorded camera tremble. The accidental-release test used 1.5 times that tremble with scratching, pointing, waving, reaching with the other hand and clapping. The separate stillness test lasted 12 simulated minutes at each capture rate.
+
+| Pictures per second | Clear releases | Accidental releases | Releases while still |
+| --- | --- | --- | --- |
+| 6 | 100/100 | 0/200 | 0 |
+| 10 | 99/100 | 0/200 | 0 |
+| 15 | 100/100 | 0/200 | 0 |
+| 30 | 100/100 | 0/200 | 0 |
+
+At 6 pictures per second and 500 ms late with one picture in ten dropped, 100/100 clear swings released the coconut. Two scripted seated bowlers completed five frames each in 225 seconds with 500 ms late pictures. Six bowlers completed ten frames each on one camera, reaching 811 bytes and 747 drawing calls in the largest sampled frames. Real camera tracking, room lighting, aiming in person and readability at a distance still need a room trial.
 
 ## Verification
 
-The focused module, Body, shelf and at-home regression suite passed 130 tests. Bubble Pop, Shape Up and Fruit Bat passed 82 rules tests between them. The simulator finished all 160 games across 1, 2, 5 and 8 room seats. Bowling caps the lineup at six. The simulator median for two room seats was 186 seconds with its standard scripted pace.
-
-The full-match stills show the lane update before the final TV header wording change. The stills from the camera pipeline test use the final wording.
+- 17 bowling rules tests and 62 Body and one-how-to tests passed, including the browser camera flows.
+- Twenty recorded rounds across Fruit Bat, Bubble Pop, Crab Freeze and Shape Up produced identical frames and outcomes before and after the Body changes.
+- All 160 simulated matches finished across rooms with 1, 2, 5 and 8 seats. The two-seat median was 191 seconds.
+- The three-frame browser bench went from the ready screen to the final scorecard in 51 seconds.
