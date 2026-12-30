@@ -98,7 +98,8 @@ export async function openBrowser(t, { args = [] } = {}) {
 
   async function page({ width, height, url, mobile = false, beside = null }) {
     const { browserContextId } = beside ?? await send('Target.createBrowserContext')
-    const { targetId } = await send('Target.createTarget', { url: 'about:blank', browserContextId })
+    // In a window of its own: Chrome hides a tab that's behind another, and the pages stop when they're hidden.
+    const { targetId } = await send('Target.createTarget', { url: 'about:blank', browserContextId, newWindow: true })
     const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true })
     await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile }, sessionId)
     await send('Page.enable', {}, sessionId)
