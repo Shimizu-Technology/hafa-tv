@@ -1319,13 +1319,13 @@
 
   // What the dancer says, in a bubble beside its head.
   function says(g, people, one, two) {
-    g.save()
-    g.translate(people === 2 ? 330 : 484, people === 2 ? 118 : 196)
-    if (people === 2) g.scale(0.82, 0.82)
-    g.drawImage(pictures.bubble, -86, -58, 172, 122)
-    g.restore()
-    kit.write(one, people === 2 ? 330 : 484, people === 2 ? 98 : 172, people === 2 ? 34 : 42, '#ffffff')
-    kit.write(two, people === 2 ? 330 : 484, people === 2 ? 134 : 214, people === 2 ? 34 : 42, '#ffd13b')
+    // Between the two of it when there are two, out of the way of the words over the players' heads.
+    var x = people === 2 ? 330 + 150 * state.apart : 484
+    var y = people === 2 ? 104 + 4 * state.apart : 196
+    var size = people === 2 ? 0.82 : 1
+    g.drawImage(pictures.bubble, x - 86 * size, y - 58 * size, 172 * size, 122 * size)
+    kit.write(one, x, y - 24 * size, people === 2 ? 34 : 42, '#ffffff')
+    kit.write(two, x, y + 18 * size, people === 2 ? 34 : 42, '#ffd13b')
   }
 
   function newState(song) {
