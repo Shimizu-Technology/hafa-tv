@@ -115,8 +115,8 @@ const onStage = ({ size, joints, centre }, wide) =>
 
 const STILL = { side: 0, crouch: 0, lean: 0, left: 0, right: 0, joints: null, moved: 0 }
 
-// Where somebody's middle is, in the numbers of the page. `sits`: the place is their own, and nobody asks for another.
-const middleFor = (count, i) => ({ side: 0, x: count === 1 ? 50 : 25 + 50 * i, sits: false })
+// Where somebody's middle is, in the numbers of the page. `own`: the place is theirs, and nobody asks for another.
+const middleFor = (count, i) => ({ side: 0, x: count === 1 ? 50 : 25 + 50 * i, own: false, stands: true })
 
 const newPerson = (centre, fixed, middle) => ({
   ...STILL,
@@ -133,8 +133,10 @@ const newPerson = (centre, fixed, middle) => ({
   count: null, // The page's own.
   looks: [],
   said: 0, // The page's own `side`.
-  middle, // null until it's clear whether they sit.
-  isSettled: middle !== null, // Said at the hello, or the same for everybody.
+  middle, // null until they're seen, in a game one can sit in.
+  otherSince: null, // Since when they look as if they had stood up or sat down.
+  spot: null, // Where they stay although they're asked to come to the middle, how large they are, and since when.
+  lookedAt: -Infinity, // When the last picture was taken with them in it.
   fixed,
   centre,
   size: null,
@@ -191,13 +193,13 @@ function followCamera(crowd, input, time, quick) {
   crowd.people.forEach((person, i) => {
     person.jumped = false
     person.late += STEP_MS
-    if (!more) { person.here = false; return }
+    if (!more) { person.here = false; forget(person); return }
     const { joints, jumps, ...pose } = more.both[i]
     person.sign = pose.sign
     person.here = !BLIND.includes(pose.sign)
-    if (!person.here) { person.count = null; return }
+    if (!person.here) { person.count = null; forget(person); return }
     person.late = crowd.late
-    if (!person.isSettled && (quick || person.middle === null)) settle(person, pose.side, joints, crowd.wide)
+    if (crowd.sit) settle(crowd, person, pose.side, joints, time - crowd.late, quick)
     person.said = pose.side
     Object.assign(person, pose, { joints, side: sideOf(pose.side, person.middle, joints, crowd.wide) })
     const leaps = person.count === null ? 0 : (jumps - person.count + 100) % 100
@@ -218,37 +220,67 @@ function followCamera(crowd, input, time, quick) {
 // for them it's how far their shoulders are from where they sat, in torsos.
 function sideOf(said, middle, joints, wide) {
   const [x, torso] = [shouldersX(joints), torsoOf(joints, wide)]
-  const side = middle.sits && x !== null && torso !== null ? (x - middle.x) * wide / torso : said - middle.side
+  const side = middle.own && x !== null && torso !== null ? (x - middle.x) * wide / torso : said - middle.side
   return Math.round(clamp(side, -100, 100))
 }
 
 const shouldersX = joints => (joints[LEFT_SHOULDER] && joints[RIGHT_SHOULDER] ? middleOf(joints[LEFT_SHOULDER], joints[RIGHT_SHOULDER])[0] : null)
 
-// Both parts of a leg, and long: on a chair the thighs come towards the camera, and feet to hips is about one torso.
-const LONG_THIGH = 0.45
-const LONG_LEG = 1.3
-
-function isStanding(joints, wide) {
+// Does this look like somebody who stands? true, false, or null when it isn't clear: on a chair the thighs come towards the
+// camera, and feet to hips is about one torso, but a high stool, a table or a phone on the floor make it a guess.
+function looksStanding(joints, wide) {
   const torso = torsoOf(joints, wide)
-  return [[LEFT_HIP, LEFT_KNEE, LEFT_FOOT], [RIGHT_HIP, RIGHT_KNEE, RIGHT_FOOT]].some(leg => {
-    const [hip, knee, foot] = leg.map(i => joints[i]?.[1])
-    return torso !== null && ![hip, knee, foot].includes(undefined) && knee - hip > torso * LONG_THIGH && foot - hip > torso * LONG_LEG
-  })
+  const legs = [[LEFT_HIP, LEFT_KNEE, LEFT_FOOT], [RIGHT_HIP, RIGHT_KNEE, RIGHT_FOOT]]
+    .map(leg => leg.map(i => joints[i]?.[1])).filter(leg => torso !== null && !leg.includes(undefined))
+    .map(([hip, knee, foot]) => [(knee - hip) / torso, (foot - hip) / torso])
+  if (legs.some(([thigh, leg]) => thigh > 0.5 && leg > 1.35)) return true
+  return legs.length > 0 && legs.every(([thigh, leg]) => thigh < 0.4 || leg < 1.2) ? false : null
 }
 
-// Only in a game one can sit in: whoever stands has the middle everybody has, and whoever sits, or stands behind a table,
-// has their own place.
-function settle(person, side, joints, wide) {
-  if (isStanding(joints, wide)) person.middle = person.fixed
-  else if (!person.middle?.sits) person.middle = { side, x: shouldersX(joints) ?? 50, sits: true }
+const READ_AGAIN_MS = 500 // They stand up or sit down.
+const STAYS_MS = 3_000 // So long at one place although the TV says "To the middle": then that's where they are.
+const AT_ONE_PLACE = 0.25 // In torsos.
+const AS_LARGE = 1.15 // More than so many times larger or smaller, and they walk towards the camera or away.
+const LONG_GAP_MS = 400 // Between two pictures. Nobody knows what they did in between.
+const ARMS = 1.5 // From somebody's middle to an outstretched hand, in torsos.
+
+const forget = person => Object.assign(person, { otherSince: null, spot: null })
+
+// A place is only somebody's own when their arms fit in the picture, or in their half of it.
+function fits(crowd, person, joints) {
+  const [x, torso] = [shouldersX(joints), torsoOf(joints, crowd.wide)]
+  const room = 50 / crowd.count - Math.abs(x - person.fixed.x)
+  return x !== null && torso !== null && room * crowd.wide / 100 / torso >= ARMS
 }
 
-// The hello: here is the middle of whoever sits until the next one.
+// Only in a game one can sit in, and only before "go". Whoever stands has the middle everybody has, and whoever sits, or
+// stands behind a table, has their own place. The reading may be wrong, so nobody is asked to move for long.
+function settle(crowd, person, side, joints, takenAt, quick) {
+  const [x, torso] = [shouldersX(joints), torsoOf(joints, crowd.wide)]
+  const own = stands => (fits(crowd, person, joints) ? { side, x, own: true, stands } : { ...person.fixed, stands })
+  const read = stands => { person.middle = stands ? { ...person.fixed, stands } : own(stands) }
+  const looks = looksStanding(joints, crowd.wide)
+  // Without shoulders nobody knows yet.
+  if (person.middle === null || person.middle.stands === null) read(x === null ? null : looks === true)
+  if (!quick) return
+  if (takenAt - person.lookedAt > LONG_GAP_MS) forget(person)
+  person.lookedAt = takenAt
+  if (looks === null || looks === person.middle.stands) person.otherSince = null
+  else if (takenAt - (person.otherSince ??= takenAt) >= READ_AGAIN_MS) read(looks)
+
+  if (person.middle.own || x === null || torso === null || (Math.abs(side) <= OFF && person.sign !== MIDDLE)) { person.spot = null; return }
+  const isThere = ({ spot }) => spot !== null && Math.abs(x - spot.x) * crowd.wide / 100 / torso <= AT_ONE_PLACE &&
+    Math.max(torso / spot.torso, spot.torso / torso) <= AS_LARGE
+  if (!isThere(person)) person.spot = { x, torso, since: takenAt }
+  if (takenAt - person.spot.since >= STAYS_MS) person.middle = own(person.middle.stands)
+}
+
+// The hello: here is the middle of whoever has a place of their own, until the next one.
 export function takeMiddles(crowd) {
   if (!crowd.sit) return null
   for (const person of crowd.people) {
-    if (!person.here || !person.joints || !person.middle.sits) continue
-    person.middle = { side: person.said, x: shouldersX(person.joints) ?? person.middle.x, sits: true }
+    if (!person.here || !person.joints || !person.middle.own || !fits(crowd, person, person.joints)) continue
+    person.middle = { ...person.middle, side: person.said, x: shouldersX(person.joints) }
     person.side = 0
   }
   return crowd.people.map(({ middle }) => middle)
@@ -281,7 +313,7 @@ export const canPlay = person => person.here && !STOPS.includes(person.sign)
 function calm(crowd, person) {
   if (canPlay(person)) {
     // The middle is the middle of the picture, or of their half of it. The page says so itself too, or it doesn't.
-    const isFixed = crowd.by === 'camera' && !person.middle?.sits
+    const isFixed = crowd.by === 'camera' && !person.middle?.own
     if (person.sign === GOOD && isFixed && Math.abs(person.side) > OFF) person.sign = MIDDLE
     if (crowd.sit && (person.sign === FEET || (person.sign === MIDDLE && !isFixed))) person.sign = GOOD
   }

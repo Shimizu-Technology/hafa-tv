@@ -203,7 +203,8 @@ export async function loadModule(dir, folder) {
   must(manifest.kind !== 'live' || ['undefined', 'function'].includes(typeof rules.note), 'bad-rules', 'note must be a function')
   must(rules.body?.sit === manifest.body?.sit, 'bad-rules', 'game.json and the bodyGame() of rules.mjs must say the same about sitting, and rules.mjs must export body')
   if (manifest.body) {
-    const pad = manifest.phone.some(file => ending(file) === 'js' && /\bthumb\s*:\s*\{/.test(bytes.get(file)))
+    const code = file => String(bytes.get(file)).replace(/\/\*[^]*?\*\/|(?<!:)\/\/.*/g, '') // What's in a comment sets nothing up.
+    const pad = manifest.phone.some(file => ending(file) === 'js' && /\bthumb\s*:\s*\{/.test(code(file)))
     const said = Boolean(rules.body.thumb)
     must(said === pad, 'bad-rules', said ? 'rules.mjs says that a thumb can play, so phone.js must give bodyPhone() thumb: { words } too' : 'phone.js has a thumb: { } for bodyPhone(), so bodyGame() in rules.mjs must say thumb: true')
     must(said === (manifest.thumb !== 'none'), 'bad-manifest', said ? 'rules.mjs says that a thumb can play, so game.json can\'t say "thumb": "none"' : 'a game that no thumb can play must say "thumb": "none" in game.json')
