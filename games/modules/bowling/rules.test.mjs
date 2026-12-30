@@ -87,13 +87,37 @@ test('capture time gates old, repeated and missing pictures without an aim lock'
 
 test('a short seated swing survives a missing picture at six pictures a second', () => {
   const state = newSwing()
-  const points = [[0, 345], [167, 345], [334, 314], [668, 267]]
+  const points = [[0, 345], [167, 345], [334, 314], [668, 267], [835, 267], [1002, 267], [1169, 267], [1336, 267]]
   let shot
   for (const [seenAt, handY] of points) {
     shot = pose(state, place(seenAt, { sits: true, left: [410, handY] }, 0.42), seenAt + 500, 0, 'aim')
     if (seenAt === 334) assert.equal(pose(state, place(501, null), 1001, 0, 'aim'), null)
+    if (shot) break
   }
   assert.ok(shot?.power >= 0)
+})
+
+test('a returning arm leaves time for a second rise and uses its power', () => {
+  const start = () => {
+    const state = newSwing()
+    const look = (ms, x, y) => pose(state, place(ms, { right: [x, y] }), ms + 250, 0, 'aim')
+    assert.equal(look(0, 552, 345), null)
+    assert.equal(look(200, 555, 310), null)
+    assert.equal(look(460, 567, 263), null)
+    assert.equal(look(570, 552, 315), null)
+    assert.equal(look(700, 552, 345), null)
+    return look
+  }
+
+  const onlyOneRise = start()
+  assert.equal(onlyOneRise(1000, 552, 345), null)
+  const fallback = onlyOneRise(1100, 552, 345)
+  assert.ok(fallback?.steer > 0)
+
+  const twoRises = start()
+  const forward = twoRises(830, 519, 283)
+  assert.ok(forward?.steer < 0)
+  assert.ok(forward.power > fallback.power)
 })
 
 test('old images and fidgeting cannot start a frame or throw', async () => {
@@ -332,7 +356,7 @@ test('a small throw is forgiving, an aimed throw rewards timing, and random thro
       const ready = { sits: little, side: step, lean: sway, [hand]: [480 + 125 * step + way * 72, 346] }
       for (let ms = -800; ms < 0; ms += every) pose(state, place(ms, ready, torso), ms + age, -800, 'settle')
       let shot
-      for (let ms = 0; ms < 2200 && !shot; ms += every) {
+      for (let ms = 0; ms < 2900 && !shot; ms += every) {
         const t = Math.max(0, Math.min(1, (ms - 900) / length))
         const tremble = little ? 2 : 1
         const x = 480 + 125 * step + way * 72 + t * cross + (random() - 0.5) * tremble
@@ -376,7 +400,7 @@ const clearSwing = (ms, i) => {
   return { right: [552 - (16 + i % 8) * t, 345 - (80 + i * 17 % 54) * t] }
 }
 
-function cameraTrial(fps, times, i, move, { drop = false, length = 2300 } = {}) {
+function cameraTrial(fps, times, i, move, { drop = false, length = 3450, once = true } = {}) {
   const state = newSwing()
   const camera = newCamera({ torso: 18 })
   let next = -900
@@ -407,7 +431,7 @@ function cameraTrial(fps, times, i, move, { drop = false, length = 2300 } = {}) 
     if (result?.settle) canAim = false
     if (result?.power !== undefined) {
       shots++
-      if (length < 3000) return shots
+      if (once) return shots
       Object.assign(state, newSwing())
       canAim = false
     }
@@ -426,7 +450,7 @@ test('camera tremble retains real swings and cannot roll with a held arm', () =>
   for (const fps of [6, 10, 15, 30]) {
     const clear = Array.from({ length: 100 }, (_, i) => cameraTrial(fps, 1, i, clearSwing)).reduce((a, b) => a + b)
     const heldRolls = held.flatMap(move => Array.from({ length: 40 }, (_, i) => cameraTrial(fps, 1.5, i, move))).reduce((a, b) => a + b)
-    const still = cameraTrial(fps, 1.5, 3, held[0], { length: 720000 })
+    const still = cameraTrial(fps, 1.5, 3, held[0], { length: 720000, once: false })
     console.log(`${fps} fps: clear ${clear}/100, held arms ${heldRolls}/80, still ${still} in 12 min`)
     assert.ok(clear >= 90, `${fps} fps saw ${clear}`)
     assert.equal(heldRolls + still, 0, `${fps} fps`)

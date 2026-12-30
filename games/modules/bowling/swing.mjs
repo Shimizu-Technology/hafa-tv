@@ -5,8 +5,13 @@ const distance = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1])
 const ARMS = [[LEFT_SHOULDER, LEFT_ELBOW, LEFT_HAND], [RIGHT_SHOULDER, RIGHT_ELBOW, RIGHT_HAND]]
 const GAP = 545 // A missed look at 6 fps can still be part of a swing.
 const BLINK = 545 // A moment without joints is not yet a new bowler.
+const HIGH_HAND = 0.10 // Near the shoulder, above a normal wind-up.
+const HOLD_MS = 500
+const AMBIGUOUS_HOLD_MS = 920
+const MAX_HOLD_MS = 1060
+const FOLLOW_MS = 520
 
-export const newSwing = () => ({ last: null, anchor: null, heldAt: null, motion: null, motionAt: null, stride: null, aim: 0, hand: -1, arms: [null, null] })
+export const newSwing = () => ({ last: null, anchor: null, heldAt: null, motion: null, motionAt: null, stride: null, aim: 0, hand: -1, arms: [null, null], candidates: [null, null] })
 
 function read(place) {
   if (!place?.here || !place.points) return null
@@ -46,12 +51,15 @@ function steady(look, anchor) {
     || distance([arm.x, arm.y], [anchor.arms[i].x, anchor.arms[i].y]) < 0.28)
 }
 
+function lowLook(arm, look) {
+  return arm.y >= 0.53 ? { low: arm, at: look.at, x: look.shoulders[0], best: arm.y, rises: 0 } : null
+}
+
 // Keep the lowest recent look, then accept its rise through the belly. There is no prescribed finish
 // height or sideways path: a bowler can lunge, swing across their body, or follow through overhead.
 function swing(from, arm, look) {
   if (!arm) return null
-  const lower = arm.y >= 0.53
-  const start = lower ? { low: arm, at: look.at, x: look.shoulders[0], best: arm.y, rises: 0 } : null
+  const start = lowLook(arm, look)
   if (!from || look.at - from.at > 1050) return start
   if (arm.y >= from.low.y - 0.11 && from.rises === 0) {
     return { ...from, at: look.at, x: look.shoulders[0], low: arm.y > from.low.y ? arm : from.low }
@@ -65,6 +73,37 @@ function swing(from, arm, look) {
   const elbowMoves = from.low.elbow !== null && arm.elbow !== null && from.low.elbow - arm.elbow >= 0.12
   const clear = lift >= 0.32 && arm.y <= 0.68 && lift * 1000 / ms >= 0.36
   return { ...from, best: advanced ? arm.y : from.best, rises, lift, ms, throwIt: clear && (rises >= 2 || elbowMoves) }
+}
+
+// From the front, a backswing can look like a release. Wait for either the visible follow-through
+// or a dip and a second rise. If that second rise never comes, use the first movement.
+function release(state, i, moved, arm, look) {
+  if (!arm) return null
+  const pending = state.candidates[i]
+  // Going back with a bent elbow tends to leave the forearm lower than the upper arm.
+  const bentForward = arm.elbow !== null && arm.elbow > arm.y * 0.56 + 0.05
+  const followThrough = arm.y <= HIGH_HAND || arm.y <= 0.23 && bentForward
+  let shot = null
+  if (moved?.throwIt) {
+    const speed = moved.lift * 1000 / moved.ms
+    const steer = clamp((arm.x - moved.low.x) * 0.37, -0.35, 0.35) + look.lean * 0.004
+    shot = { aim: state.aim, steer, hand: i, power: clamp((speed - 0.55) / 2.7, 0, 1) }
+    if (followThrough || pending?.downAt != null) return shot
+  }
+  if (!pending) {
+    if (shot) state.candidates[i] = { shot, at: look.at, peak: arm.y, peakAt: look.at, bentForward, downAt: null }
+    return null
+  }
+  if (pending.downAt !== null) return look.at - pending.downAt >= FOLLOW_MS ? pending.shot : null
+  if (followThrough) return pending.shot
+  if (arm.y > pending.peak + 0.28) {
+    pending.downAt = look.at
+    state.arms[i] = lowLook(arm, look)
+    return null
+  }
+  if (arm.y < pending.peak - 0.075) Object.assign(pending, { peak: arm.y, peakAt: look.at, bentForward })
+  const held = bentForward && pending.bentForward ? HOLD_MS : AMBIGUOUS_HOLD_MS
+  return look.at - pending.peakAt >= held || look.at - pending.at >= MAX_HOLD_MS ? pending.shot : null
 }
 
 function recordMotion(state, look) {
@@ -119,17 +158,19 @@ export function pose(state, place, at, since, phase) {
   const stride = state.stride ??= look
   const walking = Math.abs(look.shoulders[0] - stride.shoulders[0]) > look.size * 0.30
   if (walking || look.at - stride.at >= 320) state.stride = look
-  if (walking) state.arms.fill(null)
+  if (walking) {
+    state.arms.fill(null)
+    state.candidates.fill(null)
+  }
 
   const target = clamp(look.side * 0.018 + look.lean * 0.023, -2.45, 2.45)
   state.aim += (target - state.aim) * Math.min(1, (was ? look.at - was.at : 33) / 370)
   for (const [i, arm] of look.arms.entries()) {
     const moved = state.arms[i] = swing(state.arms[i], arm, look)
     if (moved?.lift > 0.08 && moved.rises > 0) state.hand = i
-    if (walking || !moved?.throwIt) continue
-    const speed = moved.lift * 1000 / moved.ms
-    const steer = clamp((arm.x - moved.low.x) * 0.37, -0.35, 0.35) + look.lean * 0.004
-    return { aim: state.aim, steer, hand: i, power: clamp((speed - 0.55) / 2.7, 0, 1) }
+    if (walking) continue
+    const shot = release(state, i, moved, arm, look)
+    if (shot) return shot
   }
   return null
 }

@@ -21,9 +21,9 @@ Each profile used 240 scripted first rolls on a full rack. Capture rates were 6,
 
 | Profile | Counts for 0 through 10 pins | Attempts without release | Hits | Strikes | Mean pins per attempt |
 | --- | --- | --- | --- | --- | --- |
-| Five-year-old | 0, 0, 0, 3, 4, 4, 46, 43, 53, 65, 22 | 0 | 240/240 | 22 | 7.71 |
-| Careful | 0, 0, 0, 0, 0, 0, 17, 40, 24, 64, 95 | 0 | 240/240 | 95 | 8.75 |
-| Random aim and swing | 72, 23, 9, 27, 16, 12, 21, 21, 8, 15, 16 | 0 | 168/240 | 16 | 3.66 |
+| Five-year-old | 0, 0, 0, 2, 5, 7, 41, 37, 47, 71, 30 | 0 | 240/240 | 30 | 7.84 |
+| Careful | 0, 0, 0, 0, 0, 0, 17, 31, 25, 63, 104 | 0 | 240/240 | 104 | 8.86 |
+| Random aim and swing | 77, 31, 5, 24, 6, 8, 31, 15, 14, 17, 12 | 0 | 163/240 | 12 | 3.55 |
 
 A lift from the hip to the head counts as a throw. Motions that start low and travel up far enough can also release during everyday gestures.
 
@@ -44,11 +44,24 @@ The projected-bowler test uses 3D shoulder and elbow motion, camera perspective,
 
 Per capture rate, none of 160 projected trials with stillness, a hand held up, walking in or out, or a passer-by released a coconut. A separate test at 1.5 times recorded tremble produced zero releases in 80 held-arm trials and 12 minutes of stillness at each rate. At 6 pictures per second and 500 ms late with one picture in ten dropped, 100/100 scripted clear swings released.
 
-Two scripted seated bowlers completed five frames each in 203 seconds with 500 ms late pictures. Six bowlers completed ten frames each on one camera, reaching 817 bytes and 796 drawing calls in the largest sampled frames. Camera tracking in a real room, aiming and pacing with real players, and readability on a physical TV still need a room trial.
+Two scripted seated bowlers completed five frames each in 247 seconds with 500 ms late pictures. Six bowlers completed ten frames each on one camera, reaching 815 bytes and 737 drawing calls in the largest sampled frames. Camera tracking in a real room, aiming and pacing with real players, and readability on a physical TV still need a room trial.
+
+## Wind-up measurements
+
+The test covers backswings of 30°, 45°, 60° and 75° over 400, 700 and 1,000 ms. Each combination has 48 attempts per frame rate and hold condition, split equally between hands and postures. The held cases pause for a randomized 300–800 ms before moving forward. Each row summarizes the 12 angle and duration combinations. Delay is measured in capture time from the start of forward motion, among releases that occurred after it.
+
+| Pictures per second | Unheld releases per 48 | Most early unheld per 48 | Unheld median delay | Held releases per 48 | Most early held per 48 | Held median delay |
+| --- | --- | --- | --- | --- | --- | --- |
+| 6 | 41–48 | 1 | 522–643 ms | 43–48 | 5 | 523–644 ms |
+| 10 | 44–48 | 0 | 489–578 ms | 45–48 | 8 | 488–586 ms |
+| 15 | 47–48 | 4 | 468–551 ms | 48 | 10 | 447–565 ms |
+| 30 | 48 | 3 | 465–539 ms | 48 | 9 | 415–544 ms |
+
+A low rise can wait for a dip and a second rise. The second rise supplies the release speed and direction. A high follow-through can release immediately. If the arm lowers and there is no second rise, the first motion can still release after about half a second. A slow, deep wind-up held behind the body can still trigger a roll. The front-facing camera sometimes sees the same silhouette as a completed short swing, so holding a wind-up for a second is unreliable.
 
 ## Verification
 
-- All 163 tests passed across Bowling, shared Body and the full browser camera flows, the one-how-to flow, the game shelf and module loading.
+- All 83 Bowling and shared Body tests passed, including the browser camera flows. The projected rates above matched the previous head when both detectors ran with the same camera fixture.
 - Twenty recorded rounds across Fruit Bat, Bubble Pop, Crab Freeze and Shape Up produced identical frames and outcomes before and after the Body changes.
-- All 160 simulated matches finished across rooms with 1, 2, 5 and 8 seats. The two-seat median was 176 seconds.
+- In the previous full-match simulator run, all 160 matches finished across rooms with 1, 2, 5 and 8 seats. The two-seat median was 176 seconds.
 - The previous three-frame browser bench went from the ready screen to the final scorecard in 51 seconds.

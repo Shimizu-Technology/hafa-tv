@@ -30,7 +30,7 @@ const swings = {
   short: { arm: 1.02, end: 79, flex: 34 },
 }
 
-function bowler(seed, handed, seated, pattern) {
+function bowler(seed, handed, seated, pattern, windup = null) {
   const random = mulberry32(seed)
   const vary = (base, range) => base + (random() - 0.5) * 2 * range
   const height = vary(pattern.height ?? 1.62, 0.15)
@@ -48,16 +48,19 @@ function bowler(seed, handed, seated, pattern) {
   const length = torso * vary(pattern.arm ?? 1.25, 0.10)
   const swingAt = vary(1400, 120)
   const duration = vary(595 * (pattern.pace ?? 1), 145)
-  const holdAt = 2400
-  return (time, motion) => {
-    const progress = motion === 'throw' ? ease((time - swingAt) / duration) : 0
+  const forwardAt = swingAt + (windup ? windup.ms + windup.hold : 0)
+  // Leave room for an ambiguous short motion to finish before the separate aim check.
+  const aimAt = forwardAt + duration + 1380
+  function sample(time, motion) {
+    const progress = motion === 'throw' ? ease((time - forwardAt) / duration) : 0
+    const back = windup && motion === 'throw' ? radians(windup.angle) * ease((time - swingAt) / windup.ms) : 0
     const hungUp = motion === 'up'
     const walking = motion === 'out' || motion === 'in'
     const depart = walking ? clamp((time - 1000) / 1450) : 0
     const stride = depart > 0 && depart < 1 ? Math.sin(depart * Math.PI * 7) : 0
     const travel = motion === 'passer' ? (time - 1500) * 0.001 : motion === 'in' ? -1.6 : 0
     const dip = (pattern.dip ?? 0) * Math.sin(progress * Math.PI * 0.86)
-    const lean = motion === 'aim' ? ease((time - holdAt) / 800) : 0
+    const lean = motion === 'aim' ? ease((time - aimAt) / 650) : 0
     const joints = []
     const put = (id, x, y, z = 0) => {
       const inPicture = x * Math.cos(angle) - z * Math.sin(angle)
@@ -73,7 +76,9 @@ function bowler(seed, handed, seated, pattern) {
       const moving = side === handed
       const sx = side * torso * 0.35
       const sy = shoulder - dip
-      const upper = hungUp && moving ? 1.65 : moving ? start + (finish - start) * progress + stride * 0.40 : -0.09 - stride * 0.40
+      const upper = hungUp && moving ? 1.65 : moving
+        ? start - back + (finish - start + back) * progress + stride * 0.40
+        : -0.09 - stride * 0.40
       const bend = moving ? startFlex + (flex - startFlex) * progress : 0.13
       const yaw = moving ? across * Math.min(1, 0.2 + 1.35 * progress) : 0.09
       const arm = (theta, size) => [side * Math.sin(theta) * Math.sin(yaw) * size, -Math.cos(theta) * size, Math.sin(theta) * Math.cos(yaw) * size]
@@ -88,10 +93,11 @@ function bowler(seed, handed, seated, pattern) {
     }
     return joints
   }
+  return { sample, forwardAt, aimAt }
 }
 
-function trial({ seed, fps, handed, seated, pattern, motion = 'throw', noise = 1 }) {
-  const draw = bowler(seed, handed, pattern.seated ?? seated, pattern)
+function trial({ seed, fps, handed, seated, pattern, motion = 'throw', noise = 1, windup = null }) {
+  const { sample, forwardAt, aimAt } = bowler(seed, handed, pattern.seated ?? seated, pattern, windup)
   const passer = motion === 'passer' && bowler(seed + 18, -handed, false, { height: 1.24 })
   const see = createBodyMoves({ arms: true, people: 1 })
   const crowd = newCrowd({ by: 'camera', sit: true, count: 1 })
@@ -103,17 +109,18 @@ function trial({ seed, fps, handed, seated, pattern, motion = 'throw', noise = 1
   let latest
   let arrivedAt
   let next = seed % 37
-  let shot = false
+  let shotAt = null
   let aim = 0
-  for (let tick = 0; tick < 150; tick++) {
+  const finishAt = aimAt + 2350
+  for (let tick = 0; tick * 1000 / 30 < finishAt; tick++) {
     const time = tick * 1000 / 30
     if (next + delay <= time) {
       const frameAt = next
       next += 1000 / fps
       const picture = n++
       if ((picture + seed) % 10 !== 2) {
-        const body = draw(frameAt, motion === 'throw' && frameAt >= 2500 ? 'aim' : motion)
-        const people = passer && frameAt > 800 && frameAt < 2420 ? [passer(frameAt, 'passer'), body] : [body]
+        const body = sample(frameAt, motion === 'throw' && frameAt >= aimAt ? 'aim' : motion)
+        const people = passer && frameAt > 800 && frameAt < 2420 ? [passer.sample(frameAt, 'passer'), body] : [body]
         const [{ sign, side, crouch, lean, left, right, jump, outline = [] }] = see({ at: frameAt, width: WIDTH, bodies: people })
         const empty = Array(26).fill(-1)
         latest = [2, delay, WIDTH * 100, sign, side, crouch, lean, left, right, Number(jump),
@@ -126,14 +133,14 @@ function trial({ seed, fps, handed, seated, pattern, motion = 'throw', noise = 1
     const place = placeOf(crowd, crowd.people[0], time)
     const result = pose(gesture, place, time, phaseAt, phase)
     if (result?.settle || result?.ready || result?.power !== undefined) {
-      shot ||= result.power !== undefined
+      if (result.power !== undefined) shotAt ??= place.seenAt
       phase = result.ready ? 'aim' : 'settle'
       phaseAt = time - delay
       if (!result.ready) Object.assign(gesture, newSwing())
     }
-    if (phase === 'aim' && time > 3450) aim = Math.max(aim, Math.abs(gesture.aim))
+    if (phase === 'aim' && time > aimAt + delay + 450) aim = Math.max(aim, Math.abs(gesture.aim))
   }
-  return { shot, aim }
+  return { shot: shotAt !== null, aim, delay: shotAt === null ? null : shotAt - forwardAt }
 }
 
 test('room camera recognizes projected swings on either side at all four frame rates', t => {
@@ -168,4 +175,40 @@ test('a still, raised or walking arm and someone passing do not roll', () => {
       assert.equal(found.shot, false, `${motion}, ${fps} fps, ${i}, side ${handed}`)
     }
   }
+})
+
+test('a wind-up lets the forward swing release the coconut', t => {
+  const rows = []
+  const failures = []
+  for (const angle of [30, 45, 60, 75]) for (const ms of [400, 700, 1000]) {
+    const rates = []
+    for (const fps of FPS) {
+      const settings = []
+      for (const held of [false, true]) {
+        const releases = []
+        const trialsPerHand = 12
+        const count = 4 * trialsPerHand
+        for (const handed of [-1, 1]) for (const seated of [false, true]) {
+          for (let i = 0; i < trialsPerHand; i++) {
+            const seed = 428_363 + i * 1559 + (seated ? 211 : 0) + (handed === 1 ? 467 : 0)
+            const hold = held ? 300 + seed % 501 : 0
+            const { delay } = trial({ seed, fps, handed, seated, pattern: { ...swings.pendulum, start: -3 }, windup: { angle, ms, hold } })
+            if (delay !== null) releases.push(delay)
+          }
+        }
+        const early = releases.filter(delay => delay < 0).length
+        const forward = releases.filter(delay => delay >= 0).sort((a, b) => a - b)
+        const median = Math.round(forward[Math.floor(forward.length / 2)] ?? Infinity)
+        if (releases.length / count < (fps === 6 ? 0.8 : 0.9) || !held && early / count > 0.1 || median > 650) {
+          failures.push(`${angle}° ${ms} ms ${held ? 'held' : 'unheld'} at ${fps} fps: ${releases.length}/${count} rolls, ${early} early, median ${median} ms`)
+        }
+        settings.push(`${releases.length}/${early}/${median}`)
+      }
+      rates.push(settings.join(' · '))
+    }
+    rows.push([angle, ms, ...rates].join(' | '))
+  }
+  t.diagnostic(['Rolls / early / median ms, without hold · with hold (48 attempts each)',
+    'degrees | backswing ms | 6 fps | 10 fps | 15 fps | 30 fps', ...rows].join('\n'))
+  assert.equal(failures.length, 0, failures.join('\n'))
 })
