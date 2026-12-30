@@ -2,7 +2,7 @@
 // takes some. The snoring stops, an eye twitches, and then it looks: who moves now loses one. games/body/body.mjs does
 // everything but the round itself.
 
-import { LEFT_FOOT, LEFT_HAND, LEFT_HIP, LEFT_KNEE, LEFT_SHOULDER, NOBODY, DARK, TURNED, RIGHT_FOOT, RIGHT_HAND, RIGHT_HIP, RIGHT_KNEE, RIGHT_SHOULDER, bodyGame, clamp } from '../../body/body.mjs'
+import { LEFT_FOOT, LEFT_HAND, LEFT_HIP, LEFT_KNEE, LEFT_SHOULDER, RIGHT_FOOT, RIGHT_HAND, RIGHT_HIP, RIGHT_KNEE, RIGHT_SHOULDER, bodyGame, clamp } from '../../body/body.mjs'
 
 const SECONDS = 75
 export const HEAP = { 1: 60, 2: 110 }
@@ -83,7 +83,6 @@ const THUMB_MS = 250
 const TOGETHER_MS = 250 // Nobody laughs back quicker. After this the crab's laugh is free for the other one.
 const LATE_MS = 600 // So long after a look its last pictures may still come.
 const GONE_MS = 400
-const BLIND = [NOBODY, DARK, TURNED]
 
 const middle = list => {
   const sorted = list.toSorted((a, b) => a - b)
@@ -258,7 +257,7 @@ const newOne = () => ({
 })
 
 function follow(round, one, place) {
-  one.here = place.here && !BLIND.includes(place.sign) && (place.joints === null || place.points !== null)
+  one.here = place.here && (place.joints === null || place.points !== null)
   if (!one.here) {
     one.level = 0
     // One missed picture is nothing. But whoever was away and comes back walks, and that's free as well.

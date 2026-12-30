@@ -12,7 +12,9 @@
     "ready": "Everybody: pick a camera phone",
     "camera": "Everybody: pick a camera phone",
     "meet": "One by one: find your place",
+    "meet-two": "Everybody: two of you, side by side",
     "play": "Dance, then freeze!",
+    "play-two": "Dance, you two!",
     "thumb-play": "{actorId}: wiggle, then let go!",
     "rest": "Everybody: who plays next?"
   },

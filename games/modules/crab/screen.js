@@ -532,7 +532,11 @@
     }
   }
 
-  function float(text, place, fill, at) { state.floats.push({ text: text, place: place, fill: fill, at: at }) }
+  // One at a time for each of them: the newest.
+  function float(text, place, fill, at) {
+    state.floats = state.floats.filter(function (one) { return one.place !== place })
+    state.floats.push({ text: text, place: place, fill: fill, at: at })
+  }
   function fly(place, back, gold, at) { if (state.flying.length < 14) state.flying.push({ place: place, back: back, gold: gold, at: at }) }
   function say(text, fill, ms, at) { state.word = { text: text, fill: fill, ms: ms, at: at } }
 
@@ -631,10 +635,11 @@
 
   function drawFloats(g, count, at) {
     state.floats = state.floats.filter(function (one) { return at - one.at < 1500 })
-    state.floats.forEach(function (one, n) {
+    state.floats.forEach(function (one) {
       var t = (at - one.at) / 1500
+      var high = count === 1 ? 236 - (kit.still ? 0 : t * 46) : 270 - (kit.still ? 0 : t * 20) // For two it stays under the small mirror.
       var x = count === 1 ? 210 : one.place ? 790 : 170
-      kit.write(one.text, Math.max(x, 30 + one.text.length * 11), (count === 1 ? 236 : 252) - n % 3 * 40 - (kit.still ? 0 : t * 46), 44, one.fill, null, kit.still ? 1 : Math.min(1, 0.5 + t * 6))
+      kit.write(one.text, Math.max(x, 30 + one.text.length * 11), high, 44, one.fill, null, kit.still ? 1 : Math.min(1, 0.5 + t * 6))
     })
   }
 

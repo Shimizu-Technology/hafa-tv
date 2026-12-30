@@ -27,4 +27,4 @@ With three times the trembling, somebody who stands was caught in 56 % of these 
 
 The recorded people themselves: 0 swings while standing, 2 in every hop.
 
-`moved` of the base doesn't tell these apart: two arms that sink within 2 s reach 66, a small wave the same. For dancing it's 0 at 10 pictures a second whatever they do, because it needs four pictures in 300 ms.
+`moved` of the base doesn't tell these apart: two arms that sink within 2 s reach 66, a small wave the same. For dancing it's 0 at 10 pictures a second whatever they do, because it needs four pictures in 300 ms. The game doesn't use it with a camera.
