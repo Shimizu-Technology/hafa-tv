@@ -1,6 +1,6 @@
 # Goalkeeper
 
-Chromium on the local workstation, using synthetic joints and round data. The pictures contain no camera footage. Game revision `c60421b`.
+Chromium on the local workstation, using synthetic joints and round data. The pictures contain no camera footage. The full round captures below use `c60421b`. The focused review captures use `63181f8`. The integrated suite and simulations ran at `801e976`, and the Goalkeeper camera journey and budget cases passed again after the final rendering change.
 
 ## TV · 1280 × 720
 
@@ -22,6 +22,10 @@ The game canvas was replayed through both penalties in solo and doubles, with ea
 
 Compared with Crab Freeze's large character reactions and Pier Run's readable approach. Goalkeeper's ball now grows from 9 to 42 stage pixels in radius. Its sand shadow and trail chart the approach, and the warm target aperture closes around the contact spot. The keepers wear gloves throughout the round.
 
+### Camera visibility and mixed doubles
+
+At impact the camera loses both hands. The ball [arrives at the ring](review-ball-at-impact.png), [drifts and shrinks while the game waits](review-ball-drifts.png), and [goes out without a goal](review-occluded-out.png). The contact captions identify a [foot save](review-foot-save.png) and a [header](review-header.png). The drawing stress case has [a catch, a net hit, and two balls flying into the partner’s goal](review-mixed-doubles.png).
+
 ## Phone · camera chooser
 
 [320 × 568](phone-choose-320x568.png) · [390 × 844](phone-choose-390x844.png) · [844 × 390](phone-choose-844x390.png)
@@ -36,21 +40,28 @@ The first click on **This phone** opened the camera page. The shared browser jou
 
 ## Timing and reach bench
 
-Averages from 30 seeded rounds per strategy in each mode. The seated child used short arms, a 740 ms reaction, 6 pictures per second, 500 ms picture age, and up to 10 stage pixels of synthetic joint jitter.
+Routine strategy averages use 30 seeded rounds per mode. The aimed seated child had short arms, reactions from 600 to 1,100 ms, an overshooting reach, 6 pictures per second, 500 ms picture age, and up to 10 stage pixels of joint jitter. A separate 6 Hz regression stops a late reach after impact using an arriving picture and a second picture as the hand slows.
 
-| Strategy | Solo points | Solo saves | Doubles points | Doubles saves |
-| --- | ---: | ---: | ---: | ---: |
-| Standing still | 0 | 0 | 2.07 | 1.40 |
-| Both arms held up | 5 | 3 | 7 | 5.50 |
-| Continuous two-arm waving | 5.63 | 3.90 | 12.13 | 9.27 |
-| Aiming for each target | 25 | 20 | 44 | 36 |
-| Seated child, aiming for each target | 25 | 20 | 44 | 36 |
+| Strategy | Solo points | Doubles points |
+| --- | ---: | ---: |
+| Standing still | 0 | 2.57 |
+| Both arms held up | 5 | 5.03 |
+| Strongest fixed reach tested | 8 | 11.57 |
+| Continuous two-arm waving | 4.67 | 6.30 |
+| Strongest circular or vertical flailing tested | 5.04 | 7.79 |
+| Untimed dancing child with a body sway | 11.77 | 22.43 |
+| Aiming for each target | 25 | 44 |
+| Seated child aiming, with overshoot | 25 | 44 |
 
-Solo has 18 turns. Doubles has 32 turns, with each keeper taking shots every 4.10–4.35 seconds during ordinary play and a penalty each at the end. The real-table bench with both outlines and overlapping shots peaked at 407 bytes per frame and 1,425 Canvas calls. A second real-table exercise kept a seated keeper playing after their partner left and settled the missing player's shots as neutral outs. Physical camera accuracy, tracking near the limits of a frame, and TV playback and sound remain field checks.
+The speed sweep used two motions, eight cycle lengths from 550 to 2,300 ms, and 24 seeds per combination and mode. It included 6, 12, and 30 Hz pictures at ages from 125 to 500 ms. The strongest case reached 20.2% of aimed solo play and 17.7% in doubles.
+
+Solo has 18 turns. Doubles has 32 turns, with each keeper taking shots every 4.10–4.35 seconds during ordinary play and a penalty each at the end. A full doubles round with both outlines peaked at **415 bytes per frame**. The targeted mixed doubles regression peaked at **1,288 Canvas calls** at both 130 and 500 ms picture age. Before the fix the 130 ms reproduction reached 1,603 calls. A separate real-table exercise kept a seated keeper playing after their partner left and settled the missing player's shots as neutral outs.
+
+Physical camera accuracy, tracking near the limits of a frame, and TV playback and sound remain field checks.
 
 ```sh
 nice -n 5 node --test games/modules/keeper/rules.test.mjs
-nice -n 5 node --test --test-name-pattern='keeper:' games/body/whole.test.mjs
+nice -n 5 node --test games/body/whole.test.mjs
 nice -n 5 node games/test-body.mjs keeper --out evidence/p26.5-keeper
 nice -n 5 node games/test-body.mjs keeper --two --out evidence/p26.5-keeper
 nice -n 5 node games/try/simulate.mjs keeper --games 20 --players 1,2,5,8
