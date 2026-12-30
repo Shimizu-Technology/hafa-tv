@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { act as pierAct, start as pierStart, step as pierStep, world as pierWorld } from '../modules/pier/rules.mjs'
-import { createMoves, createRestGesture, outlineOf, SIGN } from './moves.mjs'
+import { createBodyMoves, createMoves, createRestGesture, outlineOf, SIGN } from './moves.mjs'
 import { createRotation } from './rotation.mjs'
 
 function person({ x = 0.55, y = 0.68, size = 0.2, down = 0, feet = 0, lean = 0, left = -0.6, right = -0.6, seated = false } = {}) {
@@ -1023,4 +1023,78 @@ test('a narrow profile can ask for a turn, but a speck or a missing shoulder can
   assert.equal(camera().watch(far).at(-1).sign, SIGN.nobody)
   profile[11][2] = 0.2
   assert.equal(camera().watch(profile).at(-1).sign, SIGN.nobody)
+})
+
+test('two players start on their own halves and keep their places while crossing', () => {
+  const see = createBodyMoves({ people: 2, arms: false })
+  const get = (x, a, size) => person({ x, size, left: a ? 0.7 : -0.7, right: a ? -0.7 : 0.7 })
+  let at = 0
+  const look = bodies => see({ at: at += 40, width: 1.1, bodies })
+  let out = look([get(0.275, false, 0.16), get(0.825, true, 0.2)])
+  assert.deepEqual(out.map(pose => pose.side), [0, 0])
+  for (let i = 1; i <= 35; i++) {
+    const a = get(0.825 - i * 0.014, true, 0.2)
+    const b = get(0.275 + i * 0.014, false, 0.16)
+    const extra = person({ x: 0.11, size: 0.08, left: 0.8, right: 0.8 })
+    out = look(i % 2 ? [b, extra, a] : [a, b, extra])
+    if (Math.abs(a[0][0] - b[0][0]) > 0.055) {
+      assert.ok(out[0].left >= 75 && out[0].right <= 25, 'A keeps their left arm at look ' + i)
+      assert.ok(out[1].right >= 75 && out[1].left <= 25, 'B keeps their right arm at look ' + i)
+    }
+  }
+  assert.ok(out[0].side > 80 && out[1].side < -80)
+})
+
+test('an empty tracked half is held for 1.2 seconds before a different player can claim it', () => {
+  const see = createBodyMoves({ people: 2, arms: false })
+  const a = person({ x: 0.825, size: 0.21 })
+  const b = person({ x: 0.275, size: 0.17 })
+  const newA = person({ x: 0.96, size: 0.1 })
+  const sample = (at, bodies) => see({ at, width: 1.1, bodies })
+  assert.deepEqual(sample(0, [b, a]).map(pose => pose.side), [0, 0])
+  for (let at = 40; at < 1_200; at += 40) assert.equal(sample(at, [b, newA])[0].sign, SIGN.nobody)
+  const seen = sample(1_200, [b, newA])
+  assert.notEqual(seen[0].sign, SIGN.nobody)
+  assert.equal(seen[1].side, 0)
+})
+
+
+test('seated body games send side from the picture or half so the game can take off the seat', () => {
+  const one = createBodyMoves({ arms: true, people: 1 })
+  assert.ok(one({ at: 0, width: 1.1, meet: true, bodies: [person({ x: 0.78, seated: true })] })[0].side <= -90)
+  for (let i = 1; i <= 20; i++) {
+    const pose = one({ at: i * 40, width: 1.1, meet: true, bodies: [person({ x: 0.78 - i * 0.0115, seated: true })] })[0]
+    if (i === 20) assert.equal(pose.side, 0)
+  }
+  const two = createBodyMoves({ arms: true, people: 2 })
+  const poses = two({ at: 0, width: 1.1, meet: true, bodies: [person({ x: 0.88, seated: true }), person({ x: 0.20, seated: true })] })
+  assert.ok(poses[0].side < -25 && poses[1].side > 35)
+})
+
+test('two players entering through the same half swap only after standing apart in the hello', () => {
+  for (const meet of [true, false]) {
+    const see = createBodyMoves({ arms: false, people: 2 })
+    let at = 0
+    function look(x, other) {
+      return see({ at: at += 40, width: 1.1, meet, bodies: [person({ x }), ...(other ? [person({ x: other })] : [])] })
+    }
+    look(0.825)
+    for (let i = 1; i <= 40; i++) look(0.825 - i * 0.01375)
+    for (let i = 0; i < 18; i++) {
+      const [a, b] = look(0.275, 0.825)
+      assert.ok(a.side >= 90 && b.side <= -90, 'less than 0.7 s keeps the original places')
+    }
+    const [a, b] = look(0.275, 0.825)
+    if (meet) assert.deepEqual([a.side, b.side], [0, 0])
+    else assert.ok(a.side >= 90 && b.side <= -90, 'play always keeps the original places')
+  }
+})
+
+test('one body detected twice does not fill the other place', () => {
+  const see = createBodyMoves({ arms: false, people: 2 })
+  for (let at = 0; at < 1_200; at += 40) {
+    const looks = see({ at, width: 1.1, bodies: [person({ x: 0.57 }), person({ x: 0.53 })] })
+    assert.notEqual(looks[0].sign, SIGN.nobody)
+    assert.equal(looks[1].sign, SIGN.nobody)
+  }
 })

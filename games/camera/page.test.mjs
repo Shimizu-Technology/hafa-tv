@@ -6,6 +6,7 @@ import test from 'node:test'
 import { createSlots } from '../live/world.mjs'
 import { SIGN } from './moves.mjs'
 import { createCameraInput } from './input.mjs'
+import { namedLenses } from './capture.mjs'
 import { createPictures, pictureGap } from './picture.mjs'
 import { createLine, createReport, HOME_ONLY, WORDS } from './mirror.mjs'
 
@@ -68,7 +69,7 @@ function deferred() {
 }
 
 async function cameraPage({ noTv = false, inTrouble = false, step = 'camera', role = 'watch', refuseOff = 0, offReply = null,
-  taken = false, deferReadyView = false, hash = '', hereMs = 0, inputStatus = 200, mirrorStatus = 200, mirrorError, kept = {} } = {}) {
+  taken = false, deferReadyView = false, hash = '', hereMs = 0, inputStatus = 200, mirrorStatus = 200, mirrorError, kept = {}, sharedBody = null, lensSettings = false, failWide = false } = {}) {
   const time = clock()
   const dom = new Map()
   const element = id => {
@@ -86,7 +87,10 @@ async function cameraPage({ noTv = false, inTrouble = false, step = 'camera', ro
   const replaced = []
   const small = []
   const saved = new Map(Object.entries(kept))
-  let view = { game: 'pier', status: 'playing', stageNumber: 1, panel: { step, role, moves: 'jump' }, you: { id: 'made-up' } }
+  const game = sharedBody ? 'bubbles' : 'pier'
+  const gamePanel = sharedBody ? { body: { step, role, ...sharedBody } } : { step, role, moves: 'jump' }
+  let view = { game, title: sharedBody ? 'Bubble Pop' : 'Pier Run', status: 'playing', stageNumber: 1, panel: gamePanel, you: { id: 'made-up' } }
+  const livePanel = () => view.panel.body ?? view.panel
   let offline = noTv
   let beats = true
   let hereStatus = 0
@@ -99,6 +103,8 @@ async function cameraPage({ noTv = false, inTrouble = false, step = 'camera', ro
   let stopped = 0
   let frames = null
   let live = false
+  let cameraCallbacks = null
+  const devices = []
 
   class Stream extends Events {
     constructor() {
@@ -119,7 +125,10 @@ async function cameraPage({ noTv = false, inTrouble = false, step = 'camera', ro
     view = next
     if (streams.at(-1) && !streams.at(-1).closed) streams.at(-1).emit('state', { data: JSON.stringify(next) })
   }
-  const stage = (step, role, stageNumber = view.stageNumber + 1) => set({ ...view, stageNumber, panel: { ...view.panel, step, role } })
+  const stage = (step, role, stageNumber = view.stageNumber + 1) => {
+    const next = { ...livePanel(), step, role }
+    set({ ...view, stageNumber, panel: sharedBody ? { body: next } : next })
+  }
   const answer = (status, data = {}) => ({ ok: status < 400, status, json: async () => data })
   const fetch = (path, options) => {
     if (path !== '/api/input') return fetchResponse(path, options)
@@ -167,9 +176,9 @@ async function cameraPage({ noTv = false, inTrouble = false, step = 'camera', ro
     }
     if (on === 'soon') {
       if (taken || refuseSwitch) return answer(409, { error: 'already' })
-      stage(view.panel.step, 'camera', view.stageNumber)
+      stage(livePanel().step, 'camera', view.stageNumber)
     }
-    if (on === 'yes' && view.panel.step === 'camera' && !deferReadyView) stage('meet', 'camera')
+    if (on === 'yes' && livePanel().step === 'camera' && !deferReadyView) stage('meet', 'camera')
     if (on === 'no') {
       if (refuseOff-- > 0) return answer(503)
       if (offReply) {
@@ -193,9 +202,25 @@ async function cameraPage({ noTv = false, inTrouble = false, step = 'camera', ro
     history: { replaceState: (_state, _title, path) => replaced.push(path) },
     localStorage: { getItem: key => saved.get(key), setItem: (key, value) => saved.set(key, value) },
     createCamera(callbacks) {
+      cameraCallbacks = callbacks
       frames = callbacks.frame
       return {
-        open(facing) { lenses.push(facing); live = true; callbacks.change({ step: 'ready', preview: true }) },
+        open(facing, fast, lens) {
+          lenses.push(facing)
+          if (failWide && lens.deviceId === 'wide-fixture') {
+            callbacks.stopped('The camera could not be opened.')
+            return
+          }
+          const wide = lensSettings === true ? 'wide-fixture' : undefined
+          const back = lensSettings ? 'back-fixture' : undefined
+          devices.push(lens.deviceId ?? (lens.preferWide && !failWide ? wide : undefined) ?? (facing === 'environment' ? back : undefined))
+          live = true
+          const lensesList = lensSettings ? { wide, back } : undefined
+          const settings = lensSettings ? { deviceId: devices.at(-1), facingMode: facing } : undefined
+          const current = { step: 'ready', preview: true, lenses: lensesList, settings }
+          callbacks.change(current)
+          callbacks.change(current)
+        },
         stop() { stopped++; live = false },
         getFiles: () => Promise.resolve(), percent: () => 100, current: () => null,
       }
@@ -209,8 +234,9 @@ async function cameraPage({ noTv = false, inTrouble = false, step = 'camera', ro
   await runInNewContext(`(async () => { ${source}\n})()`, context)
   await time.advance(0)
 
-  const look = pose => {
-    if (live) frames({ trying: 'CPU' }, { at: time.now(), width: 1, pose, people: 1, reasons: [], model: 15 }, time.now(), false)
+  const look = (pose, detail = {}) => {
+    const wire = sharedBody ? { body: Array.isArray(pose) ? pose : [pose], peopleMode: sharedBody.people } : { pose }
+    if (live) frames({ trying: 'CPU' }, { at: time.now(), width: 1, ...wire, people: 1, reasons: [], model: 15, ...detail }, time.now(), false)
   }
   const start = async () => {
     element('action').emit('click')
@@ -220,8 +246,9 @@ async function cameraPage({ noTv = false, inTrouble = false, step = 'camera', ro
   }
   return {
     ...time, start, look, requests, small,
-    privacy: () => element('privacy').textContent, tap: id => element(id).emit('click'), isHidden: id => element(id).hidden,
-    streams, visits, stage, tab, replaced, lenses, saved,
+    privacy: () => element('privacy').textContent, tap: id => element(id).emit('click'), isHidden: id => element(id).hidden, text: id => element(id).textContent,
+    streams, visits, stage, tab, replaced, lenses, saved, devices,
+    title: () => doc.title, playing: () => cameraCallbacks.playing(),
     flip: () => element('back-lens').emit('click'),
     refuseSwitch: () => { refuseSwitch = true },
     inputStatus: status => { inputStatus = status },
@@ -936,4 +963,95 @@ test('after an old-round answer, poses wait for the next round view', async () =
   await page.advance(100)
   assert.ok(page.inputs().length > sent)
   assert.equal(page.inputs().at(-1).body.round, 3)
+})
+
+
+test('shared body games use 69 numbers with a fixed empty B, no button, and the view title', async () => {
+  const page = await cameraPage({ sharedBody: { people: 1, sit: true } })
+  await page.start()
+  assert.equal(page.title(), 'Bubble Pop camera')
+  assert.equal(page.playing().arms, true)
+  let last = page.inputs().at(-1)?.body
+  assert.equal(last.more.length, 69)
+  assert.deepEqual(last.more.slice(0, 4), [2, 0, 100, SIGN.good])
+  assert.deepEqual(last.more.slice(36), [4, 0, 0, 0, 0, 0, 0, ...Array(26).fill(-1)])
+  assert.equal(last.button, 0)
+  page.stage('play', 'camera')
+  page.look({ ...cleanPose({ side: 20, jump: true }), outline: Array(26).fill(45) })
+  await page.advance(100)
+  last = page.inputs().at(-1).body
+  assert.deepEqual(last.more.slice(3, 10), [0, 20, 0, 0, 0, 0, 1])
+  assert.deepEqual(last.more.slice(10, 36), Array(26).fill(45))
+  assert.equal(last.button, 0)
+})
+
+test('two shared places count independently, roll over at 100, and retain counts while unseen', async () => {
+  const page = await cameraPage({ sharedBody: { people: 2, sit: false } })
+  await page.start()
+  page.stage('play', 'camera')
+  const a = { ...cleanPose({ side: 31, jump: true }), outline: Array(26).fill(61) }
+  const b = { ...cleanPose({ side: -22 }), outline: Array(26).fill(28) }
+  for (let n = 0; n < 101; n++) page.look([a, n < 2 ? { ...b, jump: true } : b])
+  await page.advance(100)
+  let { more, button } = page.inputs().at(-1).body
+  assert.equal(button, 0)
+  assert.equal(more[4], 31)
+  assert.equal(more[37], -22)
+  assert.deepEqual([more[9], more[42]], [1, 2])
+  assert.deepEqual(more.slice(10, 36), a.outline)
+  assert.deepEqual(more.slice(43), b.outline)
+  page.stage('rest', 'camera')
+  page.look([{ ...a, jump: false }, cleanPose({ sign: SIGN.nobody })])
+  await page.advance(100)
+  more = page.inputs().at(-1).body.more
+  assert.deepEqual(more.slice(36), [4, 0, 0, 0, 0, 0, 2, ...Array(26).fill(-1)])
+  page.stage('rest', 'watch')
+  page.look([a, b])
+  const sent = page.inputs().length
+  await page.advance(200)
+  assert.equal(page.inputs().length, sent)
+})
+
+test('Wide uses the explicitly named lens, is saved, and is restored on the next visit', async () => {
+  const page = await cameraPage({ lensSettings: true })
+  await page.start()
+  assert.equal(page.isHidden('wide'), false)
+  page.tap('wide')
+  await page.advance(0)
+  page.look(cleanPose())
+  await page.advance(0)
+  assert.equal(page.devices.at(-1), 'wide-fixture')
+  assert.equal(page.saved.get('hafa-camera-facing'), 'wide')
+  const next = await cameraPage({ lensSettings: true, kept: Object.fromEntries(page.saved) })
+  await next.start()
+  assert.equal(next.devices.at(-1), 'wide-fixture')
+  assert.equal(next.saved.get('hafa-camera-facing'), 'wide')
+  assert.equal((await cameraPage()).isHidden('wide'), true)
+})
+
+
+test('a remembered Wide survives a fallback and repeated updates from the Back camera', async () => {
+  for (const lensSettings of [true, 'back-only']) {
+    const page = await cameraPage({ lensSettings, failWide: true, kept: { 'hafa-camera-facing': 'wide' } })
+    await page.start()
+    assert.equal(page.devices.at(-1), 'back-fixture')
+    assert.equal(page.saved.get('hafa-camera-facing'), 'wide')
+  }
+})
+
+test('a device refusal reports the failed lens switch and reopens the previous lens', async () => {
+  const page = await cameraPage({ lensSettings: true, failWide: true })
+  await page.start()
+  page.tap('wide')
+  await page.advance(0)
+  assert.equal(page.text('sign'), 'Couldn’t switch cameras')
+  assert.deepEqual(page.lenses, ['user', 'environment', 'user'])
+  assert.equal(page.saved.get('hafa-camera-facing') ?? 'front', 'front')
+})
+
+test('a front ultra-wide camera is never offered as Wide', () => {
+  const front = { kind: 'videoinput', deviceId: 'front-wide', label: 'Front Ultra Wide Camera' }
+  const back = { kind: 'videoinput', deviceId: 'rear-wide', label: 'Back Ultra Wide Camera' }
+  assert.equal(namedLenses([front]).wide, undefined)
+  assert.equal(namedLenses([front, back]).wide, 'rear-wide')
 })
