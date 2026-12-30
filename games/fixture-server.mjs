@@ -34,6 +34,7 @@ export async function startFixtureServer({
   moduleDirs,
   photos,
   howToMs = 0,
+  cameraAssets = [], // What camera/assets.mjs loads. Without: no camera page, as on a server without the body model.
 } = {}) {
   const content = loadContent()
   const packs = [...content.packs, ...extraPacks]
@@ -41,6 +42,7 @@ export async function startFixtureServer({
   const { modules, rejected } = await loadModules(moduleDirs)
   for (const { id, reason } of rejected) console.error(`Left out ${id}: ${reason}`)
   const guestAssets = loadGuestAssets({ publicDir, art: content.art, modules })
+  for (const [route, asset] of cameraAssets) guestAssets.set(route, asset)
   const partyAssets = loadPartyAssets({ screenDir, art: content.art, modules })
 
   let timeOffsetMs = 0
