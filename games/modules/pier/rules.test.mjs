@@ -10,7 +10,7 @@ import { startTable } from '../../table.mjs'
 import { mulberry32 } from '../../test-helpers.mjs'
 import { pictureFrom } from '../../far/pictures.mjs'
 import {
-  BARREL, BRANCH, CLEARED, COMING, COUNTED, GOAL_STEP, HIT, LET_GO, LOG, RUNS, SPEEDS,
+  BARREL, BRANCH, CLEARED, COMING, COUNTED, CREDITED, GOAL_STEP, HIT, LET_GO, LOG, RUNS, SPEEDS,
   actions, act, advance, deadline, finished, frame, layOut, lineFor, note, over, phone, seat, skip, start, step, tv, world,
 } from './rules.mjs'
 
@@ -52,7 +52,7 @@ const clockAt = at => (at + 90) * STEP // The clock begins at -90 with the first
 // One obstacle, and one move at `offset` ms from when it's here.
 function meetOne(kind, offset, { late, speed = 'easy', block = 1, long = 1, thumb = false }) {
   const w = open(running({ speed, ...(thumb ? { camera: null, thumb: 'p1' } : {}) }))
-  w.things = [{ n: 1, kind, block: kind === BARREL ? block : 0, at: AT, practice: false, state: COMING, decided: 0 }]
+  w.things = [{ n: 1, kind, block: kind === BARREL ? block : 0, at: AT, practice: false, state: COMING, decided: 0, left: null, shown: true }]
   const moveAt = clockAt(AT) + offset
   const during = time => time >= moveAt && time <= moveAt + long
   let state = COMING
@@ -108,7 +108,7 @@ test('nobody is believed more than 250 ms, whatever a device says', () => {
 test('a barrel: the middle hits it, 49 is the middle, 50 is past it, and the blocked side is no help', () => {
   const stand = side => {
     const w = open(running())
-    w.things = [{ n: 1, kind: BARREL, block: 1, at: AT, practice: false, state: COMING, decided: 0 }]
+    w.things = [{ n: 1, kind: BARREL, block: 1, at: AT, practice: false, state: COMING, decided: 0, left: null, shown: true }]
     let state
     play(w, { who: () => ({ side }), until: () => w.things[0] === undefined, each: () => { state = w.things[0]?.state ?? state } })
     return state === COUNTED ? CLEARED : state
@@ -119,7 +119,7 @@ test('a barrel: the middle hits it, 49 is the middle, 50 is past it, and the blo
 test('a duck: 59 is standing, 60 is down, and nobody ducks in the air', () => {
   const duck = (crouch, jumps = []) => {
     const w = open(running())
-    w.things = [{ n: 1, kind: BRANCH, block: 0, at: AT, practice: false, state: COMING, decided: 0 }]
+    w.things = [{ n: 1, kind: BRANCH, block: 0, at: AT, practice: false, state: COMING, decided: 0, left: null, shown: true }]
     let state
     play(w, { who: () => ({ crouch }), jumps, until: () => w.things[0] === undefined, each: () => { state = w.things[0]?.state ?? state } })
     return state === COUNTED ? CLEARED : state
@@ -134,7 +134,7 @@ test('a jump is no duck: under a branch it hits, whatever dip came before it', (
   // Down for `dip` ms, and up `gap` ms after that. `offset` is when they go up, from when the branch is here.
   const leap = (offset, { dip = 140, gap = 30, late = 150, stays = 0 } = {}) => {
     const w = open(running())
-    w.things = [{ n: 1, kind: BRANCH, block: 0, at: AT, practice: false, state: COMING, decided: 0 }]
+    w.things = [{ n: 1, kind: BRANCH, block: 0, at: AT, practice: false, state: COMING, decided: 0, left: null, shown: true }]
     const up = clockAt(AT) + offset
     let state
     play(w, {
@@ -164,7 +164,7 @@ test('a duck in a slow picture is as long as it was', () => {
   const here = clockAt(AT)
   for (const late of [0, 100, 250, 275, 300]) {
     const w = open(running())
-    w.things = [{ n: 1, kind: BRANCH, block: 0, at: AT, practice: false, state: COMING, decided: 0 }]
+    w.things = [{ n: 1, kind: BRANCH, block: 0, at: AT, practice: false, state: COMING, decided: 0, left: null, shown: true }]
     play(w, { late, who: time => ({ crouch: time >= here - 150 && time <= here + 110 ? 80 : 0 }), jumps: [here + 250], until: () => w.things[0] === undefined })
     assert.deepEqual([w.cleared, w.hits], [1, 0], `${late} ms`)
   }
@@ -174,7 +174,7 @@ test('a dip is a part of a jump up to 250 ms before it, and a short duck of its 
   // Down for 140 ms well inside the window, then up `gap` ms later, which is after the branch has passed.
   const starOf = (gap, late) => {
     const w = open(running())
-    w.things = [{ n: 1, kind: BRANCH, block: 0, at: AT, practice: false, state: COMING, decided: 0 }]
+    w.things = [{ n: 1, kind: BRANCH, block: 0, at: AT, practice: false, state: COMING, decided: 0, left: null, shown: true }]
     const from = clockAt(AT) - 60
     let state
     play(w, {
@@ -243,7 +243,7 @@ test('a duck that is held, with the very same numbers each time, counts all the 
 test('an old picture gets no newer: a duck in the last one before the news stops counts to where it was taken', () => {
   const last = (kind, before) => {
     const w = open(running())
-    w.things = [{ n: 1, kind, block: kind === BARREL ? 1 : 0, at: AT, practice: false, state: COMING, decided: 0 }]
+    w.things = [{ n: 1, kind, block: kind === BARREL ? 1 : 0, at: AT, practice: false, state: COMING, decided: 0, left: null, shown: true }]
     const until = clockAt(AT) - before
     let state
     play(w, {
@@ -254,7 +254,7 @@ test('an old picture gets no newer: a duck in the last one before the news stops
   }
   for (const kind of [BRANCH, BARREL]) {
     assert.equal(last(kind, 150), COUNTED)
-    assert.equal(last(kind, 400), HIT)
+    assert.equal(last(kind, 400), LET_GO, 'and what they did after it nobody saw')
   }
 })
 
@@ -274,7 +274,7 @@ test('when a picture was taken: its age and how long it has been here, and a lat
 test('down before they were gone and down after is not down in between', () => {
   for (const [kind, pose] of [[BRANCH, { crouch: 100 }], [BARREL, { side: -80 }]]) {
     const w = open(running())
-    w.things = [{ n: 1, kind, block: 1, at: AT, practice: false, state: COMING, decided: 0 }]
+    w.things = [{ n: 1, kind, block: 1, at: AT, practice: false, state: COMING, decided: 0, left: null, shown: true }]
     let state
     play(w, {
       late: 0, until: () => w.things[0] === undefined, each: () => { state = w.things[0]?.state ?? state },
@@ -287,7 +287,7 @@ test('down before they were gone and down after is not down in between', () => {
 test('while nobody is seen the figure keeps its pose, and that earns nothing: a short duck that ended too early', () => {
   for (const pose of [{ crouch: 100 }, { side: -80 }]) {
     const w = open(running())
-    w.things = [{ n: 1, kind: pose.crouch ? BRANCH : BARREL, block: 1, at: AT, practice: false, state: COMING, decided: 0 }]
+    w.things = [{ n: 1, kind: pose.crouch ? BRANCH : BARREL, block: 1, at: AT, practice: false, state: COMING, decided: 0, left: null, shown: true }]
     const end = clockAt(AT) - 360
     let state
     play(w, {
@@ -436,33 +436,105 @@ test('the first two bump whoever does nothing, like all the others, and count ne
   assert.deepEqual([w.cleared, w.of, w.hits, w.streak], [all - 2, all - 2, 0, all - 2])
 })
 
-test('nobody seen: it goes away before it is there, and nobody who is seen is ever let go', () => {
+// One obstacle of the real run with seed 1 on Easy, and a camera that looks 25 times a second: look(ms from when it's
+// here) is what it sees, `null` for nobody, `undefined` for a picture that never comes. What came last stays, and gets older.
+function watched(kind, age, look, { speed = 'easy', practice = false } = {}) {
+  const w = open(running({ speed }))
+  const thing = w.things.find(one => one.kind === kind && !one.practice)
+  Object.assign(thing, { practice, shown: true })
+  w.things = [thing]
+  w.clock = thing.at - 60
+  const heres = []
+  let ms = -1_480
+  let last = { more: null, moreMs: null }
+  let state
+  while (w.things.length > 0 && !w.still) {
+    const now = (w.clock + 1 - thing.at) * STEP
+    let pressed = false
+    last = { ...last, moreMs: last.more && last.moreMs + STEP }
+    for (; ms + age <= now + 1e-6; ms += 40) {
+      const pose = look(ms, -thing.block)
+      if (pose === undefined) continue
+      last = { more: pose === null ? [NOBODY, 0, 0, 0, 0, 0, age, 75] : listOf({ ...GOOD, ...pose }, age), moreMs: now - ms - age }
+      pressed ||= Boolean(pose?.jump)
+    }
+    step(w, { p1: { x: 0, y: 0, held: false, button: false, away: false, pressed, ...last } })
+    const [, , , at, looks] = frame(w)[3]
+    if (at !== undefined && heres.at(-1) !== looks) heres.push(looks)
+    state = thing.state
+  }
+  assert.equal(state === HIT ? 1 : 0, w.hits)
+  return { state, heres, at: thing.at, left: thing.left, cleared: w.cleared }
+}
+const NOBODY = 4
+const isIn = (ms, from, to) => ms >= from && ms <= to
+
+test('a move that was made counts, also when the thing is going away already', () => {
+  // Five looks lost, and the first one after them has the jump.
+  const jump = watched(LOG, 250, ms => (isIn(ms, -320, -160) ? null : { jump: ms === -120 }))
+  assert.deepEqual([jump.state, jump.cleared, jump.heres], [COUNTED, 1, [COMING, LET_GO, CREDITED]])
+  // A short duck: whether it was one is only known later.
+  const duck = watched(BRANCH, 167, ms => (isIn(ms, -160, 40) ? null : { crouch: isIn(ms, -280, -240) ? 100 : 0 }))
+  assert.deepEqual([duck.state, duck.cleared], [COUNTED, 1])
+  const aside = watched(BARREL, 250, (ms, free) => (isIn(ms, -400, 120) ? null : { side: ms > 0 ? free * 80 : 0 }))
+  assert.deepEqual([aside.state, aside.cleared, aside.heres], [COUNTED, 1, [COMING, LET_GO, CREDITED]])
+})
+
+test('a bump needs somebody who was seen not doing it: when the looks around the move are lost, it goes away', () => {
+  assert.equal(watched(LOG, 250, ms => ({ jump: ms === 200 })).state, COUNTED)
+  assert.equal(watched(LOG, 250, ms => (isIn(ms, 200, 240) ? null : {})).state, LET_GO, 'two that nobody was in')
+  assert.equal(watched(LOG, 250, ms => (isIn(ms, 142, 701) ? undefined : {})).state, LET_GO, 'none that came')
   for (const kind of [LOG, BRANCH, BARREL]) {
     for (const practice of [true, false]) {
-      // Gone from `from` ms before it's here, for `long` ms.
-      const end = (from, long, late = 0) => {
-        const w = open(running())
-        w.things = [{ n: 1, kind, block: kind === BARREL ? 1 : 0, at: AT, practice, state: COMING, decided: 0 }]
-        const goneAt = clockAt(AT) - from
-        let last
-        play(w, {
-          late, who: time => (time >= goneAt && time < goneAt + long ? null : {}), until: () => w.things[0] === undefined || w.still,
-          each: () => { last = w.things[0] ? { ...w.things[0] } : last },
-        })
-        assert.equal(last.state === HIT ? 1 : 0, w.hits)
-        return last
+      for (const age of [0, 83, 167, 250]) {
+        const end = (from, to, how = null) => watched(kind, age, ms => (isIn(ms, from, to) ? how : {}), { practice }).state
+        const name = `${kind}, ${age} ms`
+        assert.equal(end(5_000, 5_000), HIT, name)
+        for (const how of [null, undefined]) {
+          assert.equal(end(-200, 120, how), LET_GO, name)
+          // Well before the move or after it: whoever was seen standing there gets it.
+          assert.equal(end(-1_240, -720, how), HIT, `${name}, before`)
+          assert.equal(end(340, 480, how), HIT, `${name}, after`)
+          // One picture that didn't turn out, between two of somebody who just stands.
+          assert.equal(end(-80, -80, how), HIT, `${name}, one`)
+        }
       }
-      for (const from of [1_000, 800, 600, 510]) {
-        const { state, decided } = end(from, from + 50)
-        assert.deepEqual([state, AT - decided], [LET_GO, 9], `${kind}, ${from}: 300 ms to go away in`)
-      }
-      for (const from of [400, 200, 0, -100]) assert.equal(end(from, 900).state, LET_GO, `${kind}, ${from}`)
-      // A picture or two that didn't turn out, or gone long before: they were seen, and it bumps them.
-      for (const from of [600, 300, 100, 0, -100]) assert.equal(end(from, 130).state, HIT, `${kind}, ${from}: a blink`)
-      assert.equal(end(1_200, 700).state, HIT)
-      assert.equal(end(-5_000, 1).state, HIT)
     }
   }
+  // One lost look is enough for a small jump when they stand differently after it.
+  assert.equal(watched(LOG, 83, ms => (ms === -80 ? null : { crouch: isIn(ms, -160, -120) ? 40 : 0 })).state, LET_GO)
+})
+
+test('too near is seen: whoever stands there without the move is bumped', () => {
+  for (const kind of [LOG, BRANCH, BARREL]) {
+    const { state, heres } = watched(kind, 0, ms => ({ sign: isIn(ms, -280, -80) ? 1 : 0 }))
+    assert.deepEqual([state, heres], [HIT, [COMING, HIT]])
+  }
+})
+
+test('nobody seen for 0.2 s: it begins to go away 300 ms before it is here, and never sooner', () => {
+  for (const kind of [LOG, BRANCH, BARREL]) {
+    for (const from of [-1_000, -800, -600]) {
+      const { state, at, left } = watched(kind, 0, ms => (isIn(ms, from, 60) ? null : {}))
+      assert.deepEqual([state, at - left], [LET_GO, 9], `${kind}, ${from}`)
+    }
+  }
+})
+
+test('what has begun to go away never comes back, and what had not is 2 s away after the pause', () => {
+  const w = open(running({ speed: 'fast' }))
+  const [first, second] = w.things
+  const shows = n => { const at = frame(w)[3].findIndex((one, i) => i % 6 === 0 && one === n); return at < 0 ? null : frame(w)[3].slice(at + 3, at + 5) }
+  const looks = []
+  for (let i = 0; i < 900 && second.state === COMING; i++) {
+    const until = first.at - w.clock - 1
+    step(w, { p1: { pressed: false, moreMs: 0, more: listOf({ ...GOOD, sign: !w.still && until <= 39 && until >= -35 && looks.length < 75 ? 4 : 0 }, 0) } })
+    if (until <= 39) looks.push(shows(first.n))
+  }
+  const states = looks.filter(Boolean).map(([, state]) => state)
+  assert.ok(states.lastIndexOf(COMING) < states.indexOf(LET_GO), `${states}`)
+  assert.equal(new Set(looks.filter(Boolean).map(([at]) => at)).size, 1, 'nor does it go anywhere else')
+  assert.deepEqual([first.state, first.left], [LET_GO, first.at - 9])
 })
 
 test('the 3-2-1 waits for somebody who is not in the middle, for 5 s at the most, and says so after half a second', () => {
@@ -529,7 +601,7 @@ test('nobody seen for 0.4 s: the figure keeps its pose, and then stands as if no
   assert.deepEqual(frame(w)[2].slice(0, 2), [0, 0])
 })
 
-test('nobody seen for 1.2 s, turned away, too near, too dark, or not a word from the phone: the run stands still, nothing is a hit, and there are 2 s after coming back', () => {
+test('nobody seen for 1.2 s, turned away, too near, too dark, or not a word from the phone: the run stands still, nothing unseen is a hit, and there are 2 s after coming back', () => {
   for (const [away, sign] of [[() => null, 4], [() => ({ sign: 1 }), 1], [() => ({ sign: 5 }), 5], [() => ({ sign: 10 }), 10], [() => 'silent', 9]]) {
     // Gone just before each of the obstacles there are, so that it was on its way.
     for (const before of [1_300, 900, 500, 100, -100]) {
@@ -549,7 +621,7 @@ test('nobody seen for 1.2 s, turned away, too near, too dark, or not a word from
           if (w.still && stoodAt === null) {
             stoodAt = now
             assert.equal(frame(w)[1][1], sign)
-            assert.ok(w.things.every(({ at }) => at > w.clock), 'nothing lies on the figure while it waits')
+            assert.ok(w.things.every(({ at, left }) => at > w.clock || left !== null), 'nothing lies on the figure while it waits')
           }
           if (w.still && now > backAt + 100) assert.equal(frame(w)[1][1], 6, 'back, and no longer asked for')
           if (stoodAt !== null && !w.still) wentAt ??= now
@@ -557,7 +629,7 @@ test('nobody seen for 1.2 s, turned away, too near, too dark, or not a word from
       })
       assert.ok(Math.abs(stoodAt - goneAt - 1_200) < 100, `${stoodAt - goneAt}`)
       assert.ok(Math.abs(wentAt - backAt - 700) < 100, `${wentAt - backAt}`)
-      assert.equal(w.hits, 0)
+      if (sign !== 1) assert.equal(w.hits, 0)
       const next = w.things.find(({ state, at }) => state === COMING && at > w.clock)
       assert.ok((next.at - w.clock) * STEP >= 2_000 - 2 * STEP, `${(next.at - w.clock) * STEP}`)
     }
@@ -575,7 +647,7 @@ test('gone for less than 1.2 s goes on, and whatever came meanwhile is let go', 
 })
 
 test('nearer, to the middle, feet or head not in the picture: no reason to stop a run, and said once it has stayed', () => {
-  for (const sign of [2, 3, 7, 8]) {
+  for (const sign of [2, 7, 8]) {
     const w = open(running())
     const says = () => frame(w)[1][7]
     play(w, { late: 0, who: time => ({ sign: time < 3_000 ? 0 : sign }), until: () => w.step * STEP > 3_400 })
@@ -585,6 +657,25 @@ test('nearer, to the middle, feet or head not in the picture: no reason to stop 
     play(w, { late: 0, until: () => says() === 0 })
     assert.ok(w.step < 305, 'gone at once')
   }
+})
+
+test('nobody is sent to the middle in a run: at the edge of the picture only the frame of the mirror says so', () => {
+  // The calm sign of each step in which a barrel is in sight that leaves `side` free, and in which none is.
+  const said = (side, more = {}) => {
+    const w = open(running({ speed: 'fast', ...more }))
+    const signs = { barrel: new Set(), none: new Set(), before: new Set() }
+    play(w, { late: 0, who: () => ({ sign: 3, side }), until: () => w.clock > 900, each: () => {
+      const sign = frame(w)[1][7]
+      if (w.clock < w.things[0]?.at - w.sight && w.things[0]?.n === 1) return signs.before.add(sign)
+      const isBarrel = w.things.some(({ kind, block, at }) => kind === BARREL && block * side < 0 && at - w.clock <= w.sight)
+      return signs[isBarrel ? 'barrel' : 'none'].add(sign)
+    } })
+    return Object.values(signs).map(set => [...set].sort((a, b) => a - b))
+  }
+  for (const side of [100, -100]) assert.deepEqual(said(side), [[0], [12], [0, 3]])
+  // Where they sit is their middle, wherever that is in the picture.
+  assert.deepEqual(said(0, { moves: 'arms' }), [[], [0], [0]])
+  assert.deepEqual(said(0), [[], [0], [0, 3]], 'before a run it is the middle of the picture')
 })
 
 test('a dark moment is like nobody in the picture: what passed in it is let go', () => {
@@ -1072,8 +1163,9 @@ test('what the thumb hears: how many, hits, what to do in the practice, and that
     const heard = []
     const asked = new Set()
     // They only look: every one of the practice bumps, and none of them counts.
-    play(w, { until: () => w.things.every(({ practice, state }) => !practice || state !== COMING), each: () => {
+    play(w, { until: () => heard.at(-1) === 5, each: () => {
       const [cleared, hits, hint] = note(w, 'p1')
+      assert.equal(hint === 5, frame(w)[1][8] === 0, 'at the same moment as on the TV')
       if (heard.at(-1) !== hint) heard.push(hint)
       if (hint > 0 && hint < 5) asked.add(w.things.find(({ state }) => state === COMING).n)
       assert.deepEqual([cleared, hits], [0, w.hits])

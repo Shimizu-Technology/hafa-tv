@@ -409,9 +409,17 @@
   var LOG = 1
   var BRANCH = 2
   var BARREL = 3
-  var LET_GO = 3 // An obstacle's state, as in rules.mjs.
-  var LEAVE = 9 // How many steps it takes to go away: LEAVE_MS there.
-  var CLEAR = 0.16 // So far before the figure it is at the nearest then.
+  var CLEARED = 1 // An obstacle's states, as in rules.mjs.
+  var HIT = 2
+  var LET_GO = 3
+  var COUNTED = 4
+  var CREDITED = 5
+  var LEAVE_MS = 300 // How long it takes to go away.
+  var SLOWS = 0.65 // From here on one that isn't decided yet comes slower and slower,
+  var SHORT_OF = 0.07 // and never as near as this. The figure is at 0.
+  var WAITS = 0.04 // One that's decided waits here until the figure is out of its way,
+  var PASSED = -0.28 // which it stays until it's here.
+  var HURRY = 1.7 // How much faster it goes when it's late.
 
   var ghost, ctx, view, g, still, sky, pictures, wordCache, stage, cover, coverKey, loop, slot
   var shown // The figure as it's painted: it follows the newest numbers within a few hundredths of a second.
@@ -976,16 +984,60 @@
 
   // --- Obstacles ---
 
-  // How far off it is. One that isn't decided yet stays at the figure's feet, and goes on when it is: so a jump that's
-  // told late still goes over it, and a hit is where the thing is.
-  function farOff(at, state, decided, clock, speed) {
-    // Nobody was seen: it comes no nearer than it was, and goes away from there.
-    if (state === LET_GO) return Math.max(CLEAR, (at - decided) * speed)
-    // Nor does it touch somebody who can't be seen just now.
-    var nearest = state === 0 && shown.there < 0.97 ? CLEAR * (1 - shown.there) : 0
-    if (clock <= at) return Math.max(nearest, (at - clock) * speed)
-    if (state === 0) return nearest
-    return Math.min(0, -(clock - Math.max(at, decided)) * speed)
+  // Not decided yet: on the screen it keeps its speed for as long as the news of a move mostly takes, and then it comes
+  // slower and slower, but it never stands and never touches.
+  function shortOf(z) {
+    if (z >= SLOWS) return z
+    var from = scaleAt(SLOWS)
+    var room = scaleAt(SHORT_OF) - from
+    var x = from * from * (SLOWS - z) / room
+    return 1 / (from + room * x / Math.pow(1 + x * x * x * x, 0.25)) - 1
+  }
+
+  // Is the figure out of the way?
+  function isReady(kind, block) {
+    if (kind === LOG) return shown.high > 0.85
+    if (kind === BRANCH) return shown.high === 0 && shown.duck > 0.93
+    return -block * shown.side > 0.75
+  }
+
+  // Where an obstacle is on the TV. Only what's decided passes the figure or bumps it, and what passes waits until the
+  // figure is out of the way. `far` is where it would be if everything were known at once.
+  function move(n, kind, block, state, far, speed, at) {
+    var it = seen.things[n]
+    if (!it) {
+      it = seen.things[n] = { z: far, fast: speed / STEP_MS, at: at, age: 0, left: null, hit: false }
+      // Also a line that was gone for a moment brings a scene. This one was over before that.
+      if (state !== 0 && far <= 0) it.z = PASSED
+      if (state === HIT) { it.z = PASSED; it.hit = true }
+    }
+    var ms = clamp(at - it.at, 0, 100)
+    it.at = at
+    if (state === LET_GO || state === CREDITED || it.left !== null) {
+      if (it.left === null) it.left = at - (it.z === PASSED ? LEAVE_MS : 0)
+      return it
+    }
+    // Whether a duck was one is only known a little after the branch is here.
+    if (state === 0 || (state === CLEARED && kind === BRANCH)) {
+      it.z = shortOf(far)
+      it.fast = speed / STEP_MS
+      return it
+    }
+    var isLate = it.z > far + 0.01 || it.z <= 0
+    var goal = speed / STEP_MS * (state === HIT ? 2.5 : isLate ? HURRY : 1)
+    it.fast += (goal - it.fast) * (1 - Math.exp(-ms / 50))
+    var z = Math.max(it.z - it.fast * ms, far > 0 && state !== HIT ? far : PASSED)
+    if (state !== HIT && z < 0.3 && !isReady(kind, block)) z = Math.max(z, Math.min(it.z, WAITS + (it.z - WAITS) * Math.exp(-ms / 130)))
+    it.z = z
+    if (state === HIT && z <= 0 && !it.hit) {
+      it.hit = true
+      seen.hitAt = at
+      seen.hit = kind
+      shown.jump = null
+      shown.high = 0
+      sound('bonk')
+    }
+    return it
   }
 
   // While everything stands still, what was near goes back. It slides there, and nobody sees it jump.
@@ -1013,8 +1065,9 @@
     var x = MIDDLE
     if (kind === BRANCH) {
       y -= gone * 420
-      if (z < 0) y += z * 260 // Whoever ran under it is under it to the end.
+      if (z < 0) y += z * 190 - z * z * 300 // Whoever ran under it is under it to the end.
     }
+    if (kind === LOG && z < 0) y -= z * 260 // And whoever is over it, over it.
     if (kind === LOG) g.drawImage(pictures.log, x - 330 * by, y - 126 * by, 660 * by, 150 * by)
     if (kind === BRANCH) g.drawImage(pictures.branch, x - 360 * by, y - 316 * by, 720 * by, 330 * by)
     if (kind === BARREL) {
@@ -1066,14 +1119,19 @@
 
   // --- The figure ---
 
-  function restPose() { return { side: 0, duck: 0, lean: 0, left: 0, right: 0, high: 0, there: 1 } }
+  function restPose() { return { side: 0, duck: 0, lean: 0, left: 0, right: 0, high: 0, there: 1, jump: null, asked: null } }
 
   var AIR = 7 // jumpAge: over this it isn't a jump that has just begun.
-  function follow(body, at) {
-    var quick = lastAt === null ? 1 : 1 - Math.exp(-Math.min(100, at - lastAt) / 34)
+  // hold: what was done in time, for as long as it takes to pass: { jump, duck, side }. The figure does it to the end,
+  // also when whoever stands there is on their feet again, or up in the next jump.
+  function follow(body, at, hold) {
+    var ms = lastAt === null ? 1000 : Math.min(100, at - lastAt)
+    var quick = lastAt === null ? 1 : 1 - Math.exp(-ms / 34)
     var side = clamp(body[0] / 60, -1, 1)
+    hold = hold || {}
+    if (hold.side) side = hold.side * Math.max(0.85, side * hold.side)
     // Only a duck that counts gets the head under the branch. Half down it's still in the way.
-    var duck = body[1] >= 60 ? 1 : clamp((body[1] - 12) / 48, 0, 1) * 0.45
+    var duck = hold.duck || body[1] >= 60 ? 1 : clamp((body[1] - 12) / 48, 0, 1) * 0.45
     aside = body[0]
     shown.side += (side - shown.side) * quick
     shown.duck += (duck - shown.duck) * quick
@@ -1082,17 +1140,27 @@
     shown.right += (body[4] / 100 - shown.right) * quick
     shown.there += ((body[7] ? 1 : 0) - shown.there) * quick * 0.4
     if (seen.jumps !== body[5]) {
-      if (seen.jumps !== null && body[6] <= AIR) {
-        shown.jumpAt = at
-        seen.hitAt = null // Up again already.
-        effects.push({ kind: 'puff', at: at, x: shown.side })
-        sound('hop')
-      }
+      if (seen.jumps !== null && body[6] <= AIR) shown.asked = at
       seen.jumps = body[5]
     }
-    var t = shown.jumpAt === null ? 1 : (at - shown.jumpAt) / JUMP_MS
-    if (t >= 1) shown.jumpAt = null
-    shown.high = t >= 1 ? 0 : 4 * t * (1 - t)
+    // How far they are in a jump, from 0 to 1.
+    if (shown.jump !== null) {
+      // At the top it goes on slower and slower until what they jumped over is gone.
+      if (hold.jump && shown.jump >= 0.4) shown.jump += Math.max(0, 0.6 - shown.jump) * (1 - Math.exp(-ms / 300))
+      else shown.jump += ms / JUMP_MS * (hold.duck ? 2 : hold.jump && hold.jump < 0.25 ? 1.6 : 1)
+      if (shown.jump >= 1) shown.jump = null
+    }
+    // A jump in a duck that still has to be one begins right after it, or not at all.
+    if (shown.asked !== null && at - shown.asked > 450) shown.asked = null
+    if (!hold.duck && (shown.asked !== null || (hold.jump && shown.jump === null && hold.jump < 0.35))) {
+      if (shown.jump === null) shown.jump = 0
+      else if (shown.jump > 0.5) shown.jump = 1 - shown.jump // Up again from where they are.
+      shown.asked = null
+      seen.hitAt = null // Up again already.
+      effects.push({ kind: 'puff', at: at, x: shown.side })
+      sound('hop')
+    }
+    shown.high = shown.jump === null ? 0 : 4 * shown.jump * (1 - shown.jump)
     lastAt = at
   }
 
@@ -1103,12 +1171,11 @@
     g.fill()
   }
 
-  // helped: 'duck' or a side, while something passes that was done in time and is over already.
   function drawMe(options) {
     var size = options.size
     var up = shown.high
     var pose = {
-      duck: up > 0 ? 0 : Math.max(shown.duck, options.duck || 0),
+      duck: up > 0 ? 0 : shown.duck,
       lean: shown.lean,
       left: shown.left,
       right: shown.right,
@@ -1244,50 +1311,44 @@
     var body = newest[2]
     var fresh = newest[1]
     var things = to[3]
-    var i, z
-    follow(body, at)
+    var i
     g.drawImage(sky, 0, 0)
     drawWater(way)
     drawFriends(way)
     drawPier(way)
 
     var list = []
+    var hold = { jump: 0, duck: false, side: 0 }
     for (i = 0; i < things.length; i += 6) {
+      var kind = things[i + 1]
+      var state = things[i + 4]
       var due = slideTo(things[i], things[i + 3], at)
-      var sight = view.sight - (due - clock)
-      z = farOff(due, things[i + 4], things[i + 5], clock, speed)
-      var leaves = things[i + 4] === LET_GO ? clamp((clock - things[i + 5]) / LEAVE, 0, 1) : 0
-      if (sight >= 0) list.push({ n: things[i], kind: things[i + 1], block: things[i + 2], state: things[i + 4], z: z, age: sight, leaves: leaves })
+      var placed = move(things[i], kind, things[i + 2], state, (due - clock) * speed, speed, at)
+      placed.age = Math.max(placed.age, view.sight - (due - clock)) // What goes back stays in sight.
+      var leaves = placed.left === null ? 0 : clamp((at - placed.left) / LEAVE_MS, 0, 1)
+      list.push({ n: things[i], kind: kind, block: things[i + 2], state: state, z: placed.z, age: placed.age, leaves: leaves })
+      if ((state !== CLEARED && state !== COUNTED) || placed.left !== null || placed.z <= PASSED) continue
+      if (kind === LOG) hold.jump = Math.max(placed.z, 0.001)
+      if (kind === BRANCH) hold.duck = true
+      if (kind === BARREL) hold.side = -things[i + 2]
     }
+    follow(body, at, hold)
     list.sort(function (a, b) { return b.z - a.z })
-    for (i = 0; i < list.length; i++) if (list[i].kind === BARREL && list[i].z >= 0 && list[i].state < 2) drawFree(list[i].block, list[i].z, at)
+    for (i = 0; i < list.length; i++) if (list[i].kind === BARREL && list[i].z >= 0 && list[i].state !== HIT && !list[i].leaves) drawFree(list[i].block, list[i].z, at)
     drawPosts(way)
     var goal = (view.goal - clock) * speed
     if (goal > 0 && goal < FAR * 1.4) drawGoal(goal)
-    var help = { duck: 0, side: 0 }
-    for (i = 0; i < list.length; i++) {
-      var it = list[i]
-      // Until it's out of the picture, or somebody who's up again early would have it go through their head.
-      if (it.state % 3 === 1 && it.kind === BRANCH && it.z < 0.13) help.duck = 1
-      if (it.state % 3 === 1 && it.kind === BARREL && it.z < 0.16) help.side = -it.block
-      if (it.z > 0) drawThing(it.kind, it.block, it.z, it.age, it.leaves)
-    }
+    for (i = 0; i < list.length; i++) if (list[i].z > 0) drawThing(list[i].kind, list[i].block, list[i].z, list[i].age, list[i].leaves)
 
-    var x = MIDDLE + (help.side ? help.side * Math.max(0.8, shown.side * help.side) : shown.side) * LANE
+    var x = MIDDLE + shown.side * LANE
     var stride = clock * 0.5
-    var hurt = fresh[4] > 0 ? fresh[5] * STEP_MS / TUMBLE_MS : 1
-    if (fresh[4] > 0 && seen.hit !== fresh[6]) {
-      seen.hit = fresh[6]
-      seen.hitAt = at - fresh[5] * STEP_MS
-      sound('bonk')
-    }
-    if (seen.hitAt !== null) hurt = (at - seen.hitAt) / TUMBLE_MS
-    if (hurt < 1 && shown.high === 0) drawHit(fresh[4], hurt, x, stride)
+    var hurt = seen.hitAt === null ? 1 : (at - seen.hitAt) / TUMBLE_MS
+    if (hurt < 1 && shown.high === 0) drawHit(seen.hit, hurt, x, stride)
     else if (fresh[1]) drawMe({ x: x, y: PLANE, size: 1, face: 'happy', there: 0.35 + 0.65 * shown.there })
     else if (goal < 0) drawMe({ x: x, y: PLANE, size: 1, stride: stride, face: 'happy', cheer: true })
-    else drawMe({ x: x, y: PLANE, size: 1, stride: stride, duck: help.duck, there: 0.5 + 0.5 * shown.there })
+    else drawMe({ x: x, y: PLANE, size: 1, stride: stride, there: 0.5 + 0.5 * shown.there })
 
-    for (i = 0; i < list.length; i++) if (list[i].z <= 0 && list[i].state !== 2) drawThing(list[i].kind, list[i].block, list[i].z, list[i].age, 0)
+    for (i = 0; i < list.length; i++) if (list[i].z <= 0 && list[i].state !== HIT) drawThing(list[i].kind, list[i].block, list[i].z, list[i].age, 0)
     if (goal <= 0) {
       drawGoal(goal)
       drawConfetti((clock - view.goal) / 60)
@@ -1309,9 +1370,9 @@
   function drawPractice(list, until) {
     g.drawImage(pictures.practice, 22, 18)
     var next = null
-    for (var i = 0; i < list.length; i++) if (list[i].n <= until && list[i].state !== LET_GO && list[i].z > -0.6) next = list[i]
+    for (var i = 0; i < list.length; i++) if (list[i].n <= until && list[i].state !== LET_GO) next = list[i]
     if (!next) return
-    var isDone = next.state === 4
+    var isDone = next.state === COUNTED || next.state === CREDITED
     fit(isDone ? 'Yes!' : moveWords(PARTS[next.kind]), 494, 56, 84, 540, isDone ? '#5ff0c5' : '#ffffff')
   }
 
@@ -1376,6 +1437,7 @@
   var SLOW = 9
   var SWITCHING = 11 // Only here: the phone goes from one camera to the other, and says nothing for a few seconds.
   var TURNED = 10
+  var EDGE = 12
   // Between which joints there's a line. Their order is in rules.mjs: nose, shoulders, elbows, wrists, hips, knees, ankles.
   var BONES = [1, 2, 1, 3, 3, 5, 2, 4, 4, 6, 1, 7, 2, 8, 7, 8, 7, 9, 9, 11, 8, 10, 10, 12]
   // Where somebody could stand, while nobody does.
@@ -1673,6 +1735,7 @@
     if (!view.camera) return
     sign = trueSign(sign)
     var box = drawMirror(mirror, sign, 'corner', at, marks)
+    if (sign === EDGE) sign = 0 // Its frame says enough: in a run nobody is sent anywhere.
     var way = sign === 3 ? wayBack() : null
     var text = (sitting() && ARMS_SHORT[sign]) || SHORT[sign] || 'Camera on'
     var wide = Math.max(132, Math.round(box[2]))
@@ -1967,8 +2030,7 @@
 
   function scene() {
     shown = restPose()
-    shown.jumpAt = null
-    seen = { jumps: null, hit: null, hitAt: null, states: {}, due: {}, told: null }
+    seen = { jumps: null, hit: 0, hitAt: null, states: {}, things: {}, due: {}, told: null, tick: null }
     effects = []
     lastAt = null
   }
@@ -1987,12 +2049,13 @@
       for (var i = 0; i < things.length; i += 6) {
         var n = things[i]
         // Also a line that was gone for a moment brings a scene. What had its star before that gets no second one.
-        if (seen.told === null && things[i + 4] === 4) seen.states[n] = 'done'
+        var isDone = things[i + 4] === COUNTED || things[i + 4] === CREDITED
+        if (seen.told === null && isDone) seen.states[n] = 'done'
         if (seen.states[n] === undefined) {
           seen.states[n] = 'coming'
           sound(['', 'log', 'branch', 'side'][things[i + 1]])
         }
-        if (seen.states[n] === 'coming' && things[i + 4] === 4) {
+        if (seen.states[n] === 'coming' && isDone) {
           seen.states[n] = 'done'
           var counts = n > (head[8] || 0) // The first ones are for practice: praise, and no star.
           if (counts) effects.push({ kind: 'star', at: now(), x: shown.side })
@@ -2004,7 +2067,11 @@
     }
     if (f[0] === 3) told = head[2] > 0 ? 'breath' : 'ready'
     if (told !== seen.told) {
-      if (/^count/.test(told)) sound('tick')
+      // The 3-2-1 may have waited for them within one number.
+      if (/^count/.test(told) && told !== seen.tick) {
+        seen.tick = told
+        sound('tick')
+      }
       if (told === 'run' && seen.told === 'count1') sound('go')
       if (/^yes/.test(told) || told === 'part1') sound('good')
       if (/^part[234]/.test(told)) sound(['log', 'branch', 'side'][head[0] - 2])
@@ -2101,12 +2168,12 @@
     var body = [0, 0, 0, 0, 0, clock > 66 ? 1 : 0, clock > 66 && clock < 74 ? 0 : 99, 1]
     if (clock > 138 && clock < 172) body[1] = 100
     if (clock > 205 && clock < 254) body = [-100, 0, -22, 25, 25, body[5], 99, 1]
-    if (still && clock < 80) shown.jumpAt = at - JUMP_MS / 2
+    if (still && clock < 80) shown.jump = 0.5
     var things = []
     var part = null
     for (var i = 0; i < DEMO.length; i++) {
       var due = DEMO[i][2]
-      if (due - clock <= view.sight && clock < due + 40) things.push(i + 1, DEMO[i][0], DEMO[i][1], due, 1, due - 10)
+      if (due - clock <= view.sight && clock < due + 40) things.push(i + 1, DEMO[i][0], DEMO[i][1], due, COUNTED, due - 10)
       if (due - clock < 62 && due - clock > -20) part = DEMO[i][3]
     }
     var f = [2, [clock, 0, 0, 0, 0, 0, 0, 0], body, things, []]

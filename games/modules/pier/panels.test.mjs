@@ -22,11 +22,13 @@ function open({ still = false } = {}) {
   page.panel.unmount()
   page.root.replaceChildren()
   page.calls = [] // What was asked of the picture itself, with its numbers.
+  page.strokes = [] // The colours of its lines.
   const { canvas } = page.ctx
   Object.assign(page.ctx, {
     reducedMotion: still, sound: name => page.sounds.push(name),
     canvas: parent => new Proxy(canvas(parent), {
       get: (g, name) => (typeof g[name] === 'function' ? (...args) => { page.calls.push([name, ...args]); return g[name](...args) } : g[name]),
+      set(g, name, value) { if (name === 'strokeStyle') page.strokes.push(value); g[name] = value; return true },
     }),
   })
   page.panel.mount(page.root, page.ctx)
@@ -114,6 +116,54 @@ test('the numbers of one frame twice, or again after a scene, count and sound on
   for (let i = 0; i < 3; i++) page.panel.frame(f)
   assert.deepEqual(page.sounds, ['log', 'good'])
   assert.doesNotThrow(() => page.panel.draw(f, f, 1), 'without the newest numbers, from an engine that has none')
+})
+
+test('3, 2 and 1 sound once each, however often the 3-2-1 waits in between', () => {
+  const page = open()
+  const asked = new Set()
+  run(page, 'run', world => ({ side: world.step < 200 && world.step % 20 < 17 ? 75 : 0 }), { each: world => { if (rules.frame(world)[1][1] === 3) asked.add(world.clock) } })
+  assert.ok(asked.size > 1, `it waited at ${[...asked]}`)
+  assert.equal(page.sounds.filter(name => name === 'tick').length, 3)
+})
+
+test('one that is going away: told late it has its star, it is gone in 0.3 s also while everything stands still, and it stays gone', () => {
+  const page = open()
+  page.panel.update({ ...view('run').tv, camera: false })
+  page.panel.scene({})
+  const things = () => page.calls.filter(([name, picture]) => name === 'drawImage' && picture.width === 660 && picture.height === 150).length
+  const paint = (clock, still, state, left) => {
+    const f = [2, [clock, still, 3, 3, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0, 99, 1], [7, LOG, 0, 400, state, left]]
+    page.now += 1000 / 30
+    page.panel.frame(f)
+    page.calls.length = 0
+    page.panel.draw(f, f, 1, f)
+    return things()
+  }
+  assert.equal(paint(390, 0, 0, 0), 1)
+  assert.equal(paint(391, 0, 3, 391), 1)
+  assert.deepEqual(page.sounds, ['log'])
+  assert.equal(paint(392, 0, 5, 391), 1)
+  assert.deepEqual(page.sounds, ['log', 'good'])
+  const still = Array.from({ length: 12 }, () => paint(392, 4, 3, 391))
+  assert.deepEqual([still[0], still.at(-1)], [1, 0])
+  assert.deepEqual([paint(393, 0, 0, 0), paint(394, 0, 0, 0)], [0, 0])
+})
+
+test('at the edge of the picture the frame of the mirror is yellow, and nothing is said', () => {
+  const page = open()
+  page.panel.update(view('run').tv)
+  page.panel.scene({})
+  const paint = sign => {
+    const f = [2, [400, 0, 3, 3, 0, 0, 0, sign, 0], [80, 0, 0, 0, 0, 0, 99, 1], [], [75, ...BODY]]
+    page.now += 40
+    page.texts.length = page.strokes.length = 0
+    page.panel.frame(f)
+    page.panel.draw(f, f, 1, f)
+    return { words: page.texts.filter(text => !/^\d+$/.test(text)), isYellow: page.strokes.includes('#ffb84d') }
+  }
+  assert.deepEqual(paint(0), { words: ['Camera on'], isYellow: false })
+  assert.deepEqual(paint(12), { words: [], isYellow: true })
+  assert.deepEqual(paint(3), { words: ['To the middle'], isYellow: true })
 })
 
 test('what the TV says when something is wrong, one big thing at a time', () => {

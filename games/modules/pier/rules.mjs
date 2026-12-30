@@ -10,8 +10,9 @@
 // Everything is late: a picture has to be taken, looked at and sent. So a move counts from when it was made (`age`), and
 // an obstacle only becomes a hit when a picture from after its last chance has come and shows nobody who did it.
 //
-// Nothing ever goes through the figure: an obstacle is cleared, or it bumps them, or it goes away before it's there,
-// because nobody was seen.
+// Nothing ever goes through the figure: an obstacle is cleared, or it bumps them, or it goes away. It only bumps somebody
+// who was seen not doing the move. When the pictures that would have shown it are missing, it goes away, and a move
+// that's told late still counts then.
 
 export const RUNS = 6
 export const RUN_STEPS = 75 * 30
@@ -33,7 +34,7 @@ const OUT_MS = 1_200 // Not seen, too near, too dark or not a word, for so long:
 const OUT = steps(OUT_MS)
 const BACK = steps(700)
 const GLIMPSE = steps(300) // Seen again for so long, and those 25 s start over.
-const GLANCE = steps(200) // Not seen for less than this is only a picture that didn't turn out.
+const GLANCE = steps(200) // Not seen for so long, and what is about to be there begins to go away.
 const SILENT = steps(3_000) // In the last rest: no word from the camera for so long, and it isn't on any more.
 const KEEPS_POSE = steps(400)
 const ASK_MOST = steps(6_000) // What only makes it nicer is asked for this long, and then it's good enough.
@@ -48,6 +49,7 @@ const NOBODY = 4
 const DARK = 5
 const TURNED = 10 // Somebody is there, but how they stand can't be told. For the game that's nobody, with other words.
 const BACK_AGAIN = 6 // On the TV only.
+const EDGE = 12 // For the TV only: about to leave the picture at the side. The mirror's frame says so, and no words.
 const SLOW = 9 // Not a word from the phone. Only made here: a camera that sees nobody does say so.
 const STOPS = [1, NOBODY, DARK, SLOW, TURNED]
 const BLIND = [NOBODY, DARK, TURNED] // Nobody can be told anything about how they stand.
@@ -72,20 +74,26 @@ const KINDS = [LOG, BRANCH, BARREL]
 export const COMING = 0
 export const CLEARED = 1
 export const HIT = 2
-export const LET_GO = 3 // Nobody was seen in its moment, so it goes away again.
+export const LET_GO = 3 // Nobody was seen in its moment, so it goes away.
 export const COUNTED = 4 // Cleared, and nothing can change that any more.
+export const CREDITED = 5 // Only in a frame: it was going away already, and then a picture came that showed the move.
 
 // When a move counts, around the step the obstacle reaches the figure. A step is 33 ms, so nothing is measured finer.
 export const JUMP_EARLY_MS = 600
 export const EARLY_MS = 250
 export const LATE_MS = 270
-const NEWS_MS = 350 // How long after that a hit waits for a picture that's still on its way.
+const NEWS_MS = 500 // How long after that a hit waits for a picture that's still on its way.
 export const AIR_MS = 650 // One jump on the TV. A press in the air does nothing, and nobody ducks there.
 // Everybody dips for 110 to 170 ms before they jump, and a camera calls that a duck. So a duck this short with a jump so
 // soon after it is a part of the jump.
 export const DIP_MS = 230
 export const DIP_GAP_MS = 250
-export const LEAVE_MS = 300 // How long before it's there an obstacle goes away. The TV takes as long to show it.
+export const LEAVE_MS = 300 // Sooner than this before it's there an obstacle never begins to go away. The TV takes as long to show it.
+// A jump may show in two pictures only, and a small one in one. So this long without a picture hides a move, and a single
+// lost picture does when they stand differently after it. Pictures that only come seldom are no lost ones.
+const HIDES_MS = 90
+const SELDOM_MS = 160
+const MOVED = 15
 const MOST_AGE_MS = 250
 // What a camera sends: sign, side, crouch, lean, one arm, the other arm, age, the picture's width in % of its height. Then
 // maybe the outline: 13 joints as x and y in % of the picture, -1 and -1 for one that isn't seen. Anything else is as if
@@ -408,7 +416,7 @@ const shape = (body, time) => [
 export function world(state, { seats, random }) {
   const who = state.camera ?? state.thumb
   const by = state.camera !== null ? 'camera' : 'thumb'
-  const base = { kind: state.step, who, step: 0, body: newBody(by), end: null }
+  const base = { kind: state.step, who, step: 0, body: newBody(by), sits: state.moves === 'arms', end: null }
   if (state.step === 'meet') return { ...base, part: 0, inPart: 0, done: 0, low: null, sign: 0, asked: 0 }
   if (state.step === 'run') {
     const little = by === 'thumb' && (seats.find(({ id }) => id === who)?.little ?? false)
@@ -419,6 +427,9 @@ export function world(state, { seats, random }) {
       waited: 0, // How long the 3-2-1 has waited for them to come to the middle.
       away: 0,
       knows: -Infinity, // When the newest picture of them was taken.
+      stood: [0, 0], // Side and crouch in it.
+      lost: false, // Was there one without them since?
+      gaps: [], // The last few times in which they may have done something nobody saw: { from, to }.
       ducks: [], // The last few: { from, to, on }. `to` is the last picture that showed it.
       leaps: [], // When the last few jumps began.
       aside: { '-1': null, 1: null }, // The last time on each side, the same way.
@@ -459,7 +470,7 @@ export function layOut({ sight, first, last }, random, practice = PRACTICE) {
       if (things.length === 0 && next[0][0] === next[1][0]) next = [next[0], ...next.slice(2), next[1]]
     }
     const [kind, block] = next.shift()
-    things.push({ n: things.length + 1, kind, block, at, practice: things.length < practice, state: COMING, decided: 0 })
+    things.push({ n: things.length + 1, kind, block, at, practice: things.length < practice, state: COMING, decided: 0, left: null, shown: false })
   }
   return things
 }
@@ -542,19 +553,34 @@ function runStep(world, jumped) {
   const made = madeAt(body, now)
   const inAir = world.step * STEP_MS < body.airUntil
   if (jumped) world.leaps = [...world.leaps.slice(-3), made]
-  if (body.seen) world.knows = Math.max(world.knows, takenAt(body, now))
+  watch(world, now)
   const last = world.ducks.at(-1) ?? null
   const duck = held(last, body, body.crouch >= DUCK && !inAir, now)
   if (duck !== null) world.ducks = [...(last?.on || !duck.on ? world.ducks.slice(0, -1) : world.ducks.slice(-3)), duck]
   for (const way of [-1, 1]) world.aside[way] = held(world.aside[way], body, body.side * way >= SIDE, now)
 
   for (const thing of world.things) {
+    thing.shown ||= thing.at - world.clock <= world.sight
     if (thing.state === COMING && now > thing.at * STEP_MS - JUMP_EARLY_MS - STEP_MS) judge(world, thing, { jumped, made, now })
     if (thing.state === CLEARED && now >= thing.at * STEP_MS) settle(world, thing, now)
   }
   while (world.things.length > 0 && world.clock > world.things[0].at + 45) world.things.shift()
   if (world.clock >= RUN_STEPS) world.end = 'done'
 }
+
+function watch(world, now) {
+  const { body } = world
+  if (!body.seen) world.lost = true
+  const at = takenAt(body, now)
+  if (!body.seen || at <= world.knows) return
+  const long = at - world.knows
+  const hasMoved = Math.abs(body.side - world.stood[0]) + Math.abs(body.crouch - world.stood[1]) >= MOVED
+  if (long > SELDOM_MS || (world.lost && (long > HIDES_MS || hasMoved))) world.gaps = [...world.gaps.slice(-9), { from: world.knows, to: at }]
+  Object.assign(world, { knows: at, stood: [body.side, body.crouch], lost: false })
+}
+
+// Could they have done it without anybody seeing it? What's lost lies a little inside the gap.
+const isHidden = ({ gaps, knows }, from, end) => knows <= end || gaps.some(gap => gap.from + STEP_MS < end && gap.to - STEP_MS > from)
 
 const isWaiting = ({ clock, waited, body }) => clock < 0 && waited < WAITS_MOST && isAside(body)
 // From when the first obstacle is in sight, it may be right to stand at the side.
@@ -580,22 +606,28 @@ function duckedFor(world, at, end) {
 function judge(world, thing, { jumped, made, now }) {
   const at = thing.at * STEP_MS
   const { body } = world
+  const from = at - (thing.kind === LOG ? JUMP_EARLY_MS : EARLY_MS) - STEP_MS
   const end = at + LATE_MS + STEP_MS
   const aside = world.aside[-thing.block]
-  const did = thing.kind === LOG ? (jumped && made >= at - JUMP_EARLY_MS - STEP_MS && made <= end ? 'yes' : 'no')
+  const did = thing.kind === LOG ? (jumped && made >= from && made <= end ? 'yes' : 'no')
     : thing.kind === BRANCH ? duckedFor(world, at, end)
-      : aside && aside.to >= at - EARLY_MS - STEP_MS && aside.from <= end ? 'yes' : 'no'
+      : aside && aside.to >= from && aside.from <= end ? 'yes' : 'no'
   if (did === 'yes') return decide(world, thing, CLEARED)
-  if (body.out >= GLANCE && now >= at - LEAVE_MS) return decide(world, thing, LET_GO)
-  if (now <= end || body.out > 0) return undefined
-  if (did === 'wait' && now < end + DIP_MS + DIP_GAP_MS + STEP_MS * 2 + NEWS_MS) return undefined
-  if (world.knows <= end && now < end + NEWS_MS) return undefined
+  if (body.unseen >= GLANCE && now >= at - LEAVE_MS) goAway(world, thing)
+  if (now <= end) return undefined
+  // Later pictures can still tell.
+  if (did === 'wait' && (body.unseen > 0 || now < end + DIP_MS + DIP_GAP_MS + STEP_MS * 2 + NEWS_MS)) return undefined
+  if (world.knows <= end && (body.unseen > 0 || now < end + NEWS_MS)) return undefined
+  if (did === 'wait' || isHidden(world, from, end)) goAway(world, thing)
   return miss(world, thing)
 }
 
 const decide = (world, thing, state) => Object.assign(thing, { state, decided: world.clock })
+// Only what's seen of it. Whether it counts is for `judge`.
+const goAway = (world, thing) => { thing.left ??= world.clock }
 
 function miss(world, thing) {
+  if (thing.left !== null) return decide(world, thing, LET_GO)
   world.hit = { kind: thing.kind, clock: world.clock, n: thing.n }
   world.hits += 1
   count(world, thing, false)
@@ -624,15 +656,18 @@ function count(world, thing, done) {
   world.cleared += 1
 }
 
-// What was about to come goes back, so that whoever returns has 2 s before the next one.
+// What was about to come goes back, so that whoever returns has 2 s before the next one. What had come goes away, and
+// what was going away already stays gone.
 function standStill(world) {
   world.still = true
   Object.assign(world, { ducks: [], leaps: [], aside: { '-1': null, 1: null } })
-  // Whatever had come is gone, or it would lie on the figure's feet all the while.
-  const coming = world.things.filter(thing => thing.at > world.clock)
+  for (const thing of world.things) if (thing.at <= world.clock && thing.state === COMING) goAway(world, thing)
+  const gone = world.things.filter(thing => thing.left !== null)
+  for (const thing of gone) if (thing.state !== COUNTED) thing.state = LET_GO
+  const coming = world.things.filter(thing => thing.left === null && thing.at > world.clock)
   const later = Math.max(0, world.clock + RESUME_STEPS - (coming[0]?.at ?? Infinity))
   for (const thing of coming) Object.assign(thing, { at: thing.at + later, state: COMING, decided: 0 })
-  world.things = coming.filter(thing => thing.at <= GOAL_STEP - 45)
+  world.things = [...gone, ...coming.filter(thing => thing.at <= GOAL_STEP - 45)]
 }
 
 function restStep(world) {
@@ -653,16 +688,17 @@ export function over(world) {
 
 // [1, [part, steps in it, steps since it was done, what it asks for, calm sign, 1 when the line isn't good], figure, [], mirror]
 // [2, [clock, 0 or the sign while it stands still (6: somebody's back, and it's about to go on; 3: the 3-2-1 waits for them to come to the middle),
-//     how many, in a row, 0 or what hit, steps since, its number, calm sign, the number of the last one for practice until that's over, then 0], figure,
-//     [number, kind, blocked side, step it's here, state, step that was decided] for each one in sight, mirror]
+//     how many, in a row, 0 or what hit, steps since, its number, calm sign (12: at the edge of the picture), the number of the last one for practice until that's over, then 0], figure,
+//     [number, kind, blocked side, step it's here, state, step that was decided or it began to go away] for each one in sight, mirror]
 // [3, [steps, steps with both arms up, steps to breathe, calm sign], figure, [], mirror]
 // The figure: [side, crouch, lean, left arm, right arm, jumps so far, steps since the last one, 0 when nobody's seen]
 // The mirror: [the picture's width in % of its height, ...13 joints], the width alone without a body, [] without a camera or a word from it
 export function frame(world) {
   const { body } = world
   const figure = shape(body, world.step * STEP_MS)
-  if (world.kind === 'meet') return [1, [world.part, world.inPart, world.done, world.sign, body.says, body.shaky > 0 ? 1 : 0], figure, [], body.mirror]
-  const says = isWanted => body.says || (isWanted && isAside(body) ? MIDDLE : 0)
+  // "To the middle" only while they should be there. In a run the side may be right, and who sits is where their chair is.
+  const says = isAsked => (body.says !== MIDDLE ? body.says : 0) || (isAsked && (isAside(body) || (body.says === MIDDLE && !world.sits)) ? MIDDLE : 0)
+  if (world.kind === 'meet') return [1, [world.part, world.inPart, world.done, world.sign, world.part <= HELLO ? body.says : says(world.part < SIDE_ONCE), body.shaky > 0 ? 1 : 0], figure, [], body.mirror]
   if (world.kind === 'rest') return [3, [world.step, world.hold, Math.max(0, world.breath - world.step), says(!world.last)], figure, [], body.mirror]
   const since = world.clock - world.hit.clock
   const isHurt = since < 45
@@ -672,13 +708,18 @@ export function frame(world) {
     2,
     [
       world.clock, world.still ? (body.out === 0 ? BACK_AGAIN : why) : isWaiting(world) ? MIDDLE : 0, world.cleared, world.streak,
-      isHurt ? world.hit.kind : 0, isHurt ? since : 0, isHurt ? world.hit.n : 0, says(beforeFirst(world)), practiceUntil(world),
+      isHurt ? world.hit.kind : 0, isHurt ? since : 0, isHurt ? world.hit.n : 0, says(beforeFirst(world)) || (isAtEdge(world) ? EDGE : 0), practiceUntil(world),
     ],
     figure,
-    world.things.filter(thing => thing.at - world.clock <= world.sight).flatMap(({ n, kind, block, at, state, decided }) => [n, kind, block, at, state, decided]),
+    world.things.filter(thing => thing.shown).flatMap(({ n, kind, block, at, state, decided, left }) => [
+      n, kind, block, at, left === null ? state : state === COUNTED ? CREDITED : LET_GO, left ?? decided,
+    ]),
     body.mirror,
   ]
 }
+
+// Nearly out of the picture, away from their place and not because a barrel sends them there.
+const isAtEdge = ({ body: { says, side }, things }) => says === MIDDLE && Math.abs(side) > OFF && !things.some(({ kind, block, shown }) => kind === BARREL && shown && block * side < 0)
 
 // What has passed stays in the list for a moment, so the last one for practice is still that while it bumps somebody.
 const practiceUntil = world => world.things.findLast(thing => thing.practice)?.n ?? 0
@@ -686,11 +727,11 @@ const practiceUntil = world => world.things.findLast(thing => thing.practice)?.n
 export const scene = () => ({}) // Every frame has everything.
 
 // For the thumb that steers: [how many, hits, what to press now: 0 nothing yet, 1 jump, 2 duck, 3 and 4 a side, 5 when
-// the practice is over and they know].
+// the practice is over on the TV too and they know].
 const KNOWS = 5
 export function note(world, id) {
   if (world.kind !== 'run' || world.body.by !== 'thumb' || world.who !== id) return null
   const next = world.things.find(thing => thing.practice && thing.state === COMING)
-  const hint = !next ? KNOWS : next.at - world.clock > world.sight ? 0 : next.kind === BARREL ? (next.block > 0 ? 3 : 4) : next.kind
+  const hint = practiceUntil(world) === 0 ? KNOWS : !next ? 0 : next.at - world.clock > world.sight ? 0 : next.kind === BARREL ? (next.block > 0 ? 3 : 4) : next.kind
   return [world.cleared, world.hits, hint]
 }
