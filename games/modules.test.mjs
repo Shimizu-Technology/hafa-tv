@@ -122,6 +122,7 @@ ${RULES}export const world = () => null, step = world, frame = world, scene = wo
     // A thumb has to be in all three files, or in none of them.
     padless: [body('padless', {}, { 'rules.mjs': thumbed, 'phone.js': 'bodyPhone({ hello: "Hi" })' }), 'bad-rules'],
     ruleless: [body('ruleless', { thumb: 'none' }, { 'phone.js': 'bodyPhone({ thumb: { words: "Slide" } })' }), 'bad-rules'],
+    noted: [body('noted', { thumb: undefined }, { 'rules.mjs': thumbed, 'phone.js': 'bodyPhone({ hello: "Hi" })\n// thumb: { words: "Slide" }\n/* thumb: { } */' }), 'bad-rules'],
     unsaid: [body('unsaid', { thumb: undefined }), 'bad-manifest'],
     denied: [body('denied', { thumb: 'none' }, { 'rules.mjs': thumbed, 'phone.js': 'bodyPhone({ thumb: { words: "Slide" } })' }), 'bad-manifest'],
     taken: [body('taken', { phone: ['phone.js', 'phone.css', 'body.js'] }, { 'body.js': '' }), 'bad-manifest'],
