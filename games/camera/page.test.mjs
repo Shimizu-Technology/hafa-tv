@@ -6,8 +6,9 @@ import test from 'node:test'
 import { createSlots } from '../live/world.mjs'
 import { SIGN } from './moves.mjs'
 import { createCameraInput } from './input.mjs'
+import { namedLenses } from './capture.mjs'
 import { createPictures, pictureGap } from './picture.mjs'
-import { createLine, createReport, WORDS } from './mirror.mjs'
+import { createLine, createReport, HOME_ONLY, WORDS } from './mirror.mjs'
 
 const source = readFileSync(process.env.HAFA_CAMERA_PAGE_BEFORE || new URL('./page.js', import.meta.url), 'utf8')
   .replace(/^import .*\n/gm, '')
@@ -68,7 +69,7 @@ function deferred() {
 }
 
 async function cameraPage({ noTv = false, inTrouble = false, step = 'camera', role = 'watch', refuseOff = 0, offReply = null,
-  taken = false, deferReadyView = false, hash = '', hereMs = 0, inputStatus = 200, mirrorStatus = 200, kept = {} } = {}) {
+  taken = false, deferReadyView = false, hash = '', hereMs = 0, inputStatus = 200, mirrorStatus = 200, mirrorError, kept = {}, sharedBody = null, lensSettings = false, failWide = false } = {}) {
   const time = clock()
   const dom = new Map()
   const element = id => {
@@ -86,7 +87,10 @@ async function cameraPage({ noTv = false, inTrouble = false, step = 'camera', ro
   const replaced = []
   const small = []
   const saved = new Map(Object.entries(kept))
-  let view = { game: 'pier', status: 'playing', stageNumber: 1, panel: { step, role, moves: 'jump' }, you: { id: 'made-up' } }
+  const game = sharedBody ? 'bubbles' : 'pier'
+  const gamePanel = sharedBody ? { body: { step, role, ...sharedBody } } : { step, role, moves: 'jump' }
+  let view = { game, title: sharedBody ? 'Bubble Pop' : 'Pier Run', status: 'playing', stageNumber: 1, panel: gamePanel, you: { id: 'made-up' } }
+  const livePanel = () => view.panel.body ?? view.panel
   let offline = noTv
   let beats = true
   let hereStatus = 0
@@ -99,6 +103,8 @@ async function cameraPage({ noTv = false, inTrouble = false, step = 'camera', ro
   let stopped = 0
   let frames = null
   let live = false
+  let cameraCallbacks = null
+  const devices = []
 
   class Stream extends Events {
     constructor() {
@@ -119,7 +125,10 @@ async function cameraPage({ noTv = false, inTrouble = false, step = 'camera', ro
     view = next
     if (streams.at(-1) && !streams.at(-1).closed) streams.at(-1).emit('state', { data: JSON.stringify(next) })
   }
-  const stage = (step, role, stageNumber = view.stageNumber + 1) => set({ ...view, stageNumber, panel: { ...view.panel, step, role } })
+  const stage = (step, role, stageNumber = view.stageNumber + 1) => {
+    const next = { ...livePanel(), step, role }
+    set({ ...view, stageNumber, panel: sharedBody ? { body: next } : next })
+  }
   const answer = (status, data = {}) => ({ ok: status < 400, status, json: async () => data })
   const fetch = (path, options) => {
     if (path !== '/api/input') return fetchResponse(path, options)
@@ -133,7 +142,7 @@ async function cameraPage({ noTv = false, inTrouble = false, step = 'camera', ro
     if (path.startsWith('/api/mirror?')) {
       const { connection, round, n } = Object.fromEntries(new URL(path, 'https://games.example.test').searchParams)
       small.push({ connection, round: Number(round), n: Number(n), jpeg: options.body, at: time.now() })
-      return answer(mirrorStatus)
+      return answer(mirrorStatus, { error: mirrorError })
     }
     const body = JSON.parse(options.body)
     requests.push({ path, body, at: time.now(), keepalive: options.keepalive })
@@ -157,7 +166,7 @@ async function cameraPage({ noTv = false, inTrouble = false, step = 'camera', ro
         return answer(409, { error: 'stale-stage' })
       }
       if (inputStatus === 0) throw new Error('timed out')
-      return answer(inputStatus)
+      return typeof inputStatus === 'string' ? answer(409, { error: inputStatus }) : answer(inputStatus)
     }
     const on = body.fields.on
     if (claim?.on === on) {
@@ -167,9 +176,9 @@ async function cameraPage({ noTv = false, inTrouble = false, step = 'camera', ro
     }
     if (on === 'soon') {
       if (taken || refuseSwitch) return answer(409, { error: 'already' })
-      stage(view.panel.step, 'camera', view.stageNumber)
+      stage(livePanel().step, 'camera', view.stageNumber)
     }
-    if (on === 'yes' && view.panel.step === 'camera' && !deferReadyView) stage('meet', 'camera')
+    if (on === 'yes' && livePanel().step === 'camera' && !deferReadyView) stage('meet', 'camera')
     if (on === 'no') {
       if (refuseOff-- > 0) return answer(503)
       if (offReply) {
@@ -193,9 +202,25 @@ async function cameraPage({ noTv = false, inTrouble = false, step = 'camera', ro
     history: { replaceState: (_state, _title, path) => replaced.push(path) },
     localStorage: { getItem: key => saved.get(key), setItem: (key, value) => saved.set(key, value) },
     createCamera(callbacks) {
+      cameraCallbacks = callbacks
       frames = callbacks.frame
       return {
-        open(facing) { lenses.push(facing); live = true; callbacks.change({ step: 'ready', preview: true }) },
+        open(facing, fast, lens) {
+          lenses.push(facing)
+          if (failWide && lens.deviceId === 'wide-fixture') {
+            callbacks.stopped('The camera could not be opened.')
+            return
+          }
+          const wide = lensSettings === true ? 'wide-fixture' : undefined
+          const back = lensSettings ? 'back-fixture' : undefined
+          devices.push(lens.deviceId ?? (lens.preferWide && !failWide ? wide : undefined) ?? (facing === 'environment' ? back : undefined))
+          live = true
+          const lensesList = lensSettings ? { wide, back } : undefined
+          const settings = lensSettings ? { deviceId: devices.at(-1), facingMode: facing } : undefined
+          const current = { step: 'ready', preview: true, lenses: lensesList, settings }
+          callbacks.change(current)
+          callbacks.change(current)
+        },
         stop() { stopped++; live = false },
         getFiles: () => Promise.resolve(), percent: () => 100, current: () => null,
       }
@@ -203,14 +228,15 @@ async function cameraPage({ noTv = false, inTrouble = false, step = 'camera', ro
     createCameraInput: options => createCameraInput({ ...options, setTimer: time.setTimeout, clearTimer: time.clearTimeout }),
     createPictures: options => createPictures({ ...options, setTimer: time.setTimeout, clearTimer: time.clearTimeout }),
     createShrinker: () => ({ take: async () => 'a small picture', letGo() {} }), pictureGap,
-    isIPad: () => false, createLine, createReport, WORDS, createOutline: () => ({ draw() {}, clear() {} }),
+    isIPad: () => false, createLine, createReport, HOME_ONLY, WORDS, createOutline: () => ({ draw() {}, clear() {} }),
     createRestGesture: () => () => false, SIGN,
   }
   await runInNewContext(`(async () => { ${source}\n})()`, context)
   await time.advance(0)
 
-  const look = pose => {
-    if (live) frames({ trying: 'CPU' }, { at: time.now(), width: 1, pose, people: 1, reasons: [], model: 15 }, time.now(), false)
+  const look = (pose, detail = {}) => {
+    const wire = sharedBody ? { body: Array.isArray(pose) ? pose : [pose], peopleMode: sharedBody.people } : { pose }
+    if (live) frames({ trying: 'CPU' }, { at: time.now(), width: 1, ...wire, people: 1, reasons: [], model: 15, ...detail }, time.now(), false)
   }
   const start = async () => {
     element('action').emit('click')
@@ -220,8 +246,9 @@ async function cameraPage({ noTv = false, inTrouble = false, step = 'camera', ro
   }
   return {
     ...time, start, look, requests, small,
-    privacy: () => element('privacy').textContent, tap: id => element(id).emit('click'), isHidden: id => element(id).hidden,
-    streams, visits, stage, tab, replaced, lenses, saved,
+    privacy: () => element('privacy').textContent, tap: id => element(id).emit('click'), isHidden: id => element(id).hidden, text: id => element(id).textContent,
+    streams, visits, stage, tab, replaced, lenses, saved, devices,
+    title: () => doc.title, playing: () => cameraCallbacks.playing(),
     flip: () => element('back-lens').emit('click'),
     refuseSwitch: () => { refuseSwitch = true },
     inputStatus: status => { inputStatus = status },
@@ -581,7 +608,10 @@ test('the report counts what the camera saw and heard without copying identifier
   report.answer(85, 200)
   report.heard(3_200, true)
   report.answer(400, 0)
-  report.answer(140, 429)
+  report.answer(140, 429, 'heartbeat')
+  report.answer(150, 409, 'pose', 'old-number')
+  report.answer(150, 409, 'pose', 'some private text')
+  report.pictureRefused('home-only')
   report.endLook(4_000)
   report.expect(4_000, false)
   const text = report.text(5_000, 'iPhone Private-Device-Identifier CriOS', 5)
@@ -593,11 +623,12 @@ test('the report counts what the camera saw and heard without copying identifier
   assert.match(text, /I can’t see your head\) 2.0 s/)
   assert.match(text, /Model \(half \/ 95%\): 14 \/ 22 ms/)
   assert.match(text, /Brightness \(half \/ darkest tenth\): 38 \/ 38 of 255/)
-  assert.match(text, /Round trips \(half \/ 95%\): 85 \/ 140 ms/)
+  assert.match(text, /Round trips \(half \/ 95%\): 140 \/ 150 ms/)
   assert.match(text, /Given-up requests: 1/)
-  assert.match(text, /Refused requests: 1/)
+  assert.match(text, /Refused requests: heartbeat HTTP 429 1, pose old-number 1, pose HTTP 409 1/)
+  assert.ok(text.includes('Picture to the TV: home-only. ' + HOME_ONLY))
   assert.match(text, /Seconds without a word: 1.0 s/)
-  assert.doesNotMatch(text, /Private-Device-Identifier|22, ?27/)
+  assert.doesNotMatch(text, /Private-Device-Identifier|22, ?27|some private text/)
 })
 
 test('light in front is suggested after three seconds of fresh empty looks', async () => {
@@ -763,12 +794,30 @@ test('with "Outline only" from the last time no picture is ever sent, and away f
   await quiet.start()
   await quiet.advance(1_000)
   assert.ok(quiet.small.every(({ jpeg }) => !jpeg))
-  const away = await cameraPage({ mirrorStatus: 403 })
+  const away = await cameraPage({ mirrorStatus: 403, mirrorError: 'home-only' })
   await away.start()
   await away.advance(1_000)
   assert.deepEqual(away.small.map(({ jpeg }) => jpeg), [null], 'and that without a picture')
-  assert.equal(away.privacy(), 'No picture leaves this device.')
+  assert.equal(away.privacy(), 'Your picture isn’t on the TV because Tailscale is on. Turn it off at home.')
+  assert.ok(away.inputs().length > 0, 'outline poses still go to the TV')
   assert.ok(away.isHidden('outline-only'))
+})
+
+test('a chosen outline takes precedence over an earlier Tailscale refusal', async () => {
+  const page = await cameraPage({ mirrorStatus: 403, mirrorError: 'home-only' })
+  await page.start()
+  await page.advance(250)
+  assert.equal(page.privacy(), HOME_ONLY)
+  page.tap('outline-only')
+  assert.equal(page.privacy(), 'No picture leaves this device.')
+})
+
+test('another picture refusal clears the earlier home-only reason in the report', () => {
+  const report = createReport()
+  report.pictureRefused('home-only')
+  assert.match(report.text(1_000, 'Safari', 1), /Picture to the TV: home-only/)
+  report.pictureRefused('unavailable')
+  assert.doesNotMatch(report.text(1_000, 'Safari', 1), /home-only|Tailscale/)
 })
 
 test('a jump the TV never got does not come out of nowhere later, and one that is only late still counts', async () => {
@@ -895,4 +944,114 @@ test('a refused lens switch leaves the working camera and its seat in place', as
   page.look(cleanPose({ side: 55 }))
   await page.advance(70)
   assert.equal(page.inputs().at(-1).body.more[1], 55)
+})
+
+
+test('after an old-round answer, poses wait for the next round view', async () => {
+  const page = await cameraPage()
+  await page.start()
+  page.inputStatus('old-round')
+  await page.advance(100)
+  const sent = page.inputs().length
+  assert.ok(sent > 1)
+  page.look(cleanPose())
+  await page.advance(400)
+  assert.equal(page.inputs().length, sent)
+  page.inputStatus(200)
+  page.stage('run', 'camera')
+  page.look(cleanPose())
+  await page.advance(100)
+  assert.ok(page.inputs().length > sent)
+  assert.equal(page.inputs().at(-1).body.round, 3)
+})
+
+
+test('shared body games use 69 numbers with a fixed empty B, no button, and the view title', async () => {
+  const page = await cameraPage({ sharedBody: { people: 1, sit: true } })
+  await page.start()
+  assert.equal(page.title(), 'Bubble Pop camera')
+  assert.equal(page.playing().arms, true)
+  let last = page.inputs().at(-1)?.body
+  assert.equal(last.more.length, 69)
+  assert.deepEqual(last.more.slice(0, 4), [2, 0, 100, SIGN.good])
+  assert.deepEqual(last.more.slice(36), [4, 0, 0, 0, 0, 0, 0, ...Array(26).fill(-1)])
+  assert.equal(last.button, 0)
+  page.stage('play', 'camera')
+  page.look({ ...cleanPose({ side: 20, jump: true }), outline: Array(26).fill(45) })
+  await page.advance(100)
+  last = page.inputs().at(-1).body
+  assert.deepEqual(last.more.slice(3, 10), [0, 20, 0, 0, 0, 0, 1])
+  assert.deepEqual(last.more.slice(10, 36), Array(26).fill(45))
+  assert.equal(last.button, 0)
+})
+
+test('two shared places count independently, roll over at 100, and retain counts while unseen', async () => {
+  const page = await cameraPage({ sharedBody: { people: 2, sit: false } })
+  await page.start()
+  page.stage('play', 'camera')
+  const a = { ...cleanPose({ side: 31, jump: true }), outline: Array(26).fill(61) }
+  const b = { ...cleanPose({ side: -22 }), outline: Array(26).fill(28) }
+  for (let n = 0; n < 101; n++) page.look([a, n < 2 ? { ...b, jump: true } : b])
+  await page.advance(100)
+  let { more, button } = page.inputs().at(-1).body
+  assert.equal(button, 0)
+  assert.equal(more[4], 31)
+  assert.equal(more[37], -22)
+  assert.deepEqual([more[9], more[42]], [1, 2])
+  assert.deepEqual(more.slice(10, 36), a.outline)
+  assert.deepEqual(more.slice(43), b.outline)
+  page.stage('rest', 'camera')
+  page.look([{ ...a, jump: false }, cleanPose({ sign: SIGN.nobody })])
+  await page.advance(100)
+  more = page.inputs().at(-1).body.more
+  assert.deepEqual(more.slice(36), [4, 0, 0, 0, 0, 0, 2, ...Array(26).fill(-1)])
+  page.stage('rest', 'watch')
+  page.look([a, b])
+  const sent = page.inputs().length
+  await page.advance(200)
+  assert.equal(page.inputs().length, sent)
+})
+
+test('Wide uses the explicitly named lens, is saved, and is restored on the next visit', async () => {
+  const page = await cameraPage({ lensSettings: true })
+  await page.start()
+  assert.equal(page.isHidden('wide'), false)
+  page.tap('wide')
+  await page.advance(0)
+  page.look(cleanPose())
+  await page.advance(0)
+  assert.equal(page.devices.at(-1), 'wide-fixture')
+  assert.equal(page.saved.get('hafa-camera-facing'), 'wide')
+  const next = await cameraPage({ lensSettings: true, kept: Object.fromEntries(page.saved) })
+  await next.start()
+  assert.equal(next.devices.at(-1), 'wide-fixture')
+  assert.equal(next.saved.get('hafa-camera-facing'), 'wide')
+  assert.equal((await cameraPage()).isHidden('wide'), true)
+})
+
+
+test('a remembered Wide survives a fallback and repeated updates from the Back camera', async () => {
+  for (const lensSettings of [true, 'back-only']) {
+    const page = await cameraPage({ lensSettings, failWide: true, kept: { 'hafa-camera-facing': 'wide' } })
+    await page.start()
+    assert.equal(page.devices.at(-1), 'back-fixture')
+    assert.equal(page.saved.get('hafa-camera-facing'), 'wide')
+  }
+})
+
+test('a device refusal reports the failed lens switch and reopens the previous lens', async () => {
+  const page = await cameraPage({ lensSettings: true, failWide: true })
+  await page.start()
+  page.tap('wide')
+  await page.advance(0)
+  assert.equal(page.text('sign'), 'Couldn’t switch cameras')
+  assert.deepEqual(page.lenses, ['user', 'environment', 'user'])
+  assert.equal(page.saved.get('hafa-camera-facing') ?? 'front', 'front')
+})
+
+test('a front ultra-wide camera is never offered as Wide', () => {
+  const front = { kind: 'videoinput', deviceId: 'front-wide', label: 'Front Ultra Wide Camera' }
+  const back = { kind: 'videoinput', deviceId: 'rear-wide', label: 'Back Ultra Wide Camera' }
+  assert.equal(namedLenses([front]).wide, undefined)
+  assert.equal(namedLenses([front, back]).wide, 'rear-wide')
 })

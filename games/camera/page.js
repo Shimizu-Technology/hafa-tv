@@ -1,13 +1,13 @@
-// This is the same seat as the play page. It sends body input only after Pier Run names this seat its camera.
+// This is the same seat as the play page. It sends body input only on the game's camera seat.
 import { createCamera, isIPad } from '/camera/capture.mjs'
 import { createRestGesture, SIGN } from '/camera/moves.mjs'
 import { createCameraInput } from '/camera/input.mjs'
 import { createPictures, createShrinker, pictureGap } from '/camera/picture.mjs'
-import { createLine, createOutline, createReport, WORDS } from '/camera/mirror.mjs'
+import { createLine, createOutline, createReport, HOME_ONLY, WORDS } from '/camera/mirror.mjs'
 
 const $ = id => document.getElementById(id)
 const now = () => performance.now()
-const STEPS = new Set(['meet', 'run', 'rest'])
+const STEPS = new Set(['meet', 'run', 'play', 'rest'])
 const START = 'Turn the camera on'
 const AWAY_SAY_MS = 2_000
 const AWAY_STOP_MS = 10_000
@@ -15,6 +15,9 @@ const STREAM_QUIET_MS = 9_000
 const RETRY_MS = 1_000
 const OFF_TRIES = 16 // Slower and slower, for over three minutes. By then the TV has let go by itself.
 const MOST_WAY_MS = 60
+const LENSES = { front: 'front', 'back-lens': 'back', wide: 'wide' }
+const NO_JOINTS = Array(26).fill(-1)
+const ABSENT = [SIGN.nobody, 0, 0, 0, 0, 0, 0, ...NO_JOINTS]
 
 let view = null
 let source = null
@@ -36,8 +39,21 @@ let exhaustedOff = null
 let autoStart = location.hash === '#now'
 if (autoStart) history.replaceState(history.state, '', location.pathname + location.search)
 let tapNeeded = false
-let facing = 'front'
-try { if (localStorage.getItem('hafa-camera-facing') === 'back') facing = 'back' } catch {}
+let preferredLens = 'front'
+try {
+  const saved = localStorage.getItem('hafa-camera-facing')
+  if (saved === 'back' || saved === 'wide') preferredLens = saved
+} catch {}
+let facing = preferredLens
+let lensIds = {}
+function savedTurn() {
+  try {
+    const shape = localStorage.getItem('hafa-camera-shape-' + facing)
+    const turn = Number(localStorage.getItem('hafa-camera-turn-' + facing))
+    if (['wide', 'tall'].includes(shape) && [0, 90, -90].includes(turn)) return { shape, turn }
+  } catch {}
+  return null
+}
 let outlineOnly = false
 try { outlineOnly = localStorage.getItem('hafa-camera-outline-only') === 'yes' } catch {}
 let reportOpen = false
@@ -47,23 +63,28 @@ const report = createReport()
 const inputLine = createLine()
 const hereLine = createLine()
 
-const inPier = () => view?.status === 'playing' && view.game === 'pier' && Boolean(view.panel)
-const isCamera = () => inPier() && view.panel.role === 'camera'
-const canStart = () => inPier() && view.panel.step === 'camera' && view.panel.role !== 'thumb' && !isCamera()
+const shared = () => view?.panel?.body
+const panel = () => shared() ?? (view?.game === 'pier' ? view.panel : null)
+const inGame = () => view?.status === 'playing' && Boolean(panel())
+const gameName = () => view?.title || (view?.game === 'pier' ? 'Pier Run' : 'Game camera')
+const isCamera = () => inGame() && panel().role === 'camera'
+const stepOf = () => panel()?.step
+const running = () => stepOf() === 'run' || stepOf() === 'play'
+const canStart = () => inGame() && stepOf() === 'camera' && panel().role !== 'thumb' && !isCamera()
 const target = () => connection && view ? { connection, round: view.stageNumber } : null
 const keyOf = to => to && `${to.connection}:${to.round}`
 const aim = () => attempt?.sending && synced && connection && awayAt === null && !document.hidden &&
-  isCamera() && STEPS.has(view.panel.step) ? target() : null
+  isCamera() && STEPS.has(stepOf()) ? target() : null
 
 const input = createCameraInput({
   now, aim, read: readMore, estimate: hereLine.reply, shares: () => pictures.busy(),
   post(body, options) {
-    report.sent(body.more[6])
+    report.sent(shared() ? body.more[1] : body.more[6])
     return post('/api/input', body, options)
   },
   answered(answer, ms) {
     const at = now()
-    report.answer(ms, answer.status)
+    report.answer(ms, answer.status, 'pose', answer.data?.error)
     inputLine.answer(at, input.reply() ?? ms, answer.status)
     if (answer.ok) report.heard(at, true)
   },
@@ -71,23 +92,28 @@ const input = createCameraInput({
 
 // The TV at home sees whoever plays as soon as the camera does, so also while the body model is still coming.
 const pictures = createPictures({
-  now, ...createShrinker($('video')),
+  now, ...createShrinker($('video'), () => attempt?.turn ?? 0),
   seat: () => connection && isCamera() ? target() : null,
   aim: () => attempt?.preview && synced && connection && awayAt === null && !document.hidden && isCamera() ? target() : null,
   reply: () => input.reply() ?? hereLine.reply() ?? 0,
   hasRoom: () => input.waiting() <= 2,
-  gap: () => pictureGap({ running: view?.panel?.step === 'run', model: attempt?.model }),
-  changed: () => render(),
+  gap: () => pictureGap({ running: running(), model: attempt?.model }),
+  changed() {
+    report.pictureRefused(pictures.refusal())
+    render()
+  },
   async send({ connection, round, n }, jpeg, signal) {
     let status = 0
+    let error
     try {
       const answer = await fetch(`/api/mirror?connection=${connection}&round=${round}&n=${n}`, {
         method: 'POST', body: jpeg, headers: jpeg ? { 'Content-Type': 'image/jpeg' } : {}, credentials: 'same-origin', cache: 'no-store', signal,
       })
       status = answer.status
+      if (status === 403) error = (await answer.json().catch(() => null))?.error
     } catch {}
     if (jpeg) report.small(status === 200)
-    return status
+    return { status, error }
   },
 })
 pictures.outlineOnly(outlineOnly)
@@ -109,6 +135,15 @@ function act(action, fields, to, keepalive = false) {
 function readMore(jump) {
   const pose = jump ?? attempt?.pose
   if (!aim() || !pose) return null
+  if (shared()) {
+    const body = attempt.body
+    const people = shared().people
+    if (!body || attempt.peopleMode !== people) return null
+    const old = age(pose.at)
+    if (old >= 500) report.stale()
+    return [2, wireAge(old), pose.wide, ...bodyPlace(body[0], attempt.jumps[0], old),
+      ...(people === 2 ? bodyPlace(body[1], attempt.jumps[1], old) : ABSENT)]
+  }
   const old = age(pose.at)
   if (!jump && old >= 500) {
     report.stale()
@@ -117,10 +152,16 @@ function readMore(jump) {
   return wirePose(pose, old)
 }
 
-// How old it will be when the TV has it: half of the way there and back is the way there. One slow answer doesn't count for much.
+// Predict the age at the TV using half the round trip, capped so a single slow answer matters less.
+const wireAge = old => Math.min(1_000, old + Math.min(MOST_WAY_MS, Math.round((input.reply() ?? 0) / 2)))
 const wirePose = ({ sign, side, crouch, lean, left, right, wide, outline }, old) =>
-  [sign, side, crouch, lean, left, right, Math.min(1_000, old + Math.min(MOST_WAY_MS, Math.round((input.reply() ?? 0) / 2))),
-    wide, ...(outline ?? [])]
+  [sign, side, crouch, lean, left, right, wireAge(old), wide, ...(outline ?? [])]
+
+function bodyPlace(pose, jumps, old) {
+  if (!pose || old >= 500 || pose.sign === SIGN.nobody) return [SIGN.nobody, 0, 0, 0, 0, 0, jumps, ...NO_JOINTS]
+  const { sign, side, crouch, lean, left, right, outline } = pose
+  return [sign, side, crouch, lean, left, right, jumps, ...(outline ?? NO_JOINTS)]
+}
 const age = at => Math.min(1_000, Math.max(0, Math.round(now() - at)))
 const slowLine = () => attempt?.sending
   ? inputLine.slow(now(), input.reply()) : hereLine.slow(now())
@@ -130,7 +171,7 @@ let lastLightHint = false
 
 function render() {
   const mine = attempt
-  const step = view?.panel?.step
+  const step = stepOf()
   const tracking = mine?.pose?.sign
   const slow = slowLine()
   lastLightHint = needLight(now())
@@ -181,15 +222,20 @@ function render() {
       hint = 'Turn on Wi-Fi, the one at home.'
     }
   } else {
-    sign = inPier() ? 'Watch the TV' : 'Pier Run isn’t playing'
-    hint = inPier() ? 'Go back to play on this device.' : 'Open Pier Run from the play page.'
+    const title = view?.game === 'pier' ? 'Pier Run' : null
+    sign = inGame() ? 'Watch the TV' : title ? title + ' isn’t playing' : 'No body game is playing'
+    hint = inGame() ? 'Go back to play on this device.' : title ? 'Open ' + title + ' from the play page.' : 'Open a body game from the play page.'
     mode = 'end'
   }
   const main = document.querySelector('main')
   main.dataset.mode = mode
   main.dataset.preview = preview ? 'on' : 'off'
   main.dataset.step = step ?? ''
+  main.dataset.people = String(shared()?.people ?? 1)
   main.dataset.edge = !slow && tracking === SIGN.head ? 'top' : !slow && tracking === SIGN.feet ? 'bottom' : ''
+  setText('title', gameName())
+  document.title = gameName() === 'Game camera' ? gameName() : gameName() + ' camera'
+  setText('players-in-picture', shared()?.people === 2 ? 'Two players side by side in the picture' : 'One player in the picture')
   setText('sign', sign)
   setText('hint', hint)
   setText('action', action)
@@ -197,9 +243,11 @@ function render() {
   $('setup').hidden = mode !== 'setup' || !canStart() || Boolean(why) || slow
   $('ipad').hidden = !isIPad() || Boolean(mine) || !canStart()
   $('lens').hidden = !preview && !mine?.switching
-  for (const id of ['front', 'back-lens']) {
+  $('wide').hidden = !lensIds.wide
+  $('lens').dataset.wide = String(Boolean(lensIds.wide))
+  for (const [id, lens] of Object.entries(LENSES)) {
     const button = $(id)
-    button.setAttribute('aria-pressed', String(facing === (id === 'front' ? 'front' : 'back')))
+    button.setAttribute('aria-pressed', String(facing === lens))
     button.disabled = !preview || !mine?.claimed || Boolean(mine.claiming || mine.asking || mine.flipping || mine.switching) || !isCamera() || !synced || awayAt !== null
   }
   $('on').hidden = !preview || sign === 'Camera on'
@@ -209,7 +257,8 @@ function render() {
   $('info').hidden = !mine
   $('outline-only').hidden = mode === 'end' || !(mine || canStart()) || pictures.refused()
   $('outline-only').setAttribute('aria-checked', String(outlineOnly))
-  setText('privacy', outlineOnly || pictures.refused() ? 'No picture leaves this device.' : 'Your picture goes only to your TV. Nothing is saved.')
+  setText('privacy', outlineOnly ? 'No picture leaves this device.' : pictures.refusal() === 'home-only' ? HOME_ONLY
+    : pictures.refused() ? 'No picture leaves this device.' : 'Your picture goes only to your TV. Nothing is saved.')
   $('info').setAttribute('aria-expanded', String(reportOpen))
   $('report').hidden = !(usedCamera && (!mine || reportOpen))
 }
@@ -226,27 +275,32 @@ function pauseInput(mine) {
 }
 
 function take(next) {
-  const wasPier = inPier()
+  const wasInGame = inGame()
   const wasCamera = isCamera()
-  if (next.stageNumber !== view?.stageNumber || next.panel?.step !== view?.panel?.step) {
+  const nextStep = (next.panel?.body ?? next.panel)?.step
+  if (next.stageNumber !== view?.stageNumber || nextStep !== stepOf()) {
     stageAt = now()
     const newRound = next.stageNumber !== view?.stageNumber
     if (attempt) {
       if (newRound) pauseInput(attempt)
-      if (next.panel?.step === 'rest') attempt.again = createRestGesture()
+      if (nextStep === 'rest') {
+        attempt.again = [createRestGesture(), createRestGesture()]
+        attempt.againSent = false
+      }
     }
   }
   view = next
+  if (inGame()) report.game(gameName())
   loaded = true
   if (attempt && isCamera()) {
     attempt.reserved = true
     attempt.to = target() ?? attempt.to
   }
-  if (!inPier()) {
+  if (!inGame()) {
     const seatLost = next.status === 'removed' || next.status === 'unjoined'
     if (attempt) stop(seatLost ? 'This device lost its seat.' : 'The game is over.')
     if (closing) finishOff(closing)
-    if (wasPier) {
+    if (wasInGame) {
       terminal = seatLost ? 'Seat lost' : 'Game over'
       if (!seatLost) why = 'Going back to play…'
       returnTimer ??= setTimeout(() => location.replace('/'), 3_000)
@@ -335,7 +389,7 @@ async function checkSeat({ refresh = false } = {}) {
 
 async function begin() {
   await checkSeat()
-  if (inPier() && !source) listen()
+  if (inGame() && !source) listen()
 }
 
 async function here() {
@@ -345,7 +399,7 @@ async function here() {
   const answer = await post('/api/here', { connection: mine })
   const { ok, status } = answer
   const end = now()
-  report.answer(end - at, status)
+  report.answer(end - at, status, 'heartbeat', answer.data?.error)
   if (source !== stream || connection !== mine) return
   hereLine.answer(end, end - at, status)
   if (ok) {
@@ -363,7 +417,7 @@ async function here() {
 function syncInput() {
   const mine = attempt
   if (!mine?.live || mine.switching || !synced || !connection || awayAt !== null || document.hidden ||
-    !isCamera() || !STEPS.has(view.panel.step)) return
+    !isCamera() || !STEPS.has(stepOf())) return
   if (!mine.sending) {
     clearTimeout(mine.readyTimer)
     mine.sending = true
@@ -391,12 +445,12 @@ async function sayOn(mine, on) {
 
 async function ready(mine) {
   if (mine.ready || mine.flipping || mine.asking || !mine.claimed || !connection || !synced || !isCamera() ||
-    (!mine.switching && view.panel.step !== 'camera')) return
+    (!mine.switching && stepOf() !== 'camera')) return
   mine.ready = mine.asking = true // Until it's answered the lens stays, also between two tries.
   const answer = await sayOn(mine, 'yes')
   mine.asking = false
   if (attempt !== mine) return
-  if (!answer.ok && view.panel.step === 'camera') return stop('The TV couldn’t turn this camera on.')
+  if (!answer.ok && stepOf() === 'camera') return stop('The TV couldn’t turn this camera on.')
   mine.switching = false
   mine.previousLens = null
   // The reply and the view are independent. Only the view can turn on body input.
@@ -407,17 +461,34 @@ async function ready(mine) {
   render()
 }
 
-function pose(mine, here) {
+function pose(mine, here, body) {
   mine.pose = here
+  mine.body = body
   if (!aim()) return
-  const rest = view.panel.step === 'rest'
-  if (here.jump && !rest) input.fire(here)
-  if (mine.again({ ...here, rest, ready: rest && now() - stageAt >= 10_000 })) void act('again', {}, aim())
+  const rest = stepOf() === 'rest'
+  if (body) {
+    for (let i = 0; i < body.length; i++) {
+      if (body[i].jump) mine.jumps[i] = (mine.jumps[i] + 1) % 100
+    }
+  } else if (here.jump && !rest) input.fire(here)
+  const ready = rest && now() - stageAt >= 10_000
+  const again = (body ?? [here]).map((player, i) => mine.again[i]({ ...player, at: here.at, rest, ready }))
+  if (!mine.againSent && again.some(Boolean)) {
+    mine.againSent = true
+    void act('again', {}, aim())
+  }
 }
 
 const capture = createCamera({
-  video: $('video'), poses: 2, light: true, rememberChip: true, handsFree: true, previewFirst: true,
-  playing: () => ({ arms: view?.panel?.moves === 'arms', rest: view?.panel?.step === 'rest' }),
+  video: $('video'), poses: () => shared()?.people === 2 ? 3 : 2,
+  light: true, rememberChip: true, handsFree: true, previewFirst: true,
+  playing: () => ({
+    arms: shared() ? shared().sit : panel()?.moves === 'arms',
+    people: shared()?.people,
+    rest: stepOf() === 'rest',
+    meet: stepOf() === 'meet',
+    rotation: attempt?.rotation,
+  }),
   stopped(message, options, media) {
     report.capture(media)
     if (attempt?.auto && options?.permission) {
@@ -427,11 +498,12 @@ const capture = createCamera({
     }
     if (attempt?.switching && attempt.previousLens) {
       facing = attempt.previousLens
-      attempt.previousLens = null
+      attempt.previousLens = attempt.requestedLens = null
+      lensFailed(attempt)
       outline.clear()
       attempt.preview = false
       report.endLook(now())
-      void capture.open(lensMode(), true)
+      openLens()
       return
     }
     stop(message)
@@ -441,9 +513,20 @@ const capture = createCamera({
       const { step, preview } = current
       Object.assign(attempt, { step, preview })
       if (preview) {
-        const actual = current.settings?.facingMode
-        if (actual === 'user' || actual === 'environment') facing = actual === 'user' ? 'front' : 'back'
-        saveLens()
+        if (current.lenses) lensIds = current.lenses
+        const settings = current.settings
+        const actual = settings?.deviceId && settings.deviceId === lensIds.wide ? 'wide'
+          : (settings?.facingMode ?? current.facing) === 'user' ? 'front'
+            : (settings?.facingMode ?? current.facing) === 'environment' ? 'back' : facing
+        if (actual !== facing) {
+          facing = actual
+          attempt.rotation = savedTurn()
+        }
+        if (attempt.requestedLens) {
+          if (attempt.requestedLens === actual) saveLens(actual)
+          else lensFailed(attempt)
+          attempt.requestedLens = null
+        }
         reportSize()
       }
     }
@@ -452,25 +535,36 @@ const capture = createCamera({
   frame(current, data, at, measuring) {
     const mine = attempt
     if (!mine) return
+    if ((shared() && data.peopleMode !== shared().people) || (!shared() && data.body)) return
+    if (data.aligned) rememberTurn(mine, data.turn)
+    if ((data.turn ?? 0) !== mine.turn) {
+      mine.turn = data.turn ?? 0
+      mine.drawAt = 0
+      reportSize()
+    }
     const wide = Math.round(100 * data.width)
     const oldSign = mine.pose?.sign
-    const next = { ...data.pose, at: data.at, wide }
+    const primary = data.pose ?? data.body.find(player => player.sign !== SIGN.nobody) ?? data.body[0]
+    const next = { ...primary, at: data.at, wide }
     if (next.sign !== SIGN.nobody || at - mine.lastLook >= 500) mine.nobodyAt = null
     if (next.sign === SIGN.nobody) mine.nobodyAt ??= at
     mine.lastLook = at
     mine.model = data.model
-    report.look(at, data, current.trying)
+    report.look(at, { ...data, pose: primary }, current.trying)
     if (at >= mine.drawAt) {
-      mine.drawAt = at + (view?.panel?.step === 'run' ? 100 : 30)
-      outline.draw(next.outline, wide)
+      mine.drawAt = at + (running() ? 100 : 30)
+      const shown = data.body?.map(player => player.sign === SIGN.nobody ? null : player.outline)
+      outline.draw(shown ? shown[0] : next.outline, wide, shown?.[1])
     }
     if (!measuring && !mine.live) {
       mine.live = true
       void ready(mine)
       syncInput()
     }
-    if (!measuring) pose(mine, next)
-    else mine.pose = next
+    if (!measuring) {
+      mine.peopleMode = data.peopleMode
+      pose(mine, next, data.body)
+    } else mine.pose = next
     if (oldSign !== next.sign) render()
   },
 })
@@ -563,22 +657,54 @@ function stop(message, { release = true } = {}) {
   clearTimeout(mine.readyTimer)
   why = message
   // If the TV already took this seat away, there is nothing to turn off. Keep the off tap for a claim still in flight.
-  if (release && inPier() && (isCamera() || (!mine.reserved && mine.to))) {
+  if (release && inGame() && (isCamera() || (!mine.reserved && mine.to))) {
     turnOff(mine, target() ?? mine.to)
   }
   render()
 }
 
-const lensMode = () => facing === 'back' ? 'environment' : 'user'
+function openLens() {
+  attempt.rotation = savedTurn()
+  attempt.turn = 0
+  const deviceId = lensIds[facing]
+  const facingMode = facing === 'front' ? 'user' : 'environment'
+  void capture.open(facingMode, true, { deviceId, preferWide: facing === 'wide' })
+}
+
+function rememberTurn(mine, turn) {
+  const { videoWidth: w, videoHeight: h } = $('video')
+  if (!w || !h) return
+  const shape = w >= h ? 'wide' : 'tall'
+  if (mine.rotation?.shape === shape && mine.rotation.turn === turn) return
+  mine.rotation = { shape, turn }
+  try {
+    localStorage.setItem('hafa-camera-shape-' + facing, shape)
+    localStorage.setItem('hafa-camera-turn-' + facing, String(turn))
+  } catch {}
+}
 function reportSize() {
   const { videoWidth: width, videoHeight: height } = $('video')
   if (!attempt?.preview || !width || !height) return
-  report.picture(lensMode(), width, height)
-  document.querySelector('.mirror').style.setProperty('--shape', width / height)
+  const turn = attempt.turn ?? 0
+  const mirror = document.querySelector('.mirror')
+  mirror.dataset.turned = String(Boolean(turn))
+  mirror.style.setProperty('--turn', turn + 'deg')
+  mirror.style.setProperty('--shape', turn ? height / width : width / height)
+  report.picture(facing, ...(turn ? [height, width] : [width, height]))
 }
 $('video').addEventListener('resize', reportSize)
-function saveLens() {
-  try { localStorage.setItem('hafa-camera-facing', facing) } catch {}
+function saveLens(lens) {
+  preferredLens = lens
+  try { localStorage.setItem('hafa-camera-facing', lens) } catch {}
+}
+
+function lensFailed(mine) {
+  mine.notice = true
+  setTimeout(() => {
+    if (attempt !== mine) return
+    mine.notice = false
+    render()
+  }, 4_000)
 }
 
 function maybeStart() {
@@ -594,12 +720,13 @@ async function start(automatic = false) {
   clearedClaim = null
   exhaustedOff = null
   usedCamera = true
+  facing = preferredLens
   const mine = attempt = {
-    again: createRestGesture(), auto: automatic, drawAt: 0, nobodyAt: null, lastLook: -Infinity,
+    again: [createRestGesture(), createRestGesture()], jumps: [0, 0], auto: automatic, drawAt: 0, nobodyAt: null, lastLook: -Infinity,
     step: 'get', to: target(),
   }
   const claiming = sayOn(mine, 'soon')
-  if (tapNeeded) void capture.open(lensMode(), true)
+  if (tapNeeded) openLens()
   render()
   const answer = await claiming
   if (attempt !== mine) return
@@ -613,8 +740,8 @@ async function start(automatic = false) {
     return
   }
   mine.claimed = true
-  if (inPier() && !document.hidden) {
-    if (!tapNeeded) void capture.open(lensMode(), true)
+  if (inGame() && !document.hidden) {
+    if (!tapNeeded) openLens()
     else if (mine.live) void ready(mine)
     tapNeeded = false
   } else stop('The camera was turned off.')
@@ -631,16 +758,17 @@ async function flip(next) {
   if (attempt !== mine) return
   mine.flipping = false
   if (!answer.ok) {
-    mine.notice = true
-    setTimeout(() => { mine.notice = false; render() }, 4_000) // What the camera sees matters more again.
+    lensFailed(mine)
     render()
     return
   }
   mine.previousLens = facing
+  mine.requestedLens = next
   facing = next
   mine.switching = true
   mine.live = mine.preview = false
-  mine.ready = mine.pose = mine.nobodyAt = null
+  mine.turn = 0
+  mine.ready = mine.pose = mine.body = mine.nobodyAt = null
   pauseInput(mine)
   report.expect(now(), false) // Nothing is meant to come while the other lens starts.
   // The round can stay the same, so keep the jump count and reset only the picture.
@@ -648,12 +776,13 @@ async function flip(next) {
   report.endLook(now())
   outline.clear()
   report.capture(capture.stop())
-  void capture.open(lensMode(), true)
+  openLens()
 }
 
 $('action').addEventListener('click', () => attempt ? stop('You turned the camera off.') : void start())
 $('front').addEventListener('click', () => void flip('front'))
 $('back-lens').addEventListener('click', () => void flip('back'))
+$('wide').addEventListener('click', () => void flip('wide'))
 $('info').addEventListener('click', () => { reportOpen = !reportOpen; render() })
 $('outline-only').addEventListener('click', () => {
   outlineOnly = !outlineOnly
@@ -694,7 +823,7 @@ const waiting = setInterval(() => {
 
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) stop('The page was hidden, so the camera turned off.')
-  else if (inPier()) listen()
+  else if (inGame()) listen()
 })
 window.addEventListener('pagehide', () => {
   stop('You left the page, so the camera turned off.')
@@ -706,7 +835,7 @@ window.addEventListener('pagehide', () => {
 window.addEventListener('pageshow', event => {
   if (!event.persisted) return
   pageGone = false
-  if (inPier()) listen()
+  if (inGame()) listen()
   else void begin()
 })
 

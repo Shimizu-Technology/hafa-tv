@@ -8,6 +8,7 @@
 // A person is a function: ({ step, ms, show, still, clock }) => how they stand now, or null when nobody's there. `ms` is
 // since the round began, `show` what the game's `show` said last. How they stand, all of it optional:
 //   { side: steps to the TV's right, in torsos     left, right: where that hand is on the stage of 960 by 540, or 'up'
+//     elbows: [left, right], optional points on the same stage
 //     duck: 0 to 1    jump: 0 to 1, how high       sits: true, without legs     lean: -1 to 1     sign: a camera's sign }
 // PEOPLE has ready ones: stand, wave, jump, duck, aside, up, and helloThen(person), who also finds the place and rests.
 //
@@ -31,14 +32,14 @@ const clamp = (value, low, high) => Math.max(low, Math.min(high, value))
 
 // Thirteen joints on the stage for somebody whose middle is at `centre`.
 export function jointsOf(how, centre) {
-  const { side = 0, left = null, right = null, duck = 0, jump = 0, lean = 0, sits = false } = how
+  const { side = 0, left = null, right = null, duck = 0, jump = 0, lean = 0, sits = false, elbows = [] } = how
   const x = centre + side * TORSO
   const y = 205 + duck * 80 - jump * 60
   const over = lean * 50
   const arm = (way, given) => {
     const from = [x + way * 46 + over, y]
     const hand = given === 'up' ? [x + way * 70 + over, y - 130] : given ?? [x + way * 72 + over, y + 122]
-    return [from, [(from[0] + hand[0]) / 2 + way * 14, (from[1] + hand[1]) / 2 + 10], hand]
+    return [from, elbows[way < 0 ? 0 : 1] ?? [(from[0] + hand[0]) / 2 + way * 14, (from[1] + hand[1]) / 2 + 10], hand]
   }
   const [a, b] = [arm(-1, left), arm(1, right)]
   const [hips, floor] = [y + TORSO, 510 - jump * 60]

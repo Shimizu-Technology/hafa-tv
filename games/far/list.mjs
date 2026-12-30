@@ -207,6 +207,7 @@ export const GAMES = Object.freeze({
 
   // Not from far away yet: these need more than a list before it's fair or works at all.
   ball: AT_HOME,
+  bat: AT_HOME,
   boom: AT_HOME,
   bubbles: AT_HOME, // It takes a camera in front of this TV, as `pier` does.
   canoe: AT_HOME,
@@ -215,6 +216,7 @@ export const GAMES = Object.freeze({
   pier: AT_HOME, // It takes a camera in front of this TV.
   quick: AT_HOME,
   reef: AT_HOME,
+  shapes: AT_HOME,
   sumo: AT_HOME,
 
   // Family photos.

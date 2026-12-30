@@ -130,7 +130,7 @@ function device() {
 
 function watch() {
   if (view.role === 'camera') {
-    return page('watch', { title: 'Your camera is closed', words: 'Open it, and stand this phone under the TV again.', buttons: [toCamera('Open the camera again')] })
+    return page('watch', { title: 'Your camera is closed', words: 'Open it, and lay this phone on its side under the TV again.', buttons: [toCamera('Open the camera again')] })
   }
   const title = view.step === 'run' && view.actorId ? `${nameOf(view.actorId)} is running!` : 'Look at the TV!'
   return page('watch', { title, words: view.step === 'run' ? 'Clap, shout, help!' : 'Soon somebody runs.', face: { right: 0.95 } })
@@ -306,14 +306,14 @@ export default {
     view = next
     refresh()
   },
-  // [how many, hits, what to do now, while it can't hurt]
+  // [how many, hits, what to do now, or that the practice is over]
   note(next) {
     if (!next || !pose) return
     const [cleared, hits, hint] = next
     if (numbers && hits > numbers[1]) ctx.buzz([40, 50, 40])
     else if (numbers && cleared > numbers[0]) ctx.buzz(14)
     numbers = next
-    parts.words.textContent = hint > 0 || cleared + hits === 0 ? PRACTICE[hint] : `${cleared} cleared`
+    parts.words.textContent = PRACTICE[hint] ?? (cleared > 0 ? `${cleared} cleared` : 'Now it counts!')
     thumbPad?.rest() // The words may take another line now, and the pad begins below them.
     parts.arrow.className = `pier-arrow${hint === 2 ? ' is-down' : hint === 3 ? ' is-back' : hint === 4 ? ' is-on' : ''}`
     parts.jump.classList.toggle('is-now', hint === 1)
