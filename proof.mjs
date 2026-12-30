@@ -778,6 +778,8 @@ function serveProof(host, tv, trial, report, assets, photos, clock = () => perfo
       if (req.url === '/begin') milestone('Enrollment started')
       if (result.state === 'simulated') report('Choice verified. No app launched.')
       if (packet?.[0] === 'focus') report('Compare with TV: ' + trial.comparison().match(/..../g).join(' ') + '  Type match if identical.')
+      // Last, so that it's as fresh as the answer can be.
+      if (session !== null && published) res.setHeader('X-Hafa-Time', String(Math.round(wallClock())))
       res.end(JSON.stringify(responseBody))
     } catch {
       retireGrant(ownedGrant, true)

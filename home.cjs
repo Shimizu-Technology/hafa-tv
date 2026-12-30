@@ -56,6 +56,23 @@
     if (found[3] && (day < 1 || day > new Date(Date.UTC(year, month, 0)).getUTCDate())) return null
     return [year, month, day]
   }
+  // The TV's own clock can be wrong, by minutes too. The Mac says its time with every answer, and `ahead` is what
+  // to add to the clock here. An answer took `trip`, and the Mac wrote it somewhere on the way, so what follows
+  // from it is wrong by half of that at most. The one that was quickest counts, until another one can't be
+  // reconciled with it (one of the clocks was set) or it's ten minutes old. Only what people read goes by this:
+  // how long photos may be shown is measured here alone.
+  var ahead = 0, heard = null
+  function clockNow() { return Date.now() + ahead }
+  function hearClock(host, wall, trip, mono) {
+    if (typeof host !== 'number' || !(host > 1.7e12 && host < 4e12) || !isFinite(wall) || !(trip >= 0 && trip <= 2000) || !isFinite(mono)) return false
+    var next = Math.round(host + trip / 2 - wall)
+    if (heard && trip > heard.trip && mono - heard.at < 600000 && mono >= heard.at &&
+        Math.abs(next - ahead) <= (trip + heard.trip) / 2 + 50) return false
+    heard = { trip: trip, at: mono }
+    if (next === ahead) return false
+    ahead = next
+    return true
+  }
   function ago(n, unit) { return n + ' ' + unit + (n === 1 ? '' : 's') + ' ago' }
   // How long ago a photo was on, for Left on the remote. `ms` is null for one from before the TV service
   // started: then only the order is known.
@@ -308,7 +325,7 @@
     // Says when the photo in front is from, or nothing, in `ms` like the photo itself. Decoration only.
     function sayDate(ms) {
       try {
-        var lines = front && front._taken ? takenLines(front._taken, Date.now()) : null
+        var lines = front && front._taken ? takenLines(front._taken, clockNow()) : null
         var text = lines ? lines.join('\n') : ''
         if (!front) hideOldDate()
         if (!datesEl || text === dateText) return
@@ -704,7 +721,7 @@
         kept = null
       }
       preload({ ticket: ticket, ms: ms, image: image, back: back && {
-        words: playedAgo(back.ago, Date.now()), older: back.older === true
+        words: playedAgo(back.ago, clockNow()), older: back.older === true
       } })
       // Nothing loads (held, or no photos): the show goes on as it was.
       if (!next) {
@@ -1114,12 +1131,12 @@
   var themeEl = document.getElementById('theme')
   var theme = null, drawn = 'none' // No theme until this session says so.
   function decorate() {
-    var next = theme === null ? 'none' : themeOn(theme, Date.now())
+    var next = theme === null ? 'none' : themeOn(theme, clockNow())
     if (!themeEl || next === drawn) return
     drawn = next
     themeEl.innerHTML = next === 'christmas' ? christmas() : next === 'newyear' ? newYear() : ''
   }
-  // Midnight. What is due follows from the TV's clock alone, so a page that loads late joins in at the right place.
+  // Midnight. What is due follows from the time alone, so a page that loads late joins in at the right place.
   // `started` is the year this page has greeted and when that began: it's never counted down to or greeted again,
   // whatever the clock does. It ends when the clock on the screen says 12:01, so that never says 12:00 after it, or
   // after a minute if that clock is set back into the old year. It begins with a photo on screen, but a photo that
@@ -1175,13 +1192,13 @@
     // The clock goes on whatever happens in here.
     var moment = null
     try {
-      moment = midnight(Date.now())
-      follow(Date.now())
+      moment = midnight(clockNow())
+      follow(clockNow())
     } catch (_) {}
     // The last ones of the minute fade out, and are gone with the next look at the clock.
     fireworks = moment && moment.greets ? 'rich' : fireworks === 'rich' ? 'rich over' : ''
     makeRoom()
-    var now = new Date(Date.now() + 10 * 3600000)
+    var now = new Date(clockNow() + 10 * 3600000)
     var h = now.getUTCHours()
     var time = (h % 12 || 12) + ':' + ('0' + now.getUTCMinutes()).slice(-2) + (h < 12 ? ' AM' : ' PM')
     var date = days[now.getUTCDay()] + ', ' + MONTHS[now.getUTCMonth()] + ' ' + now.getUTCDate()
@@ -1208,6 +1225,10 @@
       if (value === theme) return
       theme = value
       tick()
+    }
+    // What the Mac's clock said, what the one here said when that arrived, and how long the answer took.
+    window.hafaBackdrop.clock = function (host, wall, trip) {
+      if (hearClock(host, wall, trip, monotonic())) tick()
     }
   }
   if (shortcut) {
