@@ -424,7 +424,7 @@
     if (still) { shown = null; return }
     var mark = show[0] * 5 + show[1]
     if (mark !== shown) {
-      if (show[1] === GO) kit.sound('drawGo')
+      if (show[1] === GO && ms - show[10] * 10 < 220) kit.sound('drawGo')
       if (show[1] === FAKE) kit.sound('drawFake')
       if (show[1] === REPLAY && show[7]) kit.sound('drawSoak')
       if (show[1] === END) kit.sound('win')

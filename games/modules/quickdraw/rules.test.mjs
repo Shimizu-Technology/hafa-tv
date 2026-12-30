@@ -128,7 +128,7 @@ test('quiet neutral, half-raised hands, jump spam and several speeds of waving l
   }
 })
 
-test('the wrong animal and fake word never fire the sign; two well-separated starts forfeit a point', () => {
+test('the wrong animal and fake word never fire the sign and two well-separated starts forfeit a point', () => {
   const lurch = ({ x, n, t, cue }) => {
     const elapsed = t - n * SLOT_MS
     if ((elapsed > 760 && elapsed < 1280) || (elapsed > 2350 && elapsed < 2870)) return movePose(x, HAND, -1, 1)
@@ -299,13 +299,19 @@ test('the solo camera best follows the room from one game to the next', async ()
 test('a late TV can draw both standing players and two jets halfway through a tied replay', async t => {
   const table = await startTable({ folder, players: 2, options: { people: 'two' } })
   const cold = await pretendBodyTv(folder)
+  const lateCue = await pretendBodyTv(folder)
   const a = helloThen(person(0, 2, { sits: false, miss: false, reaction: 275 }))
   const b = helloThen(person(1, 2, { sits: false, miss: false, reaction: 275 }))
   openCamera(table)
   playBodyRound(table, { a, b })
-  let sampled = false
+  let sampled = false, joinedDuringCue = false
   playBodyRound(table, { a, b, onStep(numbers, tick, live) {
     const show = numbers[4]
+    if (!joinedDuringCue && show[1] === GO && numbers[1][0] * STEP - show[10] * 10 >= 750) {
+      joinedDuringCue = true
+      lateCue.paint(table, numbers)
+      assert.ok(!lateCue.sounds.includes('drawGo'))
+    }
     if (sampled || show[1] !== REPLAY || show[7] !== DRAW || numbers[1][0] * STEP - show[11] * 10 < 1050) return
     sampled = true
     cold.paint(table, numbers)
@@ -314,5 +320,5 @@ test('a late TV can draw both standing players and two jets halfway through a ti
     assert.equal(cold.sounds.filter(name => name === 'drawGo').length, 0)
     t.diagnostic(`late TV, tied replay in two: ${cold.draws} calls, ${bytes} bytes`)
   } })
-  assert.ok(sampled)
+  assert.ok(sampled && joinedDuringCue)
 })

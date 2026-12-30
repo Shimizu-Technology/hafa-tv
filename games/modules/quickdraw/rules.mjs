@@ -1,5 +1,5 @@
-// Both players share one cue and one capture clock. Only the round lives here; the body base owns the camera,
-// count-in, pauses and rest. Seven fixed slots keep a walk-out from extending a round indefinitely.
+// Both players share one cue and one capture clock. The body base owns the camera, count-in, pauses and rest.
+// Seven fixed slots keep a walk-out from extending a round indefinitely.
 import { bodyGame, clamp, steps } from '../../body/body.mjs'
 import { STEP_MS } from '../../live/world.mjs'
 import { changedPlayer, CLAP, crossed, DUELS, HOP, motion, openedClap, progress, readPose, STRETCH } from './moves.mjs'
