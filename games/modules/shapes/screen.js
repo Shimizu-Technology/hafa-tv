@@ -6,7 +6,7 @@
   var INK = '#182a3a'
   var CREAM = '#fff2be'
   var MINT = '#a4ffbf'
-  var LABELS = ['Arms up', 'Arms wide', 'One arm up', 'One arm up', 'Lean over', 'Lean over', 'Low wings', 'Star shape']
+  var LABELS = ['Arms up', 'Arms wide', 'One arm up', 'One arm up', 'Lean over', 'Lean over', 'Strong arms', 'Star shape']
   var RESULTS = ['', '', 'Bonk!', 'Through!', 'Perfect!']
   var SOUNDS = ['', 'splash', 'bonk', 'good', 'gold']
   var CORAL = [
@@ -17,9 +17,13 @@
     ['#f3b457', '#a95a41', '#ffe192']
   ]
   var MIDDLE = { 1: [480], 2: [270, 690] }
-  var LANES = { 1: [480], 2: [274, 649] }
+  var LANES = { 1: [480], 2: [258, 623] }
+  var WALL_WIDTH = 351
+  var BUFFER_WIDTH = 362
   var SCALE = 0.74
   var TOP = 53
+  var HIP = 311
+  var BEATS = [71, 83, 94]
 
   function polygon(g, points, fill, edge) {
     kit.art.shape(g, points)
@@ -89,9 +93,13 @@
     var centre = MIDDLE[count][i]
     var stage = LANES[count][i]
     var points = one && one.points
-    return points ? points.map(function (p) {
-      return p && [stage + (p[0] - centre) * SCALE, TOP + p[1] * SCALE]
-    }) : null
+    if (!points) return null
+    var a = points[7], b = points[8], left = points[1], right = points[2]
+    var hips = a && b ? [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]
+      : left && right ? [(left[0] + right[0]) / 2, (left[1] + right[1]) / 2 + 125] : [centre, 330]
+    return points.map(function (p) {
+      return p && [stage + (p[0] - hips[0]) * SCALE, HIP + (p[1] - hips[1]) * SCALE]
+    })
   }
 
   function shift(g, x, y, scale) {
@@ -104,11 +112,12 @@
     var radians = Math.PI / 180
     var a = pose && pose[1], b = pose && pose[2]
     var width = a && b ? kit.art.clamp(Math.abs(b[0] - a[0]) / 2, 28, 41) : 34
-    var hipY = 311
+    var hipY = HIP
     var middle = x + Math.sin(item[5] * radians) * 91
     var shoulderY = 217
     var arms = [-1, 1].map(function (side, i) {
       var from = [middle + side * width, shoulderY]
+      if (item[0] === 6) return [from, [x + side * 93, shoulderY + 10], [x + side * 97, shoulderY - 49]]
       var theta = item[3 + i] * radians
       var to = [from[0] + side * Math.cos(theta) * 95, from[1] + Math.sin(theta) * 95]
       return [from, to]
@@ -162,31 +171,55 @@
     }
   }
 
-  function coral(g, x, width, item, pose, advance, reaction, colours) {
+  function guide(g, figure, mask, opacity) {
+    g.save()
+    g.globalAlpha = opacity
+    var arms = figure.arms
+    var head = figure.head
+    kit.art.oval(g, head[0], head[1], 46, 42)
+    g.lineWidth = 4
+    g.strokeStyle = figure.lean && (mask & 4) ? MINT : CREAM
+    g.stroke()
+    stroke(g, [figure.axis[0], figure.axis[1]], 8, CREAM)
+    for (var i = 0; i < 2; i++) {
+      stroke(g, arms[i], 7, mask & (1 << i) ? MINT : CREAM)
+      var tip = arms[i][arms[i].length - 1]
+      kit.art.dot(g, tip[0], tip[1], 18, mask & (1 << i) ? MINT : CREAM)
+      if (figure.legs[i]) stroke(g, figure.legs[i], 8, figure.star && (mask & 4) ? MINT : CREAM)
+    }
+    g.restore()
+  }
+
+  function coral(g, x, item, pose, advance, contact, reaction, colours) {
     var outcome = item[2]
     var c = wallInk
-    var hips = pose && pose[7] && pose[8] ? (pose[7][0] + pose[8][0]) / 2 : x
-    var figure = target(x + kit.art.clamp(hips - x, -25, 25), item, pose)
+    var figure = target(x, item, pose)
     if (outcome === 2 || outcome >= 3 && reaction >= 0.76 || outcome === 1 && reaction >= 0.91) return
-    c.clearRect(0, 0, 960, 540)
+    c.clearRect(0, 0, BUFFER_WIDTH, 540)
     c.save()
-    var size = kit.still ? 1 : 0.77 + advance * 0.23
-    if (outcome === 1) {
-      c.translate(0, kit.still ? 185 : reaction * 315)
-      c.globalAlpha = kit.still ? 0.5 : 1 - reaction
-    } else if (outcome >= 3) {
-      c.translate(0, kit.still ? -170 : -reaction * 365)
-      c.globalAlpha = kit.still ? 0.35 : 1 - reaction
-    } else c.translate(0, kit.still ? 0 : (1 - advance) * 20)
-    shift(c, x, 267, size)
-    slab(c, x, width, 82, 385, colours)
+    c.translate(BUFFER_WIDTH / 2 - x, 0)
+    slab(c, x, WALL_WIDTH, 82, 385, colours)
     // Draw the bright rim first, then punch a real window through the slab.
     hole(c, figure, true, item[1])
-    c.globalAlpha = 1
     c.globalCompositeOperation = 'destination-out'
     hole(c, figure, false, 0)
     c.restore()
-    g.drawImage(wallCanvas, 0, 0)
+
+    g.save()
+    var size = kit.still ? 1 : 0.25 + Math.pow(advance, 1.65) * 0.75
+    if (outcome === 1) {
+      g.translate(0, kit.still ? 185 : reaction * 315)
+      g.globalAlpha = kit.still ? 0.5 : 1 - reaction
+    } else if (outcome >= 3) {
+      g.translate(0, kit.still ? -170 : -reaction * 350)
+      g.globalAlpha = kit.still ? 0.35 : 1 - reaction
+    } else if (!kit.still) {
+      var wobble = Math.sin(contact * 0.35) * Math.min(2.5, contact / 12)
+      g.translate(wobble, -(1 - advance) * 204)
+    }
+    shift(g, x, 267, size)
+    g.drawImage(wallCanvas, x - BUFFER_WIDTH / 2, 0)
+    g.restore()
   }
 
   function effects(g, x, outcome, journey, pose, colours) {
@@ -245,13 +278,26 @@
     g.restore()
   }
 
-  function lane(g, one, i, count, item, advance, reaction, colours) {
+  function lane(g, one, i, count, item, advance, contact, colours, grand) {
+    if (!item[8]) return
     var x = LANES[count][i]
     var pose = bodyAt(one, count, i)
     var outcome = item[2]
-    drawFigure(g, one, pose, outcome, false)
-    coral(g, x, 355, item, pose, advance, reaction, colours)
-    if (!outcome) drawFigure(g, one, pose, outcome, true)
+    var reaction = Math.min(1, item[7] / 77)
+    g.save()
+    if (!kit.still && outcome >= 3) {
+      var hop = Math.sin(reaction * Math.PI)
+      g.translate(0, -hop * 21)
+      shift(g, x, HIP, 1 + hop * 0.075)
+    }
+    var distant = !outcome && !kit.still && advance < 0.56
+    if (!distant) drawFigure(g, one, pose, outcome, false)
+    g.restore()
+    coral(g, x, item, pose, advance, contact, reaction, colours)
+    if (!outcome) {
+      drawFigure(g, one, pose, outcome, !distant)
+      if (!kit.still && advance < 0.78) guide(g, target(x, item, pose), item[1], Math.min(0.65, (0.78 - advance) * 3))
+    }
     effects(g, x, outcome, reaction, pose, colours)
     var words = RESULTS[outcome] || (outcome === 1 ? '' : LABELS[item[0]])
     if (words) {
@@ -259,13 +305,24 @@
         x + 111, 520, x - 111, 520, x - 125, 510], outcome >= 3 ? '#154f46' : '#193b50', 4)
       kit.fit(words, x, 491, 38, 224, outcome >= 3 ? MINT : '#fff7df')
     }
+    if (item[9] && !outcome) {
+      polygon(g, [x - 79, 74, x + 79, 74, x + 88, 91, x + 79, 108, x - 79, 108, x - 88, 91], '#78496c', 4)
+      kit.write('Switch!', x, 91, 30, CREAM)
+    }
+    if (grand && outcome >= 3) {
+      for (var iFish = 0; iFish < 5; iFish++) {
+        var side = iFish % 2 ? -1 : 1
+        fish(g, x + side * (62 + 16 * iFish + 40 * reaction), 423 - iFish * 12 - reaction * 35,
+          0.8 + iFish * 0.11, CREAM, side)
+      }
+    }
   }
 
   root.HafaBody.add('shapes', {
     title: 'Make the shape',
     mount: function (tools) {
       kit = tools
-      wallCanvas = kit.art.newCanvas(960, 540)
+      wallCanvas = kit.art.newCanvas(BUFFER_WIDTH, 540)
       wallInk = wallCanvas.getContext('2d')
     },
     begin: function () { heard = null },
@@ -274,30 +331,38 @@
     demo: function (g, ms) {
       back(g, ms)
       var lift = kit.still ? 1 : kit.art.clamp((ms % 3300 - 250) / 720, 0, 1)
-      var item = [0, lift >= 0.84 ? 3 : lift >= 0.62 ? 1 : 0, 0, -72, -72, 0, 0]
+      var item = [0, lift >= 0.84 ? 3 : lift >= 0.62 ? 1 : 0, 0, -89, -89, 0, 0, 0, 1, 0]
       var points = kit.art.standIn({ x: 480, sits: true, left: [400, 327 - 250 * lift], right: [553 + 11 * lift, 327 - 225 * lift] })
-      lane(g, { slot: 0, points: points }, 0, 1, item, lift, 0, CORAL[0])
+      lane(g, { slot: 0, points: points }, 0, 1, item, lift, 0, CORAL[0], false)
       kit.write('Make the shape!', 480, 64, 52, CREAM)
     },
     frame: function (show) {
       var wall = show[0]
       if (wall < 0) return
-      var outcomes = show[5].map(function (item) { return item[2] })
-      if (heard && wall === heard.wall) {
-        outcomes.forEach(function (outcome, i) {
-          if (outcome && !heard.outcomes[i]) kit.sound(SOUNDS[outcome])
-        })
-      }
-      heard = { wall: wall, outcomes: outcomes }
+      var lanes = show[5]
+      var same = heard && heard.wall === wall
+      if (!same && show[1] < 15 && lanes.some(function (item) { return item[8] })) kit.sound('dash')
+      var announced = false
+      var checked = lanes.map(function (item, i) {
+        var previous = same && heard.lanes[i]
+        if (item[2] && item[8] && previous && !previous.outcome) kit.sound(SOUNDS[item[2]])
+        if (item[9] && previous && previous.id !== item[0] && !announced) {
+          kit.sound('pop')
+          announced = true
+        }
+        var lit = previous && previous.id === item[0] ? previous.lit : 0
+        if (show[1] > 52 && !item[2] && (item[1] & ~lit)) kit.sound('pop')
+        return { id: item[0], lit: lit | item[1], outcome: item[2] }
+      })
+      if (same && lanes.some(function (item) { return item[8] && !item[2] }) &&
+          BEATS.some(function (beat) { return heard.advance < beat && show[1] >= beat })) kit.sound('tick')
+      heard = { wall: wall, lanes: checked, advance: show[1] }
     },
     draw: function (g, now) {
       var show = now.newest
       var wall = show[0]
       var colours = CORAL[Math.floor(Math.max(0, wall) / 2)]
       back(g, now.ms, Math.floor(Math.max(0, wall) / 2))
-      kit.write(String(Math.max(0, wall + 1)) + ' / 10', 73, 28, 28, CREAM)
-      kit.write(String(show[3] + show[4]) + ' fit', 73, 58, 24, CREAM)
-      if (wall >= 8) kit.write('Final reef', 480, 59, 24, CREAM)
       if (wall < 0) {
         now.people.forEach(function (one, i) {
           drawFigure(g, one, bodyAt(one, now.people.length, i), 0, false)
@@ -311,8 +376,11 @@
         reaction = kit.art.mix(now.from[2], now.to[2], now.mix)
       }
       show[5].forEach(function (item, i) {
-        lane(g, now.people[i], i, show[5].length, item, advance / 100, Math.min(1, reaction / 127), colours)
+        lane(g, now.people[i], i, show[5].length, item, advance / 100, reaction, colours, wall === 9)
       })
+      kit.write(String(wall + 1) + ' / 10', 73, 28, 28, CREAM)
+      kit.write(String(show[3] + show[4]) + ' fit', 73, 58, 24, CREAM)
+      if (wall === 9) kit.write('Golden wall', 480, 59, 24, CREAM)
     }
   })
 }(typeof window !== 'undefined' ? window : this))

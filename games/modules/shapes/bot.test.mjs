@@ -9,13 +9,14 @@ function person(place, count) {
     const [id, , , left, right, tilt] = show[5][place]
     // Leave a few mistakes for the live demo. The bench doesn't have a feet-apart input.
     if ((show[0] === 1 && place === 0) || (show[0] === 3 && place === 1)) return { sits }
+    if (id === 6) return { sits, left: [x - 131, 140], right: [x + 131, 140], elbows: [[x - 125, 218], [x + 125, 218]] }
     const lean = Math.tan(tilt * Math.PI / 180) * 2.5
     function hand(side, angle) {
       const a = angle * Math.PI / 180
       const sway = Math.sin(ms / 145) * 2
       return [x + side * (46 + Math.cos(a) * 103) + lean * 50, 205 + Math.sin(a) * 103 + sway]
     }
-    return { sits, lean, left: hand(-1, left), right: hand(1, id === 6 ? right + 7 : right) }
+    return { sits, lean, left: hand(-1, left), right: hand(1, right) }
   }
 }
 
@@ -25,7 +26,7 @@ function cameraBody(how, place, count) {
   const over = (how.lean ?? 0) * 50
   const shoulders = [[x - 46 + over, 205], [x + 46 + over, 205]]
   const hands = [how.left ?? [x - 71, 327], how.right ?? [x + 71, 327]]
-  const elbows = shoulders.map((from, i) => from.map((value, axis) => (value + hands[i][axis]) / 2))
+  const elbows = how.elbows ?? shoulders.map((from, i) => from.map((value, axis) => (value + hands[i][axis]) / 2))
   const legs = how.sits ? Array(4).fill(null) : [[x - 31, 420], [x + 31, 420], [x - 32, 510], [x + 32, 510]]
   const joints = [[x + over, 143], ...shoulders, ...elbows, ...hands, [x - 26, 330], [x + 26, 330], ...legs]
   const middle = count === 1 ? 50 : 25 + place * 50

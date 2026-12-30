@@ -14,6 +14,8 @@
     "camera": "Everybody: pick a camera phone",
     "meet": "One by one: find your place",
     "play": "One by one: make the shape!",
+    "meet-two": "Everybody: find your place side by side",
+    "play-two": "Everybody: match the shapes!",
     "rest": "Everybody: who plays next?"
   },
   "options": [
