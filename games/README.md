@@ -79,7 +79,7 @@ The control page opens an evening (`/far` on the control socket). Without `HAFA_
 
 ### The camera page
 
-In Pier Run, a phone or iPad can stand under the TV and turn body moves into game controls. Set `HAFA_GAMES_CAMERA=<absolute-path-to-folder>` to the checked body model. Without it, Pier Run offers thumb play. [How the camera works and how to test it](camera/README.md).
+In Pier Run and in every body game ("Body games" in `games/modules/README.md`), a phone or iPad can stand under the TV and turn body moves into game controls. Set `HAFA_GAMES_CAMERA=<absolute-path-to-folder>` to the checked body model. Without it, there's thumb play in the games that have it, and the others say kindly that they need a camera. [How the camera works and how to test it](camera/README.md).
 
 ### The camera's picture on the TV
 
@@ -94,7 +94,7 @@ The camera phone can send small pictures so that whoever plays sees themselves o
 | 401 `cookie-required`, 409 `not-joined`, `not-connected`, `replaced`, 403 `player-removed`, 410 `room-closed` | No seat, or not on its live connection |
 | 403 `home-only` | It came over Tailscale. Only phones on the home Wi-Fi may send |
 | 408 `request-timeout` | It took over a second |
-| 409 `not-camera`, `old-round`, `old-number`, `no-tv` | This seat isn't Pier Run's camera now, the round is over, a newer one was here first, or the TV's page isn't there |
+| 409 `not-camera`, `old-round`, `old-number`, `no-tv` | This seat isn't the game's camera now, the round is over, a newer one was here first, or the TV's page isn't there |
 | 429 `slow-down` | Too many |
 
 **The TV's page** hears `event: mirror` on its stream: `{ "n": 7, "src": "/mirror/<random>/7" }`, or `{ "n": 0 }` when there's none any more. In a live round that comes right behind a frame. `src` is good for an `Image`, only on this TV, and gives the newest picture there is, or 404. The random part is a new one each time there was none.
