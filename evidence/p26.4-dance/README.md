@@ -58,7 +58,7 @@ With six pictures a second that tremble twice as much as recorded ones and are a
 | A child of five | 67 % | 89 % | 81 % |
 | On a chair, small movements | 93 % | 100 % | 100 % |
 
-Repeating one move or flailing can still get past 40 % there, in single rounds of the party song. Every stricter rule that was tried took more from the child than from them.
+Repeating one move or flailing can still get past 40 % there, in single rounds of the party song. The stricter rules that brought this down also took up to 8 points from the child, so they were left out.
 
 The longest time without a kind word, for whoever copies at half speed: 9 s with two arms. With one arm it is up to 13 s at 30 pictures a second, and up to 16 s with the six bad ones.
 
