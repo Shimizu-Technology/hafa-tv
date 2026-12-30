@@ -7,8 +7,10 @@ import { newCamera } from '../../test-body.mjs'
 import { mulberry32 } from '../../test-helpers.mjs'
 import { tremble } from '../crab/bench.test.mjs'
 import { standsLike } from './bot.test.mjs'
-import { KINDS } from './patterns.mjs'
+import { KINDS, pose } from './patterns.mjs'
 import * as splat from './rules.mjs'
+
+const { WAITS, beginRound, playRound } = splat
 
 // Who does the same all the time, whatever comes.
 export const LAZY = {
@@ -39,10 +41,35 @@ export function player({ slow = 600, moves = 700, misses = 0, takes = 100, seed 
   }
 }
 
+// ---------------------------------------------------------------- one picture at a time, without a camera
+
+// Pictures of one or two people for `playRound`, exactly when a test wants them.
+export function table({ people = 1, seed = 1, little = false } = {}) {
+  const round = beginRound({ people, little, random: mulberry32(seed) })
+  const joints = (points, i) => points.map(at => at && [(people === 1 ? 50 : 25 + i * 50) + at[0] / 8, 32 + (at[1] - 205) / 6])
+  // looks: for each place [seenAt, how, change] or null for nobody.
+  const show = (at, ...looks) => playRound(round, Array.from({ length: people }, (_, i) => {
+    const [seenAt, how, change = points => points] = looks[i] ?? [-Infinity, null]
+    if (!how) return { here: false, sign: 4, seenAt, points: null, joints: null }
+    const points = change(pose(how))
+    return { here: true, sign: 0, seenAt, joints: joints(points, i), points: points.map(at => at && [at[0] + CENTRES[people][i], at[1]]) }
+  }), { at })
+  // Everybody stands there until so long before zero of the next burst.
+  function until(before, how = {}) {
+    for (let at = round.at + 33; ; at += 33) {
+      if (round.burst && round.burst.lanes[0]?.out === WAITS && at > round.burst.zero - before) return round.burst
+      show(at, ...Array(people).fill([at - 200, how]))
+    }
+  }
+  return { round, show, until }
+}
+
+// ---------------------------------------------------------------- a whole round
+
 // One round. people: a function for each place: ({ ms, lane, burst, round, i, count, sits }) => how they stand on the bench,
 // null for nobody, undefined for no news from the phone. `ms` is when the picture is taken; it gets there `age` later, which
-// may also be (ms, round) => ms. `times`: how much they tremble, 1 being as recorded from a real camera.
-export function play({ people, sits = [], seed = 1, age = 150, torso = 21, fps = 30, times = 0, little = false, hides = () => [], onStep = () => {} }) {
+// may also be (ms, round) => ms. `alter` may change the camera's numbers. `times`: how much they tremble, 1 being as recorded from a real camera.
+export function play({ people, sits = [], seed = 1, age = 150, torso = 21, fps = 30, times = 0, little = false, hides = () => [], alter = () => {}, onStep = () => {} }) {
   const count = people.length
   const seats = [{ id: 'p1', colorSlot: 0, little, away: false }]
   const { state } = splat.start({ seats, options: { people: count === 2 ? 'two' : 'one' }, now: 0 })
@@ -63,6 +90,7 @@ export function play({ people, sits = [], seed = 1, age = 150, torso = 21, fps =
         const more = camera(...hows)
         if (times > 0) tremble(more, { picture: world.step + seed * 7, times, torso })
         for (const joint of hides(ms, round)) more[10 + joint * 2] = more[11 + joint * 2] = -1
+        alter(more, { ms, round, world })
         const late = Math.max(1, Math.round(ageAt(ms, round) / STEP_MS))
         onTheWay.push({ more, late, due: world.step + late })
       }

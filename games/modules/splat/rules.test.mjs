@@ -1,45 +1,21 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { CENTRES } from '../../body/body.mjs'
 import { startTable } from '../../table.mjs'
 import { helloThen, newCamera, openCamera, playBody, playBodyRound, pretendBodyTv } from '../../test-body.mjs'
 import { mulberry32 } from '../../test-helpers.mjs'
-import { LAZY, ducker, lazy, mean, play, player } from './bench.test.mjs'
+import { LAZY, ducker, lazy, mean, play, player, table } from './bench.test.mjs'
 import bot from './bot.test.mjs'
-import { KINDS, pose } from './patterns.mjs'
-import { AWAY, DRY, GREAT, LEFT, SPLAT, SWAP, WAITS, beginRound, choosePhotos, planRound, playRound, showRound } from './rules.mjs'
+import { KINDS } from './patterns.mjs'
+import { AWAY, DRY, GREAT, LEFT, SPLAT, SWAP, WAITS, choosePhotos, planRound, showRound } from './rules.mjs'
 
 const folder = new URL('.', import.meta.url)
-
-// ---------------------------------------------------------------- one picture at a time, without a camera
-
-// Pictures of one or two people for `playRound`, exactly when a test wants them.
-function table({ people = 1, seed = 1, little = false } = {}) {
-  const round = beginRound({ people, little, random: mulberry32(seed) })
-  const joints = points => points.map(at => at && [50 + at[0] / 8, 32 + (at[1] - 205) / 6])
-  // looks: for each place [seenAt, how, change] or null for nobody.
-  const show = (at, ...looks) => playRound(round, Array.from({ length: people }, (_, i) => {
-    const [seenAt, how, change = points => points] = looks[i] ?? [-Infinity, null]
-    if (!how) return { here: false, sign: 4, seenAt, points: null, joints: null }
-    const points = change(pose(how))
-    return { here: true, sign: 0, seenAt, joints: joints(points), points: points.map(at => at && [at[0] + CENTRES[people][i], at[1]]) }
-  }), { at })
-  // Everybody stands there until so long before zero of the next burst.
-  function until(before, how = {}) {
-    for (let at = round.at + 33; ; at += 33) {
-      if (round.burst && round.burst.lanes[0]?.out === WAITS && at > round.burst.zero - before) return round.burst
-      show(at, ...Array(people).fill([at - 200, how]))
-    }
-  }
-  return { round, show, until }
-}
 
 const clear = burst => KINDS[burst.lanes[0].name].how(burst.lanes[0].way)
 
 test('the first picture that is clear around zero wins at once, however late it comes', () => {
   for (const [offset, late] of [[-140, 200], [0, 500], [290, 900]]) {
     const { round, show, until } = table()
-    const burst = until(1_000)
+    const burst = until(200)
     const { zero } = burst
     show(zero - 10, [zero - 200, {}])
     const at = Math.max(zero, zero + offset + late)
@@ -125,16 +101,16 @@ test('who runs out of their place is not clear: an arrow back, no paint and no p
   }
 })
 
-test('somebody who comes back just before zero may win and never loses', () => {
-  for (const [how, out] of [[{}, AWAY], [null, DRY]]) {
+test('somebody who comes back has a full warning again, and then it counts like any other', () => {
+  for (const [how, out] of [[{}, SPLAT], [null, DRY]]) {
     const { show, until } = table({ people: 2 })
     const burst = until(2_400)
-    const { zero, lanes } = burst
+    const { zero: old, lanes } = burst
     const second = KINDS[lanes[1].name].how(lanes[1].way)
-    for (let at = zero - 2_300; at < zero + 800; at += 33) {
-      const isGone = at < zero - 900
-      show(at, [at - 200, {}], isGone ? [zero - 2_700, null] : [at - 200, how ?? second])
-    }
+    let at = old - 2_300
+    for (; at < old - 900; at += 33) show(at, [at - 200, {}], null)
+    for (; at < burst.zero + 800; at += 33) show(at, [at - 200, {}], [at - 200, how ?? second])
+    assert.ok(burst.zero >= old + 1_600)
     assert.equal(lanes[1].out, out)
   }
 })
@@ -187,14 +163,14 @@ test('whoever sits, or whose legs nobody sees, only gets patterns for arms, head
 test('somebody who plays well gets nearly everything: standing, sitting, small, late, with few and trembling pictures', t => {
   const cases = {
     'as usual': {}, 'on a chair': { sits: [true] }, 'pictures half a second late': { age: 500 },
-    'a small child far away': { torso: 12, little: true }, '10 pictures a second, twice the trembling': { fps: 10, times: 2 },
+    'a small child far away': { torso: 12, little: true }, '10 pictures a second, twice the trembling': { fps: 10, times: 2 }, '6 pictures a second': { fps: 6 },
     'pictures 100 to 400 ms late, all mixed up': { age: ms => 250 + 150 * Math.sin(ms * 7) },
   }
   for (const [name, how] of Object.entries(cases)) {
-    const rounds = [1, 2, 3, 4].map(seed => play({ people: [player({ seed })], seed, times: 1, ...how }))
+    const rounds = Array.from({ length: 24 }, (_, n) => play({ people: [player({ seed: n + 1 })], seed: n + 1, times: 1, ...how }))
     const share = mean(rounds.map(one => one.result.score / one.most))
     t.diagnostic(`${name}: ${Math.round(share * 100)} % of the points`)
-    assert.ok(share >= 0.93, `${name}: ${share}`)
+    assert.ok(share >= (how.times === 2 ? 0.88 : 0.96), `${name}: ${share}`)
   }
 })
 
@@ -277,10 +253,8 @@ test('the photos: three to six, the funniest first, both of two, and they stay u
   assert.ok(world.clock * 100 / 3 >= round.photos.at + list.length * 1_100 + 3_000)
   const clean = { i: 1, n: 9, fun: 0 }
   assert.ok(choosePhotos([...Array.from({ length: 9 }, (_, n) => ({ i: 0, n, fun: 100 + n })), clean]).includes(clean))
-  // A TV that comes late gets all of them in what's left.
-  const later = new Set()
-  for (let at = round.photos.at + 7_500; at < round.photos.at + 9_500; at += 33) later.add(showRound({ ...round, at })[4][0])
-  assert.equal(later.size, list.length)
+  assert.equal(showRound({ ...round, at: round.photos.at + 10 })[4].length, 1, 'one after the other')
+  assert.equal(showRound({ ...round, at: round.photos.ends - 10 })[4].length, list.length, 'and then all of them in every frame')
 })
 
 // ---------------------------------------------------------------- the whole game, and the TV

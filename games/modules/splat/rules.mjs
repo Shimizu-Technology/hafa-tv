@@ -62,26 +62,59 @@ export function planRound({ people, little, random }) {
 
 // ---------------------------------------------------------------- where somebody is
 
-const FRESH_MS = 1_200 // Without a picture for so long, nobody knows where they are.
+const FRESH_MS = 1_200 // Without a picture for so long, nobody knows where they are. And it may be somebody else who comes.
+const GONE_MS = 500 // Whoever wasn't seen for so long has to find out again what's coming.
 const LEGS_MS = 2_500
+const LOWERED = 25 // Somebody who crouches says nothing about chairs.
+const OTHER = 1.28 // So many times larger or smaller, their shoulders and their trunk, for OTHER_MS: that's somebody else.
+const OTHER_MS = 400
 const OUT = { 1: () => 240, 2: isOutward => (isOutward ? 225 : 130) } // So far from their middle is out of their place.
+const LINE = 50 // Two of them share the picture, and that's where the other half begins, in % of it.
+const NEAR_LINE = 7 // Nobody is painted so near to it.
 const RISES = [0.8, 0.02, 0.3] // How much of the way the standing height follows in a second: up, down, and down between two bursts.
 
 const newPlayer = () => ({
   points: 0, dry: 0, stars: 0, splats: 0, run: 0, bestRun: 0, streak: 0,
   paint: [], // [part, colour], the newest one last.
-  seenAt: -Infinity, since: Infinity, stood: [], height: null, scale: 8, rise: 0, x: 0,
+  seenAt: -Infinity, since: Infinity, last: null, legs: [], height: null, size: null, otherSince: null, scale: 8, rise: 0, x: 0,
 })
+
+const between = (a, b) => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]
+const trunkOf = points => {
+  const [a, b, c, d] = [LEFT_SHOULDER, RIGHT_SHOULDER, LEFT_HIP, LEFT_HIP + 1].map(joint => points[joint])
+  if (!a || !b || !c || !d) return null
+  const [top, low] = [between(a, b), between(c, d)]
+  return Math.max(1, Math.hypot(top[0] - low[0], top[1] - low[1]))
+}
+
+// How large somebody is in the picture: their trunk and how broad their shoulders are. A crouch or a turn changes one of
+// them, a child in an adult's place both.
+function isSomebodyElse(one, points, seenAt, ms) {
+  const trunk = trunkOf(points)
+  if (trunk === null) return false
+  const [a, b] = [points[LEFT_SHOULDER], points[RIGHT_SHOULDER]]
+  const now = [trunk, Math.max(1, Math.hypot(a[0] - b[0], a[1] - b[1]))].map(size => size / one.scale)
+  if (one.size === null) { one.size = now; return false }
+  const more = now.map((size, i) => size / one.size[i])
+  if (more.every(n => n > OTHER) || more.every(n => n < 1 / OTHER)) return seenAt - (one.otherSince ??= seenAt) >= OTHER_MS
+  one.otherSince = null
+  one.size = one.size.map((size, i) => size + (now[i] - size) * (1 - Math.exp(-0.5 * ms / 1000)))
+  return false
+}
 
 // The stage follows how somebody stands, by 1 % a step: right for whoever walks nearer, but whoever ducks for 3 s would
 // slowly stand up again on the TV, into the balloon over their head. So the game keeps their standing height itself. `rise`
 // is how much lower they really are than where the base draws them, and the TV draws them there too.
-function measure(one, { joints, points }, ms, isBusy) {
+function measure(one, { joints, points, seenAt }, ms, isBusy) {
   const [a, b] = [joints[LEFT_SHOULDER], joints[RIGHT_SHOULDER]]
   if (!a || !b) return
   const y = (a[1] + b[1]) / 2
   const other = joints.findIndex(at => at && Math.abs(at[1] - a[1]) >= 5)
   if (other >= 0) one.scale = (points[other][1] - points[LEFT_SHOULDER][1]) / (joints[other][1] - a[1])
+  if (isSomebodyElse(one, points, seenAt, ms)) {
+    // From here on as if they had just come. The stage takes some seconds more to get used to them.
+    Object.assign(one, { height: y, size: null, otherSince: null, legs: [], since: seenAt })
+  }
   const drawn = (points[LEFT_SHOULDER][1] + points[RIGHT_SHOULDER][1]) / 2
   const base = y - (drawn - 205) / one.scale
   one.height ??= base
@@ -90,26 +123,56 @@ function measure(one, { joints, points }, ms, isBusy) {
   one.rise = Math.round(clamp((base - one.height) * one.scale, -160, 160))
 }
 
-// On a chair the thighs come towards the camera, and behind a table there are none.
-const hasLegs = points => [0, 1].some(side => {
+// [when, how long their trunk is, and for each leg how far down the knee and the foot are from the hip, or null]
+const legsOf = (points, at) => [at, trunkOf(points), ...[0, 1].map(side => {
   const [hip, knee, foot] = [LEFT_HIP, LEFT_KNEE, LEFT_FOOT].map(joint => points[joint + side]?.[1])
-  return foot !== undefined && knee !== undefined && hip !== undefined && knee - hip > 50 && foot - hip > 140
-})
+  return hip === undefined || knee === undefined || foot === undefined ? null : [knee - hip, foot - hip]
+})]
 
+// Do they stand? On a chair the thighs come towards the camera, and behind a table there are none. As strict as the base
+// when it decides it (games/body/people.mjs), for every leg there is, and over some seconds: one picture trembles too much.
+// Whoever may be sitting is taken to sit.
+function stands({ legs, sat }) {
+  if (sat) return false
+  const seen = [2, 3].map(side => legs.filter(one => one[1] !== null && one[side] !== null)).map((looks, i) => {
+    const sum = of => looks.reduce((all, one) => all + of(one), 0)
+    return { count: looks.length, trunk: sum(one => one[1]), knee: sum(one => one[2 + i][0]), foot: sum(one => one[2 + i][1]) }
+  }).filter(({ count }) => count >= 5)
+  return seen.length > 0 && seen.every(({ trunk, knee, foot }) => knee / trunk > 0.5 && foot / trunk > 1.35)
+}
+
+// What a new picture says, or null when there's none. The phone numbers what it sends, and the server (games/live/world.mjs,
+// `put`) never takes an older one after a newer one. But when a picture was taken is partly a guess, so a newer one may seem
+// to be a little older: it's judged by that, and measures nothing.
 function look(round, one, i, place, isBusy) {
-  if (!place.here || !place.points || !place.joints || place.seenAt <= one.seenAt) return null
-  if (place.seenAt - one.seenAt > FRESH_MS) one.since = place.seenAt
-  const ms = Math.min(place.seenAt - one.seenAt, 200)
-  one.seenAt = place.seenAt
-  measure(one, place, ms, isBusy)
+  one.isBack = false
+  if (!place.here || !place.points || !place.joints) return null
+  const isEarlier = place.seenAt <= one.seenAt
+  if (isEarlier && (place.seenAt === one.seenAt || String(place.joints) === one.last)) return null
+  one.last = String(place.joints)
+  if (!isEarlier) {
+    const gap = place.seenAt - one.seenAt
+    if (gap > FRESH_MS && one.height !== null) {
+      const [a, b] = [place.joints[LEFT_SHOULDER], place.joints[RIGHT_SHOULDER]]
+      Object.assign(one, { height: a && b ? (a[1] + b[1]) / 2 : null, size: null, otherSince: null, legs: [] })
+    }
+    if (gap > GONE_MS) one.since = place.seenAt
+    one.seenAt = place.seenAt
+    measure(one, place, Math.min(gap, 200), isBusy)
+    one.isBack = one.since === place.seenAt
+  }
   const points = place.points.map(at => at && [Math.round(at[0] - CENTRES[round.people][i]), Math.round(at[1] + one.rise)])
   const parts = bodyOf(points)
   if (parts === null) return null
   one.x = (points[LEFT_SHOULDER][0] + points[RIGHT_SHOULDER][0]) / 2
-  one.stood = one.stood.filter(at => at > place.seenAt - LEGS_MS)
-  if (hasLegs(points)) one.stood.push(place.seenAt)
+  if (!isEarlier) {
+    one.legs = one.legs.filter(([at]) => at > place.seenAt - LEGS_MS)
+    if ((points[LEFT_SHOULDER][1] + points[RIGHT_SHOULDER][1]) / 2 < 205 + LOWERED) one.legs.push(legsOf(points, place.seenAt))
+  }
   const outward = round.people === 1 || Math.sign(one.x) === i * 2 - 1
-  return { seenAt: place.seenAt, points, parts, isOut: Math.abs(one.x) > OUT[round.people](outward) }
+  // How far they are from the other one's half, in % of the picture. However large they are there.
+  const room = round.people === 1 ? Infinity : (i * 2 - 1) * ((place.joints[LEFT_SHOULDER][0] + place.joints[RIGHT_SHOULDER][0]) / 2 - LINE)
+  return { seenAt: place.seenAt, points, parts, joints: one.last, isEarlier, isOut: room <= 0 || Math.abs(one.x) > OUT[round.people](outward), isNear: room < NEAR_LINE }
 }
 
 // ---------------------------------------------------------------- a burst
@@ -117,10 +180,11 @@ function look(round, one, i, place, isBusy) {
 const BEFORE_MS = 150
 const WINDOW_MS = 300
 const LATEST_MS = 1_100 // After zero nobody waits any longer for a picture. games/body/people.mjs takes none older than 1 s.
-const KNOWN_MS = 1_500 // Whoever came later than this before zero had no time to go: they can win, and never lose.
-const AGAIN_MS = 2_600 // After a pause there's always this much time.
+const AGAIN_MS = 2_600 // The full warning, as long as the quickest burst. Whoever comes back gets it again, and who had less can win and never loses.
+const AGREE_MS = 500 // Pictures from so long before zero still say whether a joint is really where one picture has it.
 const PHOTO_MS = 1_100
-const PHOTOS_STAY_MS = 3_400
+const [PHOTOS_STAY_MS, STAY_LEAST_MS] = [3_400, 2_000]
+const WORLD_MS = 143_000 // The whole live round with all its pauses. The base ends one at 145 s, and at 150 s the server stops the game.
 const MOST_PHOTOS = 6
 const COLOURS = 6
 export const [WAITS, DRY, SPLAT, AWAY, LEFT] = Array(5).keys() // AWAY: nobody knows, so it's nothing. LEFT: not in their place.
@@ -128,13 +192,15 @@ export const [WAITS, DRY, SPLAT, AWAY, LEFT] = Array(5).keys() // AWAY: nobody k
 const photosMs = count => count * PHOTO_MS + PHOTOS_STAY_MS
 const END = MOST_SECONDS * 1000 - photosMs(MOST_PHOTOS) - 200
 const lasts = burst => burst.ms + AFTER_MS
+// After long pauses there's less, and still room for three photos.
+const endOf = round => Math.min(END, round.until - photosMs(3) - 200)
 
 function open(round, at) {
   const great = round.plan.length - 1
   round.n += 1
   // Pauses have eaten up the time: straight to the great one, or to the photos.
-  if (round.n < great && at + lasts(round.plan[round.n]) + lasts(round.plan[great]) > END) round.n = great
-  if (round.n > great || at + lasts(round.plan[round.n]) > END + 100) return takeOut(round, at)
+  if (round.n < great && at + lasts(round.plan[round.n]) + lasts(round.plan[great]) > endOf(round)) round.n = great
+  if (round.n > great || at + lasts(round.plan[round.n]) > endOf(round) + 100) return takeOut(round, at)
   const { ms, twist, lanes } = round.plan[round.n]
   const colour = Math.floor(round.random * COLOURS) + round.n
   round.burst = {
@@ -142,8 +208,8 @@ function open(round, at) {
     lanes: lanes.map(({ kind, way }, i) => {
       const one = round.each[i]
       if (at - one.seenAt > FRESH_MS) return null // Nobody there: no balloons.
-      const stands = one.stood.length >= 5
-      const name = stands || !KINDS[kind].legs ? kind : kind === 'duck' && round.n >= LATER ? 'tip' : SEATED[kind]
+      const isUp = stands(one)
+      const name = isUp || !KINDS[kind].legs ? kind : kind === 'duck' && round.n >= LATER ? 'tip' : SEATED[kind]
       const { how, balloons, star, slides } = KINDS[name]
       return {
         name, way,
@@ -151,36 +217,70 @@ function open(round, at) {
         star: twist === STAR && star ? star(way) : null,
         comes: twist === SLIDES && slides ? SLIDES : twist === GROWS ? GROWS : PLAIN,
         // The first ones, and whoever was splatted twice in a row, see where they'd be dry.
-        help: twist !== GREAT && (round.n < 3 || one.streak >= 2) ? pose(how(way), stands ? BODY : { ...BODY, leg: null }) : null,
-        out: WAITS, decided: 0, best: null, after: false, touched: 0, isOut: false,
+        help: twist !== GREAT && (round.n < 3 || one.streak >= 2) ? pose(how(way), isUp ? BODY : { ...BODY, leg: null }) : null,
+        out: WAITS, decided: 0, looks: [], touched: 0, isOut: false, wasBack: false,
       }
     }),
   }
 }
 
 // Of the pictures around zero the best one counts, for whoever stands there.
-const worth = ({ isOut, hit, star }) => (star ? 4 : hit.length === 0 && !isOut ? 3 : isOut ? 2 : 1)
+const worth = ({ isOut, isNear, hit, star }) => (star ? 4 : hit.length === 0 && !isOut ? 3 : isOut || isNear ? 2 : 1)
 
 function judge({ zero }, lane, seen) {
   if (lane === null || lane.out !== WAITS || seen === null) return
   const hit = touches(lane.balloons, seen.parts)
-  lane.touched = hit.reduce((bits, [n]) => bits | 1 << n, 0)
-  lane.isOut = seen.isOut
-  if (seen.seenAt < zero - BEFORE_MS || seen.seenAt > zero + WINDOW_MS) return
-  const now = { ...seen, hit, star: lane.star !== null && hit.length === 0 && !seen.isOut && holds(seen.points, lane.star) }
-  lane.after ||= seen.seenAt >= zero
-  const better = lane.best === null ? 1 : worth(now) - worth(lane.best)
-  // Of two that are as good, the one nearer to zero, for the photo. Splatted, the one that touches less.
-  if (better > 0 || (better === 0 && (hit.length > 0 ? hit.length < lane.best.hit.length : Math.abs(seen.seenAt - zero) < Math.abs(lane.best.seenAt - zero)))) lane.best = now
+  if (!seen.isEarlier) {
+    lane.touched = hit.reduce((bits, [n]) => bits | 1 << n, 0)
+    lane.isOut = seen.isOut
+  }
+  if (seen.seenAt < zero - AGREE_MS || seen.seenAt > zero + LATEST_MS) return
+  lane.looks.push({ ...seen, hit, star: lane.star !== null && hit.length === 0 && !seen.isOut && holds(seen.points, lane.star) })
+}
+
+// One joint alone may leap anywhere for a picture. So paint needs a second picture with the same limb in the same balloon,
+// or a balloon that they'd touch whichever joint were wrong.
+const LIMB = [0, 1, 1, 2, 3, 2, 3, 4, 5, 4, 5] // Of each part.
+const SAME_MS = 120 // One picture may be sent twice, with another guess of its time. So long apart it's two.
+const isOther = (a, b) => Math.abs(a.seenAt - b.seenAt) >= (a.joints === b.joints ? SAME_MS : 25)
+const SHOULDERS = 92
+function without(points, joint) {
+  const now = [...points]
+  now[joint] = null
+  // Without a shoulder there's nobody, so it's put where the other one says.
+  if (joint === LEFT_SHOULDER) now[joint] = [points[RIGHT_SHOULDER][0] - SHOULDERS, points[RIGHT_SHOULDER][1]]
+  if (joint === RIGHT_SHOULDER) now[joint] = [points[LEFT_SHOULDER][0] + SHOULDERS, points[LEFT_SHOULDER][1]]
+  return now
+}
+function reallyHit(lane, seen) {
+  if (seen.hit.length === 0) return seen.hit
+  const others = lane.looks.filter(one => isOther(one, seen))
+  const isAgreed = ([n, part]) => others.some(({ hit }) => hit.some(([m, theirs]) => m === n && LIMB[theirs] === LIMB[part]))
+  const agreed = seen.hit.filter(isAgreed)
+  if (agreed.length === seen.hit.length) return agreed
+  const each = seen.points.flatMap((at, joint) => (at ? [touches(lane.balloons, bodyOf(without(seen.points, joint)))] : []))
+  return seen.hit.filter(one => isAgreed(one) || each.every(hit => hit.some(([n]) => n === one[0])))
+}
+
+// The better one, and of two that are as good the one nearer to zero, for the photo. Splatted, the one that touches less.
+function bestOf(looks, zero) {
+  const far = one => Math.abs(one.seenAt - zero)
+  return looks.reduce((best, one) => {
+    const better = best === null ? 1 : worth(one) - worth(best)
+    return better > 0 || (better === 0 && (one.hit.length > 0 ? one.hit.length < best.hit.length : far(one) < far(best))) ? one : best
+  }, null)
 }
 
 function settle(round, burst, lane, i, at, sign) {
   if (lane === null || lane.out !== WAITS || at < burst.zero) return
   const one = round.each[i]
-  const { best } = lane
-  const value = best === null ? 0 : worth(best)
+  const looks = lane.looks.filter(({ seenAt }) => seenAt >= burst.zero - BEFORE_MS && seenAt <= burst.zero + WINDOW_MS)
+  let best = bestOf(looks, burst.zero)
+  const first = best === null ? 0 : worth(best)
   const isLast = one.seenAt > burst.zero + WINDOW_MS || at >= burst.zero + LATEST_MS
-  if (!(value === 4 || (value === 3 && lane.star === null) || isLast)) return
+  if (!(first === 4 || (first === 3 && lane.star === null) || isLast)) return
+  if (first < 3) best = bestOf(looks.map(seen => ({ ...seen, hit: reallyHit(lane, seen) })), burst.zero)
+  const value = best === null ? 0 : worth(best)
   lane.decided = at
   if (value >= 3) {
     lane.out = DRY
@@ -190,7 +290,7 @@ function settle(round, burst, lane, i, at, sign) {
     one.bestRun = Math.max(one.bestRun, one.run)
     if (value === 4) { one.stars += 1; lane.held = true }
     one.points += value === 4 ? 2 : 1
-  } else if (value === 1 && lane.after && one.since <= burst.zero - KNOWN_MS) {
+  } else if (value === 1 && looks.some(({ seenAt }) => seenAt >= burst.zero) && one.since <= burst.zero - AGAIN_MS) {
     lane.out = SPLAT
     one.splats += 1
     one.run = 0
@@ -230,10 +330,10 @@ function funOf(lane, { points, hit }) {
 const captionOf = (lane, one) => (lane.out === DRY ? (lane.held ? 3 : 0) : lane.parts.includes(HEAD) ? 2 : one.paint.length >= 6 ? 4 : 1)
 
 // The funniest, and of two people both. A round with three bursts has three.
-export function choosePhotos(shots) {
+export function choosePhotos(shots, most = MOST_PHOTOS) {
   const best = shots.toSorted((a, b) => b.fun - a.fun || a.n - b.n)
-  const list = best.slice(0, MOST_PHOTOS)
-  for (const i of [0, 1]) {
+  const list = best.slice(0, most)
+  if (most >= 2) for (const i of [0, 1]) {
     const theirs = best.find(shot => shot.i === i)
     if (theirs && !list.includes(theirs)) list.splice(-1, 1, theirs)
   }
@@ -242,11 +342,17 @@ export function choosePhotos(shots) {
 
 function takeOut(round, at) {
   round.burst = null
-  round.photos = { at, list: choosePhotos(round.shots) }
+  // As many as there's time for, whatever the pauses took.
+  const left = round.until - at
+  const list = choosePhotos(round.shots, clamp(Math.floor((left - STAY_LEAST_MS) / PHOTO_MS), 0, MOST_PHOTOS))
+  round.photos = { at, list, ends: list.length === 0 ? at : Math.min(at + photosMs(list.length), round.until) }
 }
 
+// All the paint on somebody as one number, a digit for each part of 7: 0 for none.
+const paintNumber = paint => paint.reduce((all, [part, colour]) => all + (colour + 1) * (COLOURS + 1) ** part, 0)
+
 const showing = ({ photos: { at, list } }, now) => Math.min(list.length, Math.floor((now - at) / PHOTO_MS))
-const isOver = ({ photos, at }) => photos !== null && at >= photos.at + (photos.list.length === 0 ? 0 : photosMs(photos.list.length))
+const isOver = ({ photos, at }) => photos !== null && at >= photos.ends
 
 // ---------------------------------------------------------------- step by step
 
@@ -257,6 +363,7 @@ export function beginRound({ people, little, random }) {
     random: random(),
     each: Array.from({ length: people }, newPlayer),
     burst: null, shots: [], photos: null, paused: false,
+    until: Infinity, // When all of it has to be over, on this round's own clock. Every pause brings it nearer.
   }
 }
 
@@ -266,7 +373,10 @@ export function playRound(round, places, { at }) {
   const { burst } = round
   const isBusy = burst !== null && at < burst.zero
   const seen = places.map((place, i) => look(round, round.each[i], i, place, isBusy))
-  if (round.paused) again(round, at)
+  // Alone, or beside somebody who has seen it all the time: once in a burst everybody waits for whoever comes back.
+  const back = burst !== null && at < burst.zero && burst.lanes.filter((lane, i) => lane?.out === WAITS && round.each[i].isBack && !lane.wasBack)
+  if (round.paused || (back && back.length > 0)) again(round, at)
+  if (back) for (const lane of back) lane.wasBack = true
   burst?.lanes.forEach((lane, i) => {
     judge(burst, lane, seen[i])
     settle(round, burst, lane, i, at, places[i].sign)
@@ -278,36 +388,36 @@ export function playRound(round, places, { at }) {
   if (at >= FIRST_MS && (isThere || round.n === round.plan.length - 1)) open(round, at)
 }
 
-// Everything stood still, and now somebody's back. They get time to see it, and the ring opens again.
+// Somebody's back. They get time to see it, and the ring opens again.
 function again(round, at) {
   round.paused = false
   const { burst } = round
   if (burst === null || burst.lanes.every(lane => lane === null || lane.out !== WAITS)) return
-  const more = Math.min(at + Math.min(AGAIN_MS, burst.zero - burst.opened) - burst.zero, END - AFTER_MS - burst.zero)
+  const more = Math.min(at + Math.min(AGAIN_MS, burst.zero - burst.opened) - burst.zero, endOf(round) - AFTER_MS - burst.zero)
   if (more <= 0) return
   burst.opened += more
   burst.zero += more
-  for (const lane of burst.lanes) if (lane) Object.assign(lane, { best: null, after: false })
+  for (const lane of burst.lanes) if (lane) lane.looks = []
 }
 
 const tenth = ms => Math.round(ms / 10)
 const flat = points => points.flatMap(at => (at === null ? [-1, -1] : [clamp(Math.round(at[0]) + 400, 0, 800), clamp(Math.round(at[1]), 0, 700)]))
+// For a photo every 8th pixel is enough: x and y as one number, so that all of them fit in a frame.
+const small = points => points.map(at => (at === null ? -1 : clamp(Math.round(at[0] / 8) + 50, 0, 99) * 100 + clamp(Math.round(at[1] / 8), 0, 99)))
 
 // Without photos: [number of the burst, what's new, seen since, zero, ...a list for each place]. Both times in 10 ms.
 //   a place: [points, dry in a row, how much lower to draw them, paint as part and colour, and the rest only with balloons:
 //     kind, way, 0 or how it ended, when, touched balloons as bits, 1 when out of their place, how they come,
 //     star's x and y and 1 when it's held or [], balloons as x, y, radius and colour, the pose that helps or []]
-// With them: [-2, how many there will be, how many are up, places, [number of one, whose, its caption, paint, 13 joints]], one
-// after the other and then all of them again, so a TV that comes late has them too.
+// With them: [-2, how many there will be, how many are up, places, [whose, its caption, newest colour, paint, 13 joints] for each that has
+// come]. All of them in every frame, so a TV that joins for the very last one has them too.
 export function showRound(round) {
   const { burst, photos, at } = round
   const bodies = round.each.map(one => [one.points, one.run, one.rise, one.paint.flat()])
   if (photos) {
     const { list } = photos
     const up = showing(round, at)
-    const n = up < list.length ? up : Math.floor(at / 100) % Math.max(1, list.length)
-    const shot = list[n]
-    return [-2, list.length, up, bodies, shot ? [n, shot.i, shot.said, shot.paint.flat(), flat(shot.points)] : []]
+    return [-2, list.length, up, bodies, list.slice(0, up + 1).map(shot => [shot.i, shot.said, shot.paint.at(-1)?.[1] ?? 0, paintNumber(shot.paint), small(shot.points)])]
   }
   if (burst === null) return [-1, 0, 0, 0, ...bodies]
   return [burst.n, burst.twist, tenth(burst.opened), tenth(burst.zero), ...bodies.map((body, i) => {
@@ -352,7 +462,12 @@ export const { body, actions, start, deadline, advance, act, seat, skip, tv, pho
 export function step(state, inputs, random, room = null) {
   const { round } = state
   if (state.kind !== 'play' || !round.photos) {
-    if (state.kind === 'play' && state.still) round.paused = true
+    if (state.kind === 'play') {
+      if (state.still) round.paused = true
+      round.until = (state.clock - state.step) * STEP_MS + WORLD_MS
+      // Whoever sat at the hello, or wasn't seen to stand.
+      state.crowd.people.forEach(({ middle }, i) => { round.each[i].sat = middle?.stands === false })
+    }
     return game.step(state, inputs, random, room)
   }
   state.step += 1

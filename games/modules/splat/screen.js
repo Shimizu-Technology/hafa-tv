@@ -63,8 +63,10 @@
 
   // --- Drawn once, ahead of time ---
 
-  function balloonPicture(paint) {
+  // `plain`: only for the look of it, pale and without an X, so nobody thinks that it counts.
+  function balloonPicture(paint, plain) {
     return kit.drawn(168, 190, function (c) {
+      if (plain) c.globalAlpha = 0.4
       c.translate(84, 84)
       art.shape(c, [-15, 92, 0, 74, 15, 92])
       art.inked(c, paint.deep, 6)
@@ -78,13 +80,13 @@
       c.save()
       art.inked(c, paint.colour, 8)
       c.clip()
-      c.globalAlpha = 0.45
+      if (!plain) c.globalAlpha = 0.45
       art.oval(c, 16, 58, 74, 34, -0.3)
       c.fillStyle = paint.deep
       c.fill()
       c.restore()
       c.lineCap = 'round'
-      for (var i = 0; i < 2; i++) {
+      for (var i = plain ? 2 : 0; i < 2; i++) {
         c.lineWidth = i ? 20 : 34
         c.strokeStyle = i ? '#ffffff' : art.INK
         c.beginPath()
@@ -389,12 +391,12 @@
 
   // --- The balloons ---
 
-  function drawBalloon(g, x, y, r, colour, turn, wide, high) {
+  function drawBalloon(g, x, y, r, colour, turn, wide, high, plain) {
     g.save()
     g.translate(x, y)
     g.rotate(turn)
     g.scale(r / 78 * wide, r / 78 * high)
-    g.drawImage(pictures.balloons[colour], -84, -84)
+    g.drawImage((plain ? pictures.plain : pictures.balloons)[colour], -84, -84)
     g.restore()
   }
 
@@ -576,8 +578,18 @@
   // --- The photos on the string ---
 
   var CAPTIONS = ['Dry!', 'Splat!', 'On the head!', 'Got the star!', 'Work of art!'] // As in rules.mjs.
-  function photoPicture(shot, slot) {
-    var isDry = shot[2] === 0 || shot[2] === 3
+  // A digit for each part of the body, of 7: as in rules.mjs.
+  function paintOf(number) {
+    var list = []
+    for (var part = 0; number > 0; part++) {
+      if (number % (COLOURS + 1)) list.push(part, number % (COLOURS + 1) - 1)
+      number = Math.floor(number / (COLOURS + 1))
+    }
+    return list
+  }
+
+  function photoPicture(shot, n, slot) {
+    var isDry = shot[1] === 0 || shot[1] === 3
     return kit.drawn(260, 330, function (c) {
       c.fillStyle = art.INK
       c.fillRect(0, 0, 260, 330)
@@ -587,24 +599,22 @@
       c.beginPath()
       c.rect(20, 20, 220, 246)
       c.clip()
-      c.drawImage(wall, 40 + shot[0] * 107 % 600, 120, 280, 313, 20, 20, 220, 246)
+      c.drawImage(wall, 40 + n * 107 % 600, 120, 280, 313, 20, 20, 220, 246)
       c.fillStyle = 'rgba(255,250,236,0.5)'
       c.fillRect(20, 20, 220, 246)
-      var list = shot[4]
-      var points = []
-      for (var i = 0; i < list.length; i += 2) points.push(list[i + 1] < 0 ? null : [list[i] - 400, list[i + 1]])
+      var points = shot[4].map(function (at) { return at < 0 ? null : [Math.floor(at / 100) * 8 - 400, at % 100 * 8] })
       var x = (points[1] && points[2] ? (points[1][0] + points[2][0]) / 2 : 0) * 0.75 // Nearly in the middle, and one still sees where they went.
       c.translate(130, 262)
       c.scale(0.51, 0.51)
       c.translate(-x, -530)
-      drawFigure(c, slot, points, isDry ? 'happy' : 'dizzy', shot[3])
+      drawFigure(c, slot, points, isDry ? 'happy' : 'dizzy', paintOf(shot[3]))
       c.restore()
-      if (isDry) c.drawImage(shot[2] === 3 ? pictures.star : pictures.spark, 188, 214, 58, 58)
-      else c.drawImage(pictures.splashes[paintFor(shot[3][shot[3].length - 1])][0], 176, 196, 74, 85)
+      if (isDry) c.drawImage(shot[1] === 3 ? pictures.star : pictures.spark, 188, 214, 58, 58)
+      else c.drawImage(pictures.splashes[paintFor(shot[2])][0], 176, 196, 74, 85)
       c.fillStyle = art.INK
       c.font = '900 34px "Helvetica Neue", Helvetica, Arial, sans-serif'
       c.textAlign = 'center'
-      c.fillText(CAPTIONS[shot[2]], 130, 307)
+      c.fillText(CAPTIONS[shot[1]], 130, 307)
     })
   }
 
@@ -702,7 +712,7 @@
     if (lane[IS_OUT] && out === WAITS || out === LEFT) wayBack(g, middle, one.side > 0 ? -1 : 1, now.at)
   }
 
-  // Far away there are more of them for the great one. They're only for the look of it.
+  // Far away there are more of them for the great one: small, pale and without an X, because they don't count.
   function drawSky(g, show, now, count) {
     if (show[1] !== GREAT || show[0] < 0) return
     var ms = now.ms - show[2] * 10
@@ -713,7 +723,7 @@
       var x = free[i % free.length]
       var y = 200 + Math.floor(i / free.length) * 112 + (i % 2) * 52
       if (count === 1 && x < 180 && y < 330) continue // There's the 3, 2, 1.
-      drawBalloon(g, x, y - (1 - come) * 420 - gone * gone / 1800, 34 + i * 7 % 3 * 7, paintFor(i * 5 % COLOURS), kit.still ? 0 : Math.sin(now.at / 300 + i) * 0.08, 1, 1)
+      drawBalloon(g, x, y - (1 - come) * 420 - gone * gone / 1800, 24 + i * 7 % 3 * 4, paintFor(i * 5 % COLOURS), kit.still ? 0 : Math.sin(now.at / 300 + i) * 0.08, 1, 1, true)
     }
   }
 
@@ -791,10 +801,14 @@
       photos = []
       told = { n: -2, outs: [], count: 0 }
     }
-    var shot = show[4]
-    if (shot.length === 0 || photos[shot[0]]) return
-    photos[shot[0]] = { shot: shot, at: performance.now(), picture: photoPicture(shot, seen[shot[1]] || 0) }
-    kit.sound(shot[0] === show[1] - 1 ? 'win' : 'pop')
+    // Usually one more than before. For a TV that has just joined, all there are.
+    var isNew = false
+    show[4].forEach(function (shot, n) {
+      if (photos[n]) return
+      isNew = true
+      photos[n] = { at: performance.now(), picture: photoPicture(shot, n, seen[shot[0]] || 0) }
+    })
+    if (isNew) kit.sound(photos.length === show[1] ? 'win' : 'pop')
   }
 
   // --- Behind everything, and the first picture ---
@@ -854,7 +868,8 @@
       seen = []
       told = null
       pictures = {
-        balloons: PAINTS.map(balloonPicture),
+        balloons: PAINTS.map(function (paint) { return balloonPicture(paint, false) }),
+        plain: PAINTS.map(function (paint) { return balloonPicture(paint, true) }),
         splashes: three(splashPicture), stains: three(splashPicture, true), spots: three(spotPicture),
         light: lightPicture(), star: starPicture(), spark: sparkPicture(), drop: dropPicture()
       }
