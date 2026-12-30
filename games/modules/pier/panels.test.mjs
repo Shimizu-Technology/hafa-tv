@@ -2,6 +2,7 @@
 // than an old TV can. How it looks is for real pages.
 
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { playLiveRound } from '../../live/play.mjs'
 import { pretendTv } from '../../pretend-tv.mjs'
@@ -15,6 +16,8 @@ const { LOG, BRANCH, BARREL } = rules
 // Somebody upright in the middle, but for the arm of theirs that the camera sees on the left of its picture: that's out.
 const BODY = [50, 15, 58, 28, 42, 28, 62, 40, 30, 32, 63, 52, 20, 36, 55, 55, 45, 55, 55, 73, 45, 73, 55, 92, 45, 92]
 const FULL = Math.PI * 2
+const STEP = 1000 / 30
+const { HafaLive } = (window => { new Function('window', readFileSync(new URL('../../live/tv.js', import.meta.url), 'utf8'))(window); return window })({})
 
 function open({ still = false } = {}) {
   const page = pretendTv('pier', folder)
@@ -22,11 +25,13 @@ function open({ still = false } = {}) {
   page.panel.unmount()
   page.root.replaceChildren()
   page.calls = [] // What was asked of the picture itself, with its numbers.
+  page.strokes = [] // The colours of its lines.
   const { canvas } = page.ctx
   Object.assign(page.ctx, {
     reducedMotion: still, sound: name => page.sounds.push(name),
     canvas: parent => new Proxy(canvas(parent), {
       get: (g, name) => (typeof g[name] === 'function' ? (...args) => { page.calls.push([name, ...args]); return g[name](...args) } : g[name]),
+      set(g, name, value) { if (name === 'strokeStyle') page.strokes.push(value); g[name] = value; return true },
     }),
   })
   page.panel.mount(page.root, page.ctx)
@@ -95,7 +100,8 @@ test('a whole run: every accident, the praise, the goal, a sound for each kind, 
     assert.equal(world.hits, 3)
     for (const name of ['log', 'branch', 'side', 'hop', 'bonk', 'good', 'gold', 'tick', 'go', 'win']) assert.ok(page.sounds.includes(name), name)
     assert.equal(page.sounds.filter(name => name === 'bonk').length, 3, 'one for each accident')
-    assert.equal(page.sounds.filter(name => name === 'good' || name === 'gold').length, world.cleared)
+    assert.equal(page.sounds.filter(name => name === 'good' || name === 'gold').length, world.cleared + 2, 'one for each that counts, and for the two of the practice')
+    assert.ok(words.has('Yes!'))
     assert.equal(page.sounds.filter(name => name === 'tick').length, 3)
     t.diagnostic(`at most ${most} calls in one picture`)
     assert.ok(most < 1500, `${most}`)
@@ -113,6 +119,161 @@ test('the numbers of one frame twice, or again after a scene, count and sound on
   for (let i = 0; i < 3; i++) page.panel.frame(f)
   assert.deepEqual(page.sounds, ['log', 'good'])
   assert.doesNotThrow(() => page.panel.draw(f, f, 1), 'without the newest numbers, from an engine that has none')
+})
+
+test('practice: the word for the next one is there as soon as it is in sight, done or not', () => {
+  for (const isDone of [true, false]) {
+    const page = open()
+    const at = {}
+    const does = good()
+    const { things: [first, second], sight } = rules.world(view('run').state, { seats: SEATS, random: mulberry32(1) })
+    // Words are drawn once and kept, so this is when each of them comes.
+    run(page, 'run', world => (isDone ? does(world) : {}), { each: world => page.texts.forEach(text => { at[text] ??= world.clock }) })
+    for (const { kind, at: due } of [first, second]) {
+      const word = { [LOG]: 'Jump!', [BRANCH]: 'Duck!', [BARREL]: 'Step to the side!' }[kind]
+      assert.ok(Math.abs(at[word] - (due - sight)) <= 2, `${word} at ${at[word]}, in sight at ${due - sight}`)
+    }
+  }
+})
+
+test('3, 2 and 1 sound once each, however often the 3-2-1 waits in between', () => {
+  const page = open()
+  const asked = new Set()
+  run(page, 'run', world => ({ side: world.step < 200 && world.step % 20 < 17 ? 75 : 0 }), { each: world => { if (rules.frame(world)[1][1] === 3) asked.add(world.clock) } })
+  assert.ok(asked.size > 1, `it waited at ${[...asked]}`)
+  assert.equal(page.sounds.filter(name => name === 'tick').length, 3)
+})
+
+test('one that is going away: told late it has its star, it is gone in 0.3 s also while everything stands still, and it stays gone', () => {
+  const page = open()
+  page.panel.update({ ...view('run').tv, camera: false })
+  page.panel.scene({})
+  const things = () => page.calls.filter(([name, picture]) => name === 'drawImage' && picture.width === 660 && picture.height === 150).length
+  const paint = (clock, still, state, left) => {
+    const f = [2, [clock, still, 3, 3, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0, 99, 1], [7, LOG, 0, 400, state, left]]
+    page.now += 1000 / 30
+    page.panel.frame(f)
+    page.calls.length = 0
+    page.panel.draw(f, f, 1, f)
+    return things()
+  }
+  assert.equal(paint(390, 0, 0, 0), 1)
+  assert.equal(paint(391, 0, 3, 391), 1)
+  assert.deepEqual(page.sounds, ['log'])
+  assert.equal(paint(392, 0, 5, 391), 1)
+  assert.deepEqual(page.sounds, ['log', 'good'])
+  const still = Array.from({ length: 12 }, () => paint(392, 4, 3, 391))
+  assert.deepEqual([still[0], still.at(-1)], [1, 0])
+  assert.deepEqual([paint(393, 0, 0, 0), paint(394, 0, 0, 0)], [0, 0])
+})
+
+// The real player of the TV, 60 pictures a second. The line is gone while `isGone(ms)`, from when the one thing is here, and
+// then comes a scene. look(ms) is what the body does, without any delay, or `late` ms after it. Returns when each sound was.
+function line({ speed, kind, block = 0, thumb = false, late = 0, isGone = () => false, look, onDraw = () => {}, until = 1_500, page = open() }) {
+  const heard = []
+  page.ctx.sound = name => heard.push([name, Math.round(ms)])
+  const { state, tv } = view('run', thumb ? { camera: null, thumb: 'p1' } : {})
+  state.speed = speed
+  const world = rules.world(state, { seats: SEATS, random: mulberry32(1) })
+  const thing = { n: 9, kind, block, at: 200, practice: false, state: rules.COMING, decided: 0, left: null, shown: true }
+  Object.assign(world, { things: [thing], clock: 160 })
+  page.panel.update({ ...rules.tv(state, { seats: SEATS }), run: tv.run })
+  let ms = 0
+  let picture = null
+  const player = HafaLive.createPlayer({
+    raf: run => { picture = run; return 1 }, cancel: () => { picture = null }, now: () => page.now, broke(error) { throw error }, behind() {},
+  })
+  player.round(1)
+  player.attach(page.panel)
+  let isNext = true
+  let before = -Infinity
+  const from = page.now
+  for (let tick = 1; (ms = (tick - 40) * STEP) < until; tick++) {
+    const pose = look(ms - late)
+    const pressed = pose?.jump > before && pose.jump <= ms - late
+    before = ms - late
+    rules.step(world, { p1: thumb ? { x: 0, y: pose.crouch ? 1 : 0, held: true, button: pressed, pressed, away: false }
+      : { pressed, moreMs: 0, more: [pose ? 0 : 4, 0, pose?.crouch ?? 0, 0, 0, 0, late, 75] } })
+    const f = JSON.parse(JSON.stringify(rules.frame(world)))
+    if (isGone(ms)) isNext = true
+    else {
+      player[isNext ? 'scene' : 'frame']({ r: 1, t: tick, f, ...(isNext ? { s: {} } : {}) })
+      isNext = false
+    }
+    for (const half of [0, 1]) {
+      page.now = from + tick * STEP + half * STEP / 2
+      page.calls.length = 0
+      const run = picture
+      picture = null
+      run?.()
+      onDraw(ms, page, world)
+    }
+  }
+  return { heard, state: thing.state, world, page }
+}
+const when = (heard, name) => heard.filter(([one]) => one === name).map(([, ms]) => ms)
+const isDrawn = (page, wide, high) => page.calls.some(([name, picture]) => name === 'drawImage' && picture.width === wide && picture.height === high)
+
+test('the line was gone for a moment in a run: no hop twice, and none for what was over by then', () => {
+  // The jump is seen, and then nothing for 0.3 s.
+  const early = line({ speed: 'fast', kind: LOG, look: () => ({ jump: -600 }), isGone: ms => ms > -420 && ms < -100 })
+  assert.deepEqual([early.state, when(early.heard, 'hop').length, when(early.heard, 'log').length], [rules.COUNTED, 1, 1])
+  assert.ok(when(early.heard, 'hop')[0] < -400, `${when(early.heard, 'hop')}`)
+  // Jumped, told and passed, all while it was gone.
+  const over = line({ speed: 'fast', kind: LOG, late: 250, look: () => ({ jump: 200 }), isGone: ms => ms > 200 && ms < 1_000 })
+  assert.deepEqual([over.state, when(over.heard, 'hop')], [rules.COUNTED, []])
+})
+
+test('a branch that has gone away stays gone: after a gap in the line, and on a page that has just opened', () => {
+  const nobody = ms => (ms > -1_300 && ms < 1_200 ? null : {})
+  const drawnAt = isGone => {
+    const at = []
+    const { heard } = line({ speed: 'fast', kind: BRANCH, look: nobody, isGone, onDraw: (ms, page) => { if (isDrawn(page, 720, 330)) at.push(ms) } })
+    return { last: Math.max(...at), cues: when(heard, 'branch').length, many: at.length }
+  }
+  const gap = drawnAt(ms => ms > 133 && ms < 1_267)
+  assert.ok(gap.last < 133 && gap.many > 10, `${gap.last}`)
+  assert.equal(gap.cues, 1)
+  // This page opens when it is already on its way out.
+  assert.deepEqual(drawnAt(ms => ms < 300), { last: -Infinity, cues: 0, many: 0 })
+})
+
+test('another run begins from nothing, also when the page missed what was between', () => {
+  const page = open()
+  const look = ms => (ms > -1_300 && ms < 600 ? null : {})
+  line({ speed: 'fast', kind: BRANCH, look, page, until: 800 })
+  let many = 0
+  const next = line({ speed: 'fast', kind: BRANCH, look: () => ({}), page, onDraw: () => { many += isDrawn(page, 720, 330) ? 1 : 0 } })
+  assert.ok(many > 30, `${many}`)
+  assert.deepEqual([when(next.heard, 'branch').length, when(next.heard, 'bonk').length], [1, 1])
+})
+
+test('a jump right after a duck shows at once, and the branch lifts out of its way', () => {
+  for (const speed of ['easy', 'fast']) {
+    for (const thumb of [true, false]) {
+      const { heard, state } = line({ speed, kind: BRANCH, thumb, look: ms => ({ crouch: ms > -667 && ms < 0 ? 100 : 0, jump: 67 }) })
+      const [hop] = when(heard, 'hop')
+      assert.equal(state, rules.COUNTED)
+      assert.ok(hop >= 67 && hop <= 67 + 2 * STEP, `${speed}: ${hop}`)
+    }
+  }
+})
+
+test('at the edge of the picture the frame of the mirror is yellow, and nothing is said', () => {
+  const page = open()
+  page.panel.update(view('run').tv)
+  page.panel.scene({})
+  const paint = sign => {
+    const f = [2, [400, 0, 3, 3, 0, 0, 0, sign, 0], [80, 0, 0, 0, 0, 0, 99, 1], [], [75, ...BODY]]
+    page.now += 40
+    page.texts.length = page.strokes.length = 0
+    page.panel.frame(f)
+    page.panel.draw(f, f, 1, f)
+    return { words: page.texts.filter(text => !/^\d+$/.test(text)), isYellow: page.strokes.includes('#ffb84d') }
+  }
+  assert.deepEqual(paint(0), { words: ['Camera on'], isYellow: false })
+  assert.deepEqual(paint(12), { words: [], isYellow: true })
+  assert.deepEqual(paint(3), { words: ['To the middle'], isYellow: true })
 })
 
 test('what the TV says when something is wrong, one big thing at a time', () => {
@@ -208,7 +369,7 @@ test('while the camera is getting ready, whoever sets it up sees themselves, and
   assert.ok(page.says('Getting the camera ready') && page.says('Pick a phone or iPad'))
   page.panel.mirror({ n: 1, src: '/a/1' })
   film.come('/a/1')
-  assert.ok(!page.says('Pick a phone or iPad') && page.says('Stand it up under the TV') && page.says('Step back'))
+  assert.ok(!page.says('Pick a phone or iPad') && page.says('Lay it on its side under the TV') && page.says('Step back'))
   assert.equal(page.root.querySelectorAll('.pier-film').length, 1)
   film.pass(1_600)
   assert.ok(page.says('Pick a phone or iPad'), 'and without a new one the cards are back')
@@ -269,6 +430,87 @@ test('meet: a place, each move by its word, and both arms up in a rest', () => {
   const runs = [{ by: 'p1', camera: true, cleared: 9, of: 9, kinds: [[3, 3], [3, 3], [3, 3]] }, { by: 'p1', camera: true, cleared: 7, of: 9, kinds: [[3, 3], [2, 3], [2, 3]] }]
   run(rest, 'rest', () => ({ arms: 90 }), { more: { runs, shown: true }, each: () => rest.texts.forEach(text => said.add(text)) })
   for (const words of ['7', 'Super jumper!', 'Best run 9', 'Catch your breath', 'Both arms up', 'to run again']) assert.ok(said.has(words), words)
+})
+
+// Where the light over the middle is, from 0 to 1 of the mirror it's in.
+const middleOf = page => {
+  const [[left, top, right, bottom]] = boxes(page)
+  const light = page.calls.find(([name, , y, wide]) => name === 'fillRect' && Math.abs(y - top) < 1 && Math.abs(wide - (bottom - top) * 0.26) < 1)
+  return light && (light[1] + light[3] / 2 - left) / (right - left)
+}
+const arrows = page => page.calls.filter(([name, turn]) => name === 'rotate' && Math.abs(turn) === Math.PI / 2).map(([, turn]) => (turn < 0 ? 'left' : 'right'))
+
+test('the middle: a mark in the mirror before a run and in a rest, and the arrow goes the way the mirror does', () => {
+  for (const wide of [75, 133]) {
+    for (const [side, way] of [[60, 'left'], [-60, 'right']]) {
+      const said = new Set()
+      const seen = { asked: 0, counts: 0, after: 0 }
+      const page = open()
+      run(page, 'run', world => ({ wide, side: world.waited < 60 ? side : 0 }), { each: world => {
+        page.texts.forEach(text => said.add(text))
+        const isAsked = rules.frame(world)[1][1] === 3
+        if (isAsked) assert.deepEqual(arrows(page), [way])
+        if (world.clock < 0) assert.ok(Math.abs(middleOf(page) - 0.5) < 0.02, `${middleOf(page)}`)
+        else if (world.clock > 0) assert.equal(middleOf(page), undefined, 'not in the run')
+        seen[isAsked ? 'asked' : world.clock < 0 ? 'counts' : 'after'] += 1
+      } })
+      assert.ok(said.has('To the middle') && seen.asked > 50 && seen.counts > 50 && seen.after > 50, JSON.stringify(seen))
+      const meet = open()
+      run(meet, 'meet', world => ({ wide, side: world.step < 60 ? side : 0 }), { each: world => {
+        if (world.sign === 3) assert.deepEqual(arrows(meet), [way])
+        assert.ok(Math.abs(middleOf(meet) - 0.5) < 0.02)
+      } })
+      const rest = open()
+      const ways = new Set()
+      run(rest, 'rest', world => ({ wide, side: world.step < 400 ? side : 0 }), { each: world => {
+        if (world.step > 330 && world.step < 400) { ways.add(arrows(rest).join()); assert.ok(!rest.texts.includes('to run again')) }
+        assert.ok(Math.abs(middleOf(rest) - 0.5) < 0.02)
+      } })
+      assert.deepEqual([...ways], [way])
+    }
+  }
+})
+
+test('the middle of somebody who sits is where they sat, also when that is not in the middle of the picture', () => {
+  // Their shoulders are 16 apart around 30 in the camera's picture: 70 in the mirror.
+  const sits = lean => BODY.map((value, i) => (i % 2 || value < 0 ? value : value - 20 - lean * 16 * 1.15 / 100))
+  const page = open()
+  const { state, tv } = view('meet', { moves: 'arms' })
+  page.panel.update(tv)
+  page.panel.scene({})
+  const world = rules.world(state, { seats: SEATS, random: mulberry32(1) })
+  for (let i = 0; i < 200; i++) {
+    const lean = i < 60 ? 0 : i % 40 < 20 ? 60 : -60
+    rules.step(world, { p1: { pressed: false, moreMs: 0, more: [0, lean, 0, 0, 0, 0, 40, 133, ...sits(lean).map(Math.round)] } })
+    page.now += 1000 / 30
+    const f = JSON.parse(JSON.stringify(rules.frame(world)))
+    page.panel.frame(f)
+    page.calls.length = 0
+    page.panel.draw(f, f, 1, f)
+    assert.ok(Math.abs(middleOf(page) - 0.7) < 0.04, `${i}: ${middleOf(page)}`)
+  }
+})
+
+test('nobody seen: an obstacle never comes as near as the figure, and it is gone soon', () => {
+  const sizes = { [LOG]: 660, [BRANCH]: 720, [BARREL]: 304 }
+  const shape = { [LOG]: 150, [BRANCH]: 330, [BARREL]: 292 }
+  for (const seed of [1, 2, 3, 4, 5, 6]) {
+    // How long before it's here they are gone, in steps.
+    for (const before of [20, 10, 4]) {
+      const page = open()
+      const first = rules.world(view('run').state, { seats: SEATS, random: mulberry32(seed) }).things[0]
+      const drawnSize = () => Math.max(0, ...page.calls.filter(([name, , , , wide, high]) => name === 'drawImage' && Math.abs(high / wide - shape[first.kind] / sizes[first.kind]) < 1e-6).map(([, , , , wide]) => wide / sizes[first.kind]))
+      let nearest = 0
+      let last = null
+      run(page, 'run', world => (world.clock < first.at - before || world.clock > first.at + 34 ? {} : { sign: 4 }), { seed, each: world => {
+        if (world.clock < first.at - 1 || world.clock > first.at + 40) return
+        nearest = Math.max(nearest, drawnSize())
+        if (drawnSize() > 0) last = world.clock - first.at
+      } })
+      assert.ok(nearest < 0.93, `kind ${first.kind}, ${before} before: ${nearest}`)
+      assert.ok(last === null || last <= Math.max(0, 19 - before), `kind ${first.kind}, ${before} before: still there ${last} after`)
+    }
+  }
 })
 
 test('"Arms and leaning": every move is said and shown sitting, from the first screen to the rest', () => {
@@ -425,7 +667,7 @@ test('before a run: the moves, the three pictures, getting ready, and the camera
   assert.ok(cover().hidden)
   page.panel.update(view('camera', { camera: null }).tv)
   assert.ok(!cover().hidden)
-  for (const words of ['Pick a phone or iPad', 'Stand it up under the TV, screen facing you', 'Step back', 'or play with your thumb']) assert.ok(page.says(words), words)
+  for (const words of ['Pick a phone or iPad', 'Lay it on its side under the TV, screen facing you', 'Step back', 'or play with your thumb']) assert.ok(page.says(words), words)
   // The code to come in with, for as long as nobody is the camera.
   assert.ok(!page.says('Scan this'), 'nobody can come in')
   page.ctx.joinCode = () => ({ letters: 'ABCD', picture: page.ctx.el('canvas', 'join-code') })
