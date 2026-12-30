@@ -380,3 +380,112 @@ test('switching discards the old pose and its score', () => {
   assert.notEqual(lane.best, PERFECT)
   assert.notEqual(lane.mask, 7)
 })
+
+test('a held perfect pose survives a 0.7 to 1 second camera dropout just before contact', () => {
+  for (const silence of [700, 800, 1000]) for (const before of [2200, 1400, 1000, 700, 400]) {
+    const random = () => 0
+    const state = world({ step: 'play', people: 1, camera: 'p1', thumb: null, options: {} }, { seats: [], random })
+    const camera = newCamera({ age: 220 })
+    const held = camera({ left: 'up', right: 'up' })
+    const feed = (moreMs = 0) => step(state, { p1: { more: held, moreMs } }, random)
+    for (let n = 0; n < 300 && (state.round.index < 0 || state.round.arrival - state.round.at > before); n++) feed()
+    const arrival = state.round.arrival
+    for (let age = 1000 / 30; age <= silence + 0.01; age += 1000 / 30) feed(Math.round(age))
+    for (let n = 0; n < 100 && state.round.lanes[0].outcome === PENDING; n++) feed()
+    assert.equal(state.round.arrival, arrival, 'this dropout is short enough that the wall never restarts')
+    assert.equal(state.round.lanes[0].outcome, PERFECT, `${silence} ms silence from ${before} ms before contact`)
+  }
+})
+
+test('a player who runs in late can still earn either kind of fit', () => {
+  for (const grade of [PERFECT, THROUGH]) {
+    const run = game(2)
+    preview(run, [0, 0, 0, 0], null)
+    const angles = grade === PERFECT ? [-90, -90, 0, 0] : [-120, -120, 0, 0]
+    for (let offset = -450; offset < 900; offset += 67) {
+      run.tick(run.arrival + offset,
+        look(run.arrival + offset - 220, [-90, -90, 0, 0]),
+        look(run.arrival + offset - 220, offset < 100 ? [0, 0, 0, 0] : angles))
+    }
+    assert.deepEqual(run.round.lanes.map(lane => lane.outcome), [PERFECT, grade])
+  }
+})
+
+test('a quick fifteen-degree lean has time to register when it starts 300 ms before contact', () => {
+  const run = game()
+  while (run.round.index < 3) run.tick(run.round.next, absent(run.round.next))
+  const { arrival, opened } = run.round
+  assert.equal(run.round.lanes[0].id, 4)
+  for (let at = opened + 67; at <= arrival + 900; at += 67) {
+    const seen = at - 220
+    const fraction = Math.max(0, Math.min(1, (seen - (arrival - 300)) / 300))
+    run.tick(at, look(seen, [-18, 78, -15 * fraction, 0]))
+  }
+  assert.equal(run.outcome(), THROUGH)
+})
+
+test('the wall resumes from its frozen position after a short visible pause, even before the switch', () => {
+  for (const index of [0, 7]) {
+    const run = game()
+    const { round, tick } = run
+    while (round.index < index) tick(round.next, absent(round.next))
+    const heldAt = index === 7 ? round.swap - 100 : round.opened + 2400
+    tick(heldAt, look(heldAt - 220, [0, 0, 0, 0]))
+    const held = round.approach
+    const oldArrival = round.arrival
+    tick(heldAt + 50, absent(heldAt - 220))
+    tick(heldAt + 900, look(heldAt + 680, [0, 0, 0, 0]))
+    assert.equal(round.approach, held)
+    assert.ok(round.arrival >= oldArrival + 900)
+    tick(heldAt + 1000, look(heldAt + 780, [0, 0, 0, 0]))
+    assert.ok(Math.abs(round.approach - held) <= 4, 'the wall is still near its previous position')
+    if (index === 7) {
+      assert.ok(round.swap >= heldAt + 1150)
+      assert.equal(round.arrival - round.swap, 3500)
+    }
+  }
+})
+
+test('a near-contact restart glides back before starting its next approach', () => {
+  const { round, tick, arrival } = game()
+  const at = arrival - 200
+  tick(at, look(at - 220, [0, 0, 0, 0]))
+  const held = round.approach
+  tick(at + 50, absent(at - 220))
+  const resume = at + 900
+  tick(resume, look(resume - 220, [0, 0, 0, 0]))
+  assert.equal(round.approach, held)
+  tick(resume + 160, look(resume - 60, [0, 0, 0, 0]))
+  const halfway = round.approach
+  tick(resume + 320, look(resume + 100, [0, 0, 0, 0]))
+  assert.ok(round.approach < halfway && halfway < held)
+})
+
+test('a star remains offered when each projected thigh is over half a torso', () => {
+  const { round, tick } = openStar()
+  for (let at = round.opened + 67; at < round.arrival + 850; at += 67) {
+    const photo = look(at - 200, [-36, -36, 0, 0])
+    for (const [i, side] of [-1, 1].entries()) {
+      const [x, y] = photo.points[7 + i]
+      photo.points[9 + i] = [x + side * 40, y + 42]
+      photo.points[11 + i] = [x + side * 92, y + 87]
+    }
+    tick(at, photo)
+  }
+  assert.equal(round.lanes[0].id, 7)
+  assert.equal(round.lanes[0].outcome, PERFECT)
+})
+
+test('repeated pauses cannot extend the scheduled deck beyond the shared 90-second limit', () => {
+  const { round, tick } = game()
+  const visible = at => look(at - 220, [-90, -90, 0, 0])
+  tick(200, visible(200))
+  for (let paused = 200; paused < 29000; paused += 900) {
+    tick(paused + 50, absent(paused - 220))
+    tick(paused + 900, visible(paused + 900))
+    assert.ok(round.extension <= 22200)
+  }
+  for (let at = 29067; at <= 90000; at += 67) tick(at, visible(at))
+  assert.equal(round.index, 9)
+  assert.equal(round.next, 90000)
+})

@@ -30,6 +30,7 @@ const STANCE_MEMORY = 1900
 const GAP = 700
 const PREVIEW = 1500
 const RETRY = 2200
+const GLIDE = 320
 
 export const [PENDING, SINK, BONK, THROUGH, PERFECT] = [0, 1, 2, 3, 4]
 
@@ -123,7 +124,7 @@ export function startRound(people) {
     players: Array.from({ length: people }, () => ({
       seen: -Infinity, looks: [], ready: -Infinity, seated: false, shortSince: null, rollX: 0, rollY: 0, lean: 0,
     })),
-    emptyAt: null, paused: false, extension: 0,
+    emptyAt: null, paused: false, extension: 0, glide: null,
     approach: 0, contact: 0, stars: [0, 0],
   }
 }
@@ -148,6 +149,7 @@ function openWall(round, random) {
   round.arrival = round.next + DURATIONS[index] - REACTION
   round.swap = index === CHANGE_WALL ? round.arrival - 3500 : null
   round.opened = round.next
+  round.glide = null
   round.next += DURATIONS[index]
   round.index = index
   round.lanes = ids.map((id, i) => {
@@ -209,8 +211,12 @@ function trackPose(player, points, seenAt) {
 }
 
 function restartWall(round, at) {
-  const delay = Math.min(MOST_SECONDS * 1000 - ROUND_MS - round.extension, Math.max(0, at + RETRY - round.arrival))
+  const frozen = at - round.at
+  const delay = Math.min(MOST_SECONDS * 1000 - ROUND_MS - round.extension, Math.max(frozen, at + RETRY - round.arrival))
   round.extension += delay
+  // Move the start and arrival together for the frozen interval so the wall cannot skip ahead.
+  round.opened += Math.min(frozen, delay)
+  round.glide = { at, from: round.approach }
   round.arrival += delay
   round.next += delay
   // A switch still leaves the full preview after a pause, even if the wall was far away when we stopped.
@@ -254,7 +260,12 @@ export function playWall(round, places, { at, random }) {
   if (at >= round.next && round.index < WALLS.length - 1) openWall(round, random)
   const { arrival } = round
   round.at = at
-  round.approach = Math.round(100 * clamp((at - round.opened) / (arrival - round.opened), 0, 1))
+  const approach = 100 * clamp((at - round.opened) / (arrival - round.opened), 0, 1)
+  if (round.glide && at - round.glide.at >= GLIDE) round.glide = null
+  // Near contact the wall may need to back up farther. Ease from its last visible position.
+  const glide = round.glide
+  const blend = glide ? (at - glide.at) / GLIDE : 1
+  round.approach = Math.round(glide ? glide.from + (approach - glide.from) * blend : approach)
   round.contact = Math.round(Math.max(0, at - arrival) / 10)
   const switching = round.swap !== null && at >= round.swap
   if (switching) round.swap = null
@@ -281,11 +292,11 @@ export function playWall(round, places, { at, random }) {
       lane.after ||= seenAt >= arrival
     }
     if (left > 0) return
-    if (lane.exposed === null || lane.exposed > arrival - PREVIEW) return settle(round, lane, i, at, SINK)
+    if (lane.exposed === null) return settle(round, lane, i, at, SINK)
     if (lane.best === PERFECT) return settle(round, lane, i, at, PERFECT)
     if (!(points && seenAt > arrival + AFTER) && -left < WAIT) return
     // A miss needs a usable post-contact look and time to have seen the shape. A seated player can pass with arms alone.
-    const canBonk = lane.after && points && !(lane.id === STAR && round.players[i].seated)
+    const canBonk = lane.exposed <= arrival - PREVIEW && lane.after && points && !(lane.id === STAR && round.players[i].seated)
     settle(round, lane, i, at, lane.best === THROUGH ? THROUGH : canBonk ? BONK : SINK)
   })
 }
