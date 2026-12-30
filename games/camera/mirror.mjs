@@ -1,5 +1,10 @@
 import { SIGN } from './moves.mjs'
 
+export const HOME_ONLY = 'Your picture isn’t on the TV because Tailscale is on. Turn it off at home.'
+const INPUT_ERRORS = new Set([
+  'old-round', 'old-number', 'not-live', 'slow-down', 'not-connected', 'replaced', 'player-removed', 'not-joined', 'room-closed',
+])
+
 export const WORDS = {
   [SIGN.good]: ['I see you!', ''],
   [SIGN.back]: ['Step back', 'You’re too near'],
@@ -145,7 +150,8 @@ export function createReport() {
   let quietAt = null
   let quietFor = 0
   let givenUp = 0
-  let refused = 0
+  const refused = new Map()
+  let pictureRefusal = null
   let smallSent = 0
   let smallTaken = 0
   let facing = ''
@@ -223,12 +229,18 @@ export function createReport() {
       sign = data.pose.sign
       signAt = at
     },
-    answer(ms, status) {
+    pictureRefused(reason) {
+      pictureRefusal = reason
+    },
+    answer(ms, status, kind, error) {
       if (status === 0) givenUp++
       else {
         replies.add(ms)
         replyMax = Math.max(replyMax, ms)
-        if (status >= 400) refused++
+        if (status >= 400) {
+          const reason = kind + ' ' + (INPUT_ERRORS.has(error) ? error : 'HTTP ' + status)
+          refused.set(reason, (refused.get(reason) ?? 0) + 1)
+        }
       }
     },
     expect(at, expected) {
@@ -271,7 +283,8 @@ export function createReport() {
         'Poses sent / accepted / too old: ' + attempts + ' / ' + accepted + ' / ' + stale,
         'Pose age at send (half / 95%): ' + ages.part(0.5) + ' / ' + ages.part(0.95) + ' ms',
         'Given-up requests: ' + givenUp,
-        'Refused requests: ' + refused,
+        'Refused requests: ' + ([...refused].map(([reason, n]) => reason + ' ' + n).join(', ') || 'None'),
+        ...(pictureRefusal === 'home-only' ? ['Picture to the TV: home-only. ' + HOME_ONLY] : []),
         'Small pictures to the TV (sent / taken): ' + smallSent + ' / ' + smallTaken,
         'Seconds without a word: ' + seconds(quietFor + quietSince(at)),
       ].join('\n')

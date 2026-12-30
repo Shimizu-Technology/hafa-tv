@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
+import { act as pierAct, start as pierStart, step as pierStep, world as pierWorld } from '../modules/pier/rules.mjs'
 import { createMoves, createRestGesture, outlineOf, SIGN } from './moves.mjs'
+import { createRotation } from './rotation.mjs'
 
 function person({ x = 0.55, y = 0.68, size = 0.2, down = 0, feet = 0, lean = 0, left = -0.6, right = -0.6, seated = false } = {}) {
   const joints = []
@@ -96,8 +98,8 @@ test('a passer-by cannot steal the body, and a much smaller player can take over
   wait(400)
   assert.equal(look(child).sign, SIGN.nobody)
   wait(800)
-  assert.equal(watch(child).at(-1).side, 0, 'the child starts in their own middle')
-  assert.ok(travel(look, 0.72, 0.66, 0.72, 0.1).side >= 50)
+  assert.equal(watch(child).at(-1).side, -100, 'the child is right of the picture middle')
+  assert.equal(travel(look, 0.72, 0.55, 0.72, 0.1).side, 0)
 })
 
 test('after a gap the same person can come back somewhere else', () => {
@@ -105,23 +107,104 @@ test('after a gap the same person can come back somewhere else', () => {
   watch(person())
   assert.equal(look().sign, SIGN.nobody)
   wait(1_200)
-  assert.equal(watch(person({ x: 0.74 })).at(-1).side, 0)
-  assert.ok(travel(look, 0.74, 0.61).side >= 50)
+  assert.equal(watch(person({ x: 0.74 })).at(-1).side, -95)
+  assert.equal(travel(look, 0.74, 0.55).side, 0)
 })
 
-test('rest learns a new middle without passing control to someone behind the player', () => {
+test('a player who waits at the side in rest can walk back to the same picture middle', () => {
   const see = createMoves()
-  const adult = person({ x: 0.57 })
-  const moved = person({ x: 0.47 })
-  const behind = person({ x: 0.61, size: 0.1 })
-  for (let at = 0; at < 1_000; at += 40) see({ at, width: 1.1, bodies: [adult] })
-  for (let i = 0; i < 5; i++) see({ at: 1_000 + 40 * i, width: 1.1, bodies: [person({ x: 0.55 - i * 0.02 })] })
-  assert.ok(see({ at: 1_200, width: 1.1, bodies: [moved] }).side >= 50)
-  let pose
-  for (let at = 1_240; at < 2_000; at += 40) pose = see({ at, width: 1.1, bodies: [behind, moved], rest: true })
-  assert.equal(pose.sign, SIGN.good)
-  assert.equal(pose.side, 0)
+  let at = 0
+  const look = (x, rest = false) => see({ at: at += 40, width: 1.1, bodies: [person({ x })], rest })
+  for (let i = 0; i < 25; i++) assert.equal(look(0.55).side, 0)
+  for (let i = 1; i <= 10; i++) look(0.55 - i * 0.011)
+  assert.equal(look(0.44).side, 55)
+  for (let i = 0; i < 75; i++) assert.equal(look(0.44, true).side, 55)
+  for (let i = 1; i <= 10; i++) look(0.44 + i * 0.011, true)
+  assert.equal(look(0.55, true).side, 0)
+  assert.equal(look(0.55).side, 0)
 })
+
+test('the seated middle is fixed through rest and changes at the next hello', () => {
+  const see = createMoves({ arms: true })
+  let at = 0
+  const look = (x, step = 'play') => see({
+    at: at += 40, width: 1.1, bodies: [person({ x, seated: true })], rest: step === 'rest', meet: step === 'meet',
+  })
+  for (let i = 0; i < 15; i++) assert.equal(look(0.68, 'meet').side, 0)
+  for (let i = 1; i <= 10; i++) look(0.68 - i * 0.008)
+  const atSide = look(0.60).side
+  assert.ok(atSide >= 40)
+  for (let i = 0; i < 75; i++) assert.equal(look(0.60, 'rest').side, atSide)
+  assert.equal(look(0.60, 'meet').side, 0)
+})
+
+test('the seated middle learns a settled position during hello, including a second seat', () => {
+  const see = createMoves({ arms: true })
+  let at = 0
+  const look = (x, step = 'meet') => see({
+    at: at += 40, width: 1.1, bodies: [person({ x, seated: true })], rest: step === 'rest', meet: step === 'meet',
+  })
+
+  for (let i = 0; i < 20; i++) assert.equal(look(0.24 + i * 0.02).side, 0, 'walking in must not become the middle')
+  for (let i = 0; i < 20; i++) assert.equal(look(0.64).side, 0)
+  for (let i = 1; i <= 5; i++) look(0.64 + i * 0.012)
+  for (let i = 0; i < 20; i++) assert.ok(look(0.70).side <= -30, 'a small shift does not teach a new seat')
+
+  for (let i = 1; i <= 8; i++) look(0.70 + i * 0.0125)
+  assert.ok(look(0.8).side <= -80, 'arriving is not enough to teach a new seat')
+  for (let i = 0; i < 30; i++) assert.ok(look(0.8).side <= -80, 'the replacement needs 1.5 seconds')
+  for (let i = 0; i < 15; i++) look(0.8)
+  assert.equal(look(0.8).side, 0, 'the new settled seat is still part of hello')
+
+  for (let i = 1; i <= 12; i++) look(0.8 - i * 0.01, 'play')
+  const atSide = look(0.68, 'play').side
+  for (let i = 0; i < 25; i++) assert.equal(look(0.68, 'play').side, atSide)
+  for (let i = 0; i < 25; i++) assert.equal(look(0.68, 'rest').side, atSide)
+  assert.ok(atSide >= 60, 'play and rest keep the seated middle')
+})
+
+test('both arms up in rest settle the chair after half a second with level shoulders', () => {
+  const see = createMoves({ arms: true })
+  let at = 0
+  const get = (x, raised = false, angle = 0) => {
+    const body = person({ x, left: raised ? 0.7 : -0.6, right: raised ? 0.7 : -0.6, seated: true })
+    return angle ? rollAround(body, angle, [x, 0.72]) : body
+  }
+  const look = (b, rest = false) => see({ at: at += 40, width: 1.1, bodies: [b], meet: !rest, rest })
+  for (let i = 0; i < 18; i++) look(get(0.55))
+  for (let i = 1; i <= 10; i++) look(get(0.55 + i * 0.013), true)
+  for (let i = 0; i < 24; i++) assert.equal(look(get(0.68), true).side, -76)
+  for (let i = 0; i < 20; i++) look(get(0.68, true, Math.PI / 6), true)
+  assert.ok(look(get(0.68), true).side <= -70, 'tilted shoulders cannot set a new chair')
+  for (let i = 0; i < 13; i++) assert.ok(look(get(0.68, true), true).side <= -70)
+  assert.equal(look(get(0.68, true), true).side, 0)
+  for (let i = 1; i <= 8; i++) look(get(0.68 + i * 0.01, true), true)
+  assert.ok(look(get(0.76, true), true).side <= -40, 'the same held gesture only sets the chair once')
+})
+
+for (const [lean, tilt] of [[7, 0], [12, 0], [16, 0], [0, 8], [0, 12]]) {
+  test(`a seat ${lean}° off with a phone tilted ${tilt}° learns a middle in hello and rest`, () => {
+    const see = createMoves({ arms: true })
+    let at = 0
+    function look(x, rest, raised = false) {
+      const body = person({ x, seated: true, left: raised ? 0.85 : -0.6, right: raised ? 0.85 : -0.6 })
+      body[23] = [x + 0.05, 0.74, 1]
+      body[24] = [x - 0.05, 0.74, 1]
+      const shift = 0.30 * Math.tan(lean * Math.PI / 180)
+      for (const i of [0, 11, 12, 15, 16]) body[i][0] += shift
+      const joints = rollAround(body, tilt * Math.PI / 180, [x, 0.74])
+      return see({ at: at += 40, width: 1.1, bodies: [joints], meet: !rest, rest })
+    }
+
+    for (let i = 0; i < 45; i++) assert.equal(look(0.5, false).side, 0)
+    for (let i = 1; i <= 10; i++) look(0.5 + i * 0.012, false)
+    assert.ok(look(0.62, true).side <= -60, 'the first seat was learned')
+    for (let i = 0; i < 13; i++) assert.ok(look(0.62, true, true).side <= -60)
+    assert.equal(look(0.62, true, true).side, 0, 'the raised arms set the new seat')
+    for (let i = 1; i <= 10; i++) look(0.62 - i * 0.012, true)
+    assert.ok(look(0.5, true).side >= 60, 'side is now relative to the new seat')
+  })
+}
 
 test('seated play uses head and shoulders, counts a slow reach, and re-arms at the chest', () => {
   const { look, watch } = camera({ arms: true })
@@ -189,10 +272,12 @@ test('recorded shoulders and feet give nine jumps, and moving toward the right s
   assert.deepEqual(jumps, [2560, 4659, 6727, 8827, 10928, 13060, 15151, 17248, 19349])
   const { look, watch } = camera({}, width)
   const [, frame] = recording.hops[0]
-  watch(recorded(frame))
-  assert.ok(look(recorded(frame, -0.13)).side >= 50)
-  assert.ok(look(recorded(frame)).side === 0)
-  assert.ok(look(recorded(frame, 0.13)).side <= -50)
+  const joints = recorded(frame)
+  const center = width / 2 - (joints[11][0] + joints[12][0]) / 2
+  watch(recorded(frame, center))
+  assert.ok(look(recorded(frame, center - 0.13)).side >= 50)
+  assert.equal(look(recorded(frame, center)).side, 0)
+  assert.ok(look(recorded(frame, center + 0.13)).side <= -50)
 })
 
 test('recorded lunges show a lowered pose without a jump', () => {
@@ -203,6 +288,106 @@ test('recorded lunges show a lowered pose without a jump', () => {
   })
   assert.ok(out.some(pose => pose.crouch >= 20))
   assert.ok(out.every(pose => !pose.jump))
+})
+
+// At zero degrees the worker gives these same recorded or simulated model joints to createMoves.
+function rotationReplay() {
+  const rotation = createRotation()
+  const moves = createMoves({ outline: true })
+  return look => {
+    assert.equal(rotation.next(), 0, 'no wrong-angle inference during play')
+    const { use } = rotation.see(look.bodies, look.at)
+    return moves({ ...look, bodies: use ? look.bodies : [] })
+  }
+}
+
+test('confirmed rotation preserves signs, crouches, jumps and outlines from the recorded looks', () => {
+  for (const frames of [recording.hops, recording.lunges]) {
+    const baseline = createMoves({ outline: true })
+    const rotated = rotationReplay()
+    for (const [at, numbers] of frames) {
+      const body = recorded(numbers)
+      const look = { at, width: 0.75, bodies: body ? [body] : [] }
+      assert.deepEqual(rotated(look), baseline(look), 'recorded look at ' + at)
+    }
+  }
+})
+
+test('confirmed rotation preserves Pier Run takeoffs, crouches, bows, and cropping', () => {
+  const baseline = createMoves({ outline: true })
+  const rotated = rotationReplay()
+  const counts = new Set()
+  const width = 1.1
+  let jumps = 0
+  for (let at = 0; at < 10_000; at += 33) {
+    const beat = at % 2_500
+    // The 400 ms takeoff follows the Pier browser fixture.
+    const up = beat >= 1_400 && beat <= 1_800 ? 0.11 * Math.sin((beat - 1_400) / 400 * Math.PI) : 0
+    const duck = at >= 3_000 && at < 3_600 ? 0.7 : 0
+    const body = person({ down: duck, feet: up / 0.2 })
+    if (at >= 5_200 && at < 5_600) {
+      const y = body[11][1]
+      body[0] = [0.78, y + 0.01, 1]
+      body[23] = [0.30, y + 0.05, 1]
+      body[24] = [0.24, y + 0.05, 1]
+    }
+    if (at >= 6_900 && at < 7_500) body[0][2] = 0.1
+    if (at >= 8_000 && at < 8_700) body[27][1] = 1.02
+    const look = { at, width, bodies: [body] }
+    const pose = baseline(look)
+    assert.deepEqual(rotated(look), pose, 'made-up look at ' + at)
+    counts.add(pose.sign)
+    jumps += Number(pose.jump)
+  }
+  assert.ok(counts.has(SIGN.head) && counts.has(SIGN.feet))
+  assert.ok(jumps >= 2)
+})
+
+test('an 800 ms sideways lean stays on the confirmed angle and reaches the move detector', () => {
+  const baseline = createMoves({ outline: true })
+  const rotated = rotationReplay()
+  const width = 1.1
+  const standing = person()
+  const [x0, y0] = [0.55, standing[11][1]]
+  const lean = standing.map(([x, y, visibility]) =>
+    [x0 + (y - y0) * 0.99 + (x - x0) * 0.1, y0 + (y - y0) * 0.1 - (x - x0) * 0.99, visibility])
+  for (let at = 0; at < 2_700; at += 40) {
+    const look = { at, width, bodies: [at >= 1_200 && at < 2_000 ? lean : standing] }
+    assert.deepEqual(rotated(look), baseline(look), 'sideways lean and return at ' + at)
+  }
+})
+
+test('a recorded player returns on the same look after 300 ms and 1,000 ms gaps', async t => {
+  const baselineFile = process.env.HAFA_CAMERA_RECOVERY_BASELINE
+  const baselineMoves = baselineFile ? (await import(baselineFile)).createMoves : createMoves
+  const movement = ({ sign, crouch, jump }) => [sign, crouch, jump]
+  for (const duration of [300, 1_000]) {
+    const delays = []
+    for (const frames of [recording.hops, recording.lunges]) {
+      for (const requestedAt of [2_000, 4_000, 6_000, 8_000, 10_000]) {
+        const from = frames.find(([at]) => at >= requestedAt)[0]
+        const until = from + duration
+        const baseline = baselineMoves({ outline: true })
+        const rotated = rotationReplay()
+        let first = null
+        for (const [at, numbers] of frames) {
+          const body = at < from || at >= until ? recorded(numbers) : null
+          const look = { at, width: 0.75, bodies: body ? [body] : [] }
+          const expected = baseline(look)
+          const actual = rotated(look)
+          assert.deepEqual(movement(actual), movement(expected))
+          if (at >= until && body && actual.sign !== SIGN.nobody) {
+            first = at
+            break
+          }
+        }
+        assert.notEqual(first, null)
+        delays.push(first - until)
+      }
+    }
+    t.diagnostic(JSON.stringify({ gapMs: duration, trials: delays.length, earliestMsAfterGap: Math.min(...delays),
+      latestMsAfterGap: Math.max(...delays), addedMsAgainstBaseline: 0 }))
+  }
 })
 
 // A small room seen by a pinhole camera. Metres go in, picture heights come out, just as in the worker.
@@ -329,7 +514,7 @@ test('framing is delayed, the head can cross the top during a jump, and a dim an
   assert.equal(poses.at(-1).sign, SIGN.feet)
 })
 
-test('a child swaying the whole time learns a centre before the first side step', () => {
+test('a child swaying around the picture middle still makes the first side step', () => {
   const poses = frames(30, 5.2, (t, make) => {
     const wave = t % 0.44 / 0.44
     const sway = 0.07 * (1 - 4 * Math.abs(wave - 0.5))
@@ -418,7 +603,7 @@ test('a closer player or a quick handoff can learn a lower stance while a real l
 test('in rest a taller child waiting in the middle takes over from the one who steps aside', () => {
   const poses = frames(30, 5, (t, make) => {
     const first = make({ height: 1.15, across: -0.52 * ramp(t, 1, 2) })
-    const next = make({ height: 1.31, across: 0.06, left: 0.75, right: 0.75 })
+    const next = make({ height: 1.31, across: 0, left: 0.75, right: 0.75 })
     return { rest: t > 2.4, bodies: t > 2.2 ? [first, next] : [first] }
   })
   assert.ok(poses.filter(({ t }) => t > 3.65).every(({ left, right, side }) => left >= 75 && right >= 75 && Math.abs(side) < 12))
@@ -497,6 +682,49 @@ function rollAround(body, angle, pivot) {
     const dy = y - pivot[1]
     return [pivot[0] + dx * cos - dy * sin, pivot[1] + dx * sin + dy * cos, seen]
   })
+}
+
+for (const [degrees, shoulderDegrees] of [[25, 25], [32, 32], [25, 12], [32, 13]]) {
+  for (const held of [300, 500, 1_500]) {
+    for (const direction of [-1, 1]) {
+      test(`Pier Run hello preserves the chair through a ${direction * degrees}° lean with ${shoulderDegrees}° shoulders held for ${held} ms`, () => {
+        const player = { id: 'made-up', colorSlot: 0 }
+        const seats = [player]
+        const start = pierStart({ seats, options: { moves: 'arms' }, now: 0 }).state
+        const state = pierAct(start, { seats, player, now: 0, action: { type: 'camera', on: 'yes' } }).state
+        const world = pierWorld(state, { seats })
+        const see = createMoves({ arms: true })
+        const pivot = [0.55, 0.48 + 1.65 * 0.148]
+        let leanAt = null
+        let pose
+        for (let i = 0; i < 300; i++) {
+          const at = i * 1_000 / 30
+          if (world.part === 4) leanAt ??= at
+          const raising = world.part === 2
+          const base = person({ seated: true, down: world.part === 3 ? 0.37 : 0,
+            left: raising ? 0.75 : -0.6, right: raising ? 0.75 : -0.6 })
+          const amount = leanAt === null ? 0 : Math.min(1, (at - leanAt) / 130, Math.max(0, (leanAt + 130 + held + 130 - at) / 130))
+          const flatter = degrees !== shoulderDegrees
+          if (flatter) {
+            base[23] = [pivot[0] + 0.05, pivot[1], 1]
+            base[24] = [pivot[0] - 0.05, pivot[1], 1]
+          }
+          const body = rollAround(base, direction * degrees * Math.PI / 180 * amount, pivot)
+          if (flatter) {
+            const middle = [11, 12].reduce(([x, y], i) => [x + body[i][0] / 2, y + body[i][1] / 2], [0, 0])
+            const flat = rollAround(body, direction * (shoulderDegrees - degrees) * Math.PI / 180 * amount, middle)
+            for (const i of [11, 12]) body[i] = flat[i]
+          }
+          pose = see({ at, width: 1.1, bodies: [body], meet: world.end === null })
+          const { sign, side, crouch, lean, left, right, jump } = pose
+          if (world.end === null) pierStep(world, { [player.id]: { pressed: jump, more: [sign, side, crouch, lean, left, right, 0, 110] } })
+          if (world.end !== null && leanAt !== null && at - leanAt > held + 480) break
+        }
+        assert.equal(world.end, 'done', 'a player can finish the real hello')
+        assert.equal(pose.side, 0, 'the upright seat still has its original middle')
+      })
+    }
+  }
 }
 
 const MARKS = Array.from({ length: 10 }, (_, i) => 2.4 + i * 7.1)

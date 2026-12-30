@@ -3,7 +3,7 @@ import { createCamera, isIPad } from '/camera/capture.mjs'
 import { createRestGesture, SIGN } from '/camera/moves.mjs'
 import { createCameraInput } from '/camera/input.mjs'
 import { createPictures, createShrinker, pictureGap } from '/camera/picture.mjs'
-import { createLine, createOutline, createReport, WORDS } from '/camera/mirror.mjs'
+import { createLine, createOutline, createReport, HOME_ONLY, WORDS } from '/camera/mirror.mjs'
 
 const $ = id => document.getElementById(id)
 const now = () => performance.now()
@@ -63,7 +63,7 @@ const input = createCameraInput({
   },
   answered(answer, ms) {
     const at = now()
-    report.answer(ms, answer.status)
+    report.answer(ms, answer.status, 'pose', answer.data?.error)
     inputLine.answer(at, input.reply() ?? ms, answer.status)
     if (answer.ok) report.heard(at, true)
   },
@@ -71,23 +71,28 @@ const input = createCameraInput({
 
 // The TV at home sees whoever plays as soon as the camera does, so also while the body model is still coming.
 const pictures = createPictures({
-  now, ...createShrinker($('video')),
+  now, ...createShrinker($('video'), () => attempt?.turn ?? 0),
   seat: () => connection && isCamera() ? target() : null,
   aim: () => attempt?.preview && synced && connection && awayAt === null && !document.hidden && isCamera() ? target() : null,
   reply: () => input.reply() ?? hereLine.reply() ?? 0,
   hasRoom: () => input.waiting() <= 2,
   gap: () => pictureGap({ running: view?.panel?.step === 'run', model: attempt?.model }),
-  changed: () => render(),
+  changed() {
+    report.pictureRefused(pictures.refusal())
+    render()
+  },
   async send({ connection, round, n }, jpeg, signal) {
     let status = 0
+    let error
     try {
       const answer = await fetch(`/api/mirror?connection=${connection}&round=${round}&n=${n}`, {
         method: 'POST', body: jpeg, headers: jpeg ? { 'Content-Type': 'image/jpeg' } : {}, credentials: 'same-origin', cache: 'no-store', signal,
       })
       status = answer.status
+      if (status === 403) error = (await answer.json().catch(() => null))?.error
     } catch {}
     if (jpeg) report.small(status === 200)
-    return status
+    return { status, error }
   },
 })
 pictures.outlineOnly(outlineOnly)
@@ -209,7 +214,8 @@ function render() {
   $('info').hidden = !mine
   $('outline-only').hidden = mode === 'end' || !(mine || canStart()) || pictures.refused()
   $('outline-only').setAttribute('aria-checked', String(outlineOnly))
-  setText('privacy', outlineOnly || pictures.refused() ? 'No picture leaves this device.' : 'Your picture goes only to your TV. Nothing is saved.')
+  setText('privacy', outlineOnly ? 'No picture leaves this device.' : pictures.refusal() === 'home-only' ? HOME_ONLY
+    : pictures.refused() ? 'No picture leaves this device.' : 'Your picture goes only to your TV. Nothing is saved.')
   $('info').setAttribute('aria-expanded', String(reportOpen))
   $('report').hidden = !(usedCamera && (!mine || reportOpen))
 }
@@ -345,7 +351,7 @@ async function here() {
   const answer = await post('/api/here', { connection: mine })
   const { ok, status } = answer
   const end = now()
-  report.answer(end - at, status)
+  report.answer(end - at, status, 'heartbeat', answer.data?.error)
   if (source !== stream || connection !== mine) return
   hereLine.answer(end, end - at, status)
   if (ok) {
@@ -417,7 +423,7 @@ function pose(mine, here) {
 
 const capture = createCamera({
   video: $('video'), poses: 2, light: true, rememberChip: true, handsFree: true, previewFirst: true,
-  playing: () => ({ arms: view?.panel?.moves === 'arms', rest: view?.panel?.step === 'rest' }),
+  playing: () => ({ arms: view?.panel?.moves === 'arms', rest: view?.panel?.step === 'rest', meet: view?.panel?.step === 'meet' }),
   stopped(message, options, media) {
     report.capture(media)
     if (attempt?.auto && options?.permission) {
@@ -441,6 +447,7 @@ const capture = createCamera({
       const { step, preview } = current
       Object.assign(attempt, { step, preview })
       if (preview) {
+        attempt.turn ??= 0
         const actual = current.settings?.facingMode
         if (actual === 'user' || actual === 'environment') facing = actual === 'user' ? 'front' : 'back'
         saveLens()
@@ -452,6 +459,11 @@ const capture = createCamera({
   frame(current, data, at, measuring) {
     const mine = attempt
     if (!mine) return
+    if ((data.turn ?? 0) !== mine.turn) {
+      mine.turn = data.turn ?? 0
+      mine.drawAt = 0
+      reportSize()
+    }
     const wide = Math.round(100 * data.width)
     const oldSign = mine.pose?.sign
     const next = { ...data.pose, at: data.at, wide }
@@ -573,8 +585,12 @@ const lensMode = () => facing === 'back' ? 'environment' : 'user'
 function reportSize() {
   const { videoWidth: width, videoHeight: height } = $('video')
   if (!attempt?.preview || !width || !height) return
-  report.picture(lensMode(), width, height)
-  document.querySelector('.mirror').style.setProperty('--shape', width / height)
+  const turn = attempt.turn ?? 0
+  const mirror = document.querySelector('.mirror')
+  mirror.dataset.turned = String(Boolean(turn))
+  mirror.style.setProperty('--turn', turn + 'deg')
+  mirror.style.setProperty('--shape', turn ? height / width : width / height)
+  report.picture(lensMode(), ...(turn ? [height, width] : [width, height]))
 }
 $('video').addEventListener('resize', reportSize)
 function saveLens() {
@@ -640,6 +656,7 @@ async function flip(next) {
   facing = next
   mine.switching = true
   mine.live = mine.preview = false
+  mine.turn = 0
   mine.ready = mine.pose = mine.nobodyAt = null
   pauseInput(mine)
   report.expect(now(), false) // Nothing is meant to come while the other lens starts.

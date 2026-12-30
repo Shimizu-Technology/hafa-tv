@@ -20,7 +20,7 @@ export const pictureGap = ({ running, model }) => (running ? RUN_MS : STANDING_M
 // seat()                   the same for as long as this device is the camera, also between two pictures
 // take()                   the picture as a JPEG, null when there's none now, or false when this browser can't make one
 // letGo()                  forget the last one here too
-// send(to, jpeg, signal)   the answer's status. Without a JPEG it takes away the one the TV has, and asks if one may come
+// send(to, jpeg, signal)   the answer's status and, for home-only, its reason. Without a JPEG it takes away the one the TV has, and asks if one may come
 // reply(), gap()           how long the line takes, and how far apart the pictures are now
 // hasRoom()                a browser has six places for one address, and the moves come first
 export function createPictures({
@@ -30,7 +30,7 @@ export function createPictures({
   let connection = null
   let n = 0 // The server takes only a higher one, so a late picture never comes back.
   let mayCome = false // The server said so on this connection.
-  let isRefused = false // What the page says. It stays until another answer comes.
+  let refusal = null // What the page says. It stays until another answer comes.
   let isClosed = false // This connection needn't be asked again.
   let failed = 0
   let isOff = false
@@ -47,10 +47,10 @@ export function createPictures({
     return to
   }
 
-  function refuse(so) {
-    isClosed = so
-    if (isRefused === so) return
-    isRefused = so
+  function refuse(reason) {
+    isClosed = reason !== null
+    if (refusal === reason) return
+    refusal = reason
     changed()
   }
 
@@ -70,9 +70,9 @@ export function createPictures({
 
   async function post(mine, to, jpeg) {
     const late = setTimer(() => mine.stop.abort(), GIVE_UP_MS)
-    const status = await send({ ...to, n: ++n }, jpeg, mine.stop.signal)
+    const answer = await send({ ...to, n: ++n }, jpeg, mine.stop.signal)
     clearTimer(late)
-    return status
+    return answer
   }
 
   // Safe to call at any time, and it goes on by itself from there.
@@ -86,13 +86,13 @@ export function createPictures({
     const began = now()
     const mine = job = { stop: new AbortController() }
     if (!mayCome) {
-      const status = await post(mine, to, null)
+      const { status, error } = await post(mine, to, null)
       if (job !== mine) return
       job = null
       if (to.connection !== connection) return plan(0) // That one said nothing about this one.
-      if (NEVER.has(status)) return refuse(true)
+      if (NEVER.has(status)) return refuse(error === 'home-only' ? 'home-only' : 'unavailable')
       mayCome = status === 200
-      if (mayCome) refuse(false)
+      if (mayCome) refuse(null)
       return plan(mayCome ? 0 : LOOK_AGAIN_MS)
     }
     const jpeg = await take()
@@ -100,7 +100,7 @@ export function createPictures({
     failed = jpeg === false ? failed + 1 : 0
     if (failed >= NO_JPEGS) {
       job = null
-      return refuse(true)
+      return refuse('unavailable')
     }
     const at = known(aim())
     // One from before a new round, or before Stop, is nobody's picture any more.
@@ -112,11 +112,11 @@ export function createPictures({
       job = null
       return plan(LOOK_AGAIN_MS)
     }
-    const status = await post(mine, at, jpeg)
+    const { status, error } = await post(mine, at, jpeg)
     if (job !== mine) return
     job = null
     if (at.connection !== connection) return plan(0)
-    if (NEVER.has(status)) return refuse(true)
+    if (NEVER.has(status)) return refuse(error === 'home-only' ? 'home-only' : 'unavailable')
     // No TV any more, or another camera: ask again before the next one.
     if (status === 409) mayCome = false
     plan(began + gap() - now())
@@ -124,7 +124,8 @@ export function createPictures({
 
   return {
     next, stop,
-    refused: () => isRefused,
+    refused: () => refusal !== null,
+    refusal: () => refusal,
     busy: () => !isOff && !isSlow && failed < NO_JPEGS && known(aim()) !== null && !isClosed, // It needs one of the browser's places.
     outlineOnly(on) {
       isOff = on
@@ -137,7 +138,7 @@ export function createPictures({
 }
 
 // Off the page's thread, and not in the model's worker either: that one has the moves to look for.
-export function createShrinker(video) {
+export function createShrinker(video, rotation = () => 0) {
   let worker = null
   let number = 0
 
@@ -153,12 +154,13 @@ export function createShrinker(video) {
     let picture = null
     try {
       const mine = ++number
+      const turn = rotation()
       picture = await createImageBitmap(video)
       if (number !== mine) {
         picture.close()
         return null
       }
-      worker ??= new Worker('/camera/picture-worker.js')
+      worker ??= new Worker('/camera/picture-worker.js', { type: 'module' })
       const here = worker
       return await new Promise(resolve => {
         const end = jpeg => {
@@ -171,7 +173,7 @@ export function createShrinker(video) {
           if (worker === here) letGo()
           end(false)
         }
-        here.postMessage({ picture, number: mine }, [picture])
+        here.postMessage({ picture, number: mine, turn }, [picture])
       })
     } catch {
       picture?.close()

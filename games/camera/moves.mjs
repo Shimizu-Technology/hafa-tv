@@ -14,6 +14,9 @@ const RISEN_MS = 500
 const LOW_AGAIN_MS = 3_600 // Longer than anybody has to stay down for a branch, from when it's first seen.
 const SMOOTH_MS = 55
 const STANCE_GAP_MS = 230
+const CHAIR_ROLL = 0.03
+const CHAIR_MOVE_MS = 1_500
+const REST_CHAIR_MS = 500
 const DUCK = 0.22
 const UP = 0.12
 
@@ -115,6 +118,7 @@ const describe = ({ x, y, size, span, head, hip, ankles, tilt, left, right }, at
   at, x, y, size, span, head: head?.[1] ?? null, hip: hip?.[1] ?? null,
   floor: ankles.every(Boolean) ? mean(ankles[0][1], ankles[1][1]) : null,
   roll: 1 - (left[0] - right[0]) / span,
+  headOverHip: head && hip ? Math.abs(head[0] - hip[0]) : null,
   axis: hip ? hip[0] - x : tilt,
 })
 
@@ -138,8 +142,7 @@ function stance(looks) {
     const ordered = looks.map(look => look[key]).filter(Number.isFinite).sort((a, b) => a - b)
     return ordered.length ? ordered[Math.floor(ordered.length / 2)] : null
   }
-  const x = centre('x')
-  return { x, centre: x, y: centre('y'), head: centre('head'), hip: centre('hip'),
+  return { x: centre('x'), y: centre('y'), head: centre('head'), hip: centre('hip'),
     floor: centre('floor'), axis: centre('axis'), size: centre('size'), span: centre('span') }
 }
 
@@ -219,12 +222,18 @@ export function createMoves({ arms = false, outline = false, rejected = () => {}
   let jumpedAt = -Infinity
   let readyToRaise = false
   let inRest = false
+  let inMeet = false
+  let chair = null
+  let chairLooks = []
+  let restChair = null
   let wrists = []
 
   function relearn() {
     base = null
     learningOrigin = null
     learning = []
+    chairLooks = []
+    restChair = null
     recent = []
     newStance = []
     risen = []
@@ -238,6 +247,44 @@ export function createMoves({ arms = false, outline = false, rejected = () => {}
     wrists = []
     framingSign = heading()
     jumps.reset()
+  }
+
+  function uprightChair(look) {
+    return look.roll <= CHAIR_ROLL && (look.headOverHip === null || look.headOverHip <= look.span * 0.23)
+  }
+
+  function settleChair(look, width, quiet, meet) {
+    if (chair !== null && !meet) return
+    const size = base?.size ?? look.size
+    const upright = chair === null ? look.roll <= CHAIR_ROLL : uprightChair(look)
+    if (!quiet || !upright || (chair !== null && Math.abs(look.x - chair * width) <= size * 0.5)) {
+      chairLooks = []
+      return
+    }
+    const hold = chair === null ? LEARN_MS : CHAIR_MOVE_MS
+    chairLooks = chairLooks.filter(sample => look.at - sample.at <= hold + STANCE_GAP_MS)
+    const first = chairLooks[0]
+    const last = chairLooks.at(-1)
+    if (first && (!inStance(look, first) || Math.abs(look.x - first.x) > size * 0.18 ||
+      look.at - last.at > STANCE_GAP_MS)) chairLooks = []
+
+    chairLooks.push(look)
+    if (!base || look.at - chairLooks[0].at < hold) return
+    chair = stance(chairLooks).x / width
+    chairLooks = []
+  }
+
+  function placeChairInRest(look, width, raised) {
+    if (!raised || look.roll > CHAIR_ROLL) {
+      restChair = null
+      return
+    }
+    const { at, x } = look
+    if (!restChair || at - restChair.last > STANCE_GAP_MS) restChair = { from: at, used: false }
+    restChair.last = at
+    if (restChair.used || at - restChair.from < REST_CHAIR_MS) return
+    chair = x / width
+    restChair.used = true
   }
 
   function armsJump(at, rise) {
@@ -287,7 +334,7 @@ export function createMoves({ arms = false, outline = false, rejected = () => {}
     return first
   }
 
-  function see({ at, width, bodies, dark = false, rest = false }) {
+  function see({ at, width, bodies, dark = false, rest = false, meet = false }) {
     if (at <= seenAt) return NONE
     if (at - seenAt >= 500) facingSign = createSign({ holdMs: 300, initial: SIGN.nobody })
     seenAt = at
@@ -297,16 +344,26 @@ export function createMoves({ arms = false, outline = false, rejected = () => {}
       relearn()
     }
     oldWidth = width
+    if (meet && !inMeet) {
+      chair = null
+      chairLooks = []
+    }
+    inMeet = meet
     const reject = why => { rejected(why); return null }
     if (dark) for (const body of bodies) rejected('Too dark')
     const people = dark ? [] : bodies.map(joints => upperBody(joints, arms, width, reject)).filter(Boolean)
     const body = choose(people, width, at, rest)
     for (const person of people) if (person !== body) rejected(body ? 'Other body' : 'Didn’t match the player')
+    if (inRest !== rest) {
+      restChair = null
+      chairLooks = []
+    }
     inRest = rest
     const turned = !body && !dark && bodies.length === 1 && isTurned(bodies[0])
     if (!turned && facingSign.shown() === SIGN.turned) facingSign = createSign({ holdMs: 300, initial: SIGN.nobody })
     const facing = facingSign.see(turned ? SIGN.turned : SIGN.nobody, at)
     if (!body) {
+      restChair = null
       framingSign.see(framingSign.shown(), at)
       if (dark) return { ...NONE, sign: SIGN.dark }
       if (facing === SIGN.turned) {
@@ -344,11 +401,15 @@ export function createMoves({ arms = false, outline = false, rejected = () => {}
       learning.push(look)
       if (at - learning[0].at >= LEARN_MS) base = stance(learning)
     }
+    if (arms) {
+      if (rest) placeChairInRest(look, width, a.height >= 75 && b.height >= 75)
+      else settleChair(look, width, quiet, meet)
+    }
     if (newStance.length && at - newStance.at(-1).at > STANCE_GAP_MS) newStance = []
     if (base && quiet && !jumps.inAir() && at - jumpedAt >= 650 && changedHeight(player, base)) {
       newStance.push(look)
       if (at - newStance[0].at >= RELEARN_MS && newStance.length >= 8) {
-        base = { ...stance(newStance), x: base.x, centre: base.centre }
+        base = stance(newStance)
         newStance = []
         duck = jumpDuck = false
         jumps.reset()
@@ -358,7 +419,7 @@ export function createMoves({ arms = false, outline = false, rejected = () => {}
     else if (quiet) {
       risen.push(look)
       if (at - risen[0].at >= RISEN_MS && risen.length >= 6) {
-        base = { ...stance(risen), x: base.x, centre: base.centre }
+        base = stance(risen)
         risen = []
         hasRisen = true
         lowAgain = []
@@ -386,14 +447,15 @@ export function createMoves({ arms = false, outline = false, rejected = () => {}
       lowAgain = lowAgain.filter(sample => at - sample.at <= LOW_AGAIN_MS + 100)
       lowAgain.push(look)
       if (at - lowAgain[0].at >= LOW_AGAIN_MS) {
-        base = { ...stance(lowAgain.slice(-20)), x: base.x, centre: base.centre }
+        base = stance(lowAgain.slice(-20))
         lowAgain = []
         duck = jumpDuck = false
         jumps.reset()
       }
     }
     const inAir = jumps.inAir() || at - jumpedAt < (arms ? 650 : 220)
-    const side = fixed((middle.x - x) / middle.size * 100)
+    const centre = arms ? (chair === null ? x : chair * width) : width / 2
+    const side = fixed((centre - x) / middle.size * 100)
     const lean = fixed((axis - middle.axis) / middle.size * 230)
 
     if (base && before && quiet && !duck && !inAir && !newStance.length && Math.abs(low) < 0.16) {
@@ -401,7 +463,6 @@ export function createMoves({ arms = false, outline = false, rejected = () => {}
       base.y = mix(base.y, y, drift)
       if (head !== null && base.head !== null) base.head = mix(base.head, head, drift)
       base.size = mix(base.size, look.size, drift)
-      if (Math.abs(x - base.centre) < base.size * 0.28) base.x = mix(base.x, x, drift)
     }
 
     const framingBody = body.head && player.head !== null ? { ...body, head: [body.head[0], player.head] } : body
