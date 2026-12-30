@@ -1,0 +1,48 @@
+{
+  "id": "dance",
+  "title": "Dance Along",
+  "goal": "Do what the dancer does!",
+  "group": "everyone",
+  "order": 3,
+  "players": { "min": 1, "max": 8 },
+  "icon": "icon.svg",
+  "points": false,
+  "thumb": "none",
+  "body": { "sit": true },
+  "doing": {
+    "ready": "Everybody: pick a camera phone",
+    "camera": "Everybody: pick a camera phone",
+    "meet": "One by one: find your place",
+    "meet-two": "Everybody: two of you, side by side",
+    "play": "One by one: dance along!",
+    "play-two": "Everybody: two of you dance together!",
+    "rest": "Everybody: who dances next?"
+  },
+  "options": [
+    {
+      "key": "people",
+      "label": "Who plays",
+      "value": "one",
+      "values": [
+        { "value": "one", "label": "One at a time" },
+        { "value": "two", "label": "Two side by side" }
+      ]
+    },
+    {
+      "key": "song",
+      "label": "Song",
+      "value": "island",
+      "values": [
+        { "value": "island", "label": "Island (easy)" },
+        { "value": "disco", "label": "Disco" },
+        { "value": "party", "label": "Party (quick)" }
+      ]
+    }
+  ],
+  "howTo": [{ "picture": "icon.svg", "size": 78, "x": 50, "y": 50, "move": "sway" }],
+  "needs": [],
+  "kind": "live",
+  "phone": ["phone.js", "phone.css"],
+  "tv": ["screen.js", "screen.css"],
+  "server": ["moves.mjs"]
+}

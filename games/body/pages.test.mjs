@@ -17,6 +17,9 @@ const pretend = there => `const ask = window.fetch; window.answer = ${there === 
   window.fetch = (to, how) => String(to) === '/camera' ? new Promise(done => { if (answer) done(new Response('', { status: answer })) }) : ask(to, how)`
 const says = text => `document.body.innerText.includes(${JSON.stringify(text)})`
 const press = text => `(() => { const button = [...document.querySelectorAll('.game-reach button, .game-bubbles button')].find(node => !node.disabled && node.innerText.includes(${JSON.stringify(text)})); button?.click(); return Boolean(button) })()`
+// Taps until the next page is there. A phone may still show the page of the stage before: then the server refuses the tap,
+// a new page comes, and somebody has to tap again.
+const pressUntil = (text, there) => `Boolean(${there}) || (${press(text)}, false)`
 const SIZES = [[320, 568], [390, 844], [844, 390]]
 
 async function open(t, { camera, game = 'reach' }) {
@@ -90,8 +93,7 @@ test('a server without a camera: a thumb plays, rests and goes on', { timeout: 6
   await phone.until(says('Play with my thumb'))
   assert.equal(await phone.run(says('This phone')), false)
   await fits(phone, 'thumb')
-  await phone.until(press('Play with my thumb'))
-  await phone.until(`document.querySelector('.body-pad')`)
+  await phone.until(pressUntil('Play with my thumb', `document.querySelector('.body-pad')`), 'the pad')
   for (const [width, height] of SIZES) {
     await phone.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: true })
     await phone.until(`innerWidth === ${width}`)
@@ -101,7 +103,7 @@ test('a server without a camera: a thumb plays, rests and goes on', { timeout: 6
   skip()
   await phone.until(says('Play again'))
   await fits(phone, 'rest')
-  await phone.until(press('Play again'), 'after a breath it can be pressed')
+  await phone.until(pressUntil('Play again', `document.querySelector('.body-pad')`), 'after a breath it can be pressed')
   await until(() => state()?.round === 2, 'the second round')
   while (room().status === 'playing') skip()
   await tv.until(says('Results'))
@@ -147,7 +149,7 @@ test('no word about a camera page: a thumb can play at once, and after a few sec
   await phone.run('window.answer = 200')
   await phone.until(press('Try again'))
   await phone.until(says('Which device is the camera?'))
-  await phone.until(press('No camera, my thumb'))
+  await phone.until(pressUntil('No camera, my thumb', `document.querySelector('.body-pad')`), 'the pad')
   await until(() => state().step === 'play' && state().thumb !== null, 'the thumb plays')
   assert.deepEqual(await phone.run('wrong'), [])
 })
@@ -168,7 +170,7 @@ test('a rest whose camera is away: the phones say so, and offer only what works'
   await fits(phone, 'away')
   await tv.until(`document.querySelector('.game-reach canvas')`)
   if (process.env.PICTURES) await tv.shot(join(process.env.PICTURES, 'tv-away.png'))
-  await phone.until(press('Choose the camera again'))
+  await phone.until(pressUntil('Choose the camera again', says('Which device is the camera?')), 'the question')
   await until(() => state().step === 'camera' && state().camera === null, 'everybody chooses again')
   await phone.until(says('Which device is the camera?'))
   for (const page of [tv, phone]) assert.deepEqual(await page.run('wrong'), [])
