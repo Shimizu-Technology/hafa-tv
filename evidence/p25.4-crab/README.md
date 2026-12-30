@@ -3,7 +3,7 @@
 Made-up people only: there's no camera and no picture of anybody here.
 
 - `one-*.png`, `two-*.png`: the real TV page at 1280 x 720, by `node games/test-body.mjs crab --out <folder>` and with `--two`.
-- `moment-*.png`: the TV's panel alone, 960 x 540, at the moments that one can't time: the warning, the look, caught, "Twist!", the deep sleep, the last look with the golden mango, one of two caught, somebody on a chair, a thumb.
+- `moment-*.png`: the TV's panel alone, 960 x 540, at moments that one can't time. `moment-wake.png` is the very first picture of the warning, `moment-wake-little-motion.png` the same for a TV that is set to little motion, and `moment-two-wake.png` for two. `moment-two-one-caught.png` and `moment-two-other-caught.png`: the crab laughs at whoever it caught, and for the other one the look is over. `moment-small-*.png`: somebody on a chair who only moves one hand by 20 pixels to both sides, on the way to the heap and with a mango that rolls home.
 - `phone-*.png`: the phone's pages with a thumb.
 
 ## Who counts as still
@@ -26,5 +26,19 @@ Caught is who has two swings within 1.8 s: the second busiest joint goes on for 
 With three times the trembling, somebody who stands was caught in 56 % of these long looks. Whether a dim room is ever that bad, only a real camera can say.
 
 The recorded people themselves: 0 swings while standing, 2 in every hop.
+
+## Who gets mangoes
+
+Getting some is easier than being caught. Points of whole rounds with the trembling as recorded, by the same test. Three of them are the golden mango of the last look. Each is played 12 times: 12, 21 and 32 % from shoulder to hip, two parts of the recording, 30 and 10 pictures a second.
+
+| | points | of a good dancer's 38 | caught |
+|---|---|---|---|
+| does nothing, also with twice the trembling | 3 | only the gold | never |
+| sways on a chair by a tenth of a torso to both sides | 11 to 21 | 40 % | never |
+| leans a little, 3 s for once there and back | 6 to 14 | 26 % | never |
+| one hand, 20 pixels to both sides, 1.2 s | 15 to 18 | 43 % | never |
+| the same in 2.2 s | 7 to 10 | 22 % | never |
+
+How much a camera trembles is learned from head and shoulders against each other: up to 26 pixels as recorded, 27 to 59 with twice as much. Where it trembles more, a movement has to be larger to count, so in a dim room the smallest ones may get nothing.
 
 `moved` of the base doesn't tell these apart: two arms that sink within 2 s reach 66, a small wave the same. For dancing it's 0 at 10 pictures a second whatever they do, because it needs four pictures in 300 ms. The game doesn't use it with a camera.

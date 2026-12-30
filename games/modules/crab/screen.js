@@ -13,7 +13,7 @@
   var HEAP = { 1: 60, 2: 110 } // As in rules.mjs.
   var ROWS = [8, 7, 6, 5]
   var MANGOES = 26 // As many are drawn for a full heap.
-  var FIRST = 6 // In `show`, where the numbers of the first place begin, and how many each has.
+  var FIRST = 7 // In `show`, where the numbers of the first place begin, and how many each has.
   var EACH = 9
   var SNORE_MS = 1700
   var GROUND = 500
@@ -306,10 +306,19 @@
 
   // --- The crab ---
 
-  function drawEye(g, side, open, look, squint, grim) {
+  function drawEye(g, side, open, look, squint, grim, size) {
     var x = side * 60
     var y = -204
     art.limb(g, side * 42, -128, side * 44, -160, x, y + 24, 18, SHELL)
+    if (size) {
+      g.save()
+      g.translate(x, y)
+      g.scale(size, size)
+      g.translate(-x, -y)
+      drawEye(g, side, open, look, squint, grim)
+      g.restore()
+      return
+    }
     art.dot(g, x, y, 38, art.INK)
     art.dot(g, x, y, 32, open > 0.06 && !squint ? '#ffffff' : SHELL)
     if (squint) {
@@ -384,12 +393,14 @@
     g.stroke()
   }
 
-  // Sits on the heap at x, y. how: { swell: 0 to 1, open: [left eye, right eye], look: [x, y], mouth, lift: 0 to 1, squint, grim, shake, t }
+  // Sits on the heap at x, y. how: { swell: 0 to 1, open: [left eye, right eye], look: [x, y], mouth, lift: 0 to 1, or one
+  // for each claw, eye: how large the right one is, turn, squint, grim, shake, t }
   function drawCrab(g, x, y, size, how) {
     var swell = how.swell || 0
-    var lift = how.lift || 0
+    var lifts = how.lift && how.lift.length ? how.lift : [how.lift || 0, how.lift || 0]
     g.save()
     g.translate(x + (how.shake || 0), y)
+    if (how.turn) g.rotate(how.turn)
     g.scale(size, size)
     g.lineCap = g.lineJoin = 'round'
     var side, i
@@ -405,10 +416,11 @@
     g.translate(0, -up)
     g.drawImage(pictures.cap, -72 + (how.wag || 0), -272, 180, 160)
     drawEye(g, -1, how.open[0], how.look, how.squint, how.grim)
-    drawEye(g, 1, how.open[1], how.look, how.squint, how.grim)
+    drawEye(g, 1, how.open[1], how.look, how.squint, how.grim, how.eye)
     drawMouth(g, how.mouth, how.t || 0)
     g.restore()
     for (side = -1; side <= 1; side += 2) {
+      var lift = lifts[side < 0 ? 0 : 1]
       g.save()
       g.translate(side * (150 + lift * 14), -34 - lift * 66 - up * 0.5)
       g.scale(side < 0 ? 1 : -1, 1)
@@ -460,10 +472,10 @@
     g.globalAlpha = 1
   }
 
-  // One eye twitches, and in the end it's half open.
+  // From the first moment one eye is wide open and a claw is up, so nobody has to read or hear anything. The eye looks about.
   function waking(t, still) {
-    var twitch = still ? 0.4 : t < 250 ? 0 : t < 420 ? 0.4 : t < 560 ? 0.06 : t < 760 ? 0.5 : t < 860 ? 0.12 : 0.62
-    return { open: [0, twitch], look: [-0.4, 0.4], mouth: 'flat', lift: 0.12, wag: still ? 0 : Math.sin(t / 45) * 3 }
+    var pop = still ? 1 : 0.7 + 0.3 * Math.min(1, t / 130) + 0.12 * Math.sin(Math.min(1, t / 260) * Math.PI)
+    return { open: [0, 1], eye: 1.55 * pop, look: [still ? -0.7 : -Math.cos(t / 190) * 0.9, 0.35], mouth: 'flat', lift: [0.1, pop] }
   }
 
   // --- Whoever plays ---
@@ -527,7 +539,7 @@
 
   function forget() {
     state = {
-      seen: null, kind: null, start: null, from: 0, night: false, at: null, near: [null, null], heapTop: null, caughtAt: -9999, snores: null,
+      seen: null, kind: null, start: null, from: 0, night: false, at: null, near: [null, null], rolls: [0, 0], heapTop: null, caughtAt: -9999, snores: null,
       flying: [], floats: [], bumps: [-9999, -9999], hits: [-9999, -9999], quiet: 0, word: null, gaze: [0, 0]
     }
   }
@@ -537,15 +549,17 @@
     state.floats = state.floats.filter(function (one) { return one.place !== place })
     state.floats.push({ text: text, place: place, fill: fill, at: at })
   }
-  function fly(place, back, gold, at) { if (state.flying.length < 14) state.flying.push({ place: place, back: back, gold: gold, at: at }) }
+  // way: 'back', 'ground' for one that has rolled to the basket, or 'heap'.
+  function fly(place, way, gold, at) { if (state.flying.length < 14) state.flying.push({ place: place, way: way, gold: gold, at: at }) }
   function say(text, fill, ms, at) { state.word = { text: text, fill: fill, ms: ms, at: at } }
 
   function began(kind, before, show, at) {
     if (kind === NAP) say(before === WAKE ? 'Just a dream!' : 'Dance!', '#ffffff', 1500, at)
     if (kind === DEEP) say('Double mangoes!', '#ffd13b', 2300, at)
-    if (kind === WAKE) { say('Shh\u2026', '#ffffff', 1100, at); kit.sound('wake') }
+    // Whatever is still in the air is in the basket now: nothing but the crab moves.
+    if (kind === WAKE) { state.flying = []; say('Shh\u2026', '#ffffff', 1100, at); kit.sound('wake') }
     if (kind === LOOK) kit.sound('freeze')
-    if (kind === YAWN && at - state.caughtAt > 2500) { say('Phew!', '#ffffff', 1100, at); kit.sound('dash') }
+    if (kind === YAWN && !show[6]) { say('Phew!', '#ffffff', 1100, at); kit.sound('dash') }
     if (kind === CHEER && show[5]) { say('All the mangoes!', '#ffd13b', 3000, at); kit.sound('win') }
     if (kind === DEEP) kit.sound('gold')
   }
@@ -560,7 +574,7 @@
         kit.sound('laugh')
         state.caughtAt = state.hits[i] = at
         say(both ? 'Got one!' : 'Got you!', '#ff9c8f', 1500, at)
-        if (was[n + 1] > 0) { fly(i, true, false, at); float('-1', i, '#ff9c8f', at) }
+        if (was[n + 1] > 0) { fly(i, 'back', false, at); float('-1', i, '#ff9c8f', at) }
         continue
       }
       if (got <= 0) continue
@@ -568,7 +582,7 @@
       var gold = show[n + 7] > was[n + 7]
       var pose = show[n + 5] > was[n + 5]
       var asked = show[n + 6] > was[n + 6]
-      for (var k = 0; k < Math.min(got, 3); k++) fly(i, false, gold, at + k * 90)
+      for (var k = 0; k < Math.min(got, 3) && show[0] !== WAKE; k++) fly(i, gold || pose || asked ? 'heap' : 'ground', gold, at + k * 90)
       if (gold) { float('+3', i, '#ffd13b', at); if (!show[5]) say('Golden mango!', '#ffd13b', 1700, at) }
       else if (pose) float('What a pose! +1', i, '#8ff0ff', at)
       else if (asked) float('+' + got, i, '#8ff0ff', at)
@@ -607,10 +621,12 @@
     }
   }
 
+  // Whom it laughs at: -1 the one on the left, 1 the one on the right, 0 both.
+  function laughsAt(show) { return show[6] === 3 ? 0 : show[6] === 2 ? 1 : -1 }
+
   function gazeAt(g, show, count, at) {
     // Whoever moves gets its eyes. Until then they wander.
     for (var i = 0; i < count; i++) if (show[FIRST + i * EACH + 3]) return i === 0 ? 190 : 780
-    if (at - state.caughtAt < 1500) return state.hits[1] > state.hits[0] ? 780 : 190
     if (kit.still) return count === 1 ? 220 : MIDDLE
     return count === 1 ? 260 + Math.sin(at / 520) * 150 : MIDDLE + Math.sin(at / 480) * 330
   }
@@ -622,14 +638,14 @@
       if (t < 0) return
       var spot = spotOf(count, one.place, 1)
       var side = one.place ? 1 : -1
-      var from = [MIDDLE + side * 130, state.heapTop + 40]
+      var from = one.way === 'ground' ? [spot.basket - side * 72, 506] : [MIDDLE + side * 130, state.heapTop + 40]
       var to = [spot.basket, 462]
-      if (one.back) {
+      if (one.way === 'back') {
         // It rolls back over the ground.
         drawMango(g, art.mix(to[0], MIDDLE + side * 200, t), 508 - Math.abs(Math.sin(t * 9)) * 16, 0.9, -side * t * 11)
         return
       }
-      drawMango(g, art.mix(from[0], to[0], t), art.mix(from[1], to[1], t) - Math.sin(t * Math.PI) * 130, one.gold ? 1.25 : 0.9, side * t * 6, one.gold)
+      drawMango(g, art.mix(from[0], to[0], t), art.mix(from[1], to[1], t) - Math.sin(t * Math.PI) * (one.way === 'ground' ? 70 : 130), one.gold ? 1.25 : 0.9, side * t * 6, one.gold)
     })
   }
 
@@ -644,17 +660,19 @@
   }
 
   function crabNow(g, kind, since, show, size, y, count, at) {
-    var laughs = at - state.caughtAt
     var target = gazeAt(g, show, count, at)
     state.gaze = [art.clamp((target - MIDDLE) / 300, -1, 1), 0.55]
     var shakes = kit.still ? 0 : 1
     if (kind === NAP || kind === DEEP) return drawSleep(g, MIDDLE, y, size, since, kit.still)
     if (kind === WAKE) {
       drawCrab(g, MIDDLE, y, size, waking(since, kit.still))
-      if (since < 260) drawBurst(g, MIDDLE + 38, y - 88, 20 + since / 9)
+      if (since < 260 && !kit.still) drawBurst(g, MIDDLE + 60, y - 204, 64 + since / 9)
       return
     }
-    if ((kind === LOOK || kind === YAWN) && laughs < 1900) {
+    // Whoever is caught gets all of it: eyes, claw and laugh. For the other one the look is over, and it has to look like that.
+    if ((kind === LOOK && show[6]) || (kind === YAWN && at - state.caughtAt < 1300)) {
+      var to = laughsAt(show)
+      if (to !== 0) return drawCrab(g, MIDDLE + to * 40, y - shakes * Math.abs(Math.sin(at / 85)) * 12, size, { open: [1, 1], look: [to, 0.55], turn: to * 0.09, mouth: 'laugh', t: at, lift: to < 0 ? [0.6 + shakes * Math.sin(at / 80) * 0.15, 0.1] : [0.1, 0.6 + shakes * Math.sin(at / 80) * 0.15], wag: shakes * Math.sin(at / 60) * 6 })
       return drawCrab(g, MIDDLE, y - shakes * Math.abs(Math.sin(at / 85)) * 12, size, { open: [1, 1], squint: true, look: [0, 0], mouth: 'laugh', t: at, lift: 0.85, clap: shakes * Math.sin(at / 80), wag: shakes * Math.sin(at / 60) * 6 })
     }
     if (kind === LOOK) {
@@ -670,8 +688,8 @@
     drawCrab(g, MIDDLE, y - shakes * Math.abs(Math.sin(at / 120)) * 9, size, { open: [1, 1], squint: true, look: [0, 0], mouth: 'laugh', t: at, lift: 0.9, clap: shakes * Math.sin(at / 100) })
   }
 
-  function drawWord(g, kind, at) {
-    if (kind === LOOK && at - state.caughtAt > 1500) {
+  function drawWord(g, kind, show, at) {
+    if (kind === LOOK && !show[6]) {
       var since = at - state.from
       kit.write('Freeze!', MIDDLE, 492, 104, '#ffd13b', null, kit.still ? 1 : 1 + 0.3 * Math.max(0, 1 - since / 200))
       return
@@ -776,11 +794,12 @@
       var top = topOf(show[2] / HEAP[count] * MANGOES) + 14
       state.heapTop = state.heapTop === null ? top : art.mix(state.heapTop, top, Math.min(1, passed / 200))
       drawHeap(g, full)
-      if (kind === LOOK && at - state.caughtAt > 1500) drawBeams(g, state.heapTop - 200, gazeAt(g, show, count, at))
+      if (kind === LOOK && !show[6]) drawBeams(g, state.heapTop - 200, gazeAt(g, show, count, at))
       crabNow(g, kind, since, show, 1, state.heapTop, count, at)
       if (kind === LOOK && show[4]) drawMango(g, MIDDLE, state.heapTop - 268 + (kit.still ? 0 : Math.sin(at / 200) * 6), 1.25, 0, true)
       if (kind === LOOK || kind === WAKE) {
-        g.globalAlpha = kind === LOOK ? Math.min(1, 0.45 + since / 300) : Math.min(0.45, since / 2000)
+        var dark = kind === LOOK ? Math.min(1, 0.45 + since / 300) : Math.min(0.45, since / 2000)
+        g.globalAlpha = kind === LOOK && show[6] ? dark * Math.max(0, 1 - (at - state.caughtAt) / 300) : dark
         g.drawImage(pictures.hush, 0, 0, 960, 540)
         g.globalAlpha = 1
       }
@@ -794,7 +813,11 @@
         dances = dances || show[n + 2] > 0
         drawPath(g, spot, count, i, state.near[i])
         var hit = at - state.hits[i]
-        drawFigure(g, now.people[i], spot, count === 1 ? MIDDLE : i ? 690 : 270, hit < 1700 ? 'dizzy' : kind === LOOK || kind === WAKE ? 'wow' : 'happy', hit < 500 && !kit.still ? Math.sin(hit / 22) * 9 : 0)
+        drawFigure(g, now.people[i], spot, count === 1 ? MIDDLE : i ? 690 : 270, hit < 1700 ? 'dizzy' : (kind === LOOK && !show[6]) || kind === WAKE ? 'wow' : 'happy', hit < 500 && !kit.still ? Math.sin(hit / 22) * 9 : 0)
+        // The next one rolls to the basket, as far as they've danced for it.
+        var rolls = show[n] === 100 && show[2] > 0 ? show[n + 8] / 10 : 0
+        state.rolls[i] = rolls < state.rolls[i] ? rolls : art.mix(state.rolls[i], rolls, Math.min(1, passed / 200))
+        if (rolls > 0) drawMango(g, art.mix(spot.x, spot.basket + (i ? -72 : 72), state.rolls[i]), 506, 0.9, (i ? 1 : -1) * state.rolls[i] * 6)
         var bump = at - state.bumps[i]
         drawBasket(g, spot.basket, show[n + 1], bump > 0 && bump < 200 && !kit.still ? 1 - bump / 200 : 0)
         if (count === 2) kit.write(String(show[n + 1]), spot.basket, 502, 40, '#ffffff')
@@ -809,7 +832,7 @@
       // Nobody dances although it sleeps: it says so again.
       state.quiet = dances || kind !== NAP && kind !== DEEP ? 0 : state.quiet + passed
       if (state.quiet > 2500 && at > 0) kit.write('Dance!', MIDDLE, 492, 76, '#ffffff', null, kit.still ? 1 : 1 + Math.sin(at / 160) * 0.06)
-      else drawWord(g, kind, at)
+      else drawWord(g, kind, show, at)
     }
   })
 }(typeof window !== 'undefined' ? window : this))

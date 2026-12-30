@@ -1,30 +1,14 @@
 // Whoever honestly stands still is never caught, and whoever dances is. Made-up people with the trembling of a real camera on
-// them: games/camera/recorded.json has the joints of somebody who stands, hops and lunges in two free videos.
+// them, from bench.test.mjs.
 //   node --test games/modules/crab/still.test.mjs    also prints the table of evidence/p25.4-crab/README.md
 
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { follow, newCrowd, placeOf } from '../../body/body.mjs'
 import { newCamera } from '../../test-body.mjs'
-import { FREE_MS, LEAST, SWINGS, danced, swingsIn } from './rules.mjs'
-
-const recorded = JSON.parse(readFileSync(new URL('../../camera/recorded.json', import.meta.url)))
-const JOINTS = [1, 2, 7, 8, 11, 12] // Shoulders, hips, feet: what was recorded.
-const TORSO = 15.5 // Of whoever stands there, in % of the picture's height.
-
-// How far each recorded joint is from where it is on average, in torsos.
-const standing = recorded.lunges.filter(([ms]) => ms > 500 && ms < 6_000).map(([, joints]) => joints)
-const average = standing[0].map((_, i) => standing.reduce((sum, joints) => sum + joints[i], 0) / standing.length)
-const LENT = { 0: 1, 3: 1, 4: 0, 5: 1, 6: 4, 9: 2, 10: 4 } // The others borrow it from one of those, half as much again.
-function trembling(joint, picture) {
-  const own = JOINTS.indexOf(joint)
-  const k = (own < 0 ? LENT[joint] : own) * 3
-  const round = 2 * (standing.length - 1)
-  const n = (picture + (own < 0 ? 37 : 0)) % round
-  const now = standing[n < standing.length ? n : round - n] // There and back, so it never leaps.
-  return [0, 1].map(i => (now[k + i] - average[k + i]) / 10 / TORSO * (own < 0 ? 1.5 : 1))
-}
+import { JOINTS, TORSO, play, recorded, tremble } from './bench.test.mjs'
+import { isAsleep } from './bot.test.mjs'
+import { FREE_MS, SWINGS, swingsIn } from './rules.mjs'
 
 // The pictures of one look, as the rules get them.
 function look(how, { times = 1, fps = 30, torso = 21, from = 0, ms = 3_600, leaps = 0 }) {
@@ -35,15 +19,8 @@ function look(how, { times = 1, fps = 30, torso = 21, from = 0, ms = 3_600, leap
     const at = n * 1_000 / fps
     const more = camera(how(at))
     const picture = Math.round(at / 1_000 * 30)
-    for (let joint = 0; joint < 13; joint++) {
-      const i = 10 + joint * 2
-      if (more[i] < 0) continue
-      let [x, y] = trembling(joint, picture + from).map(way => way * times * torso)
-      const isAway = joint >= 5 && ((picture >= 45 && picture < 45 + leaps) || (picture >= 62 && picture < 62 + leaps))
-      if (isAway) [x, y] = [x + torso * 0.9, y - torso * 0.5]
-      more[i] = Math.max(0, Math.min(100, Math.round(more[i] + x / 1.33)))
-      more[i + 1] = Math.max(0, Math.min(100, Math.round(more[i + 1] + y)))
-    }
+    const isAway = joint => joint >= 5 && ((picture >= 45 && picture < 45 + leaps) || (picture >= 62 && picture < 62 + leaps))
+    tremble(more, { picture: picture + from, times, torso, isAway })
     follow(crowd, { more, moreMs: 0 }, at, at < 300)
     places.push({ at, points: placeOf(crowd, crowd.people[0], at).points })
   }
@@ -130,18 +107,35 @@ test('the recorded people: standing is nothing, and each hop is', t => {
   assert.ok(hops.every(n => n >= SWINGS), `${hops}`)
 })
 
-test('standing takes no mangoes, and a small wave from far away does, also at 10 pictures a second', t => {
-  const level = (how, more) => {
-    const places = look(how, more)
-    const scale = 125 / more.torso
-    const ways = places.filter(({ at }) => at > 900).map(({ at }) => danced(places.filter(one => one.at > at - 800 && one.at <= at).map(one => ({ ...one, scale }))))
-    return ways.filter(way => way > LEAST).length / ways.length
+// Points of whole rounds, the golden one with its three among them: small, middle and large in the picture, and each with
+// two other parts of the trembling.
+const scores = (how, more) => [12, 21, 32].flatMap(torso => [0, 50].map(from => play({ a: ({ ms }) => how(ms), torso, from, seed: torso + from, times: 1, ...more })))
+const turn = (ms, long) => Math.sin(ms / long * 2 * Math.PI)
+const TINY = {
+  'sways a little on a chair': ms => ({ sits: true, side: 0.1 * turn(ms, 2_000) }),
+  'leans a little, slowly': ms => ({ sits: true, lean: 0.25 * turn(ms, 3_000) }),
+  'lifts one hand a little': ms => ({ sits: true, right: [555, 250 + 20 * turn(ms, 1_200)] }),
+  'the same, slowly': ms => ({ sits: true, right: [555, 250 + 20 * turn(ms, 2_200)] }),
+}
+
+test('whoever does nothing gets nothing but the gold, however much the camera trembles', t => {
+  for (const [name, how] of [['stands', () => ({})], ['sits', () => ({ sits: true })], ['breathes', HONEST.breathes]]) {
+    const shares = WAYS.map(way => scores(how, way).map(({ score }) => score))
+    t.diagnostic(`${name}: ${shares.map(list => list.join(' ')).join(' | ')}`)
+    assert.ok(shares.flat().every(score => score === 3), name)
   }
-  for (const torso of [12, 21, 32]) {
-    const idle = level(HONEST.stands, { torso })
-    const wave = [30, 15, 10].map(fps => level(SMALL['a small wave'], { torso, fps }))
-    t.diagnostic(`torso ${torso}: standing ${idle.toFixed(2)}, a small wave ${wave.map(n => n.toFixed(2)).join(' ')}`)
-    assert.ok(idle < 0.25, `${idle}`)
-    assert.ok(wave.every(n => n > 0.6), `${wave}`)
+})
+
+test('the smallest movements on a chair get there slowly, take a few, and are never caught', t => {
+  const good = Math.min(...[1, 2, 3].map(seed => play({ seed, times: 1, a: ({ ms, phase }) => (isAsleep(phase.kind) ? DANCES['both arms'](ms) : {}) }).score))
+  t.diagnostic(`somebody who dances with both arms and stands still: at least ${good}`)
+  for (const [name, how] of Object.entries(TINY)) {
+    const rounds = [{}, { fps: 10 }].flatMap(way => scores(how, way))
+    const each = rounds.map(({ score }) => score)
+    const average = each.reduce((a, b) => a + b, 0) / each.length
+    t.diagnostic(`${name}: ${each.join(' ')}, on average ${Math.round(average / good * 100)} %`)
+    assert.ok(rounds.every(({ caught }) => caught === 0), name)
+    assert.ok(each.every(score => score >= 5 && score < good * 0.65), name)
+    assert.ok(average > good * 0.18 && average < good * 0.5, name)
   }
 })
