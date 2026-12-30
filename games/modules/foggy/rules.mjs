@@ -23,26 +23,28 @@ export const [WIPES, ASKS, SHOWS, ROW] = Array(4).keys() // Only fog, two names 
 
 // ---------------------------------------------------------------- one photo
 
-const [ASK_FIRST_MS, ASK_LATEST_MS, ASK_SHARE] = [1_200, 3_400, 0.25] // The names come when so much is clear, or then.
+const [ASK_FIRST_MS, ASK_LATEST_MS, ASK_SHARE] = [1_800, 3_600, 0.3] // The names come when so much is clear, or then.
 const END_MS = 9_600
 const LATE_MS = 600 // So long it waits for a picture from before the end.
 const GRACE_MS = 1_400 // And so long for somebody who's holding it already.
-const SHOW_MS = 2_600
+const SHOW_MS = 3_000
 export const PART_MS = END_MS + GRACE_MS + SHOW_MS
 export const ROW_MS = 6_000
+export const MOST_MS = 145_000 // All photos of a round together, however often everybody goes away. As the base has it for one.
 export const HOLD_MS = 1_000
 const FOG_MS = 320
+const ALONE_MS = 1_500
 
 // How much of the glass has been wiped, and how many stars that leaves. Somebody who saw nothing can't have known it.
-const SEEN = 0.08
-const STARS = [[0.35, 5], [0.52, 4], [0.7, 3], [Infinity, 2]]
+const SEEN = 0.2
+const STARS = [[0.45, 5], [0.6, 4], [0.75, 3], [Infinity, 2]]
 export const starsFor = share => (share < SEEN ? 1 : STARS.find(([most]) => share <= most)[1])
 
 const newTally = () => ({ score: 0, each: [0, 0], shown: 0, known: 0, quick: 0 })
 const newPerson = () => ({
   seenAt: -Infinity, joints: null, same: 0, torsos: [], torso: 0,
   from: [], // Where each of WIPERS was when it last wiped.
-  hands: [], home: null, free: 0, aim: 0,
+  hasAll: false, hands: [], bodies: [], home: null, free: 0, aim: 0,
 })
 
 // `right` is where the right name hangs, 0 or 1. The names themselves stay in the room.
@@ -51,7 +53,7 @@ export function beginPhoto({ people, random, part = 0, right = 0, tally = newTal
     people, part, right, from, tally: { ...tally, each: [...tally.each] },
     phase: WIPES, since: from, at: from, glass: newGlass(), fogAt: 0,
     doodle: Math.floor(random() * 4),
-    each: Array.from({ length: people }, newPerson),
+    each: Array.from({ length: people }, newPerson), hereAt: Array(people).fill(from - ALONE_MS / 2),
     meter: 0, lookedAt: -Infinity, // Below 0 it fills on the left, above on the right.
     answer: -1, stars: 0, isOver: false,
   }
@@ -68,7 +70,7 @@ function look(round, one, i, place) {
   if (!place.here || !place.points || place.seenAt <= one.seenAt + 5) return null
   const joints = String(place.joints)
   if (joints === one.joints && place.seenAt - one.same < SAME_MS) return null
-  if (place.seenAt - one.seenAt > GAP_MS) Object.assign(one, newPerson())
+  if (place.seenAt - one.seenAt > GAP_MS) Object.assign(one, { ...newPerson(), hasAll: one.hasAll })
   const ms = Math.min(300, place.seenAt - one.seenAt)
   Object.assign(one, { seenAt: place.seenAt, joints, same: place.seenAt })
   const shoulders = shouldersOf(place.points)
@@ -82,6 +84,7 @@ function look(round, one, i, place) {
   const hands = [0, 1].map(side => own(handOf(place.points, side, torso)))
   const elbows = [3, 4].map(joint => own(place.points[joint]))
   one.hands = [...one.hands.filter(([at]) => at > place.seenAt - TREND_MS), [place.seenAt, ...hands]]
+  one.bodies = [...one.bodies.filter(([at]) => at > place.seenAt - TREND_MS), [place.seenAt, place.side, place.lean]]
   return { ms, points: place.points, shoulders, torso, hands, elbows, side: place.side, lean: place.lean }
 }
 
@@ -89,7 +92,7 @@ function wipeWith(round, one, i, seen) {
   WIPERS.forEach(({ of, wide, least }, n) => {
     const at = of(seen.points, seen.torso)
     if (!at) { one.from[n] = null; return }
-    const to = onGlass(at, { ...seen, centre: CENTRES[round.people][i], people: round.people, i })
+    const to = onGlass(at, { ...seen, centre: CENTRES[round.people][i], people: one.hasAll ? 1 : round.people, i: one.hasAll ? 0 : i })
     const from = one.from[n]
     if (from && Math.hypot(to[0] - from[0], to[1] - from[1]) < least) return
     if (from) wipe(round.glass, from, to, wide, round.at)
@@ -104,7 +107,8 @@ const ACROSS = 62 // or so far on the other side of it,
 const LEVEL = [-95, 85] // about as high as they are,
 const STILL = 48 // and still. A hand that wipes isn't.
 const BUSY = 150 // Nobody answers with a lean while both arms fly.
-const TURN = 45 // A lean or a step, more than before.
+const TURN = 45 // A lean or a step, more than before,
+const SWAY = [300, 42] // and held: who sways more than this in so many ms doesn't mean anything yet.
 const LINE = 6 // Two of them share the picture: nobody answers from where the other half begins, in % of it.
 
 const travel = (hands, n) => {
@@ -127,6 +131,8 @@ function pointsTo(round, one, i, { hands, elbows }) {
 
 function leansTo(round, one, place, { side, lean }) {
   if (one.hands.length > 1 && travel(one.hands, 0) > BUSY && travel(one.hands, 1) > BUSY) return 0
+  const recent = one.bodies.filter(([at]) => at > one.seenAt - SWAY[0])
+  if ([1, 2].some(k => Math.max(...recent.map(body => body[k])) - Math.min(...recent.map(body => body[k])) > SWAY[1])) return 0
   const { home } = one
   const ways = [side - home.side, lean - home.lean].map(by => (Math.abs(by) >= TURN ? Math.sign(by) : 0))
   if (ways.includes(1) && ways.includes(-1)) return 0
@@ -149,10 +155,10 @@ function aimOf(round, one, i, place, seen) {
     const calm = (now, was, most) => Math.max(-most, Math.min(most, was + (now - was) * share))
     one.home = { side: calm(seen.side, one.home.side, 40), lean: calm(seen.lean, one.home.lean, 25) }
   }
-  if (round.phase !== ASKS || seen.at < round.since) return 0
-  // Whoever has stood or pointed like that since before there was a question doesn't answer it.
+  // Whoever has stood or pointed like that ever since this photo came doesn't answer. Whoever began before the names hung
+  // there does: they knew it already.
   if (aim === 0) one.free += 1
-  return one.free >= 2 ? aim : 0
+  return round.phase === ASKS && seen.at >= round.since && one.free >= 2 ? aim : 0
 }
 
 // It fills while they hold it and runs out while they don't, so a picture or two that are wrong decide nothing. Two of them:
@@ -165,7 +171,7 @@ function fill(round, places) {
   round.lookedAt = newest
   const ways = here.map(({ aim }) => aim).filter(aim => aim !== 0)
   const isOne = ways.length > 0 && ways.every(way => way === ways[0])
-  const toZero = by => { round.meter = Math.sign(round.meter) * Math.max(0, Math.abs(round.meter) - by) }
+  const toZero = by => { round.meter = Math.sign(round.meter) * Math.max(0, Math.abs(round.meter) - by) || 0 }
   if (!isOne) return toZero(ms)
   if (round.meter * ways[0] < 0) return toZero(ms * 2)
   round.meter += ways[0] * ms * (ways.length === here.length ? 1 : 0.5)
@@ -192,6 +198,12 @@ export function playPhoto(round, places, { at, random }) {
   round.at = at
   const ms = at - round.from
   if (round.phase === SHOWS) { round.isOver = at - round.since >= SHOW_MS; return }
+  // Whoever is left alone has the whole window, or half of it would stay foggy for good.
+  places.forEach(({ here }, i) => { if (here) round.hereAt[i] = at })
+  round.each.forEach((one, i) => {
+    const hasAll = round.people === 2 && at - round.hereAt[1 - i] >= ALONE_MS
+    if (hasAll !== one.hasAll) Object.assign(one, { hasAll, from: [] })
+  })
   round.each.forEach((one, i) => {
     const seen = look(round, one, i, places[i])
     if (seen === null) { if (!places[i].here) one.aim = 0; return }
@@ -215,15 +227,15 @@ export function playPhoto(round, places, { at, random }) {
 
 // [phase, which photo, seconds of the round when that began, in 10 ms, stars it's worth now, all stars so far, how full it is
 //   from -100 on the left to 100, the answer (-1 none, 0 left, 1 right), the right one (-1 while nobody may know), how many
-//   were known, which drawing a finger makes, [for each place: how long their trunk is, and to which side they lean now],
+//   were known, which drawing a finger makes, [for each place: how long their trunk is, and to which side they lean now, 1 when they have both halves],
 //   the glass]
 export function showPhoto(round) {
   const { phase, part, since, tally, glass, answer, right, each } = round
   const isShown = phase === SHOWS
   return [
-    phase, part, Math.round(since / 10), isShown ? round.stars : phase === ROW ? 0 : starsFor(Math.max(SEEN, shareOf(glass))), tally.score,
+    phase, part ?? 0, Math.round(since / 10), isShown ? round.stars : phase === ROW ? 0 : starsFor(Math.max(SEEN, shareOf(glass))), tally.score,
     Math.round(round.meter / HOLD_MS * 100), answer, isShown ? right : -1, tally.known, round.doodle,
-    each.map(({ torso, aim }) => [Math.round(torso), aim]), phase === ROW ? [] : bitsOf(glass),
+    each.map(({ torso, aim, hasAll }) => [Math.round(torso), aim, hasAll ? 1 : 0]), phase === ROW ? [] : bitsOf(glass),
   ]
 }
 
@@ -264,7 +276,7 @@ function ofPhotos({ step, foggy }) {
   }
 }
 
-const start0 = { total: 0, part: 0, serial: 0, photo: null, gone: false, going: false, tally: newTally(), sizes: null, usedIds: [], lowKindUsed: [], row: [] }
+const start0 = { total: 0, part: 0, serial: 0, photo: null, gone: false, going: false, spent: 0, tally: newTally(), sizes: null, usedIds: [], lowKindUsed: [], row: [] }
 
 // The next photo, or null. Photo Reveal's own choice of the answer and of the one wrong name for two.
 function deal(foggy, random) {
@@ -303,15 +315,16 @@ export function advance(state, args) {
   const { outcome, seats, random } = args
   if (state.step !== 'play') return goOn(state, game.advance(state, args), random)
   const { foggy } = state
-  const { judged = false, going = false, sizes = null, part = null } = outcome
+  const { judged = false, going = false, sizes = null, part = null, spent = foggy.spent } = outcome
   const tally = outcome.result ?? foggy.tally
   // A photo that nobody was shown the name of is played again, with another one.
   const isRow = part === null
   const row = judged && foggy.photo ? [...foggy.row, { serial: foggy.serial, id: foggy.photo.id, name: foggy.photo.name, known: tally.known > foggy.tally.known }] : foggy.row
-  const next = { ...foggy, photo: null, gone: false, row, tally, sizes, going: foggy.going || going, part: foggy.part + (judged ? 1 : 0) }
-  const goesOn = outcome.why === 'done' && !outcome.quiet && !state.closed && seats.some(({ id, away }) => id === state.camera && !away)
+  const next = { ...foggy, photo: null, gone: false, row, tally, sizes, spent, going: foggy.going || going, part: foggy.part + (judged ? 1 : 0) }
+  // A line that's down just now is no reason to stop: the next photo waits for them as this one would have.
+  const goesOn = ['done', 'time'].includes(outcome.why) && !state.closed && seats.some(({ id }) => id === state.camera)
   if (goesOn && !isRow) {
-    const dealt = next.part < PHOTOS ? deal(next, random) : null
+    const dealt = next.part < PHOTOS && spent * STEP_MS + PART_MS <= MOST_MS ? deal(next, random) : null
     if (dealt) return { state: { ...state, foggy: dealt }, window: true, ...usedNow(dealt) }
     if (row.length > 0) return { state: { ...state, foggy: { ...next, serial: next.serial + 1 } }, window: true }
   }
@@ -356,14 +369,16 @@ export function finished(state, args) {
 export function world(state, args) {
   const made = game.world(state, args)
   if (made?.kind !== 'play') return made
-  const { photo, part, tally, sizes, going, total } = state.foggy
+  const { photo, part, tally, sizes, going, total, spent } = state.foggy
   const right = photo ? photo.choices.indexOf(photo.name) : 0
   made.round = beginPhoto({ people: made.round.people, random: args.random, part, right, tally })
   made.total = total
   if (!photo) Object.assign(made.round, { phase: ROW, part: null })
+  // The base's own clock goes on too, so all of them together have the time one round has.
+  if (photo) Object.assign(made, { step: spent, wentAt: going ? spent * STEP_MS : null })
   if (going) {
     // No second 3, 2, 1. The clock goes on where this one's time begins, for the bar at the top.
-    Object.assign(made, { clock: Math.round(part * PART_MS / STEP_MS), wentAt: 0, begun: true })
+    Object.assign(made, { clock: Math.round(part * PART_MS / STEP_MS), begun: true })
     made.crowd.people.forEach((person, i) => { person.size = sizes?.[i] ?? null })
   }
   return made
@@ -386,7 +401,7 @@ export function over(state) {
   const outcome = game.over(state)
   if (outcome === null || state.kind !== 'play') return outcome
   const { round, crowd, clock } = state
-  return { ...outcome, part: round.part, judged: round.phase === SHOWS, going: clock > 0, sizes: crowd.people.map(({ size }) => size && [...size]) }
+  return { ...outcome, part: round.part, judged: round.phase === SHOWS, going: clock > 0, spent: state.step, sizes: crowd.people.map(({ size }) => size && [...size]) }
 }
 
 export function frame(state) {

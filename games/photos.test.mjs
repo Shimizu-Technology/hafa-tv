@@ -1,5 +1,5 @@
 // Family photos in the games: from the folder the control server writes, through the real game server, to the TV.
-// The two real games play with made-up names and "pictures" that are only a line of text.
+// The real games play with made-up names and "pictures" that are only a line of text.
 
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
@@ -224,6 +224,50 @@ test('Guess the Year has the photos with a year, sharp from the start, and says 
   assert.ok(!text.includes(shown.id) && !text.includes(shown.name))
   assert.ok(!saysYear(house.sent.tv.join(''), shown.year))
   assert.ok(saysYear('{"year":1871}', 1871))
+})
+
+test('Foggy Photo, played in front of a camera: one photo for the TV alone, two names, and a hidden one is gone at once', { timeout: 60_000 }, async t => {
+  const folder = makeFolder(t)
+  folder.write(PHOTOS)
+  const house = await openHouse(t, { folder })
+  await until(() => house.state().photos.length === PHOTOS.length, 'the list')
+  assert.equal((await house.start('foggy')).status, 200)
+  const step = () => playing(house)?.step
+  const phoneIsHere = () => until(() => house.phone.view.stageNumber === house.state().stageNumber, 'the phone')
+  for (const on of ['soon', 'yes']) {
+    await phoneIsHere()
+    assert.equal((await house.command({ type: 'act', action: 'camera', fields: { on } })).status, 200)
+  }
+  await until(() => step() === 'meet', 'the hello')
+  assert.equal(house.screen.view.photo, undefined, 'no photo before one is played')
+  house.games.hub.dispatch({ type: 'operator-skip', stage: house.state().stageNumber })
+  await until(() => house.screen.view.photo, 'a photo on the TV')
+  const { photo: first } = playing(house).foggy
+  const { photo, panel } = house.screen.view
+  assert.deepEqual([panel.photoId, photo.step], [photo.id, 4])
+  assert.equal(String((await house.picture(photo.src)).bytes), String(pictureOf(first.id, 4)))
+  assert.equal(panel.choices.length, 2)
+  assert.ok(!/"(name|answer|right)"/.test(JSON.stringify(panel)), 'which of the two it is, the TV is not told')
+  // The phone's own door has no pictures.
+  assert.equal((await call(house.games.origin, photo.src, { method: 'GET', headers: { Cookie: house.phone.cookie } })).status, 404)
+
+  folder.write(PHOTOS.filter(({ id }) => id !== first.id))
+  await until(() => playing(house).foggy.photo && playing(house).foggy.photo.id !== first.id, 'another photo')
+  await until(() => house.screen.view.photo && house.screen.view.photo.src !== photo.src, 'the TV to have it')
+  assert.equal((await house.picture(photo.src)).status, 404)
+  assert.equal(String((await house.picture(house.screen.view.photo.src)).bytes), String(pictureOf(playing(house).foggy.photo.id, 4)))
+
+  folder.write([])
+  await until(() => house.state().status === 'results', 'a kind end')
+  await until(() => house.screen.view.status === 'results', 'the TV')
+  assert.equal(house.screen.view.photo, undefined)
+  const sent = Object.fromEntries(Object.entries(house.sent).map(([who, list]) => [who, list.join('')]))
+  for (const { id, name, year } of PHOTOS) {
+    for (const [who, text] of Object.entries(sent)) assert.ok(!text.includes(id) && !saysYear(text, year), `${who} was sent an ID or a year`)
+    for (const who of ['phone', 'control']) assert.ok(!sent[who].includes(name), `${who} was sent a name`)
+  }
+  assert.ok(!sent.phone.includes('/photos/') && !sent.control.includes('/photos/'))
+  assert.deepEqual(house.reports.filter(report => PHOTOS.some(({ id, name }) => JSON.stringify(report).includes(id) || JSON.stringify(report).includes(name)) || /Problem/.test(report)), [], 'and nothing of them in what is logged')
 })
 
 test('a photo taken out of the list leaves a running game within 10 seconds, and its pictures are gone', { timeout: 60_000 }, async t => {

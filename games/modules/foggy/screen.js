@@ -158,7 +158,7 @@
     var mask = kit.drawn(COLUMNS * 2, ROWS * 2, function () {})
     var rim = kit.drawn(COLUMNS * 2, ROWS * 2, function () {})
     var c = mask.getContext('2d')
-    return { levels: levels, layer: layer, mask: mask, rim: rim, data: c.createImageData(COLUMNS * 2, ROWS * 2), edge: c.createImageData(COLUMNS * 2, ROWS * 2), isNew: true }
+    return { levels: levels, soft: levels.slice(), layer: layer, mask: mask, rim: rim, data: c.createImageData(COLUMNS * 2, ROWS * 2), edge: c.createImageData(COLUMNS * 2, ROWS * 2), isNew: true }
   }
 
   function fillFog() {
@@ -189,12 +189,29 @@
     return fresh
   }
 
-  function level(column, row) { return fog.levels[art.clamp(row, 0, ROWS - 1) * COLUMNS + art.clamp(column, 0, COLUMNS - 1)] }
+  function level(column, row) { return fog.soft[art.clamp(row, 0, ROWS - 1) * COLUMNS + art.clamp(column, 0, COLUMNS - 1)] }
+
+  // Each cell with some of the eight around it, or one would see stairs where a cloth went across.
+  function soften() {
+    var from = fog.levels
+    for (var row = 0; row < ROWS; row++) {
+      var up = Math.max(0, row - 1) * COLUMNS
+      var on = row * COLUMNS
+      var down = Math.min(ROWS - 1, row + 1) * COLUMNS
+      for (var column = 0; column < COLUMNS; column++) {
+        var a = Math.max(0, column - 1)
+        var b = Math.min(COLUMNS - 1, column + 1)
+        fog.soft[on + column] = (from[up + a] + from[up + b] + from[down + a] + from[down + b] +
+          2 * (from[up + column] + from[down + column] + from[on + a] + from[on + b]) + 4 * from[on + column]) / 16
+      }
+    }
+  }
 
   function paintMask() {
     var data = fog.data && fog.data.data
     if (!data) return
     var edge = fog.edge.data
+    soften()
     for (var y = 0; y < ROWS * 2; y++) {
       for (var x = 0; x < COLUMNS * 2; x++) {
         // Between four cells, and then a little steeper: a soft edge, and no squares.
@@ -203,7 +220,7 @@
         var a = Math.floor(u)
         var b = Math.floor(v)
         var value = art.mix(art.mix(level(a, b), level(a + 1, b), u - a), art.mix(level(a, b + 1), level(a + 1, b + 1), u - a), v - b)
-        var t = art.clamp((value - 0.12) / 0.76, 0, 1)
+        var t = art.clamp((value - 0.2) / 0.6, 0, 1)
         var soft = t * t * (3 - 2 * t)
         var n = (y * COLUMNS * 2 + x) * 4
         data[n] = data[n + 1] = data[n + 2] = 255
@@ -366,10 +383,8 @@
 
   function dewPicture() {
     return kit.drawn(WIDE / FINE, HIGH / FINE, function (c) {
-      for (var i = 0; i < 520; i++) {
-        var x = (i * 7919) % 300
-        var y = (i * 104729 >> 3) % 190
-        art.dot(c, x, y, 0.4 + (i * 13 % 10) / 9, i % 3 ? 'rgba(255,255,255,0.5)' : 'rgba(70,104,120,0.22)')
+      for (var i = 0; i < 620; i++) {
+        art.dot(c, Math.random() * WIDE / FINE, Math.random() * HIGH / FINE, 0.35 + Math.random() * Math.random() * 1.3, i % 3 ? 'rgba(255,255,255,0.5)' : 'rgba(70,104,120,0.2)')
       }
     })
   }
@@ -572,20 +587,22 @@
     return [elbow[0] * 1.9 - shoulder[0] * 0.9, elbow[1] * 1.9 - shoulder[1] * 0.9]
   }
 
-  function onGlass(at, points, torso, people, i) {
+  function onGlass(at, points, torso, centre, people, i) {
     var shoulders = between(points[1], points[2])
     var by = 125 / torso
     var half = HALVES[people][i]
-    var x = MIDDLES[people][i] + art.clamp(shoulders[0] - CENTRES[people][i], -130, 130) + (at[0] - shoulders[0]) * by * STRETCH[people]
+    var x = MIDDLES[people][i] + art.clamp(shoulders[0] - centre, -130, 130) + (at[0] - shoulders[0]) * by * STRETCH[people]
     var y = ((at[1] - shoulders[1]) * by - TOP) / (LOW - TOP) * HIGH
     return [art.clamp(x, half[0], half[1]), art.clamp(y, 0, HIGH)]
   }
 
-  function handsOf(one, i, people, torso) {
+  function handsOf(one, i, people, place) {
+    var torso = place && place[0]
+    var hasAll = place && place[2]
     if (!one.points || !one.points[1] || !one.points[2]) return [null, null]
     return [0, 1].map(function (side) {
       var at = handOf(one.points, side, torso || 125)
-      return at && onGlass(at, one.points, torso || 125, people, i)
+      return at && onGlass(at, one.points, torso || 125, CENTRES[people][i], hasAll ? 1 : people, hasAll ? 0 : i)
     })
   }
 
@@ -593,7 +610,7 @@
   function drawCloths(g, now, show) {
     now.people.forEach(function (one, i) {
       if (!one.here && !one.points) return
-      handsOf(one, i, now.people.length, show[PLACES][i] && show[PLACES][i][0]).forEach(function (at, side) {
+      handsOf(one, i, now.people.length, show[PLACES][i]).forEach(function (at, side) {
         var n = i * 2 + side
         if (!at) { cloths[n] = null; return }
         var was = cloths[n] || { x: at[0], y: at[1], turn: 0 }
@@ -690,11 +707,11 @@
   }
 
   var SIGN = { wide: 350, high: 85, y: 455 }
-  function drawSign(g, side, x, y, name, share, grow, isLit) {
+  function drawSign(g, side, x, y, share, wide, isLit) {
     var way = side ? 1 : -1
     g.save()
     g.translate(x, y)
-    if (grow !== 1) g.scale(grow, grow)
+    if (wide !== 1) g.scale(wide, 1)
     g.drawImage(pictures.planks[isLit ? 2 : side], -175, 0, SIGN.wide, SIGN.high)
     if (share > 0) {
       // It fills up from the middle of the screen outward.
@@ -718,7 +735,7 @@
       var share = art.clamp(way * show[METER] / 100, 0, 1)
       var x = MIDDLE + way * (298)
       var y = SIGN.y + (1 - come) * 130 + (share > 0 && !kit.still ? Math.sin(now.at / 40) * 1.5 * share : 0)
-      drawSign(g, side, x, y, names[side], share, 1, false)
+      drawSign(g, side, x, y, share, 1, false)
       drawArrow(g, x + way * 142, y + 43, way, share > 0 ? 1.1 : 0.9 + (kit.still ? 0 : 0.08 * Math.sin(now.at / 180)), share > 0 ? MINT : '#ffffff')
       writeName(names[side], x - way * 20, y + 43, 46, 252, 74, '#ffffff', 13)
     }
@@ -735,13 +752,13 @@
       g.save()
       g.translate(MIDDLE + (other ? 298 : -298), SIGN.y + ms * ms / 1500)
       g.rotate((other ? 1 : -1) * ms / 1500)
-      drawSign(g, other, 0, 0, '', show[ANSWER] === other ? 1 : 0, 1, false)
+      drawSign(g, other, 0, 0, show[ANSWER] === other ? 1 : 0, 1, false)
       g.restore()
     }
     var x = MIDDLE + (right ? 298 : -298) * (1 - t)
-    var beat = kit.still ? 1 : 1 + 0.12 * Math.max(0, 1 - Math.abs(ms - 480) / 160)
-    drawSign(g, right, x, SIGN.y - 3, names[right], 0, (1 + 0.62 * t) * beat, show[ANSWER] === right)
-    writeName(names[right], x, SIGN.y + 41 + 24 * t, art.mix(46, 66, t) , art.mix(252, 520, t), art.mix(74, 104, t), '#ffffff', 18)
+    var beat = kit.still ? 1 : 1 + 0.1 * Math.max(0, 1 - Math.abs(ms - 480) / 160)
+    drawSign(g, right, x, SIGN.y, 0, (1 + 0.72 * t) * beat, show[ANSWER] === right)
+    writeName(names[right], x, SIGN.y + 43, art.mix(46, 66, t) * beat, art.mix(252, 550, t), 74, '#ffffff', t < 0.5 ? 13 : 24)
   }
 
   // --- Beside the window ---
@@ -756,7 +773,7 @@
     if (show[PHASE] === ROW) return
     // What this photo is worth: one after the other goes out as more is wiped.
     for (var i = 0; i < 5; i++) {
-      var x = 30 + i * 32
+      var x = 24 + i * 31
       var y = 122
       var isOn = i < show[STARS] && (show[PHASE] !== SHOWS || isGood)
       if (isGood && isOn) {
@@ -764,7 +781,7 @@
         if (t >= 1) isOn = false
         else { x = art.mix(x, 46, t); y = art.mix(y, 50, t) - Math.sin(t * Math.PI) * 30 }
       }
-      g.drawImage(isOn ? pictures.star : pictures.hole, x - 17, y - 17, 34, 34)
+      g.drawImage(isOn ? pictures.star : pictures.hole, x - 16, y - 16, 32, 32)
     }
   }
 
@@ -773,12 +790,12 @@
     var total = view.total || 6
     var done = view.photos || []
     for (var i = 0; i < total; i++) {
-      var x = 822 + (i % 2) * 74
-      var y = 264 + Math.floor(i / 2) * 62
+      var x = 813 + (i % 3) * 54
+      var y = 264 + Math.floor(i / 3) * 48
       var isNow = i === show[PART]
       var known = i < done.length ? done[i].known : isNow && show[PHASE] === SHOWS ? show[ANSWER] === show[RIGHT] : null
       var grow = isNow && !kit.still ? 1 + 0.05 * Math.sin(at / 260) : 1
-      g.drawImage(known === null ? (isNow ? pictures.panes[1] : pictures.panes[0]) : known ? pictures.panes[2] : pictures.panes[3], x - 32 * grow, y - 26 * grow, 64 * grow, 52 * grow)
+      g.drawImage(known === null ? (isNow ? pictures.panes[1] : pictures.panes[0]) : known ? pictures.panes[2] : pictures.panes[3], x - 26 * grow, y - 21 * grow, 52 * grow, 42 * grow)
     }
   }
 
@@ -881,29 +898,44 @@
       if (one.y >= HIGH - 5) return
       g.drawImage(pictures.drop, screenX(one.x + one.bend) - one.size * 0.75, screenY(one.y) - one.size, one.size * 1.5, one.size * 2)
     })
-    if (tip) g.drawImage(pictures.finger, screenX(tip[0]) - 14, screenY(tip[1]) - 12, 62, 84)
+    if (tip) g.drawImage(pictures.finger, screenX(tip[0]) - 14, screenY(tip[1]) - 12, 100, 120)
     drawGecko(g, show, now, age)
     if (shows && sweep > 0 && sweep < 1.1 && !kit.still) g.drawImage(pictures.wiper, x + sweep * pane.wide - 26, y - 6, 48, pane.high + 12)
     g.restore()
     drawFrame(g)
   }
 
+  // A hand with one finger out, from below. Its tip is at 14, 12.
   function fingerPicture() {
-    return kit.drawn(124, 168, function (c) {
+    return kit.drawn(200, 240, function (c) {
       c.scale(2, 2)
-      c.lineCap = 'round'
+      c.lineCap = c.lineJoin = 'round'
       for (var pass = 0; pass < 2; pass++) {
-        c.lineWidth = pass ? 16 : 25
-        c.strokeStyle = pass ? '#f3c79c' : art.INK
+        c.strokeStyle = c.fillStyle = pass ? '#ffd9b0' : art.INK
+        c.lineWidth = pass ? 13 : 22
         c.beginPath()
-        c.moveTo(15, 14)
-        c.lineTo(36, 48)
-        c.lineTo(48, 78)
+        c.moveTo(14, 14)
+        c.lineTo(36, 46)
+        c.moveTo(30, 62)
+        c.lineTo(44, 78)
+        c.stroke()
+        art.oval(c, 52, 58, pass ? 20 : 24.5, pass ? 17 : 21.5, 0.5)
+        c.fill()
+        c.strokeStyle = pass ? '#ff7f2a' : art.INK
+        c.lineWidth = pass ? 26 : 35
+        c.beginPath()
+        c.moveTo(68, 82)
+        c.lineTo(84, 114)
         c.stroke()
       }
-      art.oval(c, 14, 12, 5, 6, -0.5)
-      c.fillStyle = '#ffe3cb'
-      c.fill()
+      c.strokeStyle = 'rgba(26,35,50,0.5)'
+      c.lineWidth = 3
+      for (var i = 0; i < 3; i++) {
+        c.beginPath()
+        c.moveTo(48 + i * 8, 44 + i * 5)
+        c.lineTo(43 + i * 8, 54 + i * 5)
+        c.stroke()
+      }
     })
   }
 
@@ -920,7 +952,7 @@
         g.strokeStyle = pass ? '#ffffff' : art.INK
         g.beginPath()
         g.moveTo(-10, y - 6)
-        g.quadraticCurveTo(400, y + 18, row || rows.length === 1 ? 970 : 780, y - 6)
+        g.quadraticCurveTo(400, y + 18, rows.length === 1 ? 970 : 778, y - 6)
         g.stroke()
       }
     })
@@ -946,8 +978,8 @@
       if (photo.known) g.drawImage(pictures.star, 84, 122, 46, 46)
       g.restore()
     })
-    kit.write(String(show[SCORE]), 884, 296, 84, '#ffffff')
-    g.drawImage(pictures.star, 848, 206, 72, 72)
+    kit.write(String(show[SCORE]), 872, 268, 84, '#ffffff')
+    g.drawImage(pictures.star, 836, 152, 72, 72)
     now.people.forEach(function (one, i) {
       drawFigure(g, one, i, now.people.length, now.people.length === 1 ? 880 : 842 + i * 80, now.people.length === 1 ? 0.36 : 0.28, 'happy', 0)
     })
@@ -995,6 +1027,7 @@
     var ms = now.ms - show[SINCE] * 10
     var shows = show[PHASE] === SHOWS
     drawGlass(g, now, show, passed)
+    if (!shows) drawCloths(g, now, show)
     if (!shows && show[PHASE] !== WIPES) drawSigns(g, now, show)
     if (shows && show[RIGHT] >= 0) drawAnswer(g, now, show)
     if (show[PHASE] === WIPES) kit.write(ASK[view.kind] || ASK.person, 200, 498, 50, GOLD)
@@ -1005,7 +1038,6 @@
       var hop = isGood && !kit.still ? Math.abs(Math.sin(ms / 130)) * 26 : 0
       drawFigure(g, one.one, one.i, now.people.length, art.mix(one.x, MIDDLE + way * 394, aside), art.mix(one.size, 0.36, aside), isGood ? 'happy' : shows && show[ANSWER] >= 0 ? 'wow' : 'happy', hop)
     })
-    if (!shows) drawCloths(g, now, show)
     drawScore(g, show, ms)
     if (shows) drawWord(g, show, ms)
     else drawHint(g, now, show)

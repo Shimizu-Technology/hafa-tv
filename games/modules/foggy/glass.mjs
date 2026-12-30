@@ -40,7 +40,7 @@ export function handOf(points, side, torso) {
 }
 
 // From the stage to the glass, around somebody's own shoulders. A step to the side takes all of it along.
-export function onGlass(at, { shoulders, torso, centre, people, i }) {
+export function onGlass(at, { shoulders, torso, centre, people, i }) { // `centre`: where their place is on the stage.
   const by = TORSO / torso
   const [from, to] = HALVES[people][i]
   const x = MIDDLES[people][i] + clamp(shoulders[0] - centre, -130, 130) + (at[0] - shoulders[0]) * by * STRETCH[people]
@@ -51,8 +51,8 @@ export function onGlass(at, { shoulders, torso, centre, people, i }) {
 // What wipes: two hands, a head and a behind. [joint or side, how wide, how far it has to move for it, on the glass]: somebody
 // who only stands there and trembles wipes nothing.
 export const WIPERS = [
-  { of: (points, torso) => handOf(points, 0, torso), wide: 34, least: 22 },
-  { of: (points, torso) => handOf(points, 1, torso), wide: 34, least: 22 },
+  { of: (points, torso) => handOf(points, 0, torso), wide: 30, least: 32 },
+  { of: (points, torso) => handOf(points, 1, torso), wide: 30, least: 32 },
   { of: points => points[NOSE], wide: 30, least: 46 },
   { of: points => (points[LEFT_HIP] && points[RIGHT_HIP] ? between(points[LEFT_HIP], points[RIGHT_HIP]) : null), wide: 40, least: 46 },
 ]
@@ -66,8 +66,11 @@ export function wipe(glass, from, to, wide, at) {
   const [dx, dy] = [to[0] - from[0], to[1] - from[1]]
   const long = dx * dx + dy * dy
   let fresh = 0
-  for (let n = 0; n < CELLS; n++) {
-    const [x, y] = [(n % COLUMNS + 0.5) * CELL, (Math.floor(n / COLUMNS) + 0.5) * CELL]
+  const cells = (a, b, most) => [clamp(Math.floor((Math.min(a, b) - wide) / CELL), 0, most), clamp(Math.floor((Math.max(a, b) + wide) / CELL), 0, most)]
+  const [left, right] = cells(from[0], to[0], COLUMNS - 1)
+  const [top, low] = cells(from[1], to[1], ROWS - 1)
+  for (let row = top; row <= low; row++) for (let column = left; column <= right; column++) {
+    const [n, x, y] = [row * COLUMNS + column, (column + 0.5) * CELL, (row + 0.5) * CELL]
     const t = long === 0 ? 0 : clamp(((x - from[0]) * dx + (y - from[1]) * dy) / long, 0, 1)
     if (Math.hypot(x - from[0] - dx * t, y - from[1] - dy * t) > wide) continue
     glass.clear[n] = Math.max(1, at)
@@ -95,6 +98,6 @@ export function fogUp(glass, at, random, most = 4) {
 // A number for each column, a bit for each cell without fog, the top one first.
 export const bitsOf = glass => Array.from({ length: COLUMNS }, (_, column) => {
   let bits = 0
-  for (let row = 0; row < ROWS; row++) if (glass.clear[row * COLUMNS + column] > 0) bits += 2 ** row
+  for (let row = 0; row < ROWS; row++) if (glass.clear[row * COLUMNS + column] > 0) bits |= 1 << row
   return bits
 })

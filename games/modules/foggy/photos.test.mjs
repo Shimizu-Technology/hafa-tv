@@ -1,0 +1,141 @@
+// The family's photos in Foggy Photo: who is told what, at every step of whole games. The real server's side of it is in
+// games/photos.test.mjs.
+
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { startTable } from '../../table.mjs'
+import { helloThen, openCamera, playBodyRound } from '../../test-body.mjs'
+import { AT_HOME, GAMES } from '../../far/list.mjs'
+import { PHOTOS } from './bench.test.mjs'
+import bot from './bot.test.mjs'
+import { SHOWS } from './rules.mjs'
+
+const folder = new URL('.', import.meta.url)
+const a = helloThen(bot.person(0, 1))
+const nameOf = new Map(PHOTOS.map(({ id, name }) => [id, name]))
+const NAMES = [...new Set(nameOf.values())]
+
+async function begin(photos = PHOTOS) {
+  const t = await startTable({ folder, players: 3, photos })
+  openCamera(t)
+  playBodyRound(t, { a })
+  assert.equal(t.state().step, 'play')
+  return t
+}
+
+test('a phone never hears of a photo: no id, no name, not whether there is one', async () => {
+  const t = await begin()
+  const see = () => {
+    for (const id of t.players()) {
+      const text = JSON.stringify(t.view(id))
+      for (const { id: photo, name } of PHOTOS) assert.ok(!text.includes(photo) && !text.includes(name), text)
+      assert.ok(!/photoId|choices|foggy|serial/.test(JSON.stringify(t.phone(id))))
+    }
+  }
+  while (t.state().step === 'play') {
+    see()
+    playBodyRound(t, { a, onStep: (numbers, tick) => { if (tick % 40 === 0) see() } })
+  }
+  see()
+})
+
+test('the TV has one photo at a time, only while it is played, and never says which of the two names is right', async () => {
+  const t = await begin()
+  let firsts = 0
+  for (let n = 0; t.state().step === 'play'; n++) {
+    const { photo, row } = t.state().foggy
+    const { panel } = t.view()
+    assert.equal(panel.photoId, photo?.id)
+    assert.deepEqual(panel.photos.map(({ name }) => name), row.map(({ name }) => name))
+    assert.ok(!JSON.stringify(panel).includes('made-up') || JSON.stringify(panel).split('made-up').length === 2, 'one id, and none of the row')
+    if (photo) {
+      assert.deepEqual(Object.keys(panel).filter(key => /name|answer|right/i.test(key)), [])
+      assert.equal(panel.choices.length, 2)
+      assert.equal(new Set(panel.choices).size, 2)
+      assert.ok(panel.choices.includes(photo.name))
+      firsts += panel.choices[0] === photo.name ? 1 : 0
+      assert.ok(!row.some(({ id }) => id === photo.id), 'never the same one twice')
+    }
+    playBodyRound(t, { a, seed: n + 1 })
+  }
+  assert.ok(firsts > 0 && firsts < 6, `on both sides: ${firsts}`)
+  assert.equal(t.tv().photoId, undefined, 'and none in the rest')
+})
+
+test('a frame has numbers and no names, and says which one is right only when it has been answered', async () => {
+  const t = await begin()
+  playBodyRound(t, { a, onStep(numbers, tick, live) {
+    const { json } = live.frame(tick)
+    assert.ok(NAMES.every(name => !json.includes(name)) && !json.includes('made-up'))
+    assert.equal(numbers[4][7] >= 0, numbers[4][0] === SHOWS)
+  } })
+})
+
+test('a photo taken away while it is on: out of the view with the same command, and another one in its place', async () => {
+  const t = await begin()
+  let list = PHOTOS
+  const seen = new Set()
+  for (let n = 0; n < 4; n++) {
+    const { id } = t.state().foggy.photo
+    seen.add(id)
+    playBodyRound(t, { a, onStep(numbers, tick) {
+      if (tick !== 20 + n * 30) return
+      list = list.filter(photo => photo.id !== id)
+      t.photos(list)
+      const { panel } = t.view()
+      assert.deepEqual([panel.photoId, panel.choices, panel.kind], [undefined, undefined, undefined])
+      assert.ok(!JSON.stringify(t.state()).includes(`"${id}"`) || t.state().foggy.usedIds.includes(id))
+      assert.ok(!JSON.stringify(t.view()).includes(id))
+    } })
+    assert.equal(t.state().step, 'play')
+    assert.ok(!seen.has(t.state().foggy.photo.id))
+    assert.equal(t.state().foggy.part, 0, 'it was none of the six')
+  }
+})
+
+test('a new name for the person on it, or for the wrong answer, takes it away too', async () => {
+  const t = await begin()
+  const { id, choices, name } = t.state().foggy.photo
+  const wrong = choices.find(other => other !== name)
+  t.photos(PHOTOS.map(photo => (photo.name === wrong ? { ...photo, name: 'Somebody Else' } : photo)))
+  assert.equal(t.view().panel.photoId, undefined)
+  assert.ok(!JSON.stringify(t.view()).includes(wrong) && id)
+})
+
+test('all photos taken away in the middle: a kind end, no photo and no name anywhere', async () => {
+  const t = await begin()
+  playBodyRound(t, { a })
+  playBodyRound(t, { a, onStep(numbers, tick) { if (tick === 30) t.photos([]) } })
+  assert.equal(t.room.getState().status, 'results')
+  const { moment } = t.view()
+  assert.ok(moment.title.length > 0)
+  assert.ok(NAMES.every(name => !JSON.stringify(t.view()).includes(name)))
+})
+
+test('too few photos for six: as many as nobody can tell by elimination, by the rule of Photo Reveal, and then the row', async () => {
+  const four = PHOTOS.slice(0, 4)
+  const t = await begin(four)
+  assert.equal(t.view().panel.total, 2)
+  let shown = 0
+  while (t.state().step === 'play') { if (t.state().foggy.photo) shown += 1; playBodyRound(t, { a }) }
+  assert.equal(shown, 2)
+  assert.equal(t.state().step, 'rest')
+  assert.equal(t.state().results.at(-1).shown, 2)
+})
+
+test('four rounds: never twice in one, and hardly one again while there are others', async () => {
+  const t = await begin()
+  const order = []
+  while (t.room.getState().status === 'playing' && order.length < 24) {
+    if (t.state().step === 'play' && t.state().foggy.photo) order.push(t.state().foggy.photo.id)
+    if (['meet', 'play', 'rest'].includes(t.state().step)) playBodyRound(t, { a, seed: order.length + 1 })
+    else t.waitForDeadline()
+  }
+  assert.equal(order.length, 24)
+  for (let n = 0; n < 24; n += 6) assert.equal(new Set(order.slice(n, n + 6)).size, 6)
+  assert.ok(new Set(order).size >= 21, `${new Set(order).size}`)
+})
+
+test('it stays at home: nothing of it is made for a player far away', () => {
+  assert.equal(GAMES.foggy, AT_HOME)
+})

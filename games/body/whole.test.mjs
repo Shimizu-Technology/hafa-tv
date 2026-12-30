@@ -10,6 +10,7 @@ import { startFixtureServer } from '../fixture-server.mjs'
 import { until } from '../live/tv-server.mjs'
 import { MODULES_DIR, SAMPLES_DIR, loadModules } from '../modules.mjs'
 import { openBrowser } from '../test-browser.mjs'
+import { samplePhotos } from '../try/photos.mjs'
 
 // Stands in the middle of the picture. Both hands go up and down, all the time.
 const REACHER = `
@@ -48,6 +49,7 @@ const LISTEN = `window.live = { seen: 0, low: 0, high: 100 }
   }`
 const press = text => `(() => { const button = [...document.querySelectorAll('button')].find(node => !node.disabled && node.innerText.includes(${JSON.stringify(text)})); button?.click(); return Boolean(button) })()`
 
+const { list: photos } = await samplePhotos([MODULES_DIR]) // Made up, for the one that needs some.
 const { modules } = await loadModules([MODULES_DIR, SAMPLES_DIR])
 const games = [...modules.values()].filter(({ manifest }) => manifest.body).map(({ manifest }) => manifest.id)
 
@@ -57,7 +59,7 @@ for (const id of games) {
   test(`${id}: from the phone's camera button to a round that moves with them`, { timeout: 90_000 }, async t => {
     const browser = await openBrowser(t, { args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', '--enable-unsafe-swiftshader'] })
     if (!browser) return t.skip('no Chrome here')
-    const server = await startFixtureServer({ moduleDirs: [MODULES_DIR, SAMPLES_DIR], restartDelayMs: null, cameraAssets: modelAssets(t, REACHER) })
+    const server = await startFixtureServer({ moduleDirs: [MODULES_DIR, SAMPLES_DIR], restartDelayMs: null, photos, cameraAssets: modelAssets(t, REACHER) })
     t.after(() => server.close())
     const tv = await browser.page({ width: 1280, height: 720, url: 'about:blank' })
     const phone = await browser.page({ width: 844, height: 390, mobile: true, url: 'about:blank' })

@@ -6,6 +6,7 @@
 //   t.state(), t.players(), t.scores()
 //   t.wait(ms), t.waitForDeadline(), t.skip()
 //   t.again()                           the next game of the same evening, with the same people
+//   t.photos(list)                      the family's list is now this one, for a game with photos. `photos` in startTable: from the start
 //   t.join(), t.leave('p2'), t.lock('p2'), t.unlock('p2')
 //   t.playRandomly(tap)                 people tap, lock, leave, join and skip until the game is over.
 //                                       tap({ id, pick, chance }) returns [action, fields]
@@ -28,7 +29,7 @@ async function load(folder) {
 
 const PACK = { id: 'table', kind: 'kids', entries: Array.from({ length: 12 }, (_, i) => ({ key: `item-${i}` })) }
 
-export async function startTable({ folder, players = 4, seed = 1, options = {}, little = [] }) {
+export async function startTable({ folder, players = 4, seed = 1, options = {}, little = [], photos = null }) {
   const module = await load(folder)
   // The test's options become the defaults of this copy.
   const manifest = { ...module.manifest, options: module.manifest.options.map(row => ({ ...row, value: options[row.key] ?? row.value })) }
@@ -64,6 +65,8 @@ export async function startTable({ folder, players = 4, seed = 1, options = {}, 
     if (!started.ok) throw new Error(`Could not start: ${started.code}`)
   }
 
+  const setPhotos = list => run({ type: 'photos', photos: list })
+  if (photos) setPhotos(photos)
   for (let i = 0; i < players; i++) join()
   again()
 
@@ -85,7 +88,7 @@ export async function startTable({ folder, players = 4, seed = 1, options = {}, 
   }
 
   return {
-    room, act, view, wait, waitForDeadline, skip, again, join, leave, lock, unlock, playRandomly,
+    room, act, view, wait, waitForDeadline, skip, again, join, leave, lock, unlock, playRandomly, photos: setPhotos,
     tv: () => view().panel,
     phone: id => view(id).panel,
     state: () => room.getState().game.state,
