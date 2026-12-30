@@ -95,7 +95,8 @@ test('a whole run: every accident, the praise, the goal, a sound for each kind, 
     assert.equal(world.hits, 3)
     for (const name of ['log', 'branch', 'side', 'hop', 'bonk', 'good', 'gold', 'tick', 'go', 'win']) assert.ok(page.sounds.includes(name), name)
     assert.equal(page.sounds.filter(name => name === 'bonk').length, 3, 'one for each accident')
-    assert.equal(page.sounds.filter(name => name === 'good' || name === 'gold').length, world.cleared)
+    assert.equal(page.sounds.filter(name => name === 'good' || name === 'gold').length, world.cleared + 2, 'one for each that counts, and for the two of the practice')
+    assert.ok(words.has('Yes!'))
     assert.equal(page.sounds.filter(name => name === 'tick').length, 3)
     t.diagnostic(`at most ${most} calls in one picture`)
     assert.ok(most < 1500, `${most}`)
@@ -208,7 +209,7 @@ test('while the camera is getting ready, whoever sets it up sees themselves, and
   assert.ok(page.says('Getting the camera ready') && page.says('Pick a phone or iPad'))
   page.panel.mirror({ n: 1, src: '/a/1' })
   film.come('/a/1')
-  assert.ok(!page.says('Pick a phone or iPad') && page.says('Stand it up under the TV') && page.says('Step back'))
+  assert.ok(!page.says('Pick a phone or iPad') && page.says('Lay it on its side under the TV') && page.says('Step back'))
   assert.equal(page.root.querySelectorAll('.pier-film').length, 1)
   film.pass(1_600)
   assert.ok(page.says('Pick a phone or iPad'), 'and without a new one the cards are back')
@@ -269,6 +270,87 @@ test('meet: a place, each move by its word, and both arms up in a rest', () => {
   const runs = [{ by: 'p1', camera: true, cleared: 9, of: 9, kinds: [[3, 3], [3, 3], [3, 3]] }, { by: 'p1', camera: true, cleared: 7, of: 9, kinds: [[3, 3], [2, 3], [2, 3]] }]
   run(rest, 'rest', () => ({ arms: 90 }), { more: { runs, shown: true }, each: () => rest.texts.forEach(text => said.add(text)) })
   for (const words of ['7', 'Super jumper!', 'Best run 9', 'Catch your breath', 'Both arms up', 'to run again']) assert.ok(said.has(words), words)
+})
+
+// Where the light over the middle is, from 0 to 1 of the mirror it's in.
+const middleOf = page => {
+  const [[left, top, right, bottom]] = boxes(page)
+  const light = page.calls.find(([name, , y, wide]) => name === 'fillRect' && Math.abs(y - top) < 1 && Math.abs(wide - (bottom - top) * 0.26) < 1)
+  return light && (light[1] + light[3] / 2 - left) / (right - left)
+}
+const arrows = page => page.calls.filter(([name, turn]) => name === 'rotate' && Math.abs(turn) === Math.PI / 2).map(([, turn]) => (turn < 0 ? 'left' : 'right'))
+
+test('the middle: a mark in the mirror before a run and in a rest, and the arrow goes the way the mirror does', () => {
+  for (const wide of [75, 133]) {
+    for (const [side, way] of [[60, 'left'], [-60, 'right']]) {
+      const said = new Set()
+      const seen = { asked: 0, counts: 0, after: 0 }
+      const page = open()
+      run(page, 'run', world => ({ wide, side: world.waited < 60 ? side : 0 }), { each: world => {
+        page.texts.forEach(text => said.add(text))
+        const isAsked = rules.frame(world)[1][1] === 3
+        if (isAsked) assert.deepEqual(arrows(page), [way])
+        if (world.clock < 0) assert.ok(Math.abs(middleOf(page) - 0.5) < 0.02, `${middleOf(page)}`)
+        else if (world.clock > 0) assert.equal(middleOf(page), undefined, 'not in the run')
+        seen[isAsked ? 'asked' : world.clock < 0 ? 'counts' : 'after'] += 1
+      } })
+      assert.ok(said.has('To the middle') && seen.asked > 50 && seen.counts > 50 && seen.after > 50, JSON.stringify(seen))
+      const meet = open()
+      run(meet, 'meet', world => ({ wide, side: world.step < 60 ? side : 0 }), { each: world => {
+        if (world.sign === 3) assert.deepEqual(arrows(meet), [way])
+        assert.ok(Math.abs(middleOf(meet) - 0.5) < 0.02)
+      } })
+      const rest = open()
+      const ways = new Set()
+      run(rest, 'rest', world => ({ wide, side: world.step < 400 ? side : 0 }), { each: world => {
+        if (world.step > 330 && world.step < 400) { ways.add(arrows(rest).join()); assert.ok(!rest.texts.includes('to run again')) }
+        assert.ok(Math.abs(middleOf(rest) - 0.5) < 0.02)
+      } })
+      assert.deepEqual([...ways], [way])
+    }
+  }
+})
+
+test('the middle of somebody who sits is where they sat, also when that is not in the middle of the picture', () => {
+  // Their shoulders are 16 apart around 30 in the camera's picture: 70 in the mirror.
+  const sits = lean => BODY.map((value, i) => (i % 2 || value < 0 ? value : value - 20 - lean * 16 * 1.15 / 100))
+  const page = open()
+  const { state, tv } = view('meet', { moves: 'arms' })
+  page.panel.update(tv)
+  page.panel.scene({})
+  const world = rules.world(state, { seats: SEATS, random: mulberry32(1) })
+  for (let i = 0; i < 200; i++) {
+    const lean = i < 60 ? 0 : i % 40 < 20 ? 60 : -60
+    rules.step(world, { p1: { pressed: false, moreMs: 0, more: [0, lean, 0, 0, 0, 0, 40, 133, ...sits(lean).map(Math.round)] } })
+    page.now += 1000 / 30
+    const f = JSON.parse(JSON.stringify(rules.frame(world)))
+    page.panel.frame(f)
+    page.calls.length = 0
+    page.panel.draw(f, f, 1, f)
+    assert.ok(Math.abs(middleOf(page) - 0.7) < 0.04, `${i}: ${middleOf(page)}`)
+  }
+})
+
+test('nobody seen: an obstacle never comes as near as the figure, and it is gone soon', () => {
+  const sizes = { [LOG]: 660, [BRANCH]: 720, [BARREL]: 304 }
+  const shape = { [LOG]: 150, [BRANCH]: 330, [BARREL]: 292 }
+  for (const seed of [1, 2, 3, 4, 5, 6]) {
+    // How long before it's here they are gone, in steps.
+    for (const before of [20, 10, 4]) {
+      const page = open()
+      const first = rules.world(view('run').state, { seats: SEATS, random: mulberry32(seed) }).things[0]
+      const drawnSize = () => Math.max(0, ...page.calls.filter(([name, , , , wide, high]) => name === 'drawImage' && Math.abs(high / wide - shape[first.kind] / sizes[first.kind]) < 1e-6).map(([, , , , wide]) => wide / sizes[first.kind]))
+      let nearest = 0
+      let last = null
+      run(page, 'run', world => (world.clock < first.at - before || world.clock > first.at + 34 ? {} : { sign: 4 }), { seed, each: world => {
+        if (world.clock < first.at - 1 || world.clock > first.at + 40) return
+        nearest = Math.max(nearest, drawnSize())
+        if (drawnSize() > 0) last = world.clock - first.at
+      } })
+      assert.ok(nearest < 0.93, `kind ${first.kind}, ${before} before: ${nearest}`)
+      assert.ok(last === null || last <= Math.max(0, 19 - before), `kind ${first.kind}, ${before} before: still there ${last} after`)
+    }
+  }
 })
 
 test('"Arms and leaning": every move is said and shown sitting, from the first screen to the rest', () => {
@@ -425,7 +507,7 @@ test('before a run: the moves, the three pictures, getting ready, and the camera
   assert.ok(cover().hidden)
   page.panel.update(view('camera', { camera: null }).tv)
   assert.ok(!cover().hidden)
-  for (const words of ['Pick a phone or iPad', 'Stand it up under the TV, screen facing you', 'Step back', 'or play with your thumb']) assert.ok(page.says(words), words)
+  for (const words of ['Pick a phone or iPad', 'Lay it on its side under the TV, screen facing you', 'Step back', 'or play with your thumb']) assert.ok(page.says(words), words)
   // The code to come in with, for as long as nobody is the camera.
   assert.ok(!page.says('Scan this'), 'nobody can come in')
   page.ctx.joinCode = () => ({ letters: 'ABCD', picture: page.ctx.el('canvas', 'join-code') })

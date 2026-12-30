@@ -409,9 +409,13 @@
   var LOG = 1
   var BRANCH = 2
   var BARREL = 3
+  var LET_GO = 3 // An obstacle's state, as in rules.mjs.
+  var LEAVE = 9 // How many steps it takes to go away: LEAVE_MS there.
+  var CLEAR = 0.16 // So far before the figure it is at the nearest then.
 
   var ghost, ctx, view, g, still, sky, pictures, wordCache, stage, cover, coverKey, loop, slot
   var shown // The figure as it's painted: it follows the newest numbers within a few hundredths of a second.
+  var aside // The newest number for how far they are from the middle, in % of a torso. To their right is plus, and to the right on the TV.
   var seen // What has been told already: jumps, obstacles, hits. So a scene never tells it twice.
   var effects, lastAt
   var nobodySince // When it began to say that it sees nobody, or null.
@@ -575,7 +579,7 @@
           var t = i / 17
           var at = 62 + 596 * t
           var top = 46 + Math.sin(t * Math.PI) * 26 + row * 6
-          var long = (row ? 92 : 112) - Math.abs(t - 0.5) * 34
+          var long = (row ? 62 : 76) - Math.abs(t - 0.5) * 24 // A standing head is in them, and a ducking one fits under them.
           var slant = (t - 0.5) * 44 + (row ? 10 : -8)
           c.beginPath()
           c.moveTo(at - 17, top)
@@ -975,8 +979,12 @@
   // How far off it is. One that isn't decided yet stays at the figure's feet, and goes on when it is: so a jump that's
   // told late still goes over it, and a hit is where the thing is.
   function farOff(at, state, decided, clock, speed) {
-    if (clock <= at) return (at - clock) * speed
-    if (state === 0) return 0
+    // Nobody was seen: it comes no nearer than it was, and goes away from there.
+    if (state === LET_GO) return Math.max(CLEAR, (at - decided) * speed)
+    // Nor does it touch somebody who can't be seen just now.
+    var nearest = state === 0 && shown.there < 0.97 ? CLEAR * (1 - shown.there) : 0
+    if (clock <= at) return Math.max(nearest, (at - clock) * speed)
+    if (state === 0) return nearest
     return Math.min(0, -(clock - Math.max(at, decided)) * speed)
   }
 
@@ -990,19 +998,33 @@
     return was.due
   }
 
-  function drawThing(kind, block, z, age) {
+  // leaves: from 0 to 1 while it goes away again. A log rolls back, a branch lifts, a barrel rolls off the pier.
+  function drawThing(kind, block, z, age, leaves) {
+    if (leaves >= 1) return
+    var gone = still ? 0 : leaves * leaves
+    if (kind === LOG) z += gone * 2
     var s = scaleAt(z)
     var y = downAt(s)
     var pop = still ? 1 : age < 9 ? 0.4 + 0.6 * Math.sin(age / 9 * Math.PI * 0.62) / Math.sin(Math.PI * 0.62) : 1
     var fade = z < -0.12 ? clamp(1 - (-0.12 - z) / 0.16, 0, 1) : 1
     if (fade <= 0) return
     var by = s * pop
-    g.globalAlpha = fade
+    g.globalAlpha = fade * (still ? 1 - leaves : clamp((1 - leaves) * 3, 0, 1))
     var x = MIDDLE
+    if (kind === BRANCH) {
+      y -= gone * 420
+      if (z < 0) y += z * 260 // Whoever ran under it is under it to the end.
+    }
     if (kind === LOG) g.drawImage(pictures.log, x - 330 * by, y - 126 * by, 660 * by, 150 * by)
     if (kind === BRANCH) g.drawImage(pictures.branch, x - 360 * by, y - 316 * by, 720 * by, 330 * by)
-    if (kind === BARREL) g.drawImage(pictures.barrel, x + block * 158 * s - 152 * by, y - 266 * by, 304 * by, 292 * by)
-    if (z > 0) {
+    if (kind === BARREL) {
+      g.save()
+      g.translate(x + block * (158 + gone * 420) * s, y - 120 * by + gone * 60)
+      g.rotate(block * gone * 2.6)
+      g.drawImage(pictures.barrel, -152 * by, -146 * by, 304 * by, 292 * by)
+      g.restore()
+    }
+    if (z > 0 && !leaves) {
       var r = Math.max(25, 46 * s) * pop
       g.save()
       if (kind === LOG) g.translate(x, y - 116 * by - r)
@@ -1050,8 +1072,11 @@
   function follow(body, at) {
     var quick = lastAt === null ? 1 : 1 - Math.exp(-Math.min(100, at - lastAt) / 34)
     var side = clamp(body[0] / 60, -1, 1)
+    // Only a duck that counts gets the head under the branch. Half down it's still in the way.
+    var duck = body[1] >= 60 ? 1 : clamp((body[1] - 12) / 48, 0, 1) * 0.45
+    aside = body[0]
     shown.side += (side - shown.side) * quick
-    shown.duck += (clamp((body[1] - 12) / 45, 0, 1) - shown.duck) * quick
+    shown.duck += (duck - shown.duck) * quick
     shown.lean += (body[2] / 100 - shown.lean) * quick
     shown.left += (body[3] / 100 - shown.left) * quick
     shown.right += (body[4] / 100 - shown.right) * quick
@@ -1231,7 +1256,8 @@
       var due = slideTo(things[i], things[i + 3], at)
       var sight = view.sight - (due - clock)
       z = farOff(due, things[i + 4], things[i + 5], clock, speed)
-      if (sight >= 0) list.push({ kind: things[i + 1], block: things[i + 2], state: things[i + 4], z: z, age: sight })
+      var leaves = things[i + 4] === LET_GO ? clamp((clock - things[i + 5]) / LEAVE, 0, 1) : 0
+      if (sight >= 0) list.push({ n: things[i], kind: things[i + 1], block: things[i + 2], state: things[i + 4], z: z, age: sight, leaves: leaves })
     }
     list.sort(function (a, b) { return b.z - a.z })
     for (i = 0; i < list.length; i++) if (list[i].kind === BARREL && list[i].z >= 0 && list[i].state < 2) drawFree(list[i].block, list[i].z, at)
@@ -1241,9 +1267,10 @@
     var help = { duck: 0, side: 0 }
     for (i = 0; i < list.length; i++) {
       var it = list[i]
-      if (it.state % 3 === 1 && it.kind === BRANCH && Math.abs(it.z) < 0.13) help.duck = 1
-      if (it.state % 3 === 1 && it.kind === BARREL && Math.abs(it.z) < 0.16) help.side = -it.block
-      if (it.z > 0) drawThing(it.kind, it.block, it.z, it.age)
+      // Until it's out of the picture, or somebody who's up again early would have it go through their head.
+      if (it.state % 3 === 1 && it.kind === BRANCH && it.z < 0.13) help.duck = 1
+      if (it.state % 3 === 1 && it.kind === BARREL && it.z < 0.16) help.side = -it.block
+      if (it.z > 0) drawThing(it.kind, it.block, it.z, it.age, it.leaves)
     }
 
     var x = MIDDLE + (help.side ? help.side * Math.max(0.8, shown.side * help.side) : shown.side) * LANE
@@ -1260,19 +1287,32 @@
     else if (goal < 0) drawMe({ x: x, y: PLANE, size: 1, stride: stride, face: 'happy', cheer: true })
     else drawMe({ x: x, y: PLANE, size: 1, stride: stride, duck: help.duck, there: 0.5 + 0.5 * shown.there })
 
-    for (i = 0; i < list.length; i++) if (list[i].z <= 0 && list[i].state !== 2) drawThing(list[i].kind, list[i].block, list[i].z, list[i].age)
+    for (i = 0; i < list.length; i++) if (list[i].z <= 0 && list[i].state !== 2) drawThing(list[i].kind, list[i].block, list[i].z, list[i].age, 0)
     if (goal <= 0) {
       drawGoal(goal)
       drawConfetti((clock - view.goal) / 60)
     }
     drawEffects(at)
     if (demo) return
-    drawTop(clock, fresh)
-    if (clock < 0) drawCount(clock)
+    if (fresh[8]) drawPractice(list, fresh[8])
+    else drawTop(clock, fresh)
+    if (fresh[1]) { /* One thing to read at a time. */ }
+    else if (clock < 0) drawCount(clock)
     else if (clock < 24) write('Go!', MIDDLE, 156, 120, '#ffd13b')
     var mirror = newest[4] || []
     if (fresh[1]) drawStop(fresh[1], mirror, at)
-    else drawCorner(mirror, fresh[7], at)
+    else drawCorner(mirror, fresh[7], at, clock < 0)
+  }
+
+  // The first ones don't count yet. So there's no number, but what to do, and that this is for practice.
+  var PARTS = { 1: 2, 2: 3, 3: 4 } // Which of the MOVES an obstacle asks for.
+  function drawPractice(list, until) {
+    g.drawImage(pictures.practice, 22, 18)
+    var next = null
+    for (var i = 0; i < list.length; i++) if (list[i].n <= until && list[i].state !== LET_GO && list[i].z > -0.6) next = list[i]
+    if (!next) return
+    var isDone = next.state === 4
+    fit(isDone ? 'Yes!' : moveWords(PARTS[next.kind]), 494, 56, 84, 540, isDone ? '#5ff0c5' : '#ffffff')
   }
 
   function drawGoal(z) {
@@ -1440,7 +1480,7 @@
     if (view && view.step === 'camera') showSetUp()
   }
 
-  function newGlass() { return { wide: 75, at: -Infinity, joints: null } }
+  function newGlass() { return { wide: 75, at: -Infinity, joints: null, middle: null, floor: 93 } }
 
   function boxOf(place) {
     var most = PLACES[place][glass.wide > 100 ? 'lying' : 'upright']
@@ -1469,7 +1509,40 @@
       glass.joints.push(quick < 1 ? mix(before[i - 1], x, quick) : x, quick < 1 ? mix(before[i], y, quick) : y)
     }
     glass.at = at
+    findMiddle(1 - Math.exp(-Math.min(400, passed) / 600))
   }
+
+  // Where the middle is, on the floor under whoever stands there. It's the middle of the picture. Somebody who sits has
+  // theirs where they sat when the game said hello, and that's as far from their shoulders as the camera says.
+  function findMiddle(quick) {
+    var j = glass.joints
+    var feet = j && Math.max(j[23], j[25])
+    if (feet > 0) glass.floor = mix(glass.floor, clamp(feet, 50, 95), quick)
+    if (!sitting()) glass.middle = 50
+    else if (j && j[2] >= 0 && j[4] >= 0 && Math.abs(aside) < 100) {
+      var middle = (j[2] + j[4]) / 2 - aside / 100 * 1.15 * Math.abs(j[2] - j[4])
+      glass.middle = glass.middle === null ? middle : mix(glass.middle, middle, quick)
+    }
+  }
+
+  // Quiet: a ring on the floor and a little light over it. Marigold when they should come back to it.
+  function drawMiddle(box, isAsked) {
+    if (glass.middle === null) return
+    var x = box[0] + box[2] * clamp(glass.middle, 0, 100) / 100
+    var y = box[1] + box[3] * (sitting() ? 93 : glass.floor) / 100
+    var r = box[3] * 0.13
+    g.fillStyle = isAsked ? 'rgba(255,210,63,0.3)' : 'rgba(255,255,255,0.13)'
+    g.fillRect(x - r, box[1], r * 2, y - box[1])
+    oval(g, x, y, r, r * 0.3)
+    g.fill()
+    g.lineWidth = Math.max(2, box[3] * 0.012)
+    g.strokeStyle = isAsked ? '#ffd23f' : 'rgba(255,255,255,0.85)'
+    g.stroke()
+  }
+
+  // Which way the middle is on the TV, for somebody who's asked to go there. The mirror and the figure go the same way
+  // as they do, so whoever is too far to the right on the TV goes to the left there.
+  function wayBack() { return Math.abs(aside) > 5 ? (aside > 0 ? 'left' : 'right') : null }
 
   function rounded(c, x, y, wide, high, r) {
     c.beginPath()
@@ -1552,8 +1625,8 @@
   // Green, amber or red, and never the colour alone: there are always words beside it or under it.
   function toneOf(sign) { return sign === 0 || sign === 6 ? MINT : sign === 4 || sign === SLOW ? RED : AMBER }
 
-  // `sign` is what it says about the picture. Returns where the mirror is.
-  function drawMirror(mirror, sign, place, at) {
+  // `sign` is what it says about the picture. `marks` when it shows the middle too. Returns where the mirror is.
+  function drawMirror(mirror, sign, place, at, marks) {
     takeOutline(mirror, at)
     var picture = pictureNow()
     // The numbers have the exact shape. Without any, the picture is upright or lying like the one it was made from.
@@ -1572,6 +1645,7 @@
     g.clip()
     painted = picture ? box : null
     if (picture) drawPicture(g, picture, x, y, wide, high)
+    if (marks) drawMiddle(box, sign === 3)
     if (glass.joints) outline(glass.joints, box, line, MINT, true)
     else if (picture) { /* It shows best itself what's wrong. */ }
     else if (sign === SLOW) noWaves(x + wide / 2, y + high * 0.48, wide * 0.24)
@@ -1595,13 +1669,14 @@
   var SHORT = { 1: 'Step back', 2: 'Come nearer', 3: 'To the middle', 4: 'Can\u2019t see you', 5: 'Too dark', 7: 'Step back', 8: 'Step back', 9: 'Slow phone', 10: 'Face the phone', 11: 'One moment' }
 
   // The small one, and its line: that the camera is on, or the short warning.
-  function drawCorner(mirror, sign, at) {
+  function drawCorner(mirror, sign, at, marks) {
     if (!view.camera) return
     sign = trueSign(sign)
-    var box = drawMirror(mirror, sign, 'corner', at)
+    var box = drawMirror(mirror, sign, 'corner', at, marks)
+    var way = sign === 3 ? wayBack() : null
     var text = (sitting() && ARMS_SHORT[sign]) || SHORT[sign] || 'Camera on'
     var wide = Math.max(132, Math.round(box[2]))
-    var key = 'label' + text + toneOf(sign) + wide
+    var key = 'label' + text + toneOf(sign) + wide + way
     if (!wordCache[key]) {
       wordCache[key] = drawn(wide * 2, 56, function (c) {
         c.scale(2, 2)
@@ -1609,13 +1684,18 @@
         rounded(c, 0, 0, wide, 28, 9)
         c.fill()
         var font = 19
-        var room = sign ? wide - 10 : wide - 32
+        var room = way ? wide - 34 : sign ? wide - 10 : wide - 32
+        var to = way === 'left' ? -1 : 1
         do c.font = '700 ' + font + 'px "Helvetica Neue", Helvetica, Arial, sans-serif'
         while (c.measureText(text).width > room && --font > 12)
         c.textAlign = 'center'
         c.textBaseline = 'middle'
         c.fillStyle = sign ? toneOf(sign) : '#ffffff'
-        c.fillText(text, wide / 2 + (sign ? 0 : 8), 15)
+        c.fillText(text, wide / 2 + (way ? -to * 9 : sign ? 0 : 8), 15)
+        if (way) {
+          shape(c, [wide / 2 + to * (wide / 2 - 6), 14, wide / 2 + to * (wide / 2 - 18), 6, wide / 2 + to * (wide / 2 - 18), 22])
+          c.fill()
+        }
         if (!sign) dot(c, wide / 2 - 51, 14, 5.5, MINT)
       })
     }
@@ -1677,8 +1757,20 @@
     g.fillStyle = 'rgba(8,19,28,0.8)'
     g.fillRect(0, 92, WIDTH, 360)
     if (!view.camera) return writeAsk(sign, null, 272, 84)
-    var box = drawMirror(mirror, sign, 'beside', at)
-    writeAsk(sign, box[0] + box[2] + 44, 272, 80)
+    var box = drawMirror(mirror, sign, 'beside', at, sign === 3)
+    var x = box[0] + box[2] + 44
+    writeAsk(sign, x, sign === 3 ? 212 : 272, 80)
+    if (sign === 3) drawWay(x + 150, 340, 62, at)
+  }
+
+  // The arrow to the middle, and it goes there a little itself.
+  function drawWay(x, y, r, at) {
+    var way = wayBack()
+    if (!way) return
+    g.save()
+    g.translate(x + (still ? 0 : (way === 'left' ? -1 : 1) * r * 0.3 * Math.sin(at / 260)), y)
+    drawSign(g, way, r)
+    g.restore()
   }
 
   function bubble(paint, x, y) {
@@ -1703,7 +1795,7 @@
     c.save()
     if (sign === 1 || sign === 7 || sign === 8) { c.translate(0, mix(78, 44, ease)); c.scale(mix(0.72, 0.4, ease), mix(0.72, 0.4, ease)) }
     else if (sign === 2) { c.translate(0, mix(36, 74, ease)); c.scale(mix(0.34, 0.68, ease), mix(0.34, 0.68, ease)) }
-    else { c.translate(sign === TURNED ? 0 : mix(-44, 0, ease), 62); c.scale(0.5, 0.5) }
+    else { c.translate(sign === TURNED ? 0 : mix(wayBack() === 'left' ? 44 : -44, 0, ease), 62); c.scale(0.5, 0.5) }
     // Turned away, and then facing whoever looks.
     var away = sign === TURNED && !still && t < 0.4
     drawBuddy(c, slot, { face: away ? 'back' : 'happy', sits: sitting(), stride: sign !== TURNED && !sitting() && t < 0.7 && !still ? at / 90 : null })
@@ -1744,13 +1836,14 @@
   function drawPlace(head, mirror, at) {
     var sign = trueSign(head[3])
     g.clearRect(0, 0, WIDTH, HEIGHT) // The page behind it is dark and quiet.
-    var box = drawMirror(mirror, sign, 'large', at)
+    var box = drawMirror(mirror, sign, 'large', at, true)
     var x = box[0] + box[2] + 48
     var room = WIDTH - 24 - x
     if (sign) {
       var shows = [1, 2, 3, 7, 8, TURNED].indexOf(sign) >= 0 // For these the little one can show what to do.
       writeAsk(sign, x, shows ? 170 : 262, 72)
       if (shows) bubble(function (c) { showAsk(c, sign, at) }, x + 96, 384)
+      if (sign === 3) drawWay(x + 280, 384, 56, at)
       return
     }
     // Not a word from the phone yet.
@@ -1804,7 +1897,7 @@
       dot(g, 878, 216 + i * 46, 18, INK)
       dot(g, 878, 216 + i * 46, 13, on ? '#5ff0c5' : i === part ? '#ffffff' : '#6d8291')
     }
-    drawCorner(mirror, head[4], at)
+    drawCorner(mirror, head[4], at, true)
   }
 
   // --- A rest ---
@@ -1823,9 +1916,14 @@
     var x = 648 + shown.side * 34 // Beside the board, and with both arms up still clear of the mirror.
     drawMe({ x: x, y: 500, size: 1.3, face: 'happy', there: newest[2][7] ? 1 : 0.4 })
     drawEffects(at)
-    if (head[2] > 0) {
+    // The last rest leads to no other run, and whoever has both arms up is already on the way to the next one.
+    var isAside = view.camera && head[3] === 3 && !view.last && head[1] === 0
+    if (head[2] > 0) ring(262, 486, 24, 1 - head[2] / view.breath)
+    if (isAside) {
+      drawWay(76, 420, 44, at)
+      write('To the middle', 306, 420, 50, '#ffd23f')
+    } else if (head[2] > 0) {
       write(view.last ? 'What a pier party!' : 'Catch your breath', 262, 424, 44, '#ffffff')
-      ring(262, 486, 24, 1 - head[2] / view.breath)
     } else if (view.camera) {
       bubble(function (c) {
         var up = still ? 1 : clamp(1.3 * Math.sin(at / 420) + 0.5, 0, 1)
@@ -1842,7 +1940,7 @@
       write('Run again?', 262, 412, 56, '#ffffff')
       write('Tap your phone', 262, 470, 40, '#5ff0c5')
     }
-    drawCorner(newest[4] || [], head[3], at)
+    drawCorner(newest[4] || [], head[3], at, !view.last)
   }
 
   function ring(x, y, r, share) {
@@ -1896,8 +1994,9 @@
         }
         if (seen.states[n] === 'coming' && things[i + 4] === 4) {
           seen.states[n] = 'done'
-          effects.push({ kind: 'star', at: now(), x: shown.side })
-          var row = head[3] > 0 && head[3] % 5 === 0
+          var counts = n > (head[8] || 0) // The first ones are for practice: praise, and no star.
+          if (counts) effects.push({ kind: 'star', at: now(), x: shown.side })
+          var row = counts && head[3] > 0 && head[3] % 5 === 0
           if (row) effects.push({ kind: 'row', at: now(), n: head[3] })
           sound(row ? 'gold' : 'good')
         }
@@ -1923,6 +2022,15 @@
       good: buildCheck(true), notQuite: buildCheck(false)
     }
     buildFriends()
+    pictures.practice = drawn(186, 66, function (c) {
+      rounded(c, 5, 5, 176, 56, 28)
+      inked(c, '#ffd13b', 6)
+      c.font = '900 34px "Helvetica Neue", Helvetica, Arial, sans-serif'
+      c.textAlign = 'center'
+      c.textBaseline = 'middle'
+      c.fillStyle = INK
+      c.fillText('Practice', 93, 35)
+    })
     // What's left of the branch, on somebody's head.
     pictures.wig = drawn(200, 130, function (c) {
       for (var i = 0; i < 9; i++) {
@@ -2042,6 +2150,15 @@
     dot(c, x, y - high / 2 + 3, 3.5, '#ffffff')
   }
 
+  // Somewhere else they'd stand it up, and then the picture is too narrow for a step to the side.
+  function drawLying(c, x, y, wide, high, screen) {
+    c.save()
+    c.translate(x, y)
+    c.rotate(-Math.PI / 2)
+    drawDevice(c, 0, 0, high, wide, screen)
+    c.restore()
+  }
+
   function cameraSign(c, x, y, size) {
     c.fillStyle = INK
     c.fillRect(x - size, y - size * 0.6, size * 1.4, size * 1.2)
@@ -2051,12 +2168,12 @@
 
   var CARDS = [
     ['Pick a phone or iPad', function (c) {
-      drawDevice(c, 232, 118, 132, 176, '#7dffd2')
-      cameraSign(c, 232, 118, 32)
-      drawDevice(c, 104, 138, 78, 146, '#ffd13b')
-      cameraSign(c, 104, 130, 21)
+      drawLying(c, 238, 92, 176, 132, '#7dffd2')
+      cameraSign(c, 238, 92, 32)
+      drawLying(c, 104, 176, 146, 78, '#ffd13b')
+      cameraSign(c, 104, 176, 21)
     }],
-    ['Stand it up under the TV, screen facing you', function (c) {
+    ['Lay it on its side under the TV, screen facing you', function (c) {
       c.fillStyle = INK
       c.fillRect(48, 14, 264, 150)
       c.drawImage(sky, 0, 0, WIDTH, HEIGHT, 57, 23, 246, 132)
@@ -2071,22 +2188,22 @@
       c.fillStyle = '#b56a34'
       c.fillRect(20, 226, 320, 14)
       // It leans on something, and its screen looks at whoever looks at this.
-      shape(c, [166, 226, 220, 226, 206, 186])
+      shape(c, [140, 226, 220, 226, 210, 178, 150, 178])
       c.fillStyle = '#8a4b22'
       c.fill()
-      drawDevice(c, 180, 193, 40, 62, '#7dffd2')
+      drawLying(c, 180, 200, 72, 40, '#7dffd2')
       c.lineWidth = 5
       c.lineCap = 'round'
       c.strokeStyle = '#ff5a5a'
       c.beginPath()
-      c.moveTo(136, 196)
-      c.lineTo(120, 200)
-      c.moveTo(224, 196)
-      c.lineTo(240, 200)
-      c.moveTo(140, 172)
-      c.lineTo(126, 164)
-      c.moveTo(220, 172)
-      c.lineTo(234, 164)
+      c.moveTo(126, 202)
+      c.lineTo(110, 205)
+      c.moveTo(234, 202)
+      c.lineTo(250, 205)
+      c.moveTo(130, 178)
+      c.lineTo(117, 169)
+      c.moveTo(230, 178)
+      c.lineTo(243, 169)
       c.stroke()
     }],
     [function () { return sitting() ? 'Sit down in front of it' : 'Step back' }, function (c) {
@@ -2100,7 +2217,7 @@
       c.translate(44, 180)
       c.rotate(-0.14)
       c.fillStyle = INK
-      c.fillRect(-8, -40, 16, 76)
+      c.fillRect(-8, -26, 16, 60)
       c.restore()
       c.save()
       c.translate(262, 212)
@@ -2190,6 +2307,7 @@
     slot = 0
     view = null
     glass = newGlass()
+    aside = 0
     film = newFilm()
     painted = null
     turnedAt = -Infinity

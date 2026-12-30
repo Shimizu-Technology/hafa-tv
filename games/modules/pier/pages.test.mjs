@@ -1,6 +1,7 @@
 // The real TV page and a real phone page, in a headless Chrome. Skipped where there is none.
 
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { startFixtureServer } from '../../fixture-server.mjs'
 import { until } from '../../live/tv-server.mjs'
@@ -105,7 +106,7 @@ test('with a camera page: the big button leads to it, the TV says how, and the c
   await phone.until(press('Back'))
   await phone.until(says('Which device is the camera?'))
   await until(() => state().step === 'camera', 'the pictures')
-  await tv.until(says('Stand it up under the TV, screen facing you'))
+  await tv.until(says('Lay it on its side under the TV, screen facing you'))
   // The code is large enough to scan from the sofa, all of it is on the screen, and it's the room's own.
   await tv.until(`document.querySelector('.game-pier .join-code')`)
   const code = await boxOf(tv, '.game-pier .join-code')
@@ -130,4 +131,47 @@ test('with a camera page: the big button leads to it, the TV says how, and the c
   for (const page of [tv, phone]) assert.deepEqual(await page.run('wrong'), [])
   await phone.until(press('This phone'))
   await phone.until(`location.pathname + location.hash === '/camera#now'`)
+})
+
+test('where the branch arrives, a standing head is in its leaves and a ducking one is under them, for every colour', { timeout: 90_000 }, async t => {
+  const browser = await openBrowser(t)
+  if (!browser) return t.skip('no Chrome here')
+  const page = await browser.page({ width: 960, height: 540, url: 'about:blank' })
+  await page.run(`window.HafaGames = { add(id, panel) { window.panel = panel } }; ${readFileSync(new URL('screen.js', import.meta.url), 'utf8')}; 0`)
+  // The figure is what changes when it's another colour, and the branch is what changes when it's there.
+  const touched = await page.run(`(() => {
+    const el = (tag, name, text) => Object.assign(document.createElement(tag), { className: name || '', textContent: text || '' })
+    const canvas = Object.assign(el('canvas'), { width: 960, height: 540 })
+    const g = canvas.getContext('2d', { willReadFrequently: true })
+    let now = 0
+    performance.now = () => now
+    panel.mount(document.body, { el, reducedMotion: true, sound() {}, canvas: () => g })
+    const paint = (slot, crouch, state, clock) => {
+      panel.update({ step: 'run', slot, sight: 99, goal: 2190, moves: 'jump', camera: false })
+      panel.scene({})
+      const f = [2, [clock, 0, 0, 0, 0, 0, 0, 0, 0], [0, crouch, 0, 0, 0, 0, 99, 1], state === null ? [] : [1, 2, 0, 400, state, 396], []]
+      for (let i = 0; i < 30; i++) { now += 33; panel.draw(f, f, 1, f) }
+      return g.getImageData(0, 0, 960, 540).data
+    }
+    const overlap = (slot, crouch, state, clock, looks = crouch) => {
+      const [one, other, thing] = [paint(slot, looks, null, clock), paint((slot + 4) % 8, looks, null, clock), paint(slot, crouch, state, clock)]
+      let both = 0
+      for (let i = 0; i < one.length; i += 4) {
+        // The bar and the head at the top are the slot's colour too.
+        if (i / 4 < 960 * 90) continue
+        const differs = data => Math.abs(one[i] - data[i]) + Math.abs(one[i + 1] - data[i + 1]) + Math.abs(one[i + 2] - data[i + 2]) > 60
+        if (differs(other) && differs(thing)) both += 1
+      }
+      return both
+    }
+    return [0, 1, 2, 3, 4, 5, 6, 7].map(slot => ({
+      stands: overlap(slot, 0, 0, 400), half: overlap(slot, 59, 0, 400), ducks: overlap(slot, 60, 0, 400), under: [402, 404, 407, 409].map(clock => overlap(slot, 0, 4, clock, 100)),
+    }))
+  })()`)
+  t.diagnostic(JSON.stringify(touched))
+  for (const { stands, half, ducks, under } of touched) {
+    assert.ok(stands > 1_000, `${stands}`)
+    assert.ok(half > 100, `down, but not enough to count: ${half}`)
+    assert.deepEqual([ducks, ...under], [0, 0, 0, 0, 0], 'also up again at once: it is under it to the end')
+  }
 })
