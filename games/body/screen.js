@@ -990,6 +990,7 @@
     var was = view && view.step
     view = next
     view.slots.slice(0, view.people).forEach(art.warm)
+    if (game.view) game.view(view)
     cover.hidden = view.step !== 'camera'
     g.canvas.style.visibility = cover.hidden ? '' : 'hidden'
     if (view.step === 'camera') showSetUp()

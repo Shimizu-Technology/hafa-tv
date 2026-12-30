@@ -39,7 +39,12 @@
     freeze: [['triangle', 880, 880, 0, 320, 0.24], ['triangle', 1109, 1109, 0, 320, 0.16], ['sine', 165, 110, 0, 380, 0.34]],
     laugh: [['triangle', 330, 250, 0, 110, 0.26], ['triangle', 350, 262, 150, 110, 0.26], ['triangle', 330, 240, 300, 110, 0.26], ['triangle', 290, 170, 450, 260, 0.26]],
     win: [['triangle', 523, 523, 0, 150, 0.2], ['triangle', 659, 659, 130, 150, 0.2], ['triangle', 784, 784, 260, 150, 0.2],
-      ['triangle', 1047, 1047, 390, 520, 0.22]]
+      ['triangle', 1047, 1047, 390, 520, 0.22]],
+    // Foggy Photo: a cloth on wet glass, up and down, a finger that draws, and a wiper.
+    squeak: [['sine', 1250, 1850, 0, 110, 0.07], ['air', 2600, 3400, 0, 130, 0.07]],
+    squeal: [['sine', 1650, 1050, 0, 130, 0.06], ['air', 3200, 2300, 0, 140, 0.07]],
+    finger: [['sine', 820, 1040, 0, 150, 0.05], ['sine', 1040, 880, 190, 170, 0.05]],
+    wiper: [['air', 900, 3200, 0, 420, 0.2], ['sine', 700, 1500, 60, 380, 0.07]]
   }
   var SAME_AGAIN_MS = 60
   var MOST_AT_ONCE = 8

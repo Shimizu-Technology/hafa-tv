@@ -154,7 +154,7 @@ export function photosNeeded(list) {
 
 // Upper bound on remaining playable rounds without repeating photos or letting low-name elimination
 // push blind odds near waiting-until-sure.
-function playableRoundsLeft(pool, usedIds, lowKindUsed) {
+export function playableRoundsLeft(pool, usedIds, lowKindUsed) {
   const stats = kindStats(pool, usedIds)
   const usedLow = new Set(lowKindUsed)
   let total = 0
@@ -174,7 +174,7 @@ function playableRoundsLeft(pool, usedIds, lowKindUsed) {
   return total
 }
 
-function drawNextPhoto(pool, usedIds, lowKindUsed, eveningUsed, random) {
+export function drawNextPhoto(pool, usedIds, lowKindUsed, eveningUsed, random) {
   const stats = kindStats(pool, usedIds)
   const usedLow = new Set(lowKindUsed)
   const eveningSet = new Set(eveningUsed)
