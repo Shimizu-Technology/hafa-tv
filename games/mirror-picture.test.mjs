@@ -277,6 +277,8 @@ test('only the camera’s own seat may send one, on the connection it has now, i
   const house = await openHouse(t)
   const { camera, other, tv } = house
   const code = async reply => { const { status, data } = await reply; return [status, data?.error] }
+  const long = phone => code(phone.post('/api/input', { connection: phone.connection, round: house.state().stageNumber, n: 1_000_000, x: null, y: null, button: 0, more: Array(41).fill(0) }))
+  assert.deepEqual([await long(camera), await long(other)], [[400, 'invalid-input'], [400, 'invalid-input']], 'over 40 numbers are only for a game with "body"')
   assert.deepEqual(await code(other.picture()), [409, 'not-camera'])
   assert.deepEqual(await code(other.picture(undefined, { connection: camera.connection })), [409, 'replaced'], 'with the camera’s connection and its own cookie')
   assert.deepEqual(await code(camera.picture(undefined, { headers: { Cookie: '' } })), [401, 'cookie-required'])
@@ -311,7 +313,7 @@ test('a body game has the same camera: its seat sends the picture and the long n
   let n = 0
   // The longest numbers there may be: they fit.
   const numbers = (phone, more = Array(72).fill(-1000)) => code(phone.post('/api/input', { connection: phone.connection, round: house.state().stageNumber, n: ++n, x: null, y: null, button: 0, more }))
-  assert.deepEqual([await code(camera.picture()), await numbers(camera)], [[409, 'not-camera'], [409, 'not-camera']], 'before the game')
+  assert.deepEqual([await code(camera.picture()), await numbers(camera)], [[409, 'not-camera'], [400, 'invalid-input']], 'before the game')
   await house.startCamera()
   await house.show()
   assert.deepEqual(await code(other.picture()), [409, 'not-camera'])

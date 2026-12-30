@@ -845,7 +845,11 @@ export function createRoomHub({
     if (!room) return { ok: false, status: 410, code: 'room-closed' }
     const check = checkPlayerConnection(tokenHash, connection)
     if (!check.ok) return check
-    if (thumb.more?.length > MAX_MORE && cameraSeat(room.getState()) !== check.player.id) return { ok: false, status: 409, code: 'not-camera' }
+    if (thumb.more?.length > MAX_MORE) {
+      const state = room.getState()
+      if (!state.games?.get(state.game?.kind)?.body) return { ok: false, status: 400, code: 'invalid-input' }
+      if (cameraSeat(state) !== check.player.id) return { ok: false, status: 409, code: 'not-camera' }
+    }
     const code = live.input(check.player.id, connection, thumb, now())
     return code ? { ok: false, status: 409, code } : { ok: true, status: 200 }
   }
