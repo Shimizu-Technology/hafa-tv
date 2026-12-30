@@ -118,6 +118,21 @@ test('the numbers of one frame twice, or again after a scene, count and sound on
   assert.doesNotThrow(() => page.panel.draw(f, f, 1), 'without the newest numbers, from an engine that has none')
 })
 
+test('practice: the word for the next one is there as soon as it is in sight, done or not', () => {
+  for (const isDone of [true, false]) {
+    const page = open()
+    const at = {}
+    const does = good()
+    const { things: [first, second], sight } = rules.world(view('run').state, { seats: SEATS, random: mulberry32(1) })
+    // Words are drawn once and kept, so this is when each of them comes.
+    run(page, 'run', world => (isDone ? does(world) : {}), { each: world => page.texts.forEach(text => { at[text] ??= world.clock }) })
+    for (const { kind, at: due } of [first, second]) {
+      const word = { [LOG]: 'Jump!', [BRANCH]: 'Duck!', [BARREL]: 'Step to the side!' }[kind]
+      assert.ok(Math.abs(at[word] - (due - sight)) <= 2, `${word} at ${at[word]}, in sight at ${due - sight}`)
+    }
+  }
+})
+
 test('3, 2 and 1 sound once each, however often the 3-2-1 waits in between', () => {
   const page = open()
   const asked = new Set()

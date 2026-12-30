@@ -1323,10 +1323,11 @@
       var kind = things[i + 1]
       var state = things[i + 4]
       var due = slideTo(things[i], things[i + 3], at)
-      var placed = move(things[i], kind, things[i + 2], state, (due - clock) * speed, speed, at)
+      var far = (due - clock) * speed
+      var placed = move(things[i], kind, things[i + 2], state, far, speed, at)
       placed.age = Math.max(placed.age, view.sight - (due - clock)) // What goes back stays in sight.
       var leaves = placed.left === null ? 0 : clamp((at - placed.left) / LEAVE_MS, 0, 1)
-      list.push({ n: things[i], kind: kind, block: things[i + 2], state: state, z: placed.z, age: placed.age, leaves: leaves })
+      list.push({ n: things[i], kind: kind, block: things[i + 2], state: state, z: placed.z, far: far, age: placed.age, leaves: leaves })
       if ((state !== CLEARED && state !== COUNTED) || placed.left !== null || placed.z <= PASSED) continue
       if (kind === LOG) hold.jump = Math.max(placed.z, 0.001)
       if (kind === BRANCH) hold.duck = true
@@ -1370,7 +1371,8 @@
   function drawPractice(list, until) {
     g.drawImage(pictures.practice, 22, 18)
     var next = null
-    for (var i = 0; i < list.length; i++) if (list[i].n <= until && list[i].state !== LET_GO) next = list[i]
+    // The word for one that has passed makes room for the next one soon.
+    for (var i = 0; i < list.length; i++) if (list[i].n <= until && list[i].state !== LET_GO && (list[i].z > PASSED || list[i].far > -0.6)) next = list[i]
     if (!next) return
     var isDone = next.state === COUNTED || next.state === CREDITED
     fit(isDone ? 'Yes!' : moveWords(PARTS[next.kind]), 494, 56, 84, 540, isDone ? '#5ff0c5' : '#ffffff')
