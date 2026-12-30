@@ -1,0 +1,312 @@
+// The rules every body game shares, played by the made-up people of games/test-body.mjs. The game is Star Reach.
+
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import test from 'node:test'
+import { STEP_MS } from '../live/world.mjs'
+import { MODULES_DIR, loadModules } from '../modules.mjs'
+import { startTable } from '../table.mjs'
+import { PEOPLE, helloThen, newCamera, openCamera, playBody, playBodyRound } from '../test-body.mjs'
+import { LEFT_HAND, MIDDLE, NOBODY, SLOW, bodyGame, follow, movedIn, newCrowd, placeOf, readMore } from './body.mjs'
+
+const folder = new URL('../samples/reach/', import.meta.url)
+const { stand, up, jump, wave, gone } = PEOPLE
+const table = (options = {}, players = 2) => startTable({ folder, players, options })
+const meet = (t, how = {}) => playBodyRound(t, { a: stand, ...how })
+const two = { people: 'two' }
+
+// A small game that writes down what it gets.
+function watched({ sit = false, seconds = 30, ...more } = {}) {
+  const seen = []
+  const game = bodyGame({
+    sit, seconds, unit: ['one', 'many'], begin: () => ({}), show: () => [], result: () => ({ score: 0, each: [0, 0] }), line: () => 'Good!',
+    play: (round, places, now) => { seen.push({ places, ...now }) }, ...more,
+  })
+  const seats = [{ id: 'p1', colorSlot: 0, little: false, away: false }]
+  const play = ({ people = 'one', middles = null, steps, give }) => {
+    const { state } = game.start({ seats, options: { people }, now: 0 })
+    const world = game.world({ ...state, step: 'play', camera: 'p1', on: true, middles }, { seats, random: () => 0.5 })
+    for (let n = 0; n < steps && game.over(world) === null; n++) game.step(world, { p1: give(n, world) }, () => 0.5)
+    return world
+  }
+  return { game, seen, play, seats }
+}
+const sent = (more, moreMs = 0) => ({ more, moreMs, pressed: false })
+
+// ---------------------------------------------------------------- the numbers
+
+test('only 69 whole numbers of the agreed form are news', () => {
+  const good = newCamera({ count: 2 })({}, {})
+  assert.equal(good.length, 69)
+  const { both } = readMore(good)
+  assert.deepEqual(both.map(({ sign }) => sign), [0, 0])
+  const wrong = [
+    good.slice(0, 68), [...good, 0], [0, ...good.slice(1)], good.with(1, 1001), good.with(2, 10), good.with(3, 6), good.with(3, 9),
+    good.with(4, 101), good.with(9, 100), good.with(10, 101), good.with(10, -1), good.with(40, 0.5), null, undefined,
+  ]
+  for (const more of wrong) assert.equal(readMore(more), null, JSON.stringify(more?.slice(0, 12)))
+})
+
+test('joints come as the TV shows them: their left hand is on the left', () => {
+  const { both: [a] } = readMore(newCamera()({ left: [300, 200] }))
+  assert.ok(a.joints[LEFT_HAND][0] < 50, 'mirrored')
+})
+
+test('a hand that touches a place on the stage is there, however large they are in the picture and however wide it is', () => {
+  for (const [count, place, wide, torso] of [[1, 0, 133, 21], [1, 0, 75, 16], [1, 0, 178, 30], [2, 1, 133, 18], [2, 0, 178, 24]]) {
+    const { seen, play } = watched()
+    const camera = newCamera({ count, wide, torso })
+    const target = [[480, 270][count - 1] + place * 420 + 120, 130]
+    const how = { right: target }
+    play({ people: count === 2 ? 'two' : 'one', steps: 130, give: () => sent(place === 0 ? camera(how, {}) : camera({}, how)) })
+    const [x, y] = seen.at(-1).places[place].points[6]
+    assert.ok(Math.hypot(x - target[0], y - target[1]) < 14, `${count} ${wide} ${torso}: ${[x, y]}`)
+  }
+})
+
+// ---------------------------------------------------------------- how much somebody moves
+
+test('who stands still moves 0, also with the trembling of a real camera, and who dances does not', () => {
+  // Joints a camera page saw in two free videos: games/camera/README.md.
+  const recorded = JSON.parse(readFileSync(new URL('../camera/recorded.json', import.meta.url)))
+  const at = (looks, from, to) => {
+    const all = looks.map(([ms, p]) => ({ at: ms, joints: Array.from({ length: 13 }, (_, i) => {
+      const k = [1, 2, 7, 8, 11, 12].indexOf(i)
+      return k < 0 ? null : [Math.round(p[k * 3] / 10), Math.round(p[k * 3 + 1] / 10)]
+    }) }))
+    return all.filter(look => look.at >= from && look.at < to).map(look => movedIn(all.filter(one => one.at <= look.at && one.at > look.at - 300), 100))
+  }
+  const share = (list, good) => list.filter(good).length / list.length
+  assert.ok(share(at(recorded.hops, 5_600, 6_400), n => n === 0) > 0.95, 'between two hops')
+  assert.ok(share(at(recorded.lunges, 500, 6_000), n => n <= 10) > 0.95, 'standing in another room')
+  assert.ok(Math.max(...at(recorded.hops, 6_400, 7_300)) === 100, 'a hop')
+
+  const { seen, play } = watched()
+  const camera = newCamera()
+  play({ steps: 300, give: n => sent(camera(n < 200 ? {} : wave({ ms: n * STEP_MS }))) })
+  assert.ok(seen.slice(0, 100).every(({ places: [one] }) => one.moved === 0))
+  const waving = Math.max(...seen.slice(-30).map(({ places: [one] }) => one.moved)) // It's 0 for a moment where the hand turns.
+  assert.ok(waving > 30, `${waving}`)
+})
+
+test('a late picture says when it was taken, and the same one again is no new look', () => {
+  const crowd = newCrowd({ by: 'camera', count: 1 })
+  const more = newCamera({ age: 200 })({})
+  follow(crowd, sent(more, 0), 1_000, true)
+  follow(crowd, sent(more, 33), 1_033, true)
+  assert.equal(crowd.people[0].looks.length, 1)
+  assert.equal(placeOf(crowd, crowd.people[0], 1_033).seenAt, 800)
+})
+
+// ---------------------------------------------------------------- jumps
+
+test('a jump is one step long, over 99 too, and a page that counts anew makes none', () => {
+  const { seen, play } = watched()
+  const base = newCamera()({})
+  const counts = [97, 97, 98, 98, 0, 0, 3, 3, 60, 60]
+  play({ steps: 100 + counts.length, give: n => sent(base.with(9, counts[Math.max(0, n - 100)])) })
+  assert.deepEqual(seen.filter(({ places: [one] }) => one.jumped).length, 3)
+})
+
+// ---------------------------------------------------------------- finding the place
+
+test('meet waits for both, and 8 s after the first one it goes on with one', async () => {
+  const t = await table(two)
+  openCamera(t)
+  let ticks = 0
+  assert.equal(meet(t, { b: gone, onStep: (f, tick) => { ticks = tick } }).why, 'done')
+  assert.ok(ticks > 240 && ticks < 340, `${ticks}`)
+  const both = await table(two)
+  openCamera(both)
+  meet(both, { b: stand, onStep: (f, tick) => { ticks = tick } })
+  assert.ok(ticks < 90, `${ticks}`)
+})
+
+test('standing, the middle is the middle of the picture: the TV asks for it, but never for more than 6 s', () => {
+  const { game, seats } = watched()
+  const { state } = game.start({ seats, options: {}, now: 0 })
+  const world = game.world({ ...state, step: 'meet', camera: 'p1' }, { seats })
+  const camera = newCamera()
+  const says = () => game.frame(world)[2][0][1]
+  for (let n = 0; n < 60; n++) game.step(world, { p1: sent(camera({ side: 0.6 })) })
+  assert.equal(says(), MIDDLE)
+  for (let n = 0; n < 60 && !game.over(world); n++) game.step(world, { p1: sent(camera({ side: 0.1 })) })
+  assert.equal(says(), 0)
+  assert.equal(world.part, 1)
+  const stubborn = game.world({ ...state, step: 'meet', camera: 'p1' }, { seats })
+  for (let n = 0; n < 260; n++) game.step(stubborn, { p1: sent(camera({ side: 0.6 })) })
+  assert.equal(game.over(stubborn).why, 'done')
+})
+
+test('the 3-2-1 waits for somebody who is not in the middle, 5 s at most', () => {
+  const { play } = watched()
+  const camera = newCamera()
+  assert.equal(play({ steps: 60, give: () => sent(camera({ side: 0.6 })) }).clock, -90)
+  assert.ok(play({ steps: 60, give: n => sent(camera({ side: n < 30 ? 0.6 : 0 })) }).clock > -70)
+  assert.ok(play({ steps: 200, give: () => sent(camera({ side: 0.6 })) }).clock > -50)
+})
+
+test('sitting, the middle is where they sat at the hello, and nobody asks for another', async () => {
+  const { game, seen, play, seats } = watched({ sit: true })
+  const { state } = game.start({ seats, options: {}, now: 0 })
+  const world = game.world({ ...state, step: 'meet', camera: 'p1' }, { seats })
+  const camera = newCamera()
+  while (!game.over(world)) game.step(world, { p1: sent(camera({ side: 0.8, sits: true, sign: 7 })) })
+  const { middles } = game.over(world)
+  assert.equal(middles[0].side, 80)
+  play({ steps: 100, middles, give: () => sent(camera({ side: 0.8, sits: true })) })
+  const [one] = seen.at(-1).places
+  assert.equal(one.side, 0)
+  assert.ok(Math.abs((one.points[1][0] + one.points[2][0]) / 2 - 480) < 10, 'and the TV shows them in the middle')
+})
+
+// ---------------------------------------------------------------- somebody goes away
+
+test('nobody there: everything stands still after 1.2 s, and goes on 0.7 s after they are back', () => {
+  const { seen, play, game } = watched()
+  const camera = newCamera()
+  const stills = []
+  const counts = []
+  play({ steps: 300, give(n, world) {
+    stills.push(game.frame(world)[1][1])
+    counts.push(seen.length)
+    return sent(camera(n >= 150 && n < 220 ? null : {}))
+  } })
+  const from = stills.findIndex(sign => sign === NOBODY)
+  assert.ok(from - 150 >= 35 && from - 150 <= 38, `${from}`)
+  const on = stills.findIndex((sign, i) => i > from && sign === 0)
+  assert.ok(on - 220 >= 20 && on - 220 <= 23, `${on}`)
+  assert.equal(counts[on] - counts[from], 1, 'and the round got nothing meanwhile, but for the step it goes on with')
+})
+
+test('one of two may leave: the other plays on, and the place says that nobody is there', () => {
+  const { seen, play } = watched()
+  const camera = newCamera({ count: 2 })
+  const world = play({ people: 'two', steps: 300, give: n => sent(camera({}, n < 150 ? {} : null)) })
+  assert.equal(world.still, false)
+  assert.deepEqual(seen.at(-1).places.map(({ here }) => here), [true, false])
+  assert.equal(seen.at(-1).places[1].joints, null)
+})
+
+test('a glimpse of 0.4 s without anybody takes nothing away, and too near is not playing', () => {
+  const { seen, play } = watched()
+  const camera = newCamera()
+  play({ steps: 160, give: n => sent(camera(n >= 140 && n < 150 ? null : {})) })
+  assert.ok(seen.every(({ places: [one] }) => one.here && one.joints))
+  const near = play({ steps: 200, give: n => sent(camera({ sign: n < 100 ? 0 : 1 })) })
+  assert.equal(near.still, true)
+})
+
+test('a phone that says nothing is slow, and after 25 s of it everybody can choose a camera again', async () => {
+  const t = await table()
+  openCamera(t)
+  meet(t)
+  const signs = new Set()
+  const outcome = playBodyRound(t, { a: stand, camera: quietAfter(200), onStep: f => signs.add(f[1][1]) })
+  assert.ok(signs.has(SLOW))
+  assert.equal(outcome.why, 'lost')
+  assert.equal(outcome.quiet, true)
+  assert.equal(t.tv().step, 'camera')
+  assert.equal(t.tv().off, true)
+})
+function quietAfter(steps) {
+  const camera = newCamera()
+  let n = 0
+  return (...who) => (n++ > steps / 2 ? undefined : camera(...who))
+}
+
+test('they walk away: the round ends, and the camera stays theirs', async () => {
+  const t = await table()
+  openCamera(t)
+  meet(t)
+  assert.equal(playBodyRound(t, { a: ({ ms }) => (ms < 6_000 ? {} : null) }).why, 'lost')
+  assert.equal(t.tv().step, 'rest')
+  assert.equal(t.state().camera, 'p1')
+})
+
+// ---------------------------------------------------------------- taps, rests, and the end
+
+test('what the camera page goes by, word for word', async () => {
+  const t = await table(two)
+  const body = id => t.phone(id).body
+  assert.deepEqual(body('p1'), { step: 'camera', role: null, people: 2, sit: true })
+  t.act('p1', 'camera', { on: 'soon' })
+  assert.deepEqual([body('p1').role, body('p2').role, t.tv().soon], ['camera', null, true])
+  assert.equal(t.act('p2', 'camera', { on: 'soon' }).code, 'already')
+  assert.equal(t.act('p2', 'thumb').code, 'already')
+  t.act('p1', 'camera', { on: 'yes' })
+  assert.deepEqual([body('p1'), body('p2').role], [{ step: 'meet', role: 'camera', people: 2, sit: true }, 'watch'])
+  meet(t, { b: stand })
+  assert.equal(body('p1').step, 'play')
+  t.skip()
+  assert.equal(body('p1').step, 'rest')
+  t.act('p1', 'camera', { on: 'no' })
+  assert.deepEqual([body('p1').step, body('p1').role, t.tv().off], ['camera', null, true])
+})
+
+test('a camera that never comes, and one that goes away in every step', async () => {
+  const never = await table()
+  never.act('p1', 'camera', { on: 'soon' })
+  never.wait(90_000)
+  assert.deepEqual([never.state().step, never.state().camera], ['camera', null])
+  never.waitForDeadline()
+  assert.equal(never.view().status, 'results')
+  for (const step of ['camera', 'rest']) {
+    const t = await table()
+    t.act('p1', 'camera', { on: 'soon' })
+    if (step === 'rest') { t.act('p1', 'camera', { on: 'yes' }); meet(t); t.skip() }
+    t.leave('p1')
+    assert.deepEqual([t.state().step, t.state().camera], ['camera', null], step)
+  }
+})
+
+test('a rest: a breath first, then both arms up or a tap', async () => {
+  const t = await table()
+  openCamera(t)
+  meet(t)
+  t.skip()
+  assert.equal(t.act('p1', 'again').code, 'not-now')
+  let ticks = 0
+  assert.equal(playBodyRound(t, { a: up, onStep: (f, tick) => { ticks = tick } }).why, 'again')
+  assert.ok(ticks >= 330 && ticks < 340, `${ticks}`)
+  t.skip()
+  t.wait(10_100)
+  assert.ok(t.act('p2', 'again').ok)
+  assert.equal(t.state().round, 3)
+})
+
+test('six rounds at the most, and one that nobody starts again ends after 45 s', async () => {
+  const t = await table({}, 1)
+  openCamera(t)
+  assert.equal(playBody(t, { a: helloThen(jump) }).filter(({ result }) => result).length, 6)
+  const once = await table({}, 1)
+  openCamera(once)
+  const outcomes = playBody(once, { a: stand })
+  assert.equal(outcomes.at(-1).why, 'enough')
+  assert.equal(once.view().status, 'results')
+})
+
+test('with a thumb: no camera, no meet, one person, and the next one can take over', async () => {
+  const t = await table(two)
+  assert.ok(t.act('p2', 'thumb').ok)
+  assert.deepEqual(t.phone('p2').body, { step: 'play', role: 'thumb', people: 1, sit: true })
+  assert.equal(t.tv().phase, 'thumb-play')
+  t.skip()
+  t.wait(4_100)
+  assert.ok(t.act('p1', 'thumb').ok)
+  assert.equal(t.state().thumb, 'p1')
+  const { game } = watched()
+  assert.equal(game.actions.thumb, undefined, 'only in a game that says so')
+})
+
+test('every body game asks who plays in the same words, and none lets a thumb in without a pad', async () => {
+  const { modules, rejected } = await loadModules([MODULES_DIR, new URL('../samples', import.meta.url).pathname])
+  assert.deepEqual(rejected, [])
+  const games = modules.filter(({ manifest }) => manifest.body)
+  assert.ok(games.length > 0)
+  for (const { manifest, rules, files } of games) {
+    const phone = String(files.phone.get(`/games/${manifest.id}/phone.js`).bytes)
+    assert.equal(rules.body.thumb, /\bthumb: \{/.test(phone), `${manifest.id}: thumb in rules.mjs and phone.js`)
+    assert.equal(manifest.thumb === 'none', !rules.body.thumb, `${manifest.id}: "thumb": "none" in game.json without one`)
+  }
+})

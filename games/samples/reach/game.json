@@ -1,0 +1,35 @@
+{
+  "id": "reach",
+  "title": "Star Reach",
+  "goal": "Reach for the stars with your hands!",
+  "group": "everyone",
+  "order": 920,
+  "players": { "min": 1, "max": 8 },
+  "icon": "icon.svg",
+  "points": false,
+  "body": { "sit": true },
+  "doing": {
+    "ready": "Everybody: pick a camera phone",
+    "camera": "Everybody: pick a camera phone",
+    "meet": "One by one: find your place",
+    "play": "One by one: reach for the stars!",
+    "thumb-play": "{actorId}: steer with your thumb",
+    "rest": "Everybody: who plays next?"
+  },
+  "options": [
+    {
+      "key": "people",
+      "label": "Who plays",
+      "value": "one",
+      "values": [
+        { "value": "one", "label": "One at a time" },
+        { "value": "two", "label": "Two side by side" }
+      ]
+    }
+  ],
+  "needs": [],
+  "kind": "live",
+  "phone": ["phone.js", "phone.css"],
+  "tv": ["screen.js", "screen.css"],
+  "server": []
+}
