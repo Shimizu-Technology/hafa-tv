@@ -1318,6 +1318,7 @@ function browserHarness({ rotate = 8000, decode = null, onEvent = null, onChoice
         headers: {
           get: n => n === 'X-Hafa-Photos' ? (plan.key ?? null)
             : n === 'X-Hafa-Photo-Count' ? (plan.count === undefined ? null : String(plan.count))
+            : n === 'X-Hafa-Time' ? (plan.time === undefined ? null : String(plan.time))
             : null
         },
         json: async () => ({
@@ -2057,6 +2058,8 @@ test('host sends home only on active signed heartbeats, ties photo key to photos
   // Older manifest without seconds/message gives today's defaults (8s, null message).
   const r0 = await h.event('pulse')
   assert.deepEqual(JSON.parse(r0.body).home, { seconds: 8, message: null })
+  // The Mac's time comes with the same answers, and with no other.
+  assert.deepEqual([beginRes, focusRes, comparingPulse, r0].map(answer => answer.headers['x-hafa-time']), [undefined, undefined, undefined, String(t0)])
   assert.equal((await h.photo(r0.key, 0)).status, 200)
   const initialSetId = h.fx.setId
   assert.equal((await h.readNow()).setId, initialSetId)
@@ -3204,10 +3207,11 @@ test('a theme that fails costs nothing else: the session, the message and the ph
 // --- New Year at midnight ---
 
 // A page with photos on screen, `at` this time in Guam. `next` lets time pass and notes every change of the clock.
-async function newYearPage(at, { theme, photos = true, calm = false, message = null, signing = 0 } = {}) {
+// `wrong` is how far the TV's own clock is ahead. Then the Mac says its time with every answer.
+async function newYearPage(at, { theme, photos = true, calm = false, message = null, signing = 0, wrong = null, says } = {}) {
   const home = { seconds: 8, message, ...(theme && { theme }) }
-  const page = { home, photos }
-  const b = page.b = browserHarness({ start: Date.parse(at + '+10:00') - 500, calm, signing, onEvent: () => ({ ...(page.photos && { key: 'a'.repeat(32), count: 2 }), home }) })
+  const page = { home, photos, wrong, says }
+  const b = page.b = browserHarness({ start: Date.parse(at + '+10:00') - 500 + wrong, calm, signing, onEvent: () => ({ ...(wrong !== null && { time: page.says ?? b.wall - page.wrong }), ...(page.photos && { key: 'a'.repeat(32), count: 2 }), home }) })
   const load = () => b.images.forEach(image => image.onload?.())
   page.clock = () => b.elements.clock.textContent
   page.seen = []
@@ -3246,6 +3250,159 @@ test('the last ten seconds of the year are counted, the new one is greeted for a
     assert.deepEqual([page.b.elements.greeting.textContent, page.b.elements.date.textContent], ['Happy New Year', 'Friday, January 1'])
     assert.equal(page.b.elements.clock.className, '')
   }
+})
+
+test('with a TV clock that is wrong, midnight and the clock on the screen still go by the Mac', async () => {
+  const midnight = Date.parse('2027-01-01T00:00:00+10:00')
+  for (const wrong of [-26 * 3600000, -95000, -3700, 0, 3700, 30000, 130000, 26 * 3600000]) {
+    const page = await newYearPage('2026-12-31T23:59:45', { wrong })
+    await page.next(90)
+    const from = page.said().indexOf('11:59 PM')
+    assert.ok(from >= 0 && from <= 1, `${wrong} ${page.said()}`)
+    assert.deepEqual(page.said().slice(from), ['11:59 PM', ...COUNT, GREETING, '12:01 AM'], String(wrong))
+    for (const [text, at] of page.seen.slice(from + 1)) {
+      const due = midnight + (text === GREETING ? 0 : text === '12:01 AM' ? 60000 : -1000 * text)
+      assert.ok(at - wrong >= due && at - wrong - due <= 300, `${wrong}: ${text} ${at - wrong - due} ms late`)
+    }
+    assert.equal(page.b.elements.date.textContent, 'Friday, January 1')
+  }
+  // Set in the middle of the count, either way: the Mac's next answer puts it right, and nothing is told twice.
+  for (const step of [-7000, 7000, 3600000]) {
+    const page = await newYearPage('2026-12-31T23:59:45', { wrong: 0 })
+    await page.next(8)
+    page.b.stepWall(step)
+    page.wrong += step
+    await page.next(90)
+    // (The photos leave for a moment when the clock is set back.)
+    assert.deepEqual(page.said(), ['11:59 PM', ...COUNT, GREETING, '12:01 AM'], String(step))
+    assert.ok(page.seen.find(([text]) => text === GREETING)[1] - page.wrong - midnight <= 300)
+  }
+})
+
+test('a TV clock that crosses midnight early takes nothing from the real one', async () => {
+  const midnight = Date.parse('2027-01-01T00:00:00+10:00')
+  // Set forward between two answers, two seconds before midnight.
+  let page = await newYearPage('2026-12-31T23:59:45', { wrong: 0 })
+  await page.next(12.5)
+  page.b.stepWall(4000)
+  page.wrong += 4000
+  await page.next(80)
+  assert.deepEqual(page.said(), ['11:59 PM', ...COUNT, GREETING, '12:01 AM'])
+  assert.ok(Math.abs(page.seen.find(([text]) => text === GREETING)[1] - 4000 - midnight - 150) <= 150)
+
+  // Nothing from the Mac that makes sense for a while: greeted by the TV's clock, and then again when it's true.
+  page = await newYearPage('2026-12-31T23:59:30', { wrong: 35000, says: 'garbage' })
+  assert.equal(page.clock(), GREETING)
+  await page.next(5)
+  page.says = undefined
+  await page.next(90)
+  assert.deepEqual(page.said(), [GREETING, '11:59 PM', ...COUNT, GREETING, '12:01 AM'])
+
+  // The first word from the Mac comes when the TV is a little ahead and has greeted already, down to the last second.
+  for (const wrong of [1800, 4500]) {
+    let again = 0
+    for (const start of ['44', '44.5', '45', '45.5']) {
+      page = await newYearPage('2026-12-31T23:59:' + start, { wrong, says: 'garbage' })
+      while (page.clock() !== GREETING) await page.next(0.25)
+      assert.ok(page.b.wall - wrong < midnight)
+      page.says = undefined
+      await page.next(80)
+      const after = page.said().slice(page.said().indexOf(GREETING) + 1)
+      if (after.length === 1) continue // The first answer came after midnight, and it has been the new year since.
+      again += 1
+      assert.deepEqual(after, [...COUNT.slice(-(after.length - 2)), GREETING, '12:01 AM'], `${wrong} ${start}`)
+      assert.ok(after.length > 2)
+      assert.ok(page.seen.at(-2)[1] - wrong >= midnight && page.seen.at(-2)[1] - wrong - midnight <= 300)
+    }
+    assert.ok(again >= 2, `${wrong}: ${again}`)
+  }
+
+  // Nothing from the Mac for longer than a page would show photos, and just then the TV's clock is set.
+  for (const step of [8000, -8000]) {
+    page = await newYearPage('2026-12-31T23:59:33', { wrong: 0 })
+    await page.next(3)
+    page.says = 'garbage'
+    await page.next(17)
+    page.b.stepWall(step)
+    page.wrong += step
+    await page.next(6)
+    page.says = undefined
+    await page.next(75)
+    assert.deepEqual(page.said(), ['11:59 PM', ...COUNT, GREETING, '12:01 AM'], String(step))
+  }
+})
+
+test('a Mac clock that is set back after midnight brings no second one, and a clock that stands still no storm', async () => {
+  let page = await newYearPage('2026-12-31T23:59:58', { wrong: 0 })
+  await page.next(8)
+  page.wrong += 16000
+  await page.next(100)
+  assert.deepEqual(page.said().filter(text => text === GREETING).length, 1)
+  assert.ok(!page.said().slice(page.said().indexOf(GREETING)).some(text => /^\d+$/.test(text)))
+
+  page = await newYearPage('2026-12-31T23:59:50.500')
+  let writes = 0, text = page.clock()
+  Object.defineProperty(page.b.elements.clock, 'textContent', { get: () => text, set(value) { writes += 1; text = value } })
+  page.b.stepWall(1000 - page.b.wall % 1000) // On the full second, where the next look would be five milliseconds away.
+  for (let i = 0; i < 300; i++) { page.b.stepWall(-5); page.b.advance(5) }
+  assert.ok(writes > 0 && writes <= 30, `${writes} times in a second and a half`)
+})
+
+test('a better answer at the end of the greeting never brings 12:00 back', async () => {
+  const page = await newYearPage('2027-01-01T00:00:30', { theme: 'newyear' })
+  const { hafaBackdrop } = page.b.window
+  const midnight = Date.parse('2027-01-01T00:00:00+10:00')
+  // The Mac wrote its time at the very end of a slow answer, so the page is 940 ms ahead.
+  hafaBackdrop.clock(page.b.wall, page.b.wall, 1880)
+  while (page.clock() !== '12:01 AM') await page.next(0.25)
+  assert.ok(page.b.wall - midnight < 59500)
+  hafaBackdrop.clock(page.b.wall, page.b.wall, 20)
+  assert.equal(page.clock(), '12:01 AM')
+  await page.next(20)
+  assert.deepEqual(page.said(), [GREETING, '12:01 AM'])
+})
+
+test('the theme by date goes by the Mac, and an answer that was on its way while a clock was set says nothing', async () => {
+  const page = await newYearPage('2026-12-30T10:00:00', { wrong: -2 * 86400000 })
+  await page.next(16)
+  assert.equal(page.b.elements.greeting.textContent, 'Happy New Year')
+
+  let skew = 0
+  const start = Date.parse('2026-12-30T10:00:20+10:00')
+  const b = browserHarness({ start, onEvent: () => {
+    b.stepWall(skew)
+    const time = b.wall + (skew ? 180000 : 0)
+    skew = 0
+    return { key: 'a'.repeat(32), count: 2, home: { seconds: 8, message: null }, time }
+  } })
+  await b.activate()
+  skew = 3400
+  await b.heartbeat(2000)
+  assert.equal(skew, 0)
+  assert.equal(b.elements.clock.textContent, '10:00 AM')
+})
+
+test('the quickest answer sets the clock, one it cannot be true with replaces it, and rubbish changes nothing', async () => {
+  const start = Date.parse('2026-12-29T08:30:20+10:00')
+  const b = browserHarness({ start })
+  const says = (host, trip, wall = b.wall) => { b.window.hafaBackdrop.clock(host, wall, trip); return b.elements.clock.textContent }
+  const minute = 60000
+  assert.equal(b.elements.clock.textContent, '8:30 AM')
+  for (const [host, trip, wall] of [[NaN, 10], [0, 10], [Infinity, 10], ['1800000000000', 10], [start + 9 * minute, -1], [start + 9 * minute, 2001],
+    [start + 9 * minute, NaN], [start + 9 * minute, 10, NaN]]) assert.equal(says(host, trip, wall), '8:30 AM', `${host} ${trip} ${wall}`)
+  // `at` is what follows from an answer: the seconds after 8:35.
+  const answer = (at, trip) => says(b.wall + 5 * minute + (at - 20) * 1000 - trip / 2, trip)
+  assert.equal(answer(59.5, 1000), '8:35 AM')
+  assert.equal(answer(60.4, 1200), '8:35 AM', 'a slower one that may well agree changes nothing')
+  assert.equal(answer(60.05, 40), '8:36 AM', 'a quicker one knows better')
+  assert.equal(answer(59.98, 30), '8:36 AM', 'and the clock waits rather than go back a little')
+  assert.equal(answer(170, 1900), '8:37 AM', 'not to be reconciled, so a clock was set')
+  assert.equal(answer(30, 1900), '8:35 AM', 'also back')
+  assert.equal(answer(59.5, 40), '8:35 AM')
+  b.advance(60_000)
+  assert.equal(answer(60.3, 1900), '8:35 AM', 'nothing new, so nothing is written anew either')
+  b.advance(599_000)
+  assert.equal(answer(60.1, 1900), '8:46 AM', 'slower, and the one before is ten minutes old')
 })
 
 test('a page that loads during the count or the minute joins in at the right place, and after it there is nothing', async () => {

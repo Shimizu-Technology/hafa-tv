@@ -434,6 +434,16 @@
         !isFinite(sentMono) || !(nowMono >= sentMono && nowMono < sentMono + PHOTO_LEASE)) return
     try { backdrop.dates(taken && typeof taken === 'object' && !Array.isArray(taken) ? taken : {}, sentMono) } catch (_) {}
   }
+  // The Mac's time, for the clock on the screen and for midnight. A clock that is set while the answer is on its
+  // way says nothing about it. Decoration too.
+  function applyClock(response, sentMono, sentWall) {
+    var gotMono = performance.now(), gotWall = Date.now()
+    if (!publishedPhotos || !backdrop || typeof backdrop.clock !== 'function') return
+    try {
+      var host = response.headers.get('X-Hafa-Time')
+      if (host && Math.abs(gotWall - sentWall - (gotMono - sentMono)) < 250) backdrop.clock(Number(host), gotWall, gotMono - sentMono)
+    } catch (_) {}
+  }
   function request(path, body) {
     var options = {
       method: 'POST', headers: {'Content-Type': 'application/json'},
@@ -450,6 +460,7 @@
       // A choice has ended the page's photos on the Mac already, and the one on screen stays under the words.
       if (!response.ok && !(atHome() && body && body[0] === selected)) dropPictures()
       if (!response.ok || !live()) throw Error()
+      applyClock(response, sentMono, sentWall)
       return Promise.resolve(response.json()).then(function (data) {
         return { data: data, response: response, sentMono: sentMono, sentWall: sentWall }
       })
