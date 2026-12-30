@@ -1,10 +1,12 @@
+import Combine
 import Foundation
 import Testing
 @testable import HafaTVOperator
 
 private let launchNode = ProcessInfo.processInfo.environment["HAFATV_E2E_NODE"]
 
-@Suite(.enabled(if: launchNode != nil, "Set HAFATV_E2E_NODE to an absolute Node 22.13+ path"))
+@Suite(.enabled(if: launchNode != nil, "Set HAFATV_E2E_NODE to an absolute Node 22.13+ path"),
+       .timeLimit(.minutes(2)))
 struct LaunchPipeEndToEndTests {
     @Test @MainActor func relaunchCrossesHomeAlreadyInPipe() async throws {
         try await withLaunchHome(.home) { home in
@@ -241,9 +243,9 @@ struct LaunchPipeEndToEndTests {
                     await first.session.stop()
                 }
                 if interruption == .stop || interruption == .eof {
-                    // Shutdown must close the child and join the outstanding callback
-                    // before allowing another child to start.
-                    try #require(await launchUntil(LaunchPipeRecorder.closeLimit) { first.host.closed && first.session.phase == .stopping })
+                    // Observe the child's EOF before releasing the outstanding
+                    // callback. Start is blocked until the callback returns.
+                    try #require(await first.host.waitForEOF())
                     #expect(!first.session.allows(.start))
                     first.session.perform(.start)
                     #expect(first.launch.calls == 1)
@@ -387,6 +389,7 @@ private final class LaunchPipeRecorder: HostChannel, @unchecked Sendable {
     private let lock = NSLock()
     private var sent: [Data] = []
     private var received: [HostOutput] = []
+    private let stdoutEnd = AsyncStream<Bool>.makeStream(bufferingPolicy: .bufferingNewest(1))
     @MainActor var beforeHome: (() async -> Void)?
     var exitedCleanly: Bool { process.exitedCleanly }
     @MainActor var beforeGrant: ((Data) -> Void)?
@@ -414,6 +417,8 @@ private final class LaunchPipeRecorder: HostChannel, @unchecked Sendable {
                 lock.withLock { received.append(output) }
                 continuation.yield(output)
             }
+            stdoutEnd.continuation.yield(output.last == .closed)
+            stdoutEnd.continuation.finish()
             continuation.finish()
         }
         return stream
@@ -429,9 +434,11 @@ private final class LaunchPipeRecorder: HostChannel, @unchecked Sendable {
 
     private var output: [HostOutput] { lock.withLock { received } }
     private var input: [Data] { lock.withLock { sent } }
-    // HostProcess may use three grace intervals to close, terminate and reap.
-    static let closeLimit = HostProcess.grace * 3 + .seconds(1)
-    var closed: Bool { output.last == .closed }
+    @MainActor func waitForEOF() async -> Bool {
+        if output.last == .closed { return true }
+        var end = stdoutEnd.stream.makeAsyncIterator()
+        return await end.next() ?? false
+    }
     var writes: [LaunchWrite] { input.compactMap { try? JSONDecoder().decode(LaunchWrite.self, from: $0) } }
     var resultWrites: [LaunchWrite] { writes.filter { $0.action == "launchAccepted" || $0.action == "launchNotSent" } }
     var events: [HostEvent] {
@@ -487,8 +494,19 @@ private struct LaunchRun {
     }
 
     func waitFor(_ state: String) async throws -> HostEvent {
-        try #require(await launchUntil { session.machine.state?.rawValue == state })
-        return try #require(session.machine.event)
+        let (events, continuation) = AsyncStream<HostEvent>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        let observation = session.$machine.combineLatest(session.$phase).sink { machine, phase in
+            if let event = machine.event, event.state.rawValue == state {
+                continuation.yield(event)
+                continuation.finish()
+            } else if phase == .stopped {
+                continuation.finish()
+            }
+        }
+        defer { observation.cancel() }
+        var iterator = events.makeAsyncIterator()
+        return try #require(await iterator.next(),
+            "Expected \(state), last child states: \(host.events.map(\.state)), notice: \(String(describing: session.notice))")
     }
 
     func launchPending(call: Int) async throws -> HostEvent {
@@ -598,6 +616,6 @@ private func runLaunchChild(_ session: OperatorSession, clock: LaunchClock, laun
     session.perform(.stop)
     launch.drain()
     await session.stop()
-    try #require(await launchUntil(LaunchPipeRecorder.closeLimit) { host.closed })
+    try #require(await host.waitForEOF())
     try host.expectWire()
 }

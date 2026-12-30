@@ -17,7 +17,7 @@ private final class Subject {
     func recordRefused(at now: TimeInterval) { value.recordRefused(at: now) }
 }
 
-@Suite struct PageRecoveryTests {
+@Suite(.timeLimit(.minutes(2))) struct PageRecoveryTests {
     @Test func dueOnlyAfterTheQuietTimeOnOurOwnPage() {
         let recovery = Subject()
         #expect(!recovery.isDue(look(), at: 100))

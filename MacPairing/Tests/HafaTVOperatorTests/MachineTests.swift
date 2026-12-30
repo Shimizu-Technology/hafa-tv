@@ -22,7 +22,7 @@ private func activeMachine() throws -> OperatorMachine {
     return m
 }
 
-@Test func fullRehearsalRound() throws {
+@Test(.timeLimit(.minutes(2))) func fullRehearsalRound() throws {
     var m = OperatorMachine()
     #expect(m.command(.start, at: at(0)) == nil)
     try m.receive(line(0, .idle), at: at(0))
@@ -45,7 +45,7 @@ private func activeMachine() throws -> OperatorMachine {
     #expect(m.remaining(at: at(9100)) == .milliseconds(9900))
 }
 
-@Test func matchClosesAtTheLocalDeadline() throws {
+@Test(.timeLimit(.minutes(2))) func matchClosesAtTheLocalDeadline() throws {
     var m = OperatorMachine()
     try m.receive(line(0, .idle), at: at(0))
     _ = m.command(.start, at: at(1500), pressed: at(0))
@@ -57,7 +57,7 @@ private func activeMachine() throws -> OperatorMachine {
     #expect(m.allows(.stop, at: at(12000)))
 }
 
-@Test func changedComparisonRearms() throws {
+@Test(.timeLimit(.minutes(2))) func changedComparisonRearms() throws {
     var m = OperatorMachine()
     try m.receive(line(0, .idle), at: at(0))
     _ = m.command(.start, at: at(0))
@@ -67,7 +67,7 @@ private func activeMachine() throws -> OperatorMachine {
     #expect(m.allows(.match, at: at(1750)))
 }
 
-@Test func staleAndUnsolicitedEventsAreViolations() throws {
+@Test(.timeLimit(.minutes(2))) func staleAndUnsolicitedEventsAreViolations() throws {
     var fresh = OperatorMachine()
     for state in [HostState.waiting, .comparing, .active, .selected,
                   .confirmingJellyfin, .confirmedJellyfin, .acknowledged, .ended] {
@@ -82,7 +82,7 @@ private func activeMachine() throws -> OperatorMachine {
     #expect(fresh.state == .idle && fresh.event?.revision == 3)
 }
 
-@Test func warningBlocksLaunchesUntilAcknowledged() throws {
+@Test(.timeLimit(.minutes(2))) func warningBlocksLaunchesUntilAcknowledged() throws {
     var m = OperatorMachine()
     try m.receive(line(0, .warning), at: at(0))
     #expect(!m.allows(.start, at: at(0)) && !m.allows(.relaunch, at: at(0))
@@ -95,7 +95,7 @@ private func activeMachine() throws -> OperatorMachine {
     #expect(m.allows(.start, at: at(200)) && !m.allows(.relaunch, at: at(200)))
 }
 
-@Test func delayedJournalReplyKeepsOriginalWindowForStartAndRelaunch() throws {
+@Test(.timeLimit(.minutes(2))) func delayedJournalReplyKeepsOriginalWindowForStartAndRelaunch() throws {
     var m = OperatorMachine()
     try m.receive(line(0, .idle), at: at(0))
     for (action, offset, revision) in [(OperatorAction.start, 0, 1), (.relaunch, 11000, 5)] {
@@ -113,7 +113,7 @@ private func activeMachine() throws -> OperatorMachine {
     }
 }
 
-@Test func stopAlwaysWorksOnceTheRevisionIsKnown() throws {
+@Test(.timeLimit(.minutes(2))) func stopAlwaysWorksOnceTheRevisionIsKnown() throws {
     var m = OperatorMachine()
     #expect(m.command(.stop, at: at(0)) == nil)
     try m.receive(line(7, .idle), at: at(0))
@@ -131,7 +131,7 @@ private func activeMachine() throws -> OperatorMachine {
     }
 }
 
-@Test func refusalEchoCannotExtendDeadlineOrAuthorizeAnotherStart() throws {
+@Test(.timeLimit(.minutes(2))) func refusalEchoCannotExtendDeadlineOrAuthorizeAnotherStart() throws {
     var m = OperatorMachine()
     try m.receive(line(1, .idle), at: at(0))
     _ = m.command(.start, at: at(0))
@@ -147,7 +147,7 @@ private func activeMachine() throws -> OperatorMachine {
     #expect(m.allows(.relaunch, at: at(10200)))
 }
 
-@Test func jellyfinConfirmationFlowAndRelaunchAfterConfirmed() throws {
+@Test(.timeLimit(.minutes(2))) func jellyfinConfirmationFlowAndRelaunchAfterConfirmed() throws {
     var m = try activeMachine()
     #expect(!m.allows(.confirmJellyfin, at: at(1100)))
     try m.receive(line(4, .confirmingJellyfin), at: at(2000))
@@ -177,7 +177,7 @@ private func activeMachine() throws -> OperatorMachine {
     #expect(m.remaining(at: at(4100)) == .milliseconds(9900))
 }
 
-@Test func jellyfinConfirmationClosesLocallyAndWarnsOnExpiry() throws {
+@Test(.timeLimit(.minutes(2))) func jellyfinConfirmationClosesLocallyAndWarnsOnExpiry() throws {
     var m = try activeMachine()
     try m.receive(line(4, .confirmingJellyfin), at: at(2000))
     // Echo cannot reset arming or extend the 10-second window.
@@ -203,7 +203,7 @@ private func activeMachine() throws -> OperatorMachine {
     #expect(!m.allows(.start, at: at(12400)) && m.allows(.relaunch, at: at(12400)))
 }
 
-@Test func unsolicitedJellyfinStatesAreRefusedAndLeaveMachineUnchanged() throws {
+@Test(.timeLimit(.minutes(2))) func unsolicitedJellyfinStatesAreRefusedAndLeaveMachineUnchanged() throws {
     // 1. confirmingJellyfin cannot follow idle, waiting, comparing, selected, warning, acknowledged, ended, failed.
     var fromIdle = OperatorMachine()
     try fromIdle.receive(line(0, .idle), at: at(0))
@@ -259,7 +259,7 @@ private func activeMachine() throws -> OperatorMachine {
     #expect(m.state == .confirmingJellyfin && m.event?.revision == 9)
 }
 
-@Test func racingRelaunchFromActiveAcceptsConfirmingJellyfin() throws {
+@Test(.timeLimit(.minutes(2))) func racingRelaunchFromActiveAcceptsConfirmingJellyfin() throws {
     var m = try activeMachine()
     // Operator presses Relaunch just as the viewer chose Jellyfin on the prior active screen.
     #expect(text(m.command(.relaunch, at: at(2000))) == "{\"action\":\"relaunch\",\"revision\":3}\n")
@@ -269,7 +269,7 @@ private func activeMachine() throws -> OperatorMachine {
     #expect(throws: ProtocolViolation.unsolicited) { try m.receive(line(5, .waiting), at: at(2200)) }
 }
 
-@Test func jellyfinConfirmRefusalExpiresWithoutImplicitRetry() throws {
+@Test(.timeLimit(.minutes(2))) func jellyfinConfirmRefusalExpiresWithoutImplicitRetry() throws {
     var m = try activeMachine()
     try m.receive(line(4, .confirmingJellyfin), at: at(2000))
     #expect(text(m.command(.confirmJellyfin, at: at(3000))) == "{\"action\":\"confirmJellyfin\",\"revision\":4}\n")
@@ -283,7 +283,7 @@ private func activeMachine() throws -> OperatorMachine {
     #expect(m.state == .confirmedJellyfin)
 }
 
-@Test func recoveredOpeningNeedsAnotherExplicitRelaunch() throws {
+@Test(.timeLimit(.minutes(2))) func recoveredOpeningNeedsAnotherExplicitRelaunch() throws {
     var machine = OperatorMachine()
     try machine.receive(line(1, .idle), at: at(0))
     #expect(machine.command(.start, at: at(0)) != nil)
@@ -296,7 +296,7 @@ private func activeMachine() throws -> OperatorMachine {
     #expect(machine.state == .waiting)
 }
 
-@Test func anotherTVsWarningCannotBeAcknowledgedHere() throws {
+@Test(.timeLimit(.minutes(2))) func anotherTVsWarningCannotBeAcknowledgedHere() throws {
     for (set, allowed) in [("", true), (#","set":"this""#, true), (#","set":"unknown""#, true), (#","set":"other""#, false)] {
         var m = OperatorMachine(supervised: true)
         try m.receive(line(0, .warning, set), at: at(0))

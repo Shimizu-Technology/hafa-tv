@@ -54,6 +54,7 @@ package final class SevenDuplexChannel: @unchecked Sendable {
     private var readerTask: Task<Void, Never>?
     private var closeTask: Task<Void, Never>?
     private var nativeCloseWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
+    var isWaitingForNativeClose: Bool { lock.withLock { !nativeCloseWaiters.isEmpty } }
 
     /// Uses the existing `HostProcess` with the opt-in duplex child line limit and strict
     /// rejection of truncated trailing lines at EOF.

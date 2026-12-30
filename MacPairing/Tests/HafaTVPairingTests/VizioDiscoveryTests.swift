@@ -12,7 +12,7 @@ private func socket(_ first: UInt8, _ second: UInt8, port: UInt16 = 7345) -> Dat
     return withUnsafeBytes(of: raw) { Data($0) }
 }
 
-@Test func privateCandidatesOnly() throws {
+@Test(.timeLimit(.minutes(2))) func privateCandidatesOnly() throws {
     for (a,b): (UInt8,UInt8) in [(10,0), (10,255), (172,16), (172,31), (192,168)] {
         for port: UInt16 in [7345,9000] {
             let value = try #require(VizioCandidate(socket: socket(a,b,port: port), advertisedPort: Int(port)))
@@ -28,7 +28,7 @@ private func socket(_ first: UInt8, _ second: UInt8, port: UInt16 = 7345) -> Dat
     }
 }
 
-@Test func rejectsMalformedAndInconsistentSockets() {
+@Test(.timeLimit(.minutes(2))) func rejectsMalformedAndInconsistentSockets() {
     let valid = socket(10,0)
     var wrongLength = valid
     wrongLength[0] = 0
@@ -63,7 +63,7 @@ private func waitUntil(_ condition: @MainActor () -> Bool) async throws {
     }
 }
 
-@Test @MainActor func browseReturnsEveryCandidateThenCleansUp() async throws {
+@Test(.timeLimit(.minutes(2))) @MainActor func browseReturnsEveryCandidateThenCleansUp() async throws {
     let browser = FakeBrowser()
     let service = VizioDiscovery(duration: .milliseconds(10)) { browser }
     #expect(browser.fail == nil)

@@ -37,7 +37,7 @@ private func activeFavoritesMachine() throws -> OperatorMachine {
     return m
 }
 
-@Test @MainActor func favoritesBannerGuidanceAndActionHelpAreTruthful() {
+@Test(.timeLimit(.minutes(2))) @MainActor func favoritesBannerGuidanceAndActionHelpAreTruthful() {
     let banner = RehearsalBanner.text(page: .favorites)
     #expect(banner.symbol == "tv")
     #expect(banner.title == "Seven favorites · Supervised TV launcher")
@@ -79,7 +79,7 @@ private func activeFavoritesMachine() throws -> OperatorMachine {
     #expect(OperatorView.footerText(page: .jellyfin).contains("may interrupt playback. It does not sign anyone out of Jellyfin."))
 }
 
-@Test @MainActor func favoritesOpeningAndActivationCopyUsesSingleTenSecondWindow() throws {
+@Test(.timeLimit(.minutes(2))) @MainActor func favoritesOpeningAndActivationCopyUsesSingleTenSecondWindow() throws {
     var m = OperatorMachine(supervised: true, awaitsActivation: true, favorites: true)
 
     let stopped = Copy(machine: m, phase: .stopped, page: .favorites)
@@ -171,7 +171,7 @@ private func activeFavoritesMachine() throws -> OperatorMachine {
     #expect(failedCopy.detail.contains("Quick Connect enabled") && failedCopy.detail.contains("TV connection"))
 }
 
-@Test @MainActor func favoritesCountdownMatchesSingleTenSecondWindow() throws {
+@Test(.timeLimit(.minutes(2))) @MainActor func favoritesCountdownMatchesSingleTenSecondWindow() throws {
     for state in [HostState.idle, .launchPending, .waiting, .matchSaved, .active, .nativePending, .acknowledged] {
         #expect(Countdown.kind(state, page: .favorites) == .launch, "\(state)")
     }
@@ -206,7 +206,7 @@ private func activeFavoritesMachine() throws -> OperatorMachine {
             == "About 7 s left to confirm Jellyfin on this Mac")
 }
 
-@Test @MainActor func favoritesNativeCopyAndVoiceOverNeverClaimUnverifiedLaunchCredit() throws {
+@Test(.timeLimit(.minutes(2))) @MainActor func favoritesNativeCopyAndVoiceOverNeverClaimUnverifiedLaunchCredit() throws {
     for tile in nonJellyfinTiles {
         var pending = try activeFavoritesMachine()
         try pending.receive(tileLine(6, .nativePending, tile), at: at(2000))
@@ -267,7 +267,7 @@ private func activeFavoritesMachine() throws -> OperatorMachine {
     #expect(!fallback.detail.localizedCaseInsensitiveContains("simulat"))
 }
 
-@Test @MainActor func favoritesJellyfinConfirmationIsLiveAndTruthful() throws {
+@Test(.timeLimit(.minutes(2))) @MainActor func favoritesJellyfinConfirmationIsLiveAndTruthful() throws {
     let livePanel = JellyfinConfirmationPanel.text(page: .favorites)
     #expect(livePanel == JellyfinConfirmationPanel.text(live: true))
     #expect(livePanel == JellyfinConfirmationPanel.text(page: .jellyfin))
@@ -306,7 +306,7 @@ private func activeFavoritesMachine() throws -> OperatorMachine {
     #expect(signedOutConfirmed.headline == "Signed-out view confirmed")
 }
 
-@Test @MainActor func favoritesWarningsRecoveryAndNoticesPreserveSafetyCopy() throws {
+@Test(.timeLimit(.minutes(2))) @MainActor func favoritesWarningsRecoveryAndNoticesPreserveSafetyCopy() throws {
     // 1. Warning on this TV (explicit `this` or legacy nil).
     for extra in ["", #","set":"this""#] {
         var m = try activeFavoritesMachine()
@@ -372,7 +372,7 @@ private func activeFavoritesMachine() throws -> OperatorMachine {
     #expect(jellyCopy.detail.contains("launcher or a Jellyfin opening"))
 }
 
-@Test @MainActor func cleanupFailureIsAnnouncedOnceAlongsideStop() {
+@Test(.timeLimit(.minutes(2))) @MainActor func cleanupFailureIsAnnouncedOnceAlongsideStop() {
     let machine = OperatorMachine()
     let failure = NoticeRow.text(.cleanupFailed, page: .favorites)
     let stopped = Copy(machine: machine, phase: .stopped, notice: .stopped, page: .favorites, cleanupFailed: true)

@@ -58,6 +58,7 @@ private func verified(_ adapter: RecordingAdapter) async throws -> PairingModel 
 }
 
 @MainActor
+@Suite(.timeLimit(.minutes(2)))
 struct FavoriteRecordingModelTests {
     @Test func aSavedAppIsReportedAndTheTVStaysVerified() async throws {
         let adapter = RecordingAdapter()

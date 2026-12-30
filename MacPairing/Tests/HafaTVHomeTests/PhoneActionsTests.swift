@@ -1055,7 +1055,8 @@ private struct Harness {
 
 // MARK: - Tests
 
-@Suite(.serialized)
+@Suite(.serialized,
+       .timeLimit(.minutes(2)))
 struct PhoneActionsTests {
 
     @MainActor
@@ -2905,7 +2906,8 @@ struct PhoneActionsTests {
 
 // MARK: - The remote
 
-@Suite(.serialized)
+@Suite(.serialized,
+       .timeLimit(.minutes(2)))
 struct RemoteKeyActionTests {
     @MainActor
     private func waitForScreen(_ h: Harness, _ on: WireOn) async -> Bool {

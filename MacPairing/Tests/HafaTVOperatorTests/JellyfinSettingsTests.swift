@@ -40,7 +40,7 @@ private struct Entries {
     func remove() { try? FileManager.default.removeItem(at: folder) }
 }
 
-@Test func onlyPrivateCanonicalIPv4AddressesNameTheServer() {
+@Test(.timeLimit(.minutes(2))) func onlyPrivateCanonicalIPv4AddressesNameTheServer() {
     for good in ["10.0.0.1", "10.255.255.254", "172.16.0.5", "172.31.255.254", "192.168.0.1", "192.168.255.9"] {
         #expect(JellyfinSettings.privateIPv4(good), "\(good)")
     }
@@ -53,7 +53,7 @@ private struct Entries {
     }
 }
 
-@Test func reviewMustBeTheExactApprovedObject() {
+@Test(.timeLimit(.minutes(2))) func reviewMustBeTheExactApprovedObject() {
     #expect(JellyfinSettings.approvedReview(approved))
     // Pretty-printed input from a local settings file is the same review.
     let pretty = "{\n  " + approved.dropFirst().dropLast().replacingOccurrences(of: ",", with: ",\n  ") + "\n}\n"
@@ -87,7 +87,7 @@ private struct Entries {
     }
 }
 
-@Test func bothSettingsAreRequiredAndNeitherIsDefaulted() {
+@Test(.timeLimit(.minutes(2))) func bothSettingsAreRequiredAndNeitherIsDefaulted() {
     let both = synthetic
     for key in ["LOCAL", "NAME", "JELLYFIN"] {
         var changed = both
@@ -102,7 +102,7 @@ private struct Entries {
     #expect(!JellyfinSettings.valid(["JELLYFIN": "10.0.0.40", "JELLYFIN_REVIEW": review([flags[0]: "false"])]))
 }
 
-@Test func eachEntryPassesOnlyItsOwnAllowlist() throws {
+@Test(.timeLimit(.minutes(2))) func eachEntryPassesOnlyItsOwnAllowlist() throws {
     let entries = try Entries()
     defer { entries.remove() }
     let original = Set(HostConfiguration.inherited)
@@ -147,7 +147,7 @@ private struct Entries {
     }
 }
 
-@Test @MainActor func jellyfinCountdownKeepsOneOpeningWindowThroughMatch() {
+@Test(.timeLimit(.minutes(2))) @MainActor func jellyfinCountdownKeepsOneOpeningWindowThroughMatch() {
     // Stage B keeps the original ten-second opening including Match. Only Stage A splits it.
     for state in [HostState.idle, .launchPending, .waiting, .acknowledged, .active] {
         #expect(Countdown.kind(state, page: .jellyfin) == .launch, "\(state)")
@@ -167,7 +167,7 @@ private struct Entries {
     #expect(Countdown.text(remaining: .seconds(4), kind: .launch, fixedPage: true) == "4 s left to open the launcher")
 }
 
-@Test @MainActor func jellyfinOperatorWordingIsGenuineAndGuidesExit() {
+@Test(.timeLimit(.minutes(2))) @MainActor func jellyfinOperatorWordingIsGenuineAndGuidesExit() {
     let unconfigured = OperatorSession(configuration: nil)
     for page in [OperatorPage.jellyfin, .fixedPage, .simulated] {
         let card = Copy(session: unconfigured, page: page)
@@ -200,7 +200,7 @@ private struct Entries {
     #expect(!guidance.localizedCaseInsensitiveContains("simulat"))
 }
 
-@Test @MainActor func signedOutCheckCannotApproveThePlaybackReview() {
+@Test(.timeLimit(.minutes(2))) @MainActor func signedOutCheckCannotApproveThePlaybackReview() {
     var environment = synthetic
     let options = ["signedOutCheck": "true", "browserCompatible": "false", "tvLayoutVerified": "false"]
     environment["JELLYFIN_REVIEW"] = review(options)

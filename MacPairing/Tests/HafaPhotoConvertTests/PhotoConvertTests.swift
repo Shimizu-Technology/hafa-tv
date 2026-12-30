@@ -413,7 +413,7 @@ private func assertSilent(
 
 // MARK: - Tests
 
-@Test func convertsJPEGHEICPNGWebPAndStripsAllMetadata() throws {
+@Test(.timeLimit(.minutes(2))) func convertsJPEGHEICPNGWebPAndStripsAllMetadata() throws {
     let converter = PhotoConverter()
     let img = makeQuadrantImage(width: 2400, height: 1600)
 
@@ -512,7 +512,7 @@ private func datedWebP(_ text: String) throws -> Data {
     return Data("RIFF".utf8) + Data(bytes: &length, count: 4) + Data("WEBP".utf8) + out
 }
 
-@Test func tellsTheCamerasDateAndNeverPutsItInThePictures() throws {
+@Test(.timeLimit(.minutes(2))) func tellsTheCamerasDateAndNeverPutsItInThePictures() throws {
     let converter = PhotoConverter()
     func taken(_ data: Data) throws -> String? {
         let pair = try converter.convertData(data)
@@ -562,7 +562,7 @@ private func datedWebP(_ text: String) throws -> Data {
     }
 }
 
-@Test func acceptsGainMapAndTrailingDataOnInputButStripsFromOutput() throws {
+@Test(.timeLimit(.minutes(2))) func acceptsGainMapAndTrailingDataOnInputButStripsFromOutput() throws {
     let converter = PhotoConverter()
     let mainImg = makeQuadrantImage(width: 240, height: 160)
 
@@ -621,7 +621,7 @@ private func datedWebP(_ text: String) throws -> Data {
     #expect(!PhotoConverter.isValidOutputJPEG(outputWithTrailingZero))
 }
 
-@Test func strictOutputRejectsDisallowedSegmentsAndPaddedTables() throws {
+@Test(.timeLimit(.minutes(2))) func strictOutputRejectsDisallowedSegmentsAndPaddedTables() throws {
     let converter = PhotoConverter()
     let basePair = try converter.convertData(encodeFixture(image: makeQuadrantImage(width: 64, height: 64), uti: "public.png", includeMetadata: false))
     let clean = basePair.photo
@@ -666,7 +666,7 @@ private func datedWebP(_ text: String) throws -> Data {
     #expect(!PhotoConverter.isValidOutputJPEG(badDRI))
 }
 
-@Test func embeddedThumbnailIsNeverUsedAsMainPicture() throws {
+@Test(.timeLimit(.minutes(2))) func embeddedThumbnailIsNeverUsedAsMainPicture() throws {
     // Encode a 2000x1500 BLUE image with an embedded EXIF thumbnail (160x120 BLUE).
     let blueBuf = NSMutableData()
     let blueDest = CGImageDestinationCreateWithData(blueBuf, "public.jpeg" as CFString, 1, nil)!
@@ -734,7 +734,7 @@ private func datedWebP(_ text: String) throws -> Data {
     #expect(center.g > 180 && center.r < 60 && center.b < 60, "Expected GREEN main picture, got \(center)")
 }
 
-@Test func rejectsMultiImageHEICPassingContainerCheck() throws {
+@Test(.timeLimit(.minutes(2))) func rejectsMultiImageHEICPassingContainerCheck() throws {
     // A 2-image public.heic has major brand 'heic' and UTI 'public.heic', so only the multi-image count check rejects it.
     let buf = NSMutableData()
     let dest = CGImageDestinationCreateWithData(buf, "public.heic" as CFString, 2, nil)!
@@ -754,7 +754,7 @@ private func datedWebP(_ text: String) throws -> Data {
     }
 }
 
-@Test func allEightOrientationsAreDrawnUprightByPixelPosition() throws {
+@Test(.timeLimit(.minutes(2))) func allEightOrientationsAreDrawnUprightByPixelPosition() throws {
     let converter = PhotoConverter()
     let base = makeQuadrantImage(width: 80, height: 40)
 
@@ -810,7 +810,7 @@ private func datedWebP(_ text: String) throws -> Data {
     }
 }
 
-@Test func wideColorDisplayP3ConvertsToSRGB() throws {
+@Test(.timeLimit(.minutes(2))) func wideColorDisplayP3ConvertsToSRGB() throws {
     let converter = PhotoConverter()
     let p3 = CGColorSpace(name: CGColorSpace.displayP3)!
     let ctx = CGContext(
@@ -838,7 +838,7 @@ private func datedWebP(_ text: String) throws -> Data {
     #expect(rgb.r > 210 && rgb.g < 80 && rgb.b < 60)
 }
 
-@Test func transparencyCompositesOntoBlack() throws {
+@Test(.timeLimit(.minutes(2))) func transparencyCompositesOntoBlack() throws {
     let converter = PhotoConverter()
     let srgb = CGColorSpace(name: CGColorSpace.sRGB)!
     let ctx = CGContext(
@@ -865,7 +865,7 @@ private func datedWebP(_ text: String) throws -> Data {
     #expect(right.r > 240 && right.g > 240 && right.b > 240, "Opaque white region must stay white, got \(right)")
 }
 
-@Test func convertsValidAdam7InterlacedPNG() throws {
+@Test(.timeLimit(.minutes(2))) func convertsValidAdam7InterlacedPNG() throws {
     let buf = NSMutableData()
     let dest = CGImageDestinationCreateWithData(buf, "public.png" as CFString, 1, nil)!
     CGImageDestinationAddImage(dest, makeQuadrantImage(width: 65, height: 47), [
@@ -882,7 +882,7 @@ private func datedWebP(_ text: String) throws -> Data {
     #expect(dim.width == 65 && dim.height == 47)
 }
 
-@Test func tinyImageIsNotEnlargedAndPanoramasScaleProperly() throws {
+@Test(.timeLimit(.minutes(2))) func tinyImageIsNotEnlargedAndPanoramasScaleProperly() throws {
     let converter = PhotoConverter()
 
     let tiny = encodeFixture(image: makeQuadrantImage(width: 120, height: 80), uti: "public.png", includeMetadata: false)
@@ -907,7 +907,7 @@ private func datedWebP(_ text: String) throws -> Data {
     #expect(st.width == 480 && st.height == 1)
 }
 
-@Test func gamePicturesAreDrawnAgainInFiveSizesWithNothingHidden() throws {
+@Test(.timeLimit(.minutes(2))) func gamePicturesAreDrawnAgainInFiveSizesWithNothingHidden() throws {
     let converter = PhotoConverter()
     let formats = ["public.jpeg", "public.heic", "public.png"]
     for (width, height) in [(1600, 1000), (1000, 1600)] {
@@ -931,7 +931,7 @@ private func datedWebP(_ text: String) throws -> Data {
     }
 }
 
-@Test func smallGamePicturesAreNeverEnlargedAndStayBlurredUntilTheLast() throws {
+@Test(.timeLimit(.minutes(2))) func smallGamePicturesAreNeverEnlargedAndStayBlurredUntilTheLast() throws {
     for (width, sides) in [(400, [12, 24, 48, 96, 400]), (150, [6, 12, 25, 50, 150]), (3, [1, 1, 1, 1, 3])] {
         let small = encodeFixture(image: makeQuadrantImage(width: width, height: width * 3 / 4), uti: "public.png")
         #expect(try PhotoConverter().convertDataForGames(small).map(jpegDimensions).map(\.width) == sides)
@@ -942,7 +942,7 @@ private func datedWebP(_ text: String) throws -> Data {
     #expect(sizes.map(\.height) == [1, 1, 1, 1, 13])
 }
 
-@Test func gamesCommandWritesFivePrivateFilesOrNone() throws {
+@Test(.timeLimit(.minutes(2))) func gamesCommandWritesFivePrivateFilesOrNone() throws {
     let dir = try makeTempDir()
     defer { try? FileManager.default.removeItem(at: dir) }
     let input = dir.appendingPathComponent("in.jpg").path
@@ -971,7 +971,7 @@ private func datedWebP(_ text: String) throws -> Data {
     #expect(try runCLI(["--games", input] + outputs.dropLast()).status == ConvertFailure.usage.exitCode)
 }
 
-@Test func refusesOver100MegapixelsBeforeDecoding() throws {
+@Test(.timeLimit(.minutes(2))) func refusesOver100MegapixelsBeforeDecoding() throws {
     let width = 10_001
     let height = 10_001
     let rowBytes = 1 + ((width + 7) / 8)
@@ -984,7 +984,7 @@ private func datedWebP(_ text: String) throws -> Data {
     }
 }
 
-@Test func convertsValidUncommonSamplingAndArithmeticJPEGs() throws {
+@Test(.timeLimit(.minutes(2))) func convertsValidUncommonSamplingAndArithmeticJPEGs() throws {
     let converter = PhotoConverter()
     let fixtures: [(name: String, expectedSOF: UInt8, expectedSampling: [JPEGSamplingFactor])] = [
         ("synthetic-411", 0xC0, [JPEGSamplingFactor(h: 4, v: 1), JPEGSamplingFactor(h: 1, v: 1), JPEGSamplingFactor(h: 1, v: 1)]),
@@ -1026,7 +1026,7 @@ private func datedWebP(_ text: String) throws -> Data {
     }
 }
 
-@Test func convertsCompleteProgressiveJPEGsAtManySizesAndRejectsCutShortProgressive() throws {
+@Test(.timeLimit(.minutes(2))) func convertsCompleteProgressiveJPEGsAtManySizesAndRejectsCutShortProgressive() throws {
     let converter = PhotoConverter()
     let sizes = [
         (1, 1), (2, 2), (3, 5), (7, 7), (8, 8), (9, 9),
@@ -1075,7 +1075,7 @@ private func datedWebP(_ text: String) throws -> Data {
     #expect(sawSub8Miss, "Expected at least one cut-short progressive fixture to slip past 1/8 subsample")
 }
 
-@Test func convertsPNGWithBadAncillaryCRCAndExtraDataAfterCompleteImage() throws {
+@Test(.timeLimit(.minutes(2))) func convertsPNGWithBadAncillaryCRCAndExtraDataAfterCompleteImage() throws {
     let converter = PhotoConverter()
     let width = 64
     let height = 64
@@ -1163,7 +1163,7 @@ private func datedWebP(_ text: String) throws -> Data {
     }
 }
 
-@Test func rejectsWhenSelfOutputCheckFails() throws {
+@Test(.timeLimit(.minutes(2))) func rejectsWhenSelfOutputCheckFails() throws {
     let validPNG = encodeFixture(image: makeQuadrantImage(width: 64, height: 64), uti: "public.png", includeMetadata: false)
     let dirtyJPEGWithEXIF = encodeFixture(image: makeQuadrantImage(width: 64, height: 64), uti: "public.jpeg", includeMetadata: true)
     let cleanPair = try PhotoConverter().convertData(validPNG)
@@ -1192,7 +1192,7 @@ private func datedWebP(_ text: String) throws -> Data {
     }
 }
 
-@Test func rejectsWhenImageIOTypeMismatchesContainer() throws {
+@Test(.timeLimit(.minutes(2))) func rejectsWhenImageIOTypeMismatchesContainer() throws {
     // Build a 1-image HEIC body whose ftyp box has major brand 'mif1' (passes container sniff as .heif)
     // and compatible brand 'avci' (causing ImageIO to identify it as 'public.avci', not public.heic/heif).
     let heic = encodeFixture(image: makeQuadrantImage(width: 64, height: 64), uti: "public.heic", includeMetadata: false)
@@ -1218,7 +1218,7 @@ private func datedWebP(_ text: String) throws -> Data {
     }
 }
 
-@Test func realBinaryEnforcesSelfTimeoutViaSIGALRM() throws {
+@Test(.timeLimit(.minutes(2))) func realBinaryEnforcesSelfTimeoutViaSIGALRM() throws {
     let dir = try makeTempDir()
     defer { try? FileManager.default.removeItem(at: dir) }
 
@@ -1290,7 +1290,7 @@ private func datedWebP(_ text: String) throws -> Data {
     #expect(!FileManager.default.fileExists(atPath: outThumb))
 }
 
-@Test func qualityFallbackTo70AndFailOverLimit() throws {
+@Test(.timeLimit(.minutes(2))) func qualityFallbackTo70AndFailOverLimit() throws {
     let w = 640
     let h = 480
     let noisePNG = encodeFixture(image: makeNoiseImage(width: w, height: h), uti: "public.png", includeMetadata: false)
@@ -1309,7 +1309,7 @@ private func datedWebP(_ text: String) throws -> Data {
     }
 }
 
-@Test func rejectsTruncatedCutShortUnsupportedAndAnimatedInputs() throws {
+@Test(.timeLimit(.minutes(2))) func rejectsTruncatedCutShortUnsupportedAndAnimatedInputs() throws {
     let converter = PhotoConverter()
     let img = makeGradientImage(width: 256, height: 256)
 
@@ -1408,7 +1408,7 @@ private func datedWebP(_ text: String) throws -> Data {
     }
 }
 
-@Test func wrongExtensionDecidesByContentOnly() throws {
+@Test(.timeLimit(.minutes(2))) func wrongExtensionDecidesByContentOnly() throws {
     let dir = try makeTempDir()
     defer { try? FileManager.default.removeItem(at: dir) }
 
@@ -1436,7 +1436,7 @@ private func datedWebP(_ text: String) throws -> Data {
     #expect(!FileManager.default.fileExists(atPath: badThumb.path))
 }
 
-@Test func outputSafetyCannotReadAndSelfTimeout() throws {
+@Test(.timeLimit(.minutes(2))) func outputSafetyCannotReadAndSelfTimeout() throws {
     let dir = try makeTempDir()
     defer { try? FileManager.default.removeItem(at: dir) }
 
@@ -1543,7 +1543,7 @@ private func datedWebP(_ text: String) throws -> Data {
     assertSilent(usageRes, "usage error")
 }
 
-@Test func converts48MegapixelHEICWithBoundedMemory() throws {
+@Test(.timeLimit(.minutes(2))) func converts48MegapixelHEICWithBoundedMemory() throws {
     let dir = try makeTempDir()
     defer { try? FileManager.default.removeItem(at: dir) }
 

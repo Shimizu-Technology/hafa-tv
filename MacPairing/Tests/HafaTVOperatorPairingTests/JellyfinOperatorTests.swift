@@ -54,7 +54,7 @@ private func setup(flag: Any? = true, signed: () -> Bool = { true }, node: Any? 
 
 // MARK: Gates
 
-@Test func onlyTheSignedJellyfinBooleanAndApprovedSettingsEnableStageB() throws {
+@Test(.timeLimit(.minutes(2))) func onlyTheSignedJellyfinBooleanAndApprovedSettingsEnableStageB() throws {
     var checks = 0
     let refused: [Any?] = [nil, false, "YES", "true", 1, NSNumber(value: 1), [true], ["HafaTVJellyfin": true]]
     for flag in refused {
@@ -97,7 +97,7 @@ private func setup(flag: Any? = true, signed: () -> Bool = { true }, node: Any? 
     #expect(setup(mode: .fixedRehearsal) == nil)
 }
 
-@Test func stageAIgnoresTheJellyfinSettings() throws {
+@Test(.timeLimit(.minutes(2))) func stageAIgnoresTheJellyfinSettings() throws {
     let fixed = try #require(setup(script: URL(fileURLWithPath: "/synthetic/fixed-rehearsal.mjs"), mode: .fixedRehearsal))
     #expect(Set(fixed.settings.keys) == ["LOCAL", "NAME", "CERT", "KEY", "HOME"])
     var plain = stageB
@@ -107,7 +107,7 @@ private func setup(flag: Any? = true, signed: () -> Bool = { true }, node: Any? 
                   mode: .fixedRehearsal) != nil)
 }
 
-@Test func eachSignedOperatorHasItsOwnIdentity() {
+@Test(.timeLimit(.minutes(2))) func eachSignedOperatorHasItsOwnIdentity() {
     #expect(SignedOperator.jellyfin.identifier == "com.shimizutechnology.hafatv.jellyfin")
     #expect(SignedOperator.fixedRehearsal.identifier == "com.shimizutechnology.hafatv.fixedrehearsal")
     #expect(SignedOperator.jellyfin.flagKey == "HafaTVJellyfin" && JellyfinOperator.flagKey == "HafaTVJellyfin")
@@ -120,7 +120,7 @@ private func setup(flag: Any? = true, signed: () -> Bool = { true }, node: Any? 
     #expect(!FixedRehearsal.signatureValid(.main))
 }
 
-@Test @MainActor func unavailableStageBKeepsPairingOffAndSaysWhatToCheck() async throws {
+@Test(.timeLimit(.minutes(2))) @MainActor func unavailableStageBKeepsPairingOffAndSaysWhatToCheck() async throws {
     // The test runner's bundle has no HafaTVJellyfin key and no Apple signature.
     let model = JellyfinOperator.model(bundle: .main, environment: stageB)
     #expect(model.step == .off && !model.isAuthorized && model.presentation == .jellyfinUnavailable)
@@ -139,7 +139,7 @@ private func setup(flag: Any? = true, signed: () -> Bool = { true }, node: Any? 
 
 // MARK: Wiring
 
-@Test @MainActor func verifiedSessionOpensOnlyTheFixedPageAndForwardsTheApprovedSettings() async throws {
+@Test(.timeLimit(.minutes(2))) @MainActor func verifiedSessionOpensOnlyTheFixedPageAndForwardsTheApprovedSettings() async throws {
     let rig = try Rig()
     defer { rig.files.remove() }
     let session = try await rig.verify(alphaTV.id)
@@ -170,7 +170,7 @@ private func setup(flag: Any? = true, signed: () -> Bool = { true }, node: Any? 
     #expect(rig.tv.targets == [alpha] && rig.hosts.all.count == 1)
 }
 
-@Test @MainActor func matchStaysInsideTheOriginalTenSecondOpening() async throws {
+@Test(.timeLimit(.minutes(2))) @MainActor func matchStaysInsideTheOriginalTenSecondOpening() async throws {
     let rig = try Rig()
     defer { rig.files.remove() }
     let session = try await rig.verify(alphaTV.id)
@@ -196,7 +196,7 @@ private func setup(flag: Any? = true, signed: () -> Bool = { true }, node: Any? 
     await rig.model.stop()
 }
 
-@Test @MainActor func confirmationIsDeliberateOncePerRevisionAndTimely() async throws {
+@Test(.timeLimit(.minutes(2))) @MainActor func confirmationIsDeliberateOncePerRevisionAndTimely() async throws {
     let rig = try Rig()
     defer { rig.files.remove() }
     let session = try await rig.verify(alphaTV.id)
@@ -233,7 +233,7 @@ private func setup(flag: Any? = true, signed: () -> Bool = { true }, node: Any? 
     await rig.model.stop()
 }
 
-@Test @MainActor func lateConfirmationIsRefusedAndTheWarningNeedsAFreshStart() async throws {
+@Test(.timeLimit(.minutes(2))) @MainActor func lateConfirmationIsRefusedAndTheWarningNeedsAFreshStart() async throws {
     let rig = try Rig()
     defer { rig.files.remove() }
     let session = try await rig.verify(alphaTV.id)
@@ -259,7 +259,7 @@ private func setup(flag: Any? = true, signed: () -> Bool = { true }, node: Any? 
     await rig.model.stop()
 }
 
-@Test func stageBReadyNeedsTheTVsAnswerAfterTheSavedMatch() throws {
+@Test(.timeLimit(.minutes(2))) func stageBReadyNeedsTheTVsAnswerAfterTheSavedMatch() throws {
     let start = ContinuousClock.now
     func at(_ ms: Int) -> Instant { start + .milliseconds(ms) }
     func line(_ revision: Int, _ state: String, _ extra: String = "") -> Data {
@@ -311,7 +311,7 @@ private func setup(flag: Any? = true, signed: () -> Bool = { true }, node: Any? 
     #expect(throws: ProtocolViolation.unsolicited) { try m.receive(line(6, "matchSaved"), at: at(11_100)) }
 }
 
-@Test @MainActor func aSlowMatchSaveWaitsForTheTVAndALostPageOffersOnlyRelaunch() async throws {
+@Test(.timeLimit(.minutes(2))) @MainActor func aSlowMatchSaveWaitsForTheTVAndALostPageOffersOnlyRelaunch() async throws {
     let rig = try Rig()
     defer { rig.files.remove() }
     let session = try await rig.verify(alphaTV.id)
@@ -355,7 +355,7 @@ private func setup(flag: Any? = true, signed: () -> Bool = { true }, node: Any? 
     await rig.model.stop()
 }
 
-@Test @MainActor func hostFailureOffersOnlyStopAndActionableChecks() async throws {
+@Test(.timeLimit(.minutes(2))) @MainActor func hostFailureOffersOnlyStopAndActionableChecks() async throws {
     let rig = try Rig()
     defer { rig.files.remove() }
     let session = try await rig.verify(alphaTV.id)
@@ -377,7 +377,7 @@ private func setup(flag: Any? = true, signed: () -> Bool = { true }, node: Any? 
     #expect(rig.tv.targets.isEmpty && host.sent == ["stop"])
 }
 
-@Test @MainActor func aReplacedSelectionKeepsItsOwnTVBinding() async throws {
+@Test(.timeLimit(.minutes(2))) @MainActor func aReplacedSelectionKeepsItsOwnTVBinding() async throws {
     let rig = try Rig()
     defer { rig.files.remove() }
     let first = try await rig.verify(alphaTV.id)
@@ -401,7 +401,7 @@ private func setup(flag: Any? = true, signed: () -> Bool = { true }, node: Any? 
     #expect(rig.tv.targets == [beta])
 }
 
-@Test @MainActor func stageBWordingNeverSaysSimulated() async throws {
+@Test(.timeLimit(.minutes(2))) @MainActor func stageBWordingNeverSaysSimulated() async throws {
     let rig = try Rig()
     defer { rig.files.remove() }
     let session = try await rig.verify(alphaTV.id)
@@ -807,7 +807,7 @@ private final class Rig {
     #expect(!session.allows(.confirmJellyfin))
 }
 
-@Test @MainActor func stageBWarningsStayWithTheirTVAcrossAddressChangesAndReselection() async throws {
+@Test(.timeLimit(.minutes(2))) @MainActor func stageBWarningsStayWithTheirTVAcrossAddressChangesAndReselection() async throws {
     let rig = try Rig()
     defer { rig.files.remove() }
     // TV B cannot acknowledge a warning that belongs to TV A.
