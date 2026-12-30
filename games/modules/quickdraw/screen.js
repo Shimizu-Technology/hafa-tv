@@ -27,8 +27,12 @@
   }
 
   function oval(g, x, y, w, h, fill, stroke, wide) {
+    g.save()
+    g.translate(x, y)
+    g.scale(w, h)
     g.beginPath()
-    g.ellipse(x, y, w, h, 0, 0, Math.PI * 2)
+    g.arc(0, 0, 1, 0, Math.PI * 2)
+    g.restore()
     g.fillStyle = fill
     g.fill()
     if (stroke) {
@@ -224,25 +228,38 @@
     kit.fit(label, x, y, small, w - 14, CREAM)
   }
 
+  function signWord(g, word) {
+    g.font = '900 32px "Helvetica Neue", Helvetica, Arial, sans-serif'
+    g.textAlign = 'center'
+    g.textBaseline = 'middle'
+    g.strokeStyle = INK
+    g.lineJoin = 'round'
+    g.lineWidth = 7
+    g.strokeText(word, 122, 31)
+    g.fillStyle = CREAM
+    g.fillText(word, 122, 31)
+  }
+
   function paintTile(g, move, on, way) {
     var fill = on ? GREEN : '#895a36'
     board(g, 7, 5, 230, 186, fill)
     shape(g, [30, 56, 215, 56, 220, 128, 208, 159, 32, 159, 22, 132], on ? '#c9efd1' : '#ffe7b0', INK, 3)
     if (move === 6) {
       fish(g, 122, 96, way === 0 ? 1 : way, way === 0 ? 0.74 : 0.91)
-      if (way === 0) {
-        line(g, [77, 96, 49, 96, 59, 86], INK, 5)
-        line(g, [49, 96, 59, 106], INK, 5)
-        line(g, [166, 96, 194, 96, 184, 86], INK, 5)
-        line(g, [194, 96, 184, 106], INK, 5)
-      }
+      ;[-1, 1].forEach(function (side) {
+        if (way !== 0 && side !== way) return
+        var tip = 122 + side * 80
+        var end = 122 + side * 65
+        line(g, [122 + side * 51, 96, tip, 96, end, 86], INK, 5)
+        line(g, [tip, 96, end, 106], INK, 5)
+      })
     } else if (move === 7) {
       figureIcon(g, 73, 145, 1, way, INK)
       line(g, [45, 79, 101, 145], RED, 8)
       line(g, [102, 79, 48, 145], RED, 8)
       figureIcon(g, 168, 123, 3, way, INK)
     } else figureIcon(g, 122, move === 2 ? 145 : 123, move, way, INK)
-    kit.fit(WORDS[move], 122, 30, 33, 207, CREAM)
+    signWord(g, WORDS[move])
     if (on) {
       line(g, [20, 171, 30, 180, 45, 163], '#cdffc2', 6)
       line(g, [203, 171, 212, 180, 226, 163], '#cdffc2', 6)
@@ -258,7 +275,7 @@
     if (kind === 1) bird(g, 122, 107, 30, '#ecb267')
     else shape(g, [122, 68, 134, 94, 160, 99, 140, 117, 142, 143, 122, 130, 99, 143, 104, 116, 85, 98, 111, 93], YELLOW, INK)
     line(g, [82, 71, 162, 135], RED, 9)
-    kit.write(kind === 1 ? 'Gull!' : 'Now?', 122, 30, 32, CREAM)
+    signWord(g, kind === 1 ? 'Gull!' : 'Now?')
     line(g, [115, 166, 115, 180], CREAM, 6)
     line(g, [129, 166, 129, 180], CREAM, 6)
   }
@@ -292,10 +309,14 @@
     kit.write('Move on the gecko’s sign', 480, 180, 27, CREAM)
     g.drawImage(tiles[0][on ? 1 : 0][1], 386, 210, 188, 152)
     drawGecko(g, on ? 1 : 0, ms, still)
-    var left = on ? [213, 138] : null
-    puppet(g, view.slots[0], art.standIn({ x: 245, left: left }), { chair: false, wet: 0 })
-    puppet(g, view.people === 2 ? view.slots[1] : 6, art.standIn({ x: 704 }), { chair: false, wet: on ? 1 : 0, villager: view.people === 1, index: 0 })
-    if (on) spray(g, 704, 198, 1, still ? 0.55 : Math.min(1, (ms % 4500 - 1900) / 1700))
+    var left = on ? [194, 116] : null
+    g.save()
+    g.translate(0, 92)
+    g.scale(1, 0.82)
+    puppet(g, view.slots[0], art.standIn({ x: 207, left: left }), { chair: false, wet: 0 })
+    puppet(g, view.people === 2 ? view.slots[1] : 6, art.standIn({ x: 752 }), { chair: false, wet: on ? 1 : 0, villager: view.people === 1, index: 0 })
+    if (on) spray(g, 752, 198, 1, still ? 0.55 : Math.min(1, (ms % 4500 - 1900) / 1700))
+    g.restore()
   }
 
   function decode(code) { return code < 0 ? null : [code % 100 * 10, Math.floor(code / 100) * 10] }
@@ -400,6 +421,9 @@
       if (show[1] === WAIT || show[1] === FAKE) {
         if (early.indexOf(String(EARLY)) !== -1 || early.indexOf(String(TWICE)) !== -1) kit.sound('bonk')
       }
+      if (show[1] === GO && show[4].some(function (status, i) {
+        return status === HIT && (!beat || beat[i] !== String(HIT))
+      })) kit.sound('pop')
       beat = early
     }
   }

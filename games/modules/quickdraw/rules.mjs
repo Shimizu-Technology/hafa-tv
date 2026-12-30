@@ -175,14 +175,15 @@ function judge(lane, track, now, duel, i) {
   }
   const candidate = lane.candidate
   if (candidate) {
-    if (agrees(candidate.after, sample)) lane.hit = candidate
+    if (agrees(candidate.after, sample)) lane.hit = { ...candidate, after: sample }
     else if (sample.at - candidate.after.at > AGREEMENT_MS) lane.candidate = null
     return
   }
   if (!last || sample.at - last.at > MOST_CROSS_MS) return
   const time = crossed(last, sample)
   if (time === null || time < from || time > until) return
-  const hit = { time, before: last, after: sample }
+  const before = lane.history.find(look => look.at >= time - 270 && look.at <= last.at) ?? last
+  const hit = { time, before, after: sample }
   // Both feet, hips and shoulders have to rise together. That can corroborate one short hop at 6 looks/s.
   if (duel.moves[i] === HOP) lane.hit = hit
   else lane.candidate = hit
@@ -329,13 +330,24 @@ const game = bodyGame({
   },
 })
 
-export const { body, actions, start, deadline, advance, act, seat, skip, tv, phone, finished, frame, scene, over } = game
+export const { body, actions, deadline, act, seat, skip, tv, phone, finished, frame, scene, over } = game
+
+export function start(context) {
+  const opening = game.start(context)
+  return { ...opening, state: { ...opening.state, eveningBest: context.kept?.best ?? null } }
+}
+
+export function advance(state, context) {
+  const next = game.advance(state, context)
+  const result = state.step === 'play' ? context.outcome?.result : null
+  if (!result?.solo || result.best === null) return next
+  return { ...next, state: { ...next.state, eveningBest: result.best }, keep: { best: result.best } }
+}
 
 export function world(state, context) {
   const live = game.world(state, context)
   if (live?.round && live.round.people === 1) {
-    live.round.best = state.results.filter(result => result.solo && result.best !== null)
-      .reduce((best, result) => Math.min(best ?? Infinity, result.best), null)
+    live.round.best = state.eveningBest
   }
   return live
 }

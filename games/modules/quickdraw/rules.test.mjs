@@ -259,3 +259,19 @@ test('four near-limit absences still finish without hitting the live runner limi
   const { result } = playBodyRound(table, { a: gone, camera: newCamera({ age: 500 }) })
   assert.ok(result)
 })
+
+test('the solo camera best follows the room from one game to the next', async () => {
+  const table = await startTable({ folder, players: 1 })
+  const fast = helloThen(person(0, 1, { miss: false, reaction: 210 }))
+  openCamera(table)
+  playBodyRound(table, { a: fast })
+  const first = playBodyRound(table, { a: fast })
+  assert.ok(first.result.best > 0)
+  // End the current game by opting out at the rest, then start a new game in the same room.
+  playBodyRound(table, { a: constPose() })
+  table.again()
+  openCamera(table)
+  playBodyRound(table, { a: constPose() })
+  const next = playBodyRound(table, { a: constPose() })
+  assert.equal(next.result.best, first.result.best)
+})
