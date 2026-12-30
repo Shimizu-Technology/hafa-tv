@@ -40,7 +40,7 @@ At 6 pictures per second and 500 ms late with one picture in ten dropped, 100/10
 
 ## Verification
 
-- 17 bowling rules tests and 62 Body and one-how-to tests passed, including the browser camera flows.
+- 17 bowling rules tests and 63 Body and one-how-to tests passed, including the browser camera flows for Bowling and Splat!
 - Twenty recorded rounds across Fruit Bat, Bubble Pop, Crab Freeze and Shape Up produced identical frames and outcomes before and after the Body changes.
 - All 160 simulated matches finished across rooms with 1, 2, 5 and 8 seats. The two-seat median was 191 seconds.
 - The three-frame browser bench went from the ready screen to the final scorecard in 51 seconds.
