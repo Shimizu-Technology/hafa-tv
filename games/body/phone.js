@@ -11,6 +11,7 @@ import './body-art.js'
 const { PAINTS, drawBuddy } = window.HafaBodyArt
 const CAMERA_PAGE = '/camera'
 const CAMERA_NOW = '/camera#now' // Turns the camera on without another button: whoever tapped here has said so.
+const SLOW_MS = 4_000 // The question whether there is a camera page isn't answered for so long.
 const TALL = 260 // How high the picture of the beast is, in its own points.
 
 // An iPad can say it's a Mac. A Mac doesn't have a touch screen.
@@ -18,7 +19,8 @@ const isIPad = () => /iPad/.test(navigator.userAgent) || (/Macintosh/.test(navig
 
 export function bodyPhone({ hello, cheer, thumb: pad = null }) {
   let root, ctx, view, key, parts
-  let hasCamera // Does this server have the camera's page? null until it has answered.
+  let hasCamera // Does this server have the camera's page? null until it has answered, 'late' when it didn't in time.
+  let asked // Each time it's asked, so that a late answer is only for the last time.
   let waiting
   let another // They want another phone or iPad to be the camera, and read how it gets in.
   let closing // Telling the TV that the camera is off.
@@ -38,12 +40,12 @@ export function bodyPhone({ hello, cheer, thumb: pad = null }) {
   }
 
   // A tap that's sent. `act` notes the stage, so it's asked for here and not in the tap.
-  function sender(text, className, action) {
+  function sender(text, className, action, fields = {}) {
     const send = ctx.act(action)
     return button(text, className, async node => {
       node.disabled = true
       ctx.buzz(18)
-      const { ok, code } = await send()
+      const { ok, code } = await send(fields)
       if (ok || !node.isConnected) return
       node.disabled = false
       if (code === 'already') Object.assign(parts.words, { textContent: 'Somebody was quicker!', hidden: false })
@@ -85,7 +87,12 @@ export function bodyPhone({ hello, cheer, thumb: pad = null }) {
     if (cameraId !== null && body.role !== 'camera') {
       return page('watch', { title: 'Look at the TV!', words: `${nameOf(cameraId)} is getting the camera ready` })
     }
-    if (hasCamera === null) return page('choose', { title: 'One moment' })
+    // Whoever plays with a thumb needn't wait for the answer.
+    const byThumb = thumb ? [sender('No camera, my thumb', 'btn-secondary body-small', 'thumb')] : []
+    if (hasCamera === null) return page('choose', { title: 'One moment', buttons: byThumb })
+    if (hasCamera === 'late') {
+      return page('choose', { title: 'The camera page is slow', words: 'Is this phone on the Wi-Fi at home?', buttons: [button('Try again', 'btn-primary body-big', askForCamera), ...byThumb] })
+    }
     if (!hasCamera) {
       // A server without the model of a body has no camera page. Then there's only the thumb, if the game has one.
       return thumb
@@ -105,7 +112,7 @@ export function bodyPhone({ hello, cheer, thumb: pad = null }) {
     const other = button('', 'btn-secondary body-other', () => { another = true; refresh() })
     other.append(ctx.el('span', '', 'Another phone or iPad'), ctx.el('small', '', 'Scan the code on the TV'))
     const row = ctx.el('div', 'body-buttons')
-    row.append(here, other, ...(thumb ? [sender('No camera, my thumb', 'btn-secondary body-small', 'thumb')] : []))
+    row.append(here, other, ...byThumb)
     box.append(ctx.el('h1', 'body-head', 'Which device is the camera?'), line, ctx.el('p', 'body-safe', 'Clear the floor. Mind the ceiling fan. No socks.'), row)
     root.replaceChildren(box)
     parts = { box, words: line, buttons: [] }
@@ -129,19 +136,22 @@ export function bodyPhone({ hello, cheer, thumb: pad = null }) {
   }
 
   function rest() {
-    const { score, unit, line, last, camera, cameraId, actorId, thumb, body } = view
+    const { score, unit, line, last, camera, cameraId, lost, actorId, thumb, body } = view
     const mine = body.role === 'thumb'
     const buttons = []
-    if (!last && (cameraId !== null || mine)) buttons.push(sender('Play again', 'btn-primary body-big', 'again'))
-    if (!last && thumb && cameraId === null && !mine) buttons.push(sender('My turn!', 'btn-primary body-big', 'thumb'))
+    if (!last && !lost && (cameraId !== null || mine)) buttons.push(sender('Play again', 'btn-primary body-big', 'again'))
+    if (!last && thumb && (cameraId === null || lost) && !mine) buttons.push(sender('My turn!', 'btn-primary body-big', 'thumb'))
+    const another = lost && !last ? [sender('Choose the camera again', 'btn-secondary body-small', 'camera', { on: 'no' })] : []
     const who = !mine && actorId ? `${nameOf(actorId)}: ` : ''
     page('rest', {
       title: score === null ? 'Ready?' : `${score} ${unit[score === 1 ? 0 : 1]}!`,
       words: last ? 'That was the last round.' : line === null ? '' : `${who}${line}`,
       face: { left: 0.95, right: 0.95 },
-      buttons,
+      buttons: [...buttons, ...another],
     })
-    if (camera && !last) parts.box.append(ctx.el('p', 'body-more', 'Or both arms up, in front of the TV'))
+    parts.buttons = buttons // These wait for the breath.
+    if (lost && !last) parts.box.append(ctx.el('p', 'body-more', 'The camera is away. Is its screen still on?'))
+    else if (camera && !last) parts.box.append(ctx.el('p', 'body-more', 'Or both arms up, in front of the TV'))
   }
 
   // Nobody can go on before they've had their breath. The server has the last word.
@@ -169,6 +179,21 @@ export function bodyPhone({ hello, cheer, thumb: pad = null }) {
 
   // -------------------------------------------------------------- the shell's part
 
+  // Without an answer the page says so, and what to do. A server that has none answers at once.
+  function askForCamera() {
+    const question = asked = {}
+    const answer = there => {
+      if (asked !== question) return
+      clearTimeout(late)
+      hasCamera = there
+      refresh()
+    }
+    const late = setTimeout(() => answer('late'), SLOW_MS)
+    hasCamera = null
+    refresh()
+    fetch(CAMERA_PAGE, { cache: 'no-store' }).then(res => answer(res.ok), () => answer('late'))
+  }
+
   // This phone's camera ran on a page of its own, and here is another one: so it's off, whatever the TV still thinks.
   // A word sent while a page goes away often doesn't get there.
   async function closeCamera() {
@@ -193,7 +218,7 @@ export function bodyPhone({ hello, cheer, thumb: pad = null }) {
     if (step !== 'camera') another = false
     if (body.role === 'camera' && !(step === 'rest' && last)) void closeCamera()
     // Only what this page is about makes it new: somebody who comes or goes changes nothing under a thumb.
-    const next = JSON.stringify([view.stageNumber, step, body.role, view.cameraId, view.off, last, view.score, view.you.colorSlot, step === 'camera' ? hasCamera : null, another])
+    const next = JSON.stringify([view.stageNumber, step, body.role, view.cameraId, view.off, last, view.lost, view.score, view.you.colorSlot, step === 'camera' ? hasCamera : null, another])
     if (next !== key) {
       key = next
       build()
@@ -207,11 +232,7 @@ export function bodyPhone({ hello, cheer, thumb: pad = null }) {
       ctx = tools
       view = key = parts = waiting = null
       closing = another = false
-      hasCamera = null
-      fetch(CAMERA_PAGE, { cache: 'no-store' }).then(res => res.ok, () => false).then(there => {
-        hasCamera = there
-        refresh()
-      })
+      askForCamera()
     },
     update(next) {
       view = next
@@ -219,7 +240,7 @@ export function bodyPhone({ hello, cheer, thumb: pad = null }) {
     },
     unmount() {
       clearTimeout(waiting)
-      view = parts = null
+      view = parts = asked = null
     },
   }
 }
