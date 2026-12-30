@@ -1,0 +1,37 @@
+{
+  "id": "crab",
+  "title": "Crab Freeze",
+  "goal": "Dance while it snores, then freeze!",
+  "group": "everyone",
+  "order": 7,
+  "players": { "min": 1, "max": 8 },
+  "icon": "icon.svg",
+  "points": false,
+  "body": { "sit": true },
+  "doing": {
+    "ready": "Everybody: pick a camera phone",
+    "camera": "Everybody: pick a camera phone",
+    "meet": "One by one: find your place",
+    "meet-two": "Everybody: two of you, side by side",
+    "play": "Dance, then freeze!",
+    "play-two": "Dance, you two!",
+    "thumb-play": "{actorId}: wiggle, then let go!",
+    "rest": "Everybody: who plays next?"
+  },
+  "options": [
+    {
+      "key": "people",
+      "label": "Who plays",
+      "value": "one",
+      "values": [
+        { "value": "one", "label": "One at a time" },
+        { "value": "two", "label": "Two side by side" }
+      ]
+    }
+  ],
+  "needs": [],
+  "kind": "live",
+  "phone": ["phone.js", "phone.css"],
+  "tv": ["screen.js", "screen.css"],
+  "server": []
+}

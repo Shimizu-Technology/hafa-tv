@@ -1,0 +1,37 @@
+{
+  "id": "bubbles",
+  "title": "Bubble Pop",
+  "goal": "Pop the bubbles with your hands!",
+  "group": "everyone",
+  "order": 6,
+  "players": { "min": 1, "max": 8 },
+  "icon": "icon.svg",
+  "points": false,
+  "thumb": "none",
+  "body": { "sit": true },
+  "doing": {
+    "ready": "Everybody: pick a camera phone",
+    "camera": "Everybody: pick a camera phone",
+    "meet": "One by one: find your place",
+    "meet-two": "Everybody: two of you, side by side",
+    "play": "One by one: pop the bubbles!",
+    "play-two": "Everybody: two pop together!",
+    "rest": "Everybody: who pops next?"
+  },
+  "options": [
+    {
+      "key": "people",
+      "label": "Who plays",
+      "value": "one",
+      "values": [
+        { "value": "one", "label": "One at a time" },
+        { "value": "two", "label": "Two side by side" }
+      ]
+    }
+  ],
+  "needs": [],
+  "kind": "live",
+  "phone": ["phone.js", "phone.css"],
+  "tv": ["screen.js", "screen.css"],
+  "server": []
+}
