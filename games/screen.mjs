@@ -32,6 +32,7 @@ export const SIGN_IN_WINDOW_MS = 10_000
 export const COMPARISON_WINDOW_MS = 15_000
 export const SILENCE_LIMIT_MS = 9_000
 export const END_GAME_SIGNAL = 'End game'
+export const TAKE_OVER_SIGNAL = 'Take over' // What a page that was loaded again signs.
 
 // Skip and Stop end with the last digits of the stage somebody pressed them in. The list of what the TV may sign is
 // fixed, so it can't hold every stage, and one from this many stages ago can't arrive any more.
@@ -56,7 +57,7 @@ export function buildScreenSignals(games) {
       for (const { value } of values) commands.set(`Set ${game} ${key} ${value}`, { type: 'set-up', game, key, value })
     }
   }
-  return { signals: [...commands.keys()], commands }
+  return { signals: [TAKE_OVER_SIGNAL, ...commands.keys()], commands }
 }
 
 const STREAM_PATH_RE = /^\/stream\/([0-9a-f]{32})$/
@@ -220,6 +221,8 @@ export function createTvScreenController({
         lastContactAt: null,
         trial: null,
         matched: false,
+        sessionId: null,
+        challenge: null, // The newest, once a page has signed in.
         streamKey: null,
         finishing: false,
         finishSent: false,
@@ -401,8 +404,14 @@ export function createTvScreenController({
     }
 
     if (path === '/begin') {
-      if (packet !== null || attempt.began) {
-        return deny(req, res)
+      if (packet !== null) return deny(req, res)
+      if (attempt.began) {
+        // The TV loaded its page again, or somebody says so. Asking changes nothing, and the answer is no secret:
+        // the next packet counts only when it's signed with the key of the page that signed in first.
+        if (attempt.challenge === null || !attempt.trial.live()) return deny(req, res)
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify({ id: attempt.sessionId, challenge: attempt.challenge, again: true }))
+        return { isStream: false }
       }
       attempt.began = true
       attempt.beganAt = now()
@@ -411,6 +420,7 @@ export function createTvScreenController({
       if (!start) {
         return deny(req, res)
       }
+      attempt.sessionId = start.id
       schedule()
       res.writeHead(200, { 'Content-Type': 'application/json' })
       res.end(JSON.stringify(start))
@@ -452,6 +462,7 @@ export function createTvScreenController({
 
     const eventTime = now()
     attempt.lastContactAt = eventTime
+    attempt.challenge = reply.challenge
     const eventName = packet[0]
     if (eventName === 'focus') {
       attempt.focusedAt = eventTime
@@ -461,6 +472,8 @@ export function createTvScreenController({
     sendDaemon('shown', attempt.id)
 
     if (reply.state === 'active') {
+      // The page that signed in last has the game: no page before it can open the stream any more.
+      if (eventName === TAKE_OVER_SIGNAL && !attempt.finishing) attempt.streamKey = nextStreamKey()
       if (eventName === 'move' && !attempt.finishing) {
         hub.dispatch({ type: 'remote-key', key: 'move' })
       } else if (signalCommands.has(eventName) && !attempt.finishing) {
