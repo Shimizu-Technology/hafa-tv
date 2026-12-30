@@ -242,10 +242,10 @@ test('the photo screen by keys', { timeout: 150000 }, async t => {
   })
 
   await t.test('midnight comes by the Mac’s clock, however wrong the TV’s own is', async () => {
-    const ahead = Date.parse('2027-01-01T00:00:00+10:00') - 6000 - Date.now()
-    tv.clock = () => Date.now() + ahead
     tv.theme = 'newyear'
     await tvRemote.open(url)
+    const ahead = Date.parse('2027-01-01T00:00:00+10:00') - 8000 - Date.now()
+    tv.clock = () => Date.now() + ahead
     await tvRemote.until("/^[1-6]$/.test(document.getElementById('clock').textContent)")
     await tvRemote.until("document.getElementById('clock').textContent === 'Happy New Year 2027'")
     const late = tv.clock() - Date.parse('2027-01-01T00:00:00+10:00')

@@ -56,21 +56,34 @@
     if (found[3] && (day < 1 || day > new Date(Date.UTC(year, month, 0)).getUTCDate())) return null
     return [year, month, day]
   }
-  // The TV's own clock can be wrong, by minutes too. The Mac says its time with every answer, and `ahead` is what
-  // to add to the clock here. An answer took `trip`, and the Mac wrote it somewhere on the way, so what follows
-  // from it is wrong by half of that at most. The one that was quickest counts, until another one can't be
-  // reconciled with it (one of the clocks was set) or it's ten minutes old. Only what people read goes by this:
-  // how long photos may be shown is measured here alone.
-  var ahead = 0, heard = null
-  function clockNow() { return Date.now() + ahead }
-  function hearClock(host, wall, trip, mono) {
+  // The TV's own clock can be wrong, by minutes too, and can be set at any moment. The Mac says its time with every
+  // answer, and from there on the time that has passed is counted here, not read off the TV's clock. An answer took
+  // `trip`, and the Mac wrote it somewhere on the way, so what follows from it is wrong by half of that at most. The
+  // one that was quickest counts, until another one can't be reconciled with it (the TV slept, or the Mac's clock was
+  // set) or it's ten minutes old. Only what people read goes by this: how long photos may be shown is measured
+  // by the page's own clocks alone.
+  var heard = null, lastHeard = 0, told = 0
+  function theTime() {
+    if (!heard) return Date.now()
+    var mono = monotonic()
+    // That count stands still while a TV sleeps. Without an answer for so long, the TV's clock knows better.
+    return Math.round(heard.time + (mono - lastHeard <= 10000 && mono >= heard.mono ? mono - heard.mono : Date.now() - heard.wall))
+  }
+  // A better answer may take back a second or so. Then the clock waits for it, and never shows a minute twice.
+  function clockNow() {
+    var time = theTime()
+    if (!(time < told && told - time <= 2000)) told = time
+    return told
+  }
+  // True for an answer that changes what the time is. `heard.wrong` says that the time before it can't have been right.
+  function hearClock(host, wall, trip) {
+    var mono = monotonic()
     if (typeof host !== 'number' || !(host > 1.7e12 && host < 4e12) || !isFinite(wall) || !(trip >= 0 && trip <= 2000) || !isFinite(mono)) return false
-    var next = Math.round(host + trip / 2 - wall)
-    if (heard && trip > heard.trip && mono - heard.at < 600000 && mono >= heard.at &&
-        Math.abs(next - ahead) <= (trip + heard.trip) / 2 + 50) return false
-    heard = { trip: trip, at: mono }
-    if (next === ahead) return false
-    ahead = next
+    lastHeard = mono
+    var time = host + trip / 2, off = heard ? Math.abs(time - heard.time - (mono - heard.mono)) : Infinity
+    var wrong = !heard || off > (trip + heard.trip) / 2 + 50
+    if (!wrong && trip > heard.trip && mono - heard.mono < 600000) return false
+    heard = { time: time, mono: mono, wall: wall, trip: trip, wrong: wrong }
     return true
   }
   function ago(n, unit) { return n + ' ' + unit + (n === 1 ? '' : 's') + ' ago' }
@@ -1139,8 +1152,8 @@
   // Midnight. What is due follows from the time alone, so a page that loads late joins in at the right place.
   // `started` is the year this page has greeted and when that began: it's never counted down to or greeted again,
   // whatever the clock does. It ends when the clock on the screen says 12:01, so that never says 12:00 after it, or
-  // after a minute if that clock is set back into the old year. It begins with a photo on screen, but a photo that
-  // leaves for a moment doesn't end it. `lowest` keeps the count to the year `counted` from going back up.
+  // after a minute if that clock is set back into the old year. The count or it begins with a photo on screen, but a photo
+  // that leaves for a moment ends neither. `lowest` keeps the count to the year `counted` from going back up.
   var photoOn = false, started = null, lowest = 10, counted, fireworks = '', midnightTimer
   function midnight(now) {
     if (drawn !== 'newyear') return null
@@ -1150,7 +1163,7 @@
       if (left <= -60000 || (left > 0 && monotonic() - started.at >= 60000)) started.over = true
       return started.over || left >= 60000 ? null : greets
     }
-    if (!photoOn) return null
+    if (!photoOn && counted !== next.year) return null
     if (left <= 0 && left > -60000) {
       started = { year: next.year, at: monotonic() + left }
       return greets
@@ -1165,7 +1178,7 @@
   function follow(now) {
     if (midnightTimer) clearTimeout(midnightTimer)
     var left = toNewYear(now).left
-    if (drawn === 'newyear' && left < 30000 && left > -65000) midnightTimer = setTimeout(tick, (left % 1000 + 1000) % 1000 + 5)
+    if (drawn === 'newyear' && left < 30000 && left > -65000) midnightTimer = setTimeout(tick, Math.max(50, (left % 1000 + 1000) % 1000 + 5))
   }
   // The fireworks a message would cover wait until it's gone, and then each for its own next start ('wait'):
   // they'd be out of turn if they all began again at once, and in the middle of it if they just came back.
@@ -1228,7 +1241,13 @@
     }
     // What the Mac's clock said, what the one here said when that arrived, and how long the answer took.
     window.hafaBackdrop.clock = function (host, wall, trip) {
-      if (hearClock(host, wall, trip, monotonic())) tick()
+      if (!hearClock(host, wall, trip)) return
+      // What was counted or greeted by a time that was wrong, before the year is over, was nothing.
+      if (heard.wrong && toNewYear(theTime()).left > 1000) {
+        started = null
+        counted = undefined
+      }
+      tick()
     }
   }
   if (shortcut) {
