@@ -19,10 +19,9 @@
   var BAR_AUTO_CLOSE_MS = 8000
   var ROUND_OK_GUARD_MS = 600
   var GAME_OVER_HOME_TEXT = 'The games are over. Press Home on the remote.'
-  var LOST_KEY_TEXT = 'This game can’t go on. Press Home on the remote.'
-  var REPLACED_TEXT = 'The game is on another page now. Press Home on the remote.'
+  var STOPPED_TEXT = 'This page can’t go on. Press Home on the remote.'
+  var TAKE_OVER_SIGNAL = 'Take over'
   var KEY_WAIT_MS = 1500
-  var REPLACED_WAIT_MS = 2000
   var AGAIN_TRIES = 3
   var STAGE_MARKS = 20 // As in screen.mjs.
   var STREAM_KEY_RE = /^[0-9a-f]{32}$/
@@ -84,8 +83,7 @@
     MODAL_AUTO_CLOSE_MS: MODAL_AUTO_CLOSE_MS,
     END_GAME_SIGNAL: END_GAME_SIGNAL,
     GAME_OVER_HOME_TEXT: GAME_OVER_HOME_TEXT,
-    LOST_KEY_TEXT: LOST_KEY_TEXT,
-    REPLACED_TEXT: REPLACED_TEXT,
+    STOPPED_TEXT: STOPPED_TEXT,
     isBackKey: isBackKey,
     isEnterKey: isEnterKey,
     isLeftKey: isLeftKey,
@@ -121,6 +119,7 @@
   var session = null
   var pair = null
   var againTries = null // Only on a page that was loaded again, until its first packet counted.
+  var takesOver = false // And until the game is its own.
 
   var active = false
   var closing = false
@@ -364,8 +363,10 @@
     }, SILENCE_TIMEOUT_MS)
   }
 
-  function enterEnded(text) {
+  function enterEnded() {
     if (ended) return
+    // Without word that the games are over, the room may have closed or another page may have it.
+    var text = closing ? GAME_OVER_HOME_TEXT : STOPPED_TEXT
     ended = true
     closing = true
     pendingEndGame = false
@@ -393,7 +394,7 @@
     closeBoxes()
     closeStream()
     setReconnecting(false)
-    renderer.setTerminalMessage(typeof text === 'string' ? text : GAME_OVER_HOME_TEXT, '')
+    renderer.setTerminalMessage(text, '')
   }
 
   function enterClosing() {
@@ -436,16 +437,24 @@
   // Nobody can read the key out, not even this script. Gives null when the browser doesn't keep it.
   function keptKeys(mode, run) {
     return new Promise(function (resolve) {
-      setTimeout(function () { resolve(null) }, KEY_WAIT_MS)
+      var work = null
+      var late = false
       function none() { resolve(null) }
+      // What comes later than this may not write any more: another game may have kept its key by then.
+      setTimeout(function () {
+        late = true
+        try { work.abort() } catch (_) {}
+        none()
+      }, KEY_WAIT_MS)
       try {
         var opening = root.indexedDB.open('hafa-tv', 1)
         opening.onupgradeneeded = function () { opening.result.createObjectStore('keys') }
         opening.onerror = opening.onblocked = none
         opening.onsuccess = function () {
           var db = opening.result
+          if (late) return db.close()
           try {
-            var work = db.transaction('keys', mode)
+            work = db.transaction('keys', mode)
             var asked = run(work.objectStore('keys'))
             work.oncomplete = function () { db.close(); resolve(asked.result) }
             work.onerror = work.onabort = function () { db.close(); none() }
@@ -559,11 +568,6 @@
       }
     })
 
-    // Another page in this browser signs for the game now. This one may not take the stream back.
-    es.addEventListener('replaced', function () {
-      if (stream === es) enterEnded(REPLACED_TEXT)
-    })
-
     es.addEventListener('beat', function () {
       if (stream !== es || ended || closing) return
       heard()
@@ -630,6 +634,7 @@
 
   // 'move' when somebody used the remote since the last one.
   function nextBeat() {
+    if (active && !closing && takesOver) return TAKE_OVER_SIGNAL
     if (!active || closing || !moved) return 'pulse'
     moved = false
     return 'move'
@@ -706,8 +711,11 @@
 
           if (reply.state === 'active') {
             active = true
+            if (eventName === TAKE_OVER_SIGNAL) takesOver = false
             if (reply.closing === true) {
               enterClosing()
+            } else if (takesOver) {
+              immediatePulse = true
             } else if (typeof reply.stream === 'string' && STREAM_KEY_RE.test(reply.stream)) {
               if (streamKey !== reply.stream) {
                 streamKey = reply.stream
@@ -724,12 +732,6 @@
             sending = false
             session = null
             beginSoon()
-            return
-          }
-          // Either it's over or another page signed first, and then `replaced` is on its way. Nothing more is sent.
-          if (!ended && !document.hidden && err && err.fatal && stream && !closing) {
-            streamKey = null // It would take the stream back from that page.
-            setTimeout(enterEnded, REPLACED_WAIT_MS)
             return
           }
           if (ended || document.hidden || (err && err.fatal)) {
@@ -883,8 +885,9 @@
         if (start.again === true) {
           return findKey(start.id).then(function (key) {
             if (ended) return
-            if (!key) return enterEnded(LOST_KEY_TEXT)
+            if (!key) return enterEnded()
             pair = { privateKey: key }
+            takesOver = true
             if (againTries === null) againTries = AGAIN_TRIES
             return sendSigned('pulse')
           })

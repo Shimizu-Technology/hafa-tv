@@ -25,6 +25,7 @@ import {
   SIGN_IN_WINDOW_MS,
   SILENCE_LIMIT_MS,
   STAGE_MARKS,
+  TAKE_OVER_SIGNAL,
   buildScreenSignals,
   createScreenServer,
   createTvScreenController,
@@ -419,6 +420,7 @@ test('the TV that loads its page again goes on with the key it signed in with, a
   const tv = await h.openAndActivate()
   const room = h.hub.getRoom()
   let challenge = tv.challenge
+  let streamKey = tv.streamKey
   for (let time = 1; time <= 3; time++) {
     h.advance(3_000)
     const told = h.sentToDaemon.length
@@ -426,10 +428,22 @@ test('the TV that loads its page again goes on with the key it signed in with, a
     assert.deepEqual(again.data, { id: tv.id, challenge, again: true }, 'and no stream key')
     assert.equal(h.sentToDaemon.length, told, 'asking is no proof, so the TV service hears nothing')
     const pulse = await says(h, tv.signer.signPacket(tv.id, challenge, 'pulse'))
-    assert.deepEqual([pulse.data.state, pulse.data.stream], ['active', tv.streamKey])
+    assert.equal(pulse.data.state, 'active')
     assert.equal(h.sentToDaemon.at(-1).type, 'shown')
+
+    // The stream is its own from now on. When the answer gets lost, the same packet gets the same answer.
+    const packet = tv.signer.signPacket(tv.id, pulse.data.challenge, TAKE_OVER_SIGNAL)
+    const taken = await says(h, packet)
+    assert.match(taken.data.stream, /^[0-9a-f]{32}$/)
+    assert.notEqual(taken.data.stream, streamKey)
+    assert.deepEqual((await says(h, packet)).data, taken.data)
+    assert.equal((await h.call(`/stream/${streamKey}`)).status, 404, 'the page before it')
+    for (let open = 1; open <= 2; open++) assert.equal((await h.call(`/stream/${taken.data.stream}`)).status, 200)
+    const beat = await says(h, tv.signer.signPacket(tv.id, taken.data.challenge, 'pulse'))
+    assert.equal(beat.data.stream, taken.data.stream, 'and stays so')
     assert.equal(h.hub.getRoom(), room)
-    challenge = pulse.data.challenge
+    challenge = beat.data.challenge
+    streamKey = taken.data.stream
   }
 
   // After End game: the way back to the photos goes on too.
@@ -467,7 +481,7 @@ test('while the TV loads its page again nobody else takes its place, hears its s
   for (let time = 0; time < 5; time++) {
     const { data } = await begins(h)
     assert.deepEqual(data, { id: tv.id, challenge, again: true })
-    for (const event of ['focus', 'pulse', 'move', END_GAME_SIGNAL, 'Start match', 'Vizio Home']) {
+    for (const event of ['focus', 'pulse', 'move', TAKE_OVER_SIGNAL, END_GAME_SIGNAL, 'Start match', 'Vizio Home']) {
       const [name, key, signature] = stranger.signPacket(data.id, data.challenge, event)
       assert.equal((await says(h, [name, key, signature])).status, 404, event)
       assert.equal((await says(h, [name, stranger.pub, signature])).status, 404, `${event} with a key`)
@@ -1531,14 +1545,13 @@ test('tv.js retries failed signed requests with exact same bytes after 500 ms, e
     })
     await env.flushMicrotasks()
     assert.equal(eventCalls, 1)
-    assert.equal(env.getTerminal()?.title, 'The games are over. Press Home on the remote.')
+    assert.equal(env.getTerminal()?.title, 'This page can’t go on. Press Home on the remote.')
     await env.advance(2_000)
     assert.equal(eventCalls, 1, '404 must stop immediately without retrying')
   }
 
-  // C. A page that was playing gets a 404: another page of this browser signed first, or the games are over. Which
-  // one shows on the stream within 2 s, and until then it says nothing, sends nothing and opens nothing.
-  for (const replaced of [true, false]) {
+  // C. A page that was playing and is refused stops for good. It says that the games are over only when it was told.
+  for (const isTold of [true, false]) {
     let calls = 0
     let isOver = false
     const env = bootTvDom({
@@ -1551,16 +1564,14 @@ test('tv.js retries failed signed requests with exact same bytes after 500 ms, e
     })
     await env.flushMicrotasks()
     isOver = true
+    if (isTold) env.eventSources[0].emit('state', { viewer: 'tv', status: 'closed' })
+    else env.eventSources[0].onerror() // Its next try is on its way too.
     await env.advance(2_000)
     const before = calls
-    assert.equal(env.getTerminal(), null)
-    await env.advance(1_500)
-    assert.equal(env.getTerminal(), null)
-    if (replaced) env.eventSources[0].emit('replaced', {})
-    else env.eventSources[0].onerror()
-    await env.advance(10_000)
-    assert.equal(env.getTerminal().title, `${replaced ? 'The game is on another page now' : 'The games are over'}. Press Home on the remote.`)
-    assert.deepEqual([calls, env.eventSources.length], [before, 1])
+    assert.equal(env.getTerminal().title, `${isTold ? 'The games are over' : 'This page can’t go on'}. Press Home on the remote.`)
+    const streams = env.eventSources.length
+    await env.advance(20_000)
+    assert.deepEqual([calls, env.eventSources.length], [before, streams])
   }
 })
 
