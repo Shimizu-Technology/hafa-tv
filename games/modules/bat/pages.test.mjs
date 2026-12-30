@@ -53,9 +53,13 @@ test('the thumb can steer, flap twice from one spot and dive', { timeout: 50_000
   const match = await openMatch(t)
   if (!match) return
   const { tv, phone } = match
-  await phone.until("document.querySelector('.game-bat .body-big')?.textContent === 'Play with my thumb'")
-  await phone.run("document.querySelector('.game-bat .body-big').click()")
-  await phone.until("document.querySelector('.body-press')?.textContent === 'Flap!'")
+  // The phone may still show the page of the stage before. Then the server refuses the tap, a new page comes, and one has to
+  // tap again: so it taps until the pad is there.
+  await phone.until(`document.querySelector('.body-press')?.textContent === 'Flap!' || (() => {
+    const button = document.querySelector('.game-bat .body-big:not([disabled])')
+    if (button?.textContent === 'Play with my thumb') button.click()
+    return false
+  })()`, 'the pad')
   await tv.until('window.batFrame?.[0] === 2 && batFrame[1][0] >= 1', 'the bat begins to fly')
 
   for (const [width, height] of sizes) {
