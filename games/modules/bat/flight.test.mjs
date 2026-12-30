@@ -95,5 +95,6 @@ test('flying skills pay off with late looks, and seated flight earns the same fr
   assert.ok(Math.abs(good.score - seated.score) < 2)
   assert.ok(wild.score >= good.score * 0.28 && wild.score <= good.score * 0.42)
   assert.ok(good.rest >= 25 && seated.rest >= 25)
-  assert.ok(good.afterRing >= 1.5 && good.rain >= 3.5)
+  assert.ok(good.afterRing >= 1.5)
+  assert.ok(good.rain > beginner.rain && beginner.rain > idle.rain)
 })

@@ -5,10 +5,11 @@ import { runInNewContext } from 'node:vm'
 
 const source = readFileSync(new URL('screen.js', import.meta.url), 'utf8')
 
-function mount() {
+function mount({ still = true } = {}) {
   let game
   const images = []
   const transforms = []
+  const turns = []
   const words = []
   const sprites = []
   const paths = []
@@ -17,6 +18,7 @@ function mount() {
       return own[key] ?? ((...args) => {
         if (key === 'drawImage') images.push(args)
         if (key === 'translate') transforms.push(args)
+        if (key === 'rotate') turns.push(args[0])
         if (key === 'moveTo') paths.push(args)
         if (key === 'createLinearGradient') return { addColorStop() {} }
       })
@@ -24,7 +26,7 @@ function mount() {
   })
   runInNewContext(source, { window: { HafaBody: { add: (id, value) => { game = value } } } })
   game.mount({
-    still: true,
+    still,
     art: { oval() {} },
     sound() {},
     write: (...args) => words.push(args),
@@ -36,12 +38,12 @@ function mount() {
     },
   })
   paths.length = 0
-  transforms.length = 0
-  const draw = (items, { x = 322, y = 279, ms = 19_000, hint = 0 } = {}) => {
-    const show = [[x, y, 0, 0, 0, 0], 17, items, [], hint]
-    game.draw(g, { from: show, to: show, newest: show, mix: 0.5, ms, people: [] })
+  transforms.length = turns.length = 0
+  const draw = (items, { x = 322, y = 279, ms = 19_000, hint = 0, bank = 0, thumb = false, events = [] } = {}) => {
+    const show = [[x, y, bank, 0, 0, 0], 17, items, events, hint]
+    game.draw(g, { from: show, to: show, newest: show, mix: 0.5, ms, people: thumb ? [{ here: true, joints: null }] : [] })
   }
-  return { draw, images, transforms, words, sprites, paths, demo: () => game.demo(g, 0) }
+  return { draw, images, transforms, turns, words, sprites, paths, demo: () => game.demo(g, 0) }
 }
 
 test('the TV draws the bat at the flight coordinates and all three hazards to the correct side', () => {
@@ -73,4 +75,34 @@ test('the TV shows height guides and cues for high fruit, diving and fruit rain'
   assert.ok(words.some(([label]) => label === 'Arms down to dive'))
   assert.ok(words.some(([label]) => label === 'Fruit rain!'))
   assert.ok(!words.some(([label]) => label === 'Flap to rise'))
+})
+
+test('banking dips the requested wing and the fruit stays at its flight height', () => {
+  const { draw, turns, images, sprites } = mount({ still: false })
+  draw([[0, 1, 421, 352, 0, 0, 0]], { bank: 22 })
+  assert.ok(turns.includes(22 * Math.PI / 180))
+  const fruit = images.find(row => row[0] === sprites[4])
+  assert.equal(fruit[2] + fruit[4] / 2, 352)
+})
+
+test('the rain shows the tree, swarm, thumb dive cue, and a fruit traveling into the bat', () => {
+  const { draw, words, images, sprites } = mount()
+  const event = [1, 1, 440, 335, 66980, 2]
+  draw([], { ms: 950, thumb: true })
+  draw([], { ms: 2400, thumb: true })
+  images.length = 0
+  draw([], { ms: 66960, events: [event], thumb: true, hint: -1 })
+  assert.ok(words.some(([label]) => label === 'Slide down to dive'))
+  assert.ok(!words.some(([label]) => /arms|wing/i.test(label)))
+  assert.ok(images.some(row => row[0] === sprites[10]), 'the rain has a tree')
+  assert.ok(images.some(row => sprites.slice(11, 15).includes(row[0])), 'the rain has a swarm')
+  function fruitCenter() {
+    const [, x, y, w, h] = images.find(row => row[0] === sprites[5])
+    return [x + w / 2, y + h / 2]
+  }
+  assert.deepEqual(fruitCenter(), [440, 335], 'keep drawing the caught fruit across frame interpolation')
+  images.length = 0
+  draw([], { ms: 67140, events: [event], thumb: true })
+  const [x, y] = fruitCenter()
+  assert.ok(x > 322 && x < 440 && y > 279 && y < 335, 'the catch travels through the gap')
 })

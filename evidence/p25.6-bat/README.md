@@ -1,6 +1,24 @@
 # Fruit Bat browser evidence
 
-## Revised flight
+## Final review
+
+[Far fruit catch in the rain](review-3/far-rain-catch.png). The player is flying low with arms down as a mango travels toward the bat. The longer catch distance applies only to the finale.
+
+Eight seeded rounds per pilot, with 10 synthetic looks per second and 300–395 ms of body input delay:
+
+| Pilot | Mean score | Fruit in the rain |
+| --- | ---: | ---: |
+| Stands still | 8.0 | 4.0 |
+| Steers without flapping | 23.9 | 6.0 |
+| Casual thumb | 27.6 | 7.0 |
+| Beginner following cues | 51.0 | 10.5 |
+| Practiced standing | 54.6 | 10.9 |
+| Practiced seated | 54.6 | 10.9 |
+| Flaps continuously without steering | 16.0 | 4.0 |
+
+Practiced pilots spent 25.3 seconds with their arms down and collected 2.8 of the three fruit after a ring. The TV fixture reported a 345 ms camera delay and no browser errors. The bench peaked at 654 drawing calls and 347 bytes per frame. All 130 local tests and 160 room simulations passed. These fixtures use synthetic poses and Chrome.
+
+## Previous flight revision
 
 [Round contact sheet](review-2/round.png), [first screen](review-2/one-ready.png), [firefly ring](review-2/one-ring.png), [dive](review-2/one-dive.png) and [fruit rain](review-2/one-finish.png). Chrome ran the round with synthetic joints and 345 ms of reported capture age. The phone captures show the [thumb pad](review-2/phone-flight-390x844.png) and the [landscape pad](review-2/phone-flight-844x390.png) with the dive instruction.
 

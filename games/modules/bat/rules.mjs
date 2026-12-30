@@ -11,6 +11,8 @@ const FRESH_MS = 620
 const EDGE_MS = 220
 const LAST_LOOK_MS = 320
 const PASS_MS = 500
+const CUE_MS = 1_500
+const CUE_LEAD_MS = 950
 const WING_CHANGE = 9
 const STROKE_MS = 2_300
 const CREST_MS = 670
@@ -32,7 +34,7 @@ const STRETCHES = [
     [4.0, 555, 386, PALM], [5.1, 318, 286, GUAVA], [5.9, 366, 338, GUAVA], [6.7, 416, 412, GUAVA],
   ],
   [
-    [0.7, 530, 289, GUAVA], [1.5, 571, 268, GUAVA], [2.3, 618, 318, GUAVA],
+    [0.7, 530, 289, GUAVA], [1.5, 552, 268, GUAVA], [2.3, 618, 318, GUAVA],
     [4.0, 352, 368, PALM], [5.2, 630, 387, PAPAYA], [6.1, 600, 426, PAPAYA], [7.0, 555, 408, PAPAYA],
   ],
   [
@@ -44,7 +46,7 @@ const STRETCHES = [
     [4.1, 574, 338, OWL], [5.3, 468, 275, MANGO], [6.2, 413, 282, MANGO], [7.0, 366, 348, MANGO],
   ],
   [
-    [0.8, 363, 278, GUAVA], [1.6, 330, 311, GUAVA], [2.4, 303, 365, GUAVA],
+    [0.8, 405, 278, GUAVA], [1.6, 330, 311, GUAVA], [2.4, 303, 345, GUAVA],
     [4.0, 551, 392, CLIFF], [5.1, 336, 407, MANGO], [5.9, 382, 423, MANGO], [6.7, 423, 376, MANGO],
   ],
   [
@@ -94,9 +96,9 @@ export function startFlight(random) {
   return {
     course: makeCourse(random),
     next: 0, ahead: [], trail: [], events: [], seq: 0,
-    at: 0, x: 480, y: 354, height: 354, vx: 0, bank: 0, wings: 0,
+    at: 0, x: 480, y: 354, height: 354, vx: 0, bank: 0, wings: 0, spread: false,
     sample: -Infinity, stroke: null, lastFlap: -Infinity, flapAt: -Infinity, floatTo: 0, foldedSince: null, bumpTo: 0,
-    fruit: 0, rings: 0, catches: 0, flyingHome: false,
+    fruit: 0, rings: 0, catches: 0, flyingHome: false, cue: 0, cueAt: 0,
   }
 }
 
@@ -151,13 +153,14 @@ function fly(round, place, dt) {
   }
   const lean = fresh ? control(place.lean, 20, 67) : 0
   const wingsOut = arms && Math.min(place.left, place.right) > 18
-  const points = arms && Math.min(place.left, place.right) <= 15 && Math.max(place.left, place.right) >= 34
-  let wing = 0
-  if (wingsOut) wing = control(place.left - place.right, 11, 45)
-  if (points) wing = control(place.right - place.left, 13, 48)
-  // Both wings out bank toward the lower one. With a folded wing the other one points the way.
-  const steer = thumb ? control(place.side, 8, 100) : Math.abs(wing) > Math.abs(lean) ? wing : lean
   const folded = arms && Math.max(place.left, place.right) < 20
+  // A deep dip is still a bank. Both arms hanging return to pointing with one arm.
+  if (folded) round.spread = false
+  else if (wingsOut) round.spread = true
+  let wing = 0
+  if (arms && round.spread) wing = control(place.left - place.right, 11, 45)
+  else if (arms && Math.max(place.left, place.right) >= 34) wing = control(place.right - place.left, 13, 48)
+  const steer = thumb ? control(place.side, 8, 100) : Math.abs(wing) > Math.abs(lean) ? wing : lean
   round.foldedSince = folded ? round.foldedSince ?? round.at : null
   const diving = thumb ? place.crouch > 0
     : round.foldedSince !== null && round.at - round.foldedSince >= (round.at < round.floatTo ? 680 : 170)
@@ -193,8 +196,11 @@ function meetItem(round, item, seenAt, fresh) {
   if (seenAt < item.at - EDGE_MS) return
   const past = round.trail.find(p => p.at >= seenAt)
   if (item.kind <= RING) {
-    if (past && near(past.x, past.y, item, item.kind === RING ? 90 : 85, item.kind === RING ? 75 : 63)) {
-      const bonus = item.kind === RING
+    const bonus = item.kind === RING
+    const rain = !bonus && item.at >= SWARM_AT
+    const width = rain ? 130 : bonus ? 90 : 85
+    const height = rain ? 110 : bonus ? 75 : 63
+    if (past && near(past.x, past.y, item, width, height)) {
       round.fruit += bonus ? 3 : 1
       round.rings += Number(bonus)
       round.catches += Number(!bonus)
@@ -232,28 +238,36 @@ export function flyStep(round, [place], { at }) {
     else if (at >= item.at || (!fresh && at >= item.at - EDGE_MS)) meetItem(round, item, place?.seenAt, fresh)
   }
   round.ahead = round.ahead.filter(item => item.state === COMING || at - item.leftAt < PASS_MS)
+  updateCue(round)
   if (!round.flyingHome && at >= SWARM_AT) {
     round.flyingHome = true
     tell(round, FINISH, 480, 200)
   }
 }
 
-// The first reachable target is also the cue on TV. Its height is measured from the bat, not the horizon.
-function hint(round) {
-  const next = round.ahead.find(item => item.state === COMING && !hazard(item.kind) && item.at >= round.at - 200)
-  if (!next || next.at - round.at < 400) return 0
-  if (round.y - next.y > 42) return 1
-  return next.y - round.y > 58 ? -1 : 0
+// Give a new instruction only for an object far enough away to act on. Once shown, keep it legible
+// across a catch or a small change of height.
+function updateCue(round) {
+  const { ahead, at, y, cue, cueAt } = round
+  if (cue !== 0 && at - cueAt < CUE_MS) return
+  const next = ahead.find(item => item.state === COMING && !hazard(item.kind) && item.at - at >= CUE_LEAD_MS)
+  const gap = next ? next.y - y : 0
+  const want = gap < -42 ? 1 : gap > 58 ? -1 : 0
+  const reached = cue === 1 ? gap > -16 : gap < 22
+  if (want !== cue && (cue === 0 || reached || want === -cue)) {
+    round.cue = want
+    round.cueAt = at
+  }
 }
 
-// [flight, fruit, objects, reactions]. Positions and times are integers, and only nearby objects ride in a frame.
+// [flight, fruit, objects, reactions, cue]. Positions and times are integers, and only nearby objects ride in a frame.
 export const showFlight = round => [
   [round.x, round.y, round.bank, round.wings, Math.max(0, 430 - (round.at - round.flapAt)), Math.max(0, round.bumpTo - round.at)].map(Math.round),
   round.fruit,
   round.ahead.filter(item => item.state !== TAKEN).slice(0, 5)
     .map(({ id, kind, x, y, at, state, leftAt }) => [id, kind, x, y, at - round.at, state, state ? round.at - leftAt : 0]),
   round.events.filter(event => round.at - event[4] < 1_150).slice(-2),
-  hint(round),
+  round.cue,
 ]
 
 export const { body, actions, start, deadline, advance, act, seat, skip, tv, phone, finished, world, step, frame, scene, over } = bodyGame({

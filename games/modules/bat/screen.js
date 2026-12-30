@@ -425,21 +425,24 @@
       if (kind === 4) return
       var age = ms - event[4]
       var p = clamp(age / (kind === 3 ? 1020 : 680), 0, 1)
-      if (age < 0 || p === 1) return
+      if ((age < 0 && kind !== 1) || p === 1) return
       var px = kind === 3 ? x : mix(event[2], x, p * 0.45)
       var py = kind === 3 ? y : mix(event[3], y, p * 0.45)
       g.save()
       g.globalAlpha = 1 - p * p
+      if (kind === 1 && p < 0.48) {
+        var travel = smooth(p / 0.48)
+        stamp(g, sprites[event[5]], mix(event[2], x, travel), mix(event[3], y, travel), 1 - travel * 0.43)
+      }
       var spread = kit.still ? 0.38 : p
-      for (var i = 0; i < (kind === 2 ? 14 : 8); i += 1) {
+      var count = age < 0 ? 0 : kind === 2 ? 14 : 8
+      for (var i = 0; i < count; i += 1) {
         var a = i * 2.4
         var u = px + Math.cos(a) * (16 + 86 * spread)
         var v = py + Math.sin(a) * (12 + 52 * spread)
         if (kind === 3) oval(g, u, v, 8, 4, i % 2 ? '#9aba72' : '#d5c479', INK)
         else poly(g, [u-4,v,u,v-7,u+4,v,u,v+7], kind === 2 ? '#ffe38e' : '#fff2c8')
       }
-      if (kind === 1 && p < 0.48) stamp(g, sprites[event[5]], mix(event[2], x, smooth(p / 0.48)),
-        mix(event[3], y, smooth(p / 0.48)), 0.7 * (1 - p))
       if (kind === 3 && event[5]) stamp(g, sprites[0], px + 25 + spread * 63, py + 19 + spread * spread * 85, 0.55)
       if (kind === 2) kit.write('+3', px, py - 42 - spread * 16, 34, CREAM)
       g.restore()
@@ -492,10 +495,8 @@
     badge(g, show[1])
     var thumb = now.people[0] && now.people[0].joints === null && now.people[0].here
     if (ms >= SWARM && ms < 69100) kit.write('Fruit rain!', 480, 82, 31, CREAM)
-    var next = path.filter(function (row) { return row[1] < 4 && row[4] > 400 && !row[5] })[0]
     var cue = show[4] > 0 ? 'Flap to rise' : show[4] < 0 ? (thumb ? 'Slide down to dive' : 'Arms down to dive')
-      : next && next[1] === 3 ? 'Firefly ring'
-      : !thumb && ms < 3700 ? 'Arms out to glide' : !thumb && ms < 9500 ? 'Dip a wing to turn' : ''
+      : !thumb && ms < 1900 ? 'Arms out to glide' : !thumb && ms < 3850 ? 'Dip a wing to turn' : ''
     if (cue) kit.write(cue, 480, 501, 28, CREAM)
   }
 

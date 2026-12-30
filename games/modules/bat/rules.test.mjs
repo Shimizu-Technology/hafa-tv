@@ -99,6 +99,25 @@ test('lean and arm bank steer in either direction, the stronger cue wins, and ab
   }
 })
 
+test('a bank keeps its direction through a deep dip until both arms hang', () => {
+  for (const right of [false, true]) {
+    const { round, tick } = pilot()
+    let last = round.x
+    const side = right ? 1 : -1
+    for (let n = 1; n <= 65; n += 1) {
+      const at = n * 1000 / 30
+      const dipped = Math.max(5, 50 - 45 * Math.max(0, at - 200) / 700)
+      tick(at, look(at - 370, { left: right ? 50 : dipped, right: right ? dipped : 50 }))
+      assert.ok((round.x - last) * side >= 0, `dip at ${dipped} turned the bat the other way`)
+      last = round.x
+    }
+    assert.ok((round.x - 480) * side > 185)
+    see(tick, 2520, () => ({ left: 5, right: 5 }), { start: 2200 })
+    see(tick, 3400, () => ({ left: right ? 50 : 5, right: right ? 5 : 50 }), { start: 2533 })
+    assert.ok((round.x - last) * side < -85, 'after folding both wings, a raised arm points the way')
+  }
+})
+
 test('small camera leans leave the bat on course', () => {
   const { round, tick } = pilot()
   see(tick, 20000, seen => ({ lean: 12 + 8 * Math.sin(seen / 162) }))
@@ -185,6 +204,33 @@ test('the visible inner ring and a near-wing fruit count at their approach posit
   }
 })
 
+test('flight cues hold for 1.5 seconds and skip objects too close to act on', () => {
+  const { round, tick } = pilot([
+    obstacle(MANGO, 2160, 255),
+    { ...obstacle(MANGO, 3070, 432), id: 1 },
+  ])
+  const hint = () => showFlight(round)[4]
+  see(tick, 1300, () => ({}))
+  assert.equal(hint(), 1, 'keep the early climb cue when the dive starts to approach')
+  see(tick, 1700, () => ({}), { start: 1333 })
+  assert.equal(hint(), -1, 'after the hold, cue the reachable dive')
+  see(tick, 2700, () => ({}), { start: 1733 })
+  assert.equal(hint(), -1, 'the established dive cue does not blink out just before contact')
+  const tooClose = pilot([obstacle(MANGO, 900, 255)])
+  see(tooClose.tick, 400, () => ({}))
+  assert.equal(showFlight(tooClose.round)[4], 0)
+})
+
+test('only the finale fruit has the wider and taller catch, and a ring keeps its own edge', () => {
+  for (const [x, y] of [[595, 431], [480, 329]]) {
+    for (const [at, kind, score] of [[64500, MANGO, 0], [65600, MANGO, 1], [65600, RING, 0]]) {
+      const { round, tick } = pilot([obstacle(kind, at, y, x)])
+      see(tick, at + 850, () => ({}), { delay: 370, hz: 10 })
+      assert.equal(round.fruit, score, `object ${kind} at ${at}, ${x}, ${y}`)
+    }
+  }
+})
+
 test('thumb flap and steering use the same flight and slide down dives', () => {
   const { round, tick } = pilot()
   const at = 100
@@ -203,7 +249,7 @@ test('a small seated player flies 75 seconds at 12 looks/s, even with a second p
   const page = await pretendBodyTv(folder)
   const person = helloThen(bot.person(0, 1))
   const camera = newCamera({ age: 250, count: 2, wide: 133, torso: 8 })
-  let lastFrame, peakDraw = 0, peakFrame = 0, peakShow = 0, rest = 0, looks = 0
+  let lastFrame, peakDraw = 0, peakFrame = 0, peakShow = 0, looks = 0
   const [sample, other] = [person, () => ({ lean: 1, left: 'up', right: 'up' })].map(fn => {
     let last = null
     let clock = -1
@@ -229,7 +275,6 @@ test('a small seated player flies 75 seconds at 12 looks/s, even with a second p
     a: now => {
       const pose = sample(now)
       if (now.clock > 300 && now.clock < 326) return null
-      if (now.clock > 0 && !pose?.left && !pose?.right) rest += 1
       return pose
     },
     b: other,
@@ -246,11 +291,10 @@ test('a small seated player flies 75 seconds at 12 looks/s, even with a second p
   assert.equal(lastFrame[2].length, 1)
   assert.ok(result.score >= 12, JSON.stringify(result))
   assert.ok(result.rings >= 1, JSON.stringify(result))
-  assert.ok(rest >= 390, String(rest))
   assert.ok(peakDraw < 1500, peakDraw)
   assert.ok(peakFrame <= 400, String(peakFrame))
   assert.ok(peakShow < 500, peakShow)
   assert.ok(page.sounds.includes('pop') && page.sounds.includes('gold') && page.sounds.includes('good'))
   assert.equal(showFlight(pilot().round)[1], 0)
-  t.diagnostic(`Peak: ${peakDraw} draw calls, ${peakFrame} frame bytes, ${peakShow} game bytes. ${result.score} fruit, ${result.rings} rings, ${rest} arms-down steps.`)
+  t.diagnostic(`Peak: ${peakDraw} draw calls, ${peakFrame} frame bytes, ${peakShow} game bytes. ${result.score} fruit, ${result.rings} rings.`)
 })

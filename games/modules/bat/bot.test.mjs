@@ -9,7 +9,6 @@ function target(items, lowOnly = false) {
 // A pilot sees only the last TV frame. Tests can delay that frame and the separately sampled body poses.
 export function pilot(style = 'good', sits = true) {
   let flapAt = -Infinity
-  let rested = false
   return ({ clock, still, show }) => {
     if (clock < 1 || still || !show[0] || style === 'idle') return { sits }
     const [flight, , items, , hint] = show
@@ -17,31 +16,26 @@ export function pilot(style = 'good', sits = true) {
     const fruit = target(items, style === 'low')
     const obstacle = items.find(([, kind, x, y, left, state]) => !state && kind >= 4
       && Math.abs(x - flight[0]) < 111 && Math.abs(y - flight[1]) < 86 && left > -200 && left < 1550)
+    const following = fruit && target(items.slice(items.indexOf(fruit) + 1))
     const aim = obstacle ? obstacle[2] + (flight[0] >= obstacle[2] ? 139 : -139) : fruit?.[2] ?? 480
-    const error = aim - flight[0] - flight[2] * (style === 'good' ? 5.0 : 2.5)
+    const practiced = style === 'good'
+    const error = aim - flight[0] - flight[2] * (practiced ? 2.8 : 2.5)
     const lean = style === 'wild' || Math.abs(error) < 14 ? 0
-      : Math.sign(error) * clamp(0.20 + Math.abs(error) / (style === 'good' ? 162 : 220), 0, style === 'beginner' ? 0.56 : 0.84)
+      : Math.sign(error) * clamp(0.20 + Math.abs(error) / (practiced ? 250 : 220), 0, practiced ? 0.66 : 0.56)
     if (style === 'low') return { sits, lean }
 
-    const next = fruit && style === 'good' && fruit[4] < 1050 && Math.abs(fruit[3] - flight[1]) < 50
-      ? target(items.slice(items.indexOf(fruit) + 1)) ?? fruit : fruit
-    const depth = next ? next[3] - flight[1] : 0
-    const until = next?.[4] ?? Infinity
-    const nextHigh = style === 'beginner' ? hint === 1 : depth < -33 && until < 2900
-    if (ms - flapAt >= (style === 'beginner' ? 1720 : 1030) && (style === 'wild' || nextHigh)) flapAt = ms
-    const p = (ms - flapAt) / 900
+    const next = fruit && practiced && fruit[4] < 1050 && Math.abs(fruit[3] - flight[1]) < 50
+      ? following ?? fruit : fruit
+    const height = next && practiced && clock >= 1920 ? clamp(next[3], 318, 370) : next?.[3]
+    const flapGap = style === 'wild' ? 1030 : practiced ? 1750 : 1720
+    if (ms - flapAt >= flapGap && (style === 'wild' || hint === 1)) flapAt = ms
+    const p = (ms - flapAt) / (practiced ? 720 : 900)
     if (p < 1) {
-      rested = false
       const angle = 43 + 31 * Math.sin(p * Math.PI)
       return { sits, lean, left: [346, 327 - angle * 2.5], right: [614, 327 - angle * 2.5] }
     }
-    if (style === 'good' && ((!next && flight[1] > 355) ||
-      (until < 3000 && (depth > (rested ? 7 : 33) || (flight[1] > 397 && next?.[3] > 388))))) {
-      rested = true
-      return { sits, lean }
-    }
-    if (style === 'beginner' && hint === -1) return { sits, lean }
-    rested = false
+    const restLow = practiced && hint !== 1 && (clock < 99 || (height > 360 && flight[1] > 380))
+    if ((style !== 'wild' && hint === -1) || restLow) return { sits, lean }
     return { sits, lean, left: [340, 202], right: [620, 202] }
   }
 }
