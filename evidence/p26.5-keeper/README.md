@@ -1,6 +1,6 @@
 # Goalkeeper
 
-Chromium on the local workstation, using synthetic joints and round data. The pictures contain no camera footage. Game revision `0ca7e2d`.
+Chromium on the local workstation, using synthetic joints and round data. The pictures contain no camera footage. Game revision `c60421b`.
 
 ## TV · 1280 × 720
 
@@ -15,9 +15,12 @@ Chromium on the local workstation, using synthetic joints and round data. The pi
 | Play resumes | [One](one-8-play.png) | [Two](two-8-play.png) |
 | Round score and rest | [One](one-9-rest.png) | [Two](two-9-rest.png) |
 
-The game canvas was also replayed from kickoff to full time. [Crab run-up](moment-crab-run-up.png), [foot save setup](moment-low-roller.png), [save](moment-save.png), [net bulge](moment-net-goal.png), [bird curve](moment-bird-curve.png), [double shot](moment-double-shot.png), [balloon](moment-balloon.png), [catch](moment-catch.png), [ball out after missing pictures](moment-ball-out.png), [pig's gold ball](moment-pig-gold.png), [gold penalty](moment-gold-penalty.png), and [full time](moment-full-time.png).
+The game canvas was replayed through both penalties in solo and doubles, with each 75-second simulation played at 4× speed.
 
-Reviewed alongside Crab Freeze and Pier Run. On the two-keeper view, the score board covered a high target and part of the low-roller label. Both now have reserved space. The replay also prompted a chair for upper-body outlines and a change in draw order so the incoming ball sits behind a keeper until it reaches the goal.
+- Solo [crab wind-up](moment-crab-run-up.png), [closing target and growing ball](moment-closing-target.png), [foot save setup](moment-low-roller.png), [save](moment-save.png), [net bulge](moment-net-goal.png), [bird curve](moment-bird-curve.png), [double shot](moment-double-shot.png), [balloon](moment-balloon.png), [catch](moment-catch.png), [ball out after missing pictures](moment-ball-out.png), [pig's gold ball](moment-pig-gold.png), [quick finish](moment-quick-finish.png), and [full time](moment-full-time.png).
+- Doubles [staggered shots with a shooter in each goal](moment-two-staggered.png), [seated keeper](moment-two-seated.png), [gold penalty](moment-gold-penalty.png), [the other keeper's penalty](moment-two-last-penalty.png), and [full time](moment-two-full-time.png).
+
+Compared with Crab Freeze's large character reactions and Pier Run's readable approach. Goalkeeper's ball now grows from 9 to 42 stage pixels in radius. Its sand shadow and trail chart the approach, and the warm target aperture closes around the contact spot. The keepers wear gloves throughout the round.
 
 ## Phone · camera chooser
 
@@ -33,17 +36,17 @@ The first click on **This phone** opened the camera page. The shared browser jou
 
 ## Timing and reach bench
 
-Averages from 30 seeded rounds per pose. The seated child used short arms, a 740 ms reaction, 6 pictures per second, 500 ms picture age, and up to 10 stage pixels of synthetic joint jitter.
+Averages from 30 seeded rounds per strategy in each mode. The seated child used short arms, a 740 ms reaction, 6 pictures per second, 500 ms picture age, and up to 10 stage pixels of synthetic joint jitter.
 
-| Pose | Points | Saves |
-| --- | ---: | ---: |
-| Standing still | 0 | 0 |
-| Both arms held up | 5 | 3 |
-| Continuous two-arm waving | 8.63 | 6.43 |
-| Aiming for each target | 21 | 16 |
-| Seated child, aiming for each target | 21 | 16 |
+| Strategy | Solo points | Solo saves | Doubles points | Doubles saves |
+| --- | ---: | ---: | ---: | ---: |
+| Standing still | 0 | 0 | 2.07 | 1.40 |
+| Both arms held up | 5 | 3 | 7 | 5.50 |
+| Continuous two-arm waving | 5.63 | 3.90 | 12.13 | 9.27 |
+| Aiming for each target | 25 | 20 | 44 | 36 |
+| Seated child, aiming for each target | 25 | 20 | 44 | 36 |
 
-The real-table bench peaked at 315 bytes per frame and 1,277 Canvas calls. The synthetic replay had 12 saves, including one catch, three goals, and one neutral ball out. Physical camera accuracy, tracking near the limits of a frame, and TV playback and sound remain field checks.
+Solo has 18 turns. Doubles has 32 turns, with each keeper taking shots every 4.10–4.35 seconds during ordinary play and a penalty each at the end. The real-table bench with both outlines and overlapping shots peaked at 407 bytes per frame and 1,425 Canvas calls. A second real-table exercise kept a seated keeper playing after their partner left and settled the missing player's shots as neutral outs. Physical camera accuracy, tracking near the limits of a frame, and TV playback and sound remain field checks.
 
 ```sh
 nice -n 5 node --test games/modules/keeper/rules.test.mjs
