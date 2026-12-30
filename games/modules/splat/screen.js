@@ -662,7 +662,7 @@
       g.translate(now.people.length === 2 ? 330 + i * 300 : MIDDLE, FLOOR)
       g.scale(0.4, 0.4)
       g.translate(-MIDDLES[now.people.length][i], -FLOOR)
-      drawFigure(g, one.slot, lower(one.points, show[3][i][RISE]), 'happy', show[3][i][PAINT])
+      drawFigure(g, one.slot, lower(one.points, show[3][i][RISE]), 'happy', paintOf(show[3][i][PAINT]))
       g.restore()
     })
     drawScore(g, show[3], now.people)
@@ -692,7 +692,7 @@
         g.scale(1 + flat, 1 - flat)
         g.translate(-middle, -530)
       }
-      drawFigure(g, one.slot, points, face, lane[PAINT])
+      drawFigure(g, one.slot, points, face, paintOf(lane[PAINT]))
       g.restore()
       if (out === DRY && age < 900 && points[1] && points[2]) {
         var x = (points[1][0] + points[2][0]) / 2

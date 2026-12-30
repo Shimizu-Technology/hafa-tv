@@ -47,7 +47,7 @@ test('a picture from before or long after zero never counts, for nor against', (
     const burst = until(1_000)
     const { zero } = burst
     show(zero + 10, [zero - 151, how ?? clear(burst)])
-    show(zero + 600, [zero + 301, how ?? clear(burst)])
+    show(zero + 700, [zero + 401, how ?? clear(burst)])
     assert.equal(burst.lanes[0].out, AWAY)
     assert.deepEqual([round.each[0].points, round.each[0].splats, round.each[0].run], [0, 0, 0])
   }
@@ -69,7 +69,7 @@ test('a splat: paint in that balloon\'s colour on the parts that touched it, and
   const { round, show, until } = table()
   const burst = until(1_000)
   const { zero, lanes: [lane] } = burst
-  for (let at = zero - 990; at <= zero + 530; at += 33) show(at, [at - 200, {}])
+  for (let at = zero - 990; at <= zero + 640; at += 33) show(at, [at - 200, {}])
   assert.equal(lane.out, SPLAT)
   const { paint } = round.each[0]
   assert.ok(paint.length >= 1 && paint.length <= 3)
@@ -101,17 +101,16 @@ test('who runs out of their place is not clear: an arrow back, no paint and no p
   }
 })
 
-test('somebody who comes back has a full warning again, and then it counts like any other', () => {
+test('somebody alone who comes back has a full warning again, and then it counts like any other', () => {
   for (const [how, out] of [[{}, SPLAT], [null, DRY]]) {
-    const { show, until } = table({ people: 2 })
+    const { show, until } = table()
     const burst = until(2_400)
-    const { zero: old, lanes } = burst
-    const second = KINDS[lanes[1].name].how(lanes[1].way)
+    const { zero: old, lanes: [lane] } = burst
     let at = old - 2_300
-    for (; at < old - 900; at += 33) show(at, [at - 200, {}], null)
-    for (; at < burst.zero + 800; at += 33) show(at, [at - 200, {}], [at - 200, how ?? second])
+    for (; at < old - 900; at += 33) show(at, null)
+    for (; at < burst.zero + 800; at += 33) show(at, [at - 200, how ?? clear(burst)])
     assert.ok(burst.zero >= old + 1_600)
-    assert.equal(lanes[1].out, out)
+    assert.equal(lane.out, out)
   }
 })
 

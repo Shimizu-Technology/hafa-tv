@@ -6,9 +6,9 @@ import test from 'node:test'
 import { MAX_ROUND_STEPS } from '../../live/world.mjs'
 import { startTable } from '../../table.mjs'
 import { helloThen, openCamera, playBodyRound, pretendBodyTv } from '../../test-body.mjs'
-import { play, table } from './bench.test.mjs'
+import { mean, play, player, table } from './bench.test.mjs'
 import bot from './bot.test.mjs'
-import { KINDS } from './patterns.mjs'
+import { KINDS, pose } from './patterns.mjs'
 import { AWAY, DRY, LEFT, SPLAT, WAITS, showRound } from './rules.mjs'
 
 const folder = new URL('.', import.meta.url)
@@ -86,12 +86,12 @@ test('few pictures, a gap, and one wrist that leaps into a balloon: no paint', (
 test('a hand that really is in the balloon is splatted: two pictures say so, or the elbow does', () => {
   const inTwo = atArms()
   let { zero } = inTwo.burst
-  for (const taken of [-330, 20, 340]) inTwo.show(zero + taken + 200, [zero + taken, inTwo.good, wild(6)])
+  for (const taken of [-330, 20, 440]) inTwo.show(zero + taken + 200, [zero + taken, inTwo.good, wild(6)])
   assert.equal(inTwo.lane.out, SPLAT)
   const withElbow = atArms()
   ;({ zero } = withElbow.burst)
   withElbow.show(zero + 220, [zero + 20, withElbow.good, points => points.map((at, i) => (i === 4 ? [104, 300] : i === 6 ? [112, 345] : at))])
-  withElbow.show(zero + 560, [zero + 360, withElbow.good])
+  withElbow.show(zero + 660, [zero + 460, withElbow.good])
   assert.equal(withElbow.lane.out, SPLAT)
 })
 
@@ -100,7 +100,7 @@ test('the same picture sent twice is no second picture', () => {
   const { zero } = burst
   show(zero + 220, [zero + 20, good, wild(6)])
   show(zero + 260, [zero + 60, good, wild(6)]) // The phone thinks now that the way takes 40 ms less.
-  show(zero + 560, [zero + 360, good])
+  show(zero + 660, [zero + 460, good])
   assert.equal(lane.out, DRY)
 })
 
@@ -113,35 +113,96 @@ test('a newer picture whose time was guessed a little earlier still counts', () 
   assert.equal(lane.out, DRY)
 })
 
+test('a picture that only seems to be past the window closes nothing yet', () => {
+  const { show, burst, good, lane } = atArms()
+  const { zero } = burst
+  for (const taken of [-330, 20, 140, 320]) show(zero + taken + 200, [zero + taken, good, wild(6)])
+  assert.equal(lane.out, WAITS)
+  show(zero + 550, [zero + 270, good])
+  assert.equal(lane.out, DRY)
+  const late = atArms()
+  for (const taken of [-330, 20, 140, 410]) late.show(late.burst.zero + taken + 200, [late.burst.zero + taken, late.good, wild(6)])
+  assert.equal(late.lane.out, SPLAT, 'and one that surely is does')
+})
+
+test('one picture sent twice on a very uneven line does not agree with itself, and a statue is painted all the same', () => {
+  const { show, burst, good, lane } = atArms()
+  const { zero } = burst
+  show(zero + 220, [zero + 20, good, wild(6)])
+  show(zero + 350, [zero + 150, good, wild(6)])
+  show(zero + 700, [zero + 500, good])
+  assert.equal(lane.out, DRY)
+  // Not one joint moves from one picture to the next, 6 of them a second.
+  const statue = table()
+  const first = statue.until(3_000)
+  for (let at = statue.round.at + 167; first.lanes[0].out === WAITS; at += 167) statue.show(at, [at - 200, {}])
+  assert.equal(first.lanes[0].out, SPLAT)
+})
+
 // ---------------------------------------------------------------- 3: back again, and the middle
 
-test('whoever comes back shortly before zero has a full warning again, alone and beside somebody else', () => {
-  for (const people of [1, 2]) for (const back of [2_000, 1_000, 300]) {
-    const { round, show, until } = table({ people })
+test('whoever is alone and comes back shortly before zero has a full warning again, once in a burst', () => {
+  for (const back of [2_000, 1_000, 300]) {
+    const { round, show, until } = table()
     const burst = until(back + 900)
     const old = burst.zero
-    const last = people - 1
-    const looks = (at, how) => Array.from({ length: people }, (_, i) => (i === last ? how : [at - 200, {}]))
-    let at = round.at
-    for (; at < old - back; at += 33) show(at, ...looks(at, null))
+    let { at } = round
+    for (; at < old - back; at += 33) show(at, null)
     const from = at
-    show(at, ...looks(at, [at - 200, {}]))
-    assert.ok(burst.zero - from >= 2_600, `${people}, ${back}: ${burst.zero - from} ms`)
-    // Seen again for so short a time, nobody is painted.
+    show(at, [at - 200, {}])
+    assert.ok(burst.zero - from >= 2_600, `${back}: ${burst.zero - from} ms`)
+    // Away once more: nothing moves, and seen for so short a time, nobody is painted.
     const { zero } = burst
-    for (; at < zero - 1_000; at += 33) show(at, ...looks(at, [at - 200, {}]))
-    for (; at < zero - 200; at += 33) show(at, ...looks(at, null))
-    for (; at < burst.zero + 1_200 && burst.lanes[last].out === WAITS; at += 33) show(at, ...looks(at, [at - 200, {}]))
-    assert.equal(burst.lanes[last].out, AWAY)
-    assert.equal(round.each[last].splats, 0)
+    for (; at < zero - 1_000; at += 33) show(at, [at - 200, {}])
+    for (; at < zero - 200; at += 33) show(at, null)
+    for (; at < zero + 1_200 && burst.lanes[0].out === WAITS; at += 33) show(at, [at - 200, {}])
+    assert.equal(burst.zero, zero)
+    assert.equal(burst.lanes[0].out, AWAY)
+    assert.equal(round.each[0].splats, 0)
   }
 })
 
-test('somebody who comes and goes all the time does not stop the other one\'s balloons', () => {
-  const { round, show } = table({ people: 2 })
-  for (let at = 33; at < 60_000; at += 33) show(at, [at - 200, {}], at % 1_500 < 700 ? null : [at - 200, {}])
-  assert.ok(round.n >= 7, `${round.n}`)
-  assert.equal(round.each[1].splats, 0)
+test('beside somebody else a return moves nothing, and when both were away it does', () => {
+  for (const both of [false, true]) {
+    const { round, show, until } = table({ people: 2 })
+    const burst = until(1_900)
+    const { zero, lanes } = burst
+    let { at } = round
+    for (; at < zero - 1_000; at += 33) show(at, both ? null : [at - 200, clear(burst)], null)
+    show(at, [at - 200, clear(burst)], [at - 200, {}])
+    assert.equal(burst.zero > zero, both)
+    if (both) assert.ok(burst.zero - at >= 2_600)
+    if (both) continue
+    for (; at < zero + 800; at += 33) show(at, [at - 200, clear(burst)], [at - 200, {}])
+    assert.deepEqual(lanes.map(({ out }) => out), [DRY, AWAY])
+    assert.equal(round.each[1].splats, 0)
+  }
+})
+
+test('a small child who wanders in and out: the other one plays as if they were alone, and wandering does not pay', t => {
+  const seeds = [1, 2, 3, 4, 5, 6]
+  const pointsOf = second => {
+    const rounds = seeds.map(seed => play({ people: [player({ seed }), second(seed)], seed, times: 1 }))
+    return [0, 1].map(i => mean(rounds.map(({ result }) => result.each[i])))
+  }
+  // Out and in twice in every burst, or all the time.
+  const twice = () => ({ ms, burst }) => { const t = burst ? (ms - burst.opened) / (burst.zero - burst.opened) : 0; return (t > 0.25 && t < 0.55) || (t > 0.7 && t < 0.92) }
+  const always = seed => ({ ms }) => (ms + seed * 370) % 1_700 < 800
+  const [beside, playing] = pointsOf(seed => player({ seed: seed + 50 }))
+  const cases = {}
+  for (const [when, out] of Object.entries({ 'twice in a burst': twice, 'all the time': always })) Object.assign(cases, {
+    [`${when} and stands there`]: seed => now => (out(seed)(now) ? null : {}),
+    [`${when} and runs about`]: seed => now => (out(seed)(now) ? null : { side: Math.sin(now.ms / 400 + seed) * 0.8 }),
+    [`${when} and plays well when there`]: seed => { const plays = player({ seed: seed + 50 }); return now => { const how = plays(now); return out(seed)(now) ? null : how } },
+  })
+  t.diagnostic(`two who play: ${beside.toFixed(1)} and ${playing.toFixed(1)} points`)
+  for (const [name, second] of Object.entries(cases)) {
+    const [partner, wanderer] = pointsOf(second)
+    t.diagnostic(`one wanders ${name}: ${wanderer.toFixed(1)} points, and the other one has ${partner.toFixed(1)}`)
+    assert.ok(partner >= beside - 0.5, `${name}: ${partner} of ${beside}`)
+    // Whoever is back with the right pose for every single zero does play.
+    if (!name.includes('plays well')) assert.ok(wanderer <= playing * 0.45, `${name}: ${wanderer} of ${playing}`)
+  }
 })
 
 test('two of them: nobody is painted for standing close to the line between them', () => {
@@ -220,6 +281,20 @@ test('a child takes an adult\'s place: measured anew, after a while away and at 
   }
 })
 
+test('a child who stands takes the place of somebody who sat: patterns with legs come again', () => {
+  const kinds = [new Set(), new Set()]
+  const plays = player({ seed: 3 })
+  const swap = 12_000 // On the world's own clock, which goes on while nobody is there.
+  const timeOf = world => world.step * 100 / 3
+  const { round } = play({
+    people: [now => (timeOf(now.world) < swap ? { sits: true } : timeOf(now.world) < swap + 2_000 ? null : plays({ ...now, sits: false }))],
+    onStep: (round, world) => { const lane = round.burst?.lanes[0]; if (lane) kinds[round.burst.opened > swap ? 1 : 0].add(lane.name) },
+  })
+  assert.deepEqual([...kinds[0]].filter(name => KINDS[name].legs), [])
+  assert.ok([...kinds[1]].filter(name => KINDS[name].legs).length >= 2, [...kinds[1]].join())
+  assert.ok(round.photos)
+})
+
 // ---------------------------------------------------------------- 5: a TV that joins at the very end
 
 test('a TV that comes for the last picture of a round has every photo', async () => {
@@ -243,17 +318,25 @@ test('a TV that comes for the last picture of a round has every photo', async ()
   }
 })
 
-test('six photos full of paint, two people full of paint: the frame still fits', () => {
+test('everybody full of paint, all six photos or any pattern with its help: a frame has room to spare', t => {
   const paint = Array.from({ length: 11 }, (_, part) => [part, 5])
-  const { round } = table({ people: 2 })
-  for (const one of round.each) Object.assign(one, { points: 20, run: 13, rise: -160, paint })
-  const shot = { i: 1, said: 4, paint, points: Array(13).fill([392, 696]) }
-  Object.assign(round, { at: 88_000, photos: { at: 78_000, ends: 90_000, list: Array(6).fill(shot) } })
   // The most the base ever puts around it: games/body/body.mjs, `frame`.
   const place = [1, 10, -100, 100, 99, 100, 11.99, 100.55, 100.55]
-  const all = { r: 999_999, t: 4_500, f: [2, [2_700, 10, 2_700, 1], [place, place], [400, ...Array(52).fill(100)], showRound(round)] }
-  const bytes = Buffer.byteLength(JSON.stringify(all))
-  assert.ok(bytes <= 1024, `${bytes}`)
+  const bytesOf = round => Buffer.byteLength(JSON.stringify({ r: 999_999, t: 4_500, f: [2, [2_700, 10, 2_700, 1], [place, place], [400, ...Array(52).fill(100)], showRound(round)] }))
+  const { round, until } = table({ people: 2 })
+  for (const one of round.each) Object.assign(one, { points: 20, run: 13, rise: -160, paint })
+  const shot = { i: 1, said: 4, paint, points: Array(13).fill([392, 696]) }
+  const photos = bytesOf({ ...round, at: 88_000, photos: { at: 78_000, ends: 90_000, list: Array(6).fill(shot) } })
+  assert.ok(photos <= 960, `${photos} with photos`)
+  let most = 0
+  const { lanes: [lane] } = until(500)
+  for (const [name, { how, balloons, star }] of Object.entries(KINDS)) {
+    const full = { ...lane, name, balloons: balloons(1).map(one => [...one, 5]), help: pose(how(1)), star: star ? star(1) : null, touched: 255 }
+    const bytes = bytesOf({ ...round, burst: { n: 12, twist: 5, opened: 80_000, zero: 84_400, lanes: [full, full] } })
+    assert.ok(bytes <= 960, `${bytes} with ${name}`)
+    most = Math.max(most, bytes)
+  }
+  t.diagnostic(`at most ${photos} bytes with photos and ${most} with balloons`)
 })
 
 test('the finale: only balloons that count have an X', async () => {

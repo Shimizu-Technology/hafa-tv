@@ -77,6 +77,7 @@ const newPlayer = () => ({
   points: 0, dry: 0, stars: 0, splats: 0, run: 0, bestRun: 0, streak: 0,
   paint: [], // [part, colour], the newest one last.
   seenAt: -Infinity, since: Infinity, last: null, legs: [], height: null, size: null, otherSince: null, scale: 8, rise: 0, x: 0,
+  stoodStill: false, sat: false, isNew: false, // How they were at the hello, and that it's somebody else since then, or may be.
 })
 
 const between = (a, b) => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]
@@ -113,7 +114,7 @@ function measure(one, { joints, points, seenAt }, ms, isBusy) {
   if (other >= 0) one.scale = (points[other][1] - points[LEFT_SHOULDER][1]) / (joints[other][1] - a[1])
   if (isSomebodyElse(one, points, seenAt, ms)) {
     // From here on as if they had just come. The stage takes some seconds more to get used to them.
-    Object.assign(one, { height: y, size: null, otherSince: null, legs: [], since: seenAt })
+    Object.assign(one, { height: y, size: null, otherSince: null, legs: [], since: seenAt, isNew: true })
   }
   const drawn = (points[LEFT_SHOULDER][1] + points[RIGHT_SHOULDER][1]) / 2
   const base = y - (drawn - 205) / one.scale
@@ -132,8 +133,8 @@ const legsOf = (points, at) => [at, trunkOf(points), ...[0, 1].map(side => {
 // Do they stand? On a chair the thighs come towards the camera, and behind a table there are none. As strict as the base
 // when it decides it (games/body/people.mjs), for every leg there is, and over some seconds: one picture trembles too much.
 // Whoever may be sitting is taken to sit.
-function stands({ legs, sat }) {
-  if (sat) return false
+function stands({ legs, sat, isNew }) {
+  if (sat && !isNew) return false
   const seen = [2, 3].map(side => legs.filter(one => one[1] !== null && one[side] !== null)).map((looks, i) => {
     const sum = of => looks.reduce((all, one) => all + of(one), 0)
     return { count: looks.length, trunk: sum(one => one[1]), knee: sum(one => one[2 + i][0]), foot: sum(one => one[2 + i][1]) }
@@ -152,10 +153,12 @@ function look(round, one, i, place, isBusy) {
   one.last = String(place.joints)
   if (!isEarlier) {
     const gap = place.seenAt - one.seenAt
-    if (gap > FRESH_MS && one.height !== null) {
+    // While nobody's there the clock stands still, so a long absence looks like a short one.
+    if ((gap > FRESH_MS || one.stoodStill) && one.height !== null) {
       const [a, b] = [place.joints[LEFT_SHOULDER], place.joints[RIGHT_SHOULDER]]
-      Object.assign(one, { height: a && b ? (a[1] + b[1]) / 2 : null, size: null, otherSince: null, legs: [] })
+      Object.assign(one, { height: a && b ? (a[1] + b[1]) / 2 : null, size: null, otherSince: null, legs: [], isNew: true })
     }
+    one.stoodStill = false
     if (gap > GONE_MS) one.since = place.seenAt
     one.seenAt = place.seenAt
     measure(one, place, Math.min(gap, 200), isBusy)
@@ -179,8 +182,9 @@ function look(round, one, i, place, isBusy) {
 
 const BEFORE_MS = 150
 const WINDOW_MS = 300
+const UNSURE_MS = 100 // When a picture was taken is known no better than this.
 const LATEST_MS = 1_100 // After zero nobody waits any longer for a picture. games/body/people.mjs takes none older than 1 s.
-const AGAIN_MS = 2_600 // The full warning, as long as the quickest burst. Whoever comes back gets it again, and who had less can win and never loses.
+const AGAIN_MS = 2_600 // The full warning, as long as the quickest burst. Whoever is alone and comes back gets it again, and who had less can win and never loses.
 const AGREE_MS = 500 // Pictures from so long before zero still say whether a joint is really where one picture has it.
 const PHOTO_MS = 1_100
 const [PHOTOS_STAY_MS, STAY_LEAST_MS] = [3_400, 2_000]
@@ -204,7 +208,7 @@ function open(round, at) {
   const { ms, twist, lanes } = round.plan[round.n]
   const colour = Math.floor(round.random * COLOURS) + round.n
   round.burst = {
-    n: round.n, twist, opened: at, zero: at + ms,
+    n: round.n, twist, opened: at, zero: at + ms, moved: false,
     lanes: lanes.map(({ kind, way }, i) => {
       const one = round.each[i]
       if (at - one.seenAt > FRESH_MS) return null // Nobody there: no balloons.
@@ -218,7 +222,7 @@ function open(round, at) {
         comes: twist === SLIDES && slides ? SLIDES : twist === GROWS ? GROWS : PLAIN,
         // The first ones, and whoever was splatted twice in a row, see where they'd be dry.
         help: twist !== GREAT && (round.n < 3 || one.streak >= 2) ? pose(how(way), isUp ? BODY : { ...BODY, leg: null }) : null,
-        out: WAITS, decided: 0, looks: [], touched: 0, isOut: false, wasBack: false,
+        out: WAITS, decided: 0, looks: [], touched: 0, isOut: false,
       }
     }),
   }
@@ -241,7 +245,7 @@ function judge({ zero }, lane, seen) {
 // One joint alone may leap anywhere for a picture. So paint needs a second picture with the same limb in the same balloon,
 // or a balloon that they'd touch whichever joint were wrong.
 const LIMB = [0, 1, 1, 2, 3, 2, 3, 4, 5, 4, 5] // Of each part.
-const SAME_MS = 120 // One picture may be sent twice, with another guess of its time. So long apart it's two.
+const SAME_MS = 300 // One picture may be sent twice, with another guess of its time. So long apart it's two of somebody who stands like a statue.
 const isOther = (a, b) => Math.abs(a.seenAt - b.seenAt) >= (a.joints === b.joints ? SAME_MS : 25)
 const SHOULDERS = 92
 function without(points, joint) {
@@ -277,7 +281,7 @@ function settle(round, burst, lane, i, at, sign) {
   const looks = lane.looks.filter(({ seenAt }) => seenAt >= burst.zero - BEFORE_MS && seenAt <= burst.zero + WINDOW_MS)
   let best = bestOf(looks, burst.zero)
   const first = best === null ? 0 : worth(best)
-  const isLast = one.seenAt > burst.zero + WINDOW_MS || at >= burst.zero + LATEST_MS
+  const isLast = one.seenAt > burst.zero + WINDOW_MS + UNSURE_MS || at >= burst.zero + LATEST_MS
   if (!(first === 4 || (first === 3 && lane.star === null) || isLast)) return
   if (first < 3) best = bestOf(looks.map(seen => ({ ...seen, hit: reallyHit(lane, seen) })), burst.zero)
   const value = best === null ? 0 : worth(best)
@@ -373,10 +377,7 @@ export function playRound(round, places, { at }) {
   const { burst } = round
   const isBusy = burst !== null && at < burst.zero
   const seen = places.map((place, i) => look(round, round.each[i], i, place, isBusy))
-  // Alone, or beside somebody who has seen it all the time: once in a burst everybody waits for whoever comes back.
-  const back = burst !== null && at < burst.zero && burst.lanes.filter((lane, i) => lane?.out === WAITS && round.each[i].isBack && !lane.wasBack)
-  if (round.paused || (back && back.length > 0)) again(round, at)
-  if (back) for (const lane of back) lane.wasBack = true
+  if (round.paused || (burst !== null && at < burst.zero && round.each.some((one, i) => one.isBack && isAlone(round, i)))) again(round, at)
   burst?.lanes.forEach((lane, i) => {
     judge(burst, lane, seen[i])
     settle(round, burst, lane, i, at, places[i].sign)
@@ -388,13 +389,18 @@ export function playRound(round, places, { at }) {
   if (at >= FIRST_MS && (isThere || round.n === round.plan.length - 1)) open(round, at)
 }
 
-// Somebody's back. They get time to see it, and the ring opens again.
+// Was there nobody else either while this one was gone? Whoever stayed goes on as if nothing had happened, and the one who
+// comes back can win and never loses.
+const isAlone = ({ each }, i) => each.every((other, k) => k === i || other.isBack || other.seenAt < each[i].seenAt - GONE_MS)
+
+// Somebody's back. They get time to see it, and the ring opens again, once in a burst.
 function again(round, at) {
   round.paused = false
   const { burst } = round
-  if (burst === null || burst.lanes.every(lane => lane === null || lane.out !== WAITS)) return
+  if (burst === null || burst.moved || burst.lanes.every(lane => lane === null || lane.out !== WAITS)) return
   const more = Math.min(at + Math.min(AGAIN_MS, burst.zero - burst.opened) - burst.zero, endOf(round) - AFTER_MS - burst.zero)
   if (more <= 0) return
+  burst.moved = true
   burst.opened += more
   burst.zero += more
   for (const lane of burst.lanes) if (lane) lane.looks = []
@@ -406,14 +412,14 @@ const flat = points => points.flatMap(at => (at === null ? [-1, -1] : [clamp(Mat
 const small = points => points.map(at => (at === null ? -1 : clamp(Math.round(at[0] / 8) + 50, 0, 99) * 100 + clamp(Math.round(at[1] / 8), 0, 99)))
 
 // Without photos: [number of the burst, what's new, seen since, zero, ...a list for each place]. Both times in 10 ms.
-//   a place: [points, dry in a row, how much lower to draw them, paint as part and colour, and the rest only with balloons:
+//   a place: [points, dry in a row, how much lower to draw them, paint as one number, and the rest only with balloons:
 //     kind, way, 0 or how it ended, when, touched balloons as bits, 1 when out of their place, how they come,
 //     star's x and y and 1 when it's held or [], balloons as x, y, radius and colour, the pose that helps or []]
 // With them: [-2, how many there will be, how many are up, places, [whose, its caption, newest colour, paint, 13 joints] for each that has
 // come]. All of them in every frame, so a TV that joins for the very last one has them too.
 export function showRound(round) {
   const { burst, photos, at } = round
-  const bodies = round.each.map(one => [one.points, one.run, one.rise, one.paint.flat()])
+  const bodies = round.each.map(one => [one.points, one.run, one.rise, paintNumber(one.paint)])
   if (photos) {
     const { list } = photos
     const up = showing(round, at)
@@ -463,7 +469,10 @@ export function step(state, inputs, random, room = null) {
   const { round } = state
   if (state.kind !== 'play' || !round.photos) {
     if (state.kind === 'play') {
-      if (state.still) round.paused = true
+      if (state.still) {
+        round.paused = true
+        for (const one of round.each) one.stoodStill = true
+      }
       round.until = (state.clock - state.step) * STEP_MS + WORLD_MS
       // Whoever sat at the hello, or wasn't seen to stand.
       state.crowd.people.forEach(({ middle }, i) => { round.each[i].sat = middle?.stands === false })

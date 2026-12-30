@@ -38,4 +38,4 @@ Somebody who does the same thing all the time. The test fails above 45 %:
 
 ## How much a picture costs
 
-At most 754 drawing calls with two people and 538 with one (the limit is 1,500), and 838 bytes in a frame (the limit is 1,024). The fullest frame there can be, six photos and two people all full of paint, fits too.
+At most 754 drawing calls with two people and 538 with one (the limit is 1,500), and 800 bytes in a frame (the limit is 1,024). The fullest frame there can be, two people and six photos all full of paint, has 925.
