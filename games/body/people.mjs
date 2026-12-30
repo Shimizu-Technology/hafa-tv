@@ -135,7 +135,8 @@ const newPerson = (centre, fixed, middle) => ({
   said: 0, // The page's own `side`.
   middle, // null until they're seen, in a game one can sit in.
   otherSince: null, // Since when they look as if they had stood up or sat down.
-  spot: null, // Where they stay although they're asked to come to the middle, and since when.
+  spot: null, // Where they stay although they're asked to come to the middle, how large they are, and since when.
+  lookedAt: -Infinity, // When the last picture was taken with them in it.
   fixed,
   centre,
   size: null,
@@ -192,11 +193,11 @@ function followCamera(crowd, input, time, quick) {
   crowd.people.forEach((person, i) => {
     person.jumped = false
     person.late += STEP_MS
-    if (!more) { person.here = false; return }
+    if (!more) { person.here = false; forget(person); return }
     const { joints, jumps, ...pose } = more.both[i]
     person.sign = pose.sign
     person.here = !BLIND.includes(pose.sign)
-    if (!person.here) { person.count = null; return }
+    if (!person.here) { person.count = null; forget(person); return }
     person.late = crowd.late
     if (crowd.sit) settle(crowd, person, pose.side, joints, time - crowd.late, quick)
     person.said = pose.side
@@ -239,35 +240,47 @@ function looksStanding(joints, wide) {
 const READ_AGAIN_MS = 500 // They stand up or sit down.
 const STAYS_MS = 3_000 // So long at one place although the TV says "To the middle": then that's where they are.
 const AT_ONE_PLACE = 0.25 // In torsos.
+const AS_LARGE = 1.15 // More than so many times larger or smaller, and they walk towards the camera or away.
+const LONG_GAP_MS = 400 // Between two pictures. Nobody knows what they did in between.
 const ARMS = 1.5 // From somebody's middle to an outstretched hand, in torsos.
+
+const forget = person => Object.assign(person, { otherSince: null, spot: null })
+
+// A place is only somebody's own when their arms fit in the picture, or in their half of it.
+function fits(crowd, person, joints) {
+  const [x, torso] = [shouldersX(joints), torsoOf(joints, crowd.wide)]
+  const room = 50 / crowd.count - Math.abs(x - person.fixed.x)
+  return x !== null && torso !== null && room * crowd.wide / 100 / torso >= ARMS
+}
 
 // Only in a game one can sit in, and only before "go". Whoever stands has the middle everybody has, and whoever sits, or
 // stands behind a table, has their own place. The reading may be wrong, so nobody is asked to move for long.
 function settle(crowd, person, side, joints, takenAt, quick) {
-  const x = shouldersX(joints)
-  const own = stands => ({ side, x: x ?? person.fixed.x, own: true, stands })
-  const read = stands => { person.middle = stands ? { ...person.fixed, stands } : own(false) }
+  const [x, torso] = [shouldersX(joints), torsoOf(joints, crowd.wide)]
+  const own = stands => (fits(crowd, person, joints) ? { side, x, own: true, stands } : { ...person.fixed, stands })
+  const read = stands => { person.middle = stands ? { ...person.fixed, stands } : own(stands) }
   const looks = looksStanding(joints, crowd.wide)
-  if (person.middle === null) read(looks === true)
+  // Without shoulders nobody knows yet.
+  if (person.middle === null || person.middle.stands === null) read(x === null ? null : looks === true)
   if (!quick) return
+  if (takenAt - person.lookedAt > LONG_GAP_MS) forget(person)
+  person.lookedAt = takenAt
   if (looks === null || looks === person.middle.stands) person.otherSince = null
   else if (takenAt - (person.otherSince ??= takenAt) >= READ_AGAIN_MS) read(looks)
 
-  const torso = torsoOf(joints, crowd.wide)
   if (person.middle.own || x === null || torso === null || (Math.abs(side) <= OFF && person.sign !== MIDDLE)) { person.spot = null; return }
-  const inTorsos = way => way * crowd.wide / 100 / torso
-  if (person.spot === null || Math.abs(inTorsos(x - person.spot.x)) > AT_ONE_PLACE) person.spot = { x, since: takenAt }
-  const room = 50 / crowd.count // From the middle of the picture, or of their half, to its edge.
-  const fits = inTorsos(room - Math.abs(x - person.fixed.x)) >= ARMS
-  if (fits && takenAt - person.spot.since >= STAYS_MS) person.middle = own(person.middle.stands)
+  const isThere = ({ spot }) => spot !== null && Math.abs(x - spot.x) * crowd.wide / 100 / torso <= AT_ONE_PLACE &&
+    Math.max(torso / spot.torso, spot.torso / torso) <= AS_LARGE
+  if (!isThere(person)) person.spot = { x, torso, since: takenAt }
+  if (takenAt - person.spot.since >= STAYS_MS) person.middle = own(person.middle.stands)
 }
 
 // The hello: here is the middle of whoever has a place of their own, until the next one.
 export function takeMiddles(crowd) {
   if (!crowd.sit) return null
   for (const person of crowd.people) {
-    if (!person.here || !person.joints || !person.middle.own) continue
-    person.middle = { ...person.middle, side: person.said, x: shouldersX(person.joints) ?? person.middle.x }
+    if (!person.here || !person.joints || !person.middle.own || !fits(crowd, person, person.joints)) continue
+    person.middle = { ...person.middle, side: person.said, x: shouldersX(person.joints) }
     person.side = 0
   }
   return crowd.people.map(({ middle }) => middle)

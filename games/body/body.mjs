@@ -304,7 +304,8 @@ export function bodyGame({ sit, seconds, unit, thumb = false, begin, play, show,
       waited: 0,
       still: false,
       away: 0,
-      begun: false, // Somebody was seen after "go", in a picture from after it. Without that a round counts for nothing.
+      wentAt: null, // "Go", on the world's own clock, which never stands still.
+      begun: false, // Somebody was seen in a picture from after "go". Without that a round counts for nothing.
       round: begin({ people: count, little, options: state.options, random }),
     }
   }
@@ -345,6 +346,7 @@ export function bodyGame({ sit, seconds, unit, thumb = false, begin, play, show,
   function playStep(world, random) {
     const { crowd } = world
     if (world.step >= PLAY_MOST) { world.end = 'time'; return }
+    if (world.wentAt !== null) world.begun ||= crowd.people.some(person => canPlay(person) && world.step * STEP_MS - person.late >= world.wentAt)
     if (crowd.out > 0) world.away += 1
     if (world.still) {
       if (world.away >= GONE) { world.end = 'lost'; return }
@@ -358,11 +360,10 @@ export function bodyGame({ sit, seconds, unit, thumb = false, begin, play, show,
     if (crowd.out === 0) world.away = 0
     if (world.clock === -COUNT_STEPS && world.waited < MIDDLE_MOST && crowd.people.some(person => person.sign === MIDDLE)) { world.waited += 1; return }
     world.clock += 1
+    if (world.clock === 0) world.wentAt = world.step * STEP_MS
     if (world.clock <= 0) return
     const at = world.clock * STEP_MS
-    const places = crowd.people.map(person => placeOf(crowd, person, at))
-    world.begun ||= places.some(({ here, seenAt }) => here && seenAt >= 0)
-    play(world.round, places, { at, left: (PLAY_STEPS - world.clock) * STEP_MS, random })
+    play(world.round, crowd.people.map(person => placeOf(crowd, person, at)), { at, left: (PLAY_STEPS - world.clock) * STEP_MS, random })
     if (world.clock >= PLAY_STEPS || isDone(world.round)) world.end = 'done'
   }
 
