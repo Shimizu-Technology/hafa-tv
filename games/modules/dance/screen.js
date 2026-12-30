@@ -1393,12 +1393,12 @@
   function says(g, people, one, two) {
     // Between the two of it when there are two, and not while it's turning into them.
     if (state.apart > 0.03 && state.apart < 0.97) return
-    var x = people === 1 ? 495 : state.apart > 0.5 ? 480 : 330
+    var x = people === 1 ? 497 : state.apart > 0.5 ? 480 : 330
     var y = people === 1 ? 196 : state.apart > 0.5 ? 96 : 104
-    var size = people === 2 ? 0.82 : 1
+    var size = 0.82
     if (pictures.bubble) g.drawImage(pictures.bubble, x - 86 * size, y - 58 * size, 172 * size, 122 * size)
-    kit.write(one, x, y - 24 * size, people === 2 ? 34 : 42, '#ffffff')
-    kit.write(two, x, y + 18 * size, people === 2 ? 34 : 42, '#ffd13b')
+    kit.write(one, x, y - 24 * size, 34, '#ffffff')
+    kit.write(two, x, y + 18 * size, 34, '#ffd13b')
   }
 
   function newState(song) {
