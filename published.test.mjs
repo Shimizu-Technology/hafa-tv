@@ -3896,8 +3896,10 @@ test('the fade moves only opacity and brings no CSS filter with it', () => {
   assert.doesNotMatch(html, /backdrop-filter|blur\(/)
   const rules = [...html.matchAll(/([^{}]*(?:\.resting|#rest|#taken)[^{}]*)\{([^{}]*)\}/g)]
   assert.ok(rules.length >= 5)
-  for (const [, , body] of rules) {
-    assert.doesNotMatch(body, /filter|animation|will-change/)
+  for (const [, selector, body] of rules) {
+    assert.doesNotMatch(body, /filter|will-change/)
+    // Only midnight itself moves: the count and the greeting, for some seconds once a year.
+    if (!/^\s*#rest \.(?:counts|greets)$/.test(selector) && body !== 'animation:none') assert.doesNotMatch(body, /animation/)
     for (const [, value] of body.matchAll(/transition:([^;}]*)/g)) assert.match(value, /^(?:opacity [\d.]+s ease|none)$/)
   }
 })
