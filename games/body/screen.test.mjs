@@ -3,8 +3,10 @@
 
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import * as reach from '../samples/reach/rules.mjs'
 import { startTable } from '../table.mjs'
 import { PEOPLE, helloThen, newCamera, openCamera, playBodyRound, pretendBodyTv } from '../test-body.mjs'
+import { CENTRES, LEFT_HAND, RIGHT_HAND } from './body.mjs'
 
 const folder = new URL('../samples/reach/', import.meta.url)
 const { stand, up, gone } = PEOPLE
@@ -79,4 +81,52 @@ test('the pictures of the set-up, and nothing of a picture stays when the panel 
   assert.ok(page.says('Getting the camera ready'))
   assert.ok(!page.says('thumb'))
   assert.doesNotThrow(() => { page.panel.mirror({ src: '/mirror/x' }); page.panel.mirror({}); page.panel.unmount() })
+})
+
+test('what one sees is what touches: a hand is painted less than 8 pixels from where the rules have it, however quick it is', async t => {
+  for (const people of ['one', 'two']) {
+    const { page, t: room } = await open({ people })
+    openCamera(room)
+    const count = people === 'two' ? 2 : 1
+    const painted = []
+    page.window.HafaBodyArt.drawPuppet = (g, slot, points) => painted.push(points)
+    playBodyRound(room, { a: stand, b: stand, onStep: numbers => page.paint(room, numbers) })
+    const state = { ...room.state() }
+    const seats = [{ id: 'p1', colorSlot: 0, little: false, away: false }]
+    const world = reach.world(state, { seats, random: () => 0.5 })
+    const camera = newCamera({ count, wide: 133, torso: 14 })
+    const middle = CENTRES[count][0]
+    let furthest = 0
+    for (let n = 0; n < 200; n++) {
+      // From one side to the other in a fifth of a second, and then a hand that trembles.
+      const at = n < 120 ? Math.sin(n / 2) * 150 : n % 2 * 6
+      const how = { left: [middle - 60 + at, 100], right: [middle + 60, 160 + at / 3] }
+      reach.step(world, { p1: { more: camera(how, {}), moreMs: 0, pressed: false } }, () => 0.5)
+      painted.length = 0
+      page.paint(room, JSON.parse(JSON.stringify(reach.frame(world))))
+      const { points } = world.crowd.people[0]
+      for (const hand of [LEFT_HAND, RIGHT_HAND]) furthest = Math.max(furthest, Math.hypot(painted[0][hand][0] - points[hand][0], painted[0][hand][1] - points[hand][1]))
+    }
+    t.diagnostic(`${people}: ${furthest.toFixed(1)} pixels at most`)
+    assert.ok(furthest > 0 && furthest < 8, `${furthest}`)
+  }
+})
+
+test('a number that changes in every picture leaves no pile of pictures behind', async () => {
+  const { page, t } = await open()
+  const { createElement } = page.window.document
+  let kit
+  let made = 0
+  page.window.document.createElement = tag => { if (tag === 'canvas') made += 1; return createElement(tag) }
+  page.window.HafaGames = { add: (id, panel) => { page.panel = panel } }
+  page.window.HafaBody.add('other', { mount: tools => { kit = tools }, back() {}, demo() {}, draw() {} })
+  page.panel.mount(page.root, page.ctx)
+  page.paint(t)
+  const write = n => kit.write(String(n), 80, 60, 72, '#ffffff')
+  for (let n = 0; n < 2_700; n++) write(n)
+  made = 0
+  for (let n = 2_690; n < 2_700; n++) write(n)
+  assert.equal(made, 0, 'the last ones are still there')
+  for (let n = 0; n < 2_600; n++) write(n)
+  assert.equal(made, 2_600, 'and none of the old ones')
 })

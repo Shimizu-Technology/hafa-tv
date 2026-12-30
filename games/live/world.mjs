@@ -90,9 +90,9 @@ export function openRound(roomState, seed) {
   return {
     stage: roomState.stageNumber,
     get tick() { return tick },
-    // The outcome when this step ended the round, or null.
-    step(inputs) {
-      world = live.step(world, inputs, random)
+    // The outcome when this step ended the round, or null. `room`: the room as it is now, for a game that listens.
+    step(inputs, room = roomState) {
+      world = live.step(world, inputs, random, room.game?.state)
       tick += 1
       const outcome = live.over(world)
       if (outcome === null && tick >= MAX_ROUND_STEPS) throw new Error(`a live round ran for ${tick} steps without ending`)
@@ -344,7 +344,7 @@ export function createLiveClock({
     for (let i = 0; i < Math.min(due, MAX_CATCH_UP_STEPS) && outcome === null; i++) {
       const began = now()
       const usedBefore = processorTime()
-      outcome = round.step(slots.read(seatsNow(), livedAt, time))
+      outcome = round.step(slots.read(seatsNow(), livedAt, time), room.getState())
       const used = processorTime() - usedBefore
       heavySteps = used > MAX_STEP_MS ? heavySteps + 1 : 0
       if (heavySteps >= MAX_HEAVY_STEPS && outcome === null) {
