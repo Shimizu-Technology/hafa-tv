@@ -109,8 +109,9 @@ test('a body game is served with the shared parts, under its own name, and has t
   const rules = `export const body = { sit: true }
 ${RULES}export const world = () => null, step = world, frame = world, scene = world, over = world
 `
+  const thumbed = rules.replace('sit: true', 'sit: true, thumb: true')
   const people = structuredClone(PEOPLE_ROW)
-  const body = (id, more = {}, files = {}) => ({ ...filesOf(id, { kind: 'live', body: { sit: true }, options: [people], ...more }), 'rules.mjs': rules, ...files })
+  const body = (id, more = {}, files = {}) => ({ ...filesOf(id, { kind: 'live', body: { sit: true }, thumb: 'none', options: [people], ...more }), 'rules.mjs': rules, ...files })
   const other = { ...people, label: 'How many' }
   const wrong = {
     stands: [body('stands', { body: { sit: false } }), 'bad-rules'],
@@ -118,10 +119,16 @@ ${RULES}export const world = () => null, step = world, frame = world, scene = wo
     turns: [body('turns', { kind: 'turns' }), 'bad-manifest'],
     more: [body('more', { body: { sit: true, lie: true } }), 'bad-manifest'],
     words: [body('words', { options: [other] }), 'bad-manifest'],
+    // A thumb has to be in all three files, or in none of them.
+    padless: [body('padless', {}, { 'rules.mjs': thumbed, 'phone.js': 'bodyPhone({ hello: "Hi" })' }), 'bad-rules'],
+    ruleless: [body('ruleless', { thumb: 'none' }, { 'phone.js': 'bodyPhone({ thumb: { words: "Slide" } })' }), 'bad-rules'],
+    unsaid: [body('unsaid', { thumb: undefined }), 'bad-manifest'],
+    denied: [body('denied', { thumb: 'none' }, { 'rules.mjs': thumbed, 'phone.js': 'bodyPhone({ thumb: { words: "Slide" } })' }), 'bad-manifest'],
     taken: [body('taken', { phone: ['phone.js', 'phone.css', 'body.js'] }, { 'body.js': '' }), 'bad-manifest'],
   }
   const { modules: [good], rejected } = await loadModules([folder(t, { good: body('good'), ...Object.fromEntries(Object.entries(wrong).map(([id, [files]]) => [id, files])) })])
   assert.deepEqual(Object.fromEntries(rejected.map(({ id, code }) => [id, code])), Object.fromEntries(Object.entries(wrong).map(([id, [, code]]) => [id, code])))
+  assert.match(rejected.find(({ id }) => id === 'padless').reason, /phone\.js must give bodyPhone\(\) thumb: \{ words \}/)
   const text = (list, name) => String(good.files[list].get(`/games/good/${name}`).bytes)
   assert.ok(text('tv', 'screen.js').indexOf('HafaBodyArt') < text('tv', 'screen.js').indexOf('root.HafaBody ='))
   assert.ok(text('tv', 'screen.js').trimEnd().endsWith('HafaGames.add("x", {})\n\n;'), 'the game’s own part comes last')

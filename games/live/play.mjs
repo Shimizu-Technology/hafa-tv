@@ -35,7 +35,7 @@ export function playLiveRound(t, steer, { seed = 1, onStep = () => {} } = {}) {
         if (connected) slots.put(id, 'test', { n: round.tick + 1, x: whole(thumb?.x), y: whole(thumb?.y ?? 0), button, more: thumb?.more }, time)
       }
     }
-    outcome = round.step(slots.read(players, time))
+    outcome = round.step(slots.read(players, time), room.getState())
     if (round.frame(shown).event !== 'frame') throw new RangeError(`the live frame after step ${shown} is over ${MAX_FRAME_BYTES} bytes`)
     shown = round.tick
     for (const { id } of players) round.note(id)
