@@ -14,6 +14,9 @@ const WATCH = `window.wrong = []; addEventListener('error', ev => wrong.push(ev.
 const pretend = there => `const ask = window.fetch; window.fetch = (to, how) => String(to) === '/camera' ? Promise.resolve(new Response('', { status: ${there ? 200 : 404} })) : ask(to, how)`
 const says = text => `document.body.innerText.includes(${JSON.stringify(text)})`
 const press = text => `(() => { const button = [...document.querySelectorAll('.game-pier button')].find(node => !node.disabled && node.innerText.includes(${JSON.stringify(text)})); button?.click(); return Boolean(button) })()`
+// Taps until the next page is there. A phone may still show the page of the stage before: then the server refuses the tap,
+// a new page comes, and somebody has to tap again.
+const pressUntil = (text, there) => `Boolean(${there}) || (${press(text)}, false)`
 
 async function open(t, { camera }) {
   const browser = await openBrowser(t)
@@ -59,8 +62,7 @@ test('by thumb on real pages: one button, the pad and Jump on the smallest phone
   await phone.until(says('Play with my thumb'))
   assert.equal(await phone.run(says('This phone')), false, 'there is no camera page here')
   await fits(phone, '.pier-big')
-  await phone.until(press('Play with my thumb'))
-  await phone.until(`document.querySelector('.pier-jump')`)
+  await phone.until(pressUntil('Play with my thumb', `document.querySelector('.pier-jump')`), 'the pad')
   assert.equal(state().step, 'run')
   const boxes = await phone.run(`['.pier-pad', '.pier-jump'].map(where => { const { top, bottom, height } = document.querySelector(where).getBoundingClientRect(); return { top, bottom, height } })`)
   assert.ok(boxes[1].bottom <= 568 && boxes[1].height >= 88 && boxes[0].height >= 190, JSON.stringify(boxes))
@@ -86,7 +88,7 @@ test('by thumb on real pages: one button, the pad and Jump on the smallest phone
   await phone.until(says('Run again'))
   await fits(phone, '.pier-big')
   assert.equal(await phone.run(`document.querySelector('.pier-big').disabled`), true, 'a breath first')
-  await phone.until(press('Run again'), 'and then it can be pressed')
+  await phone.until(pressUntil('Run again', `document.querySelector('.pier-jump')`), 'and then it can be pressed')
   await until(() => state()?.step === 'run' && state().run === 2, 'the second run')
   while (room().status === 'playing') skip()
   await tv.until(says('Results'))
