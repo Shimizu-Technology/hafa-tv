@@ -74,8 +74,43 @@ test('a stutter of the round moves no dancer, and a long stop lets the band begi
   let now = run(player, card, { seconds: 6 })
   now = run(player, card, { from: now.ms - 200, at: now.at, seconds: 0.5 })
   assert.ok(now.all.every(({ ms, heard }) => heard - ms > 150), 'it still goes by the sound')
-  now = run(player, card, { from: now.ms - 1_500, at: now.at, seconds: 1 })
+  const before = now.all.at(-1).heard
+  now = run(player, card, { from: now.ms - 1_500, at: now.at, seconds: 3 })
   assert.ok(Math.abs(now.all.at(-1).heard - now.ms) < 60)
+  assert.ok(now.all.every(({ heard }) => heard >= before), 'the dancer waits, and never goes back')
+})
+
+test('when no more frames come, nothing more is handed over, the band fades, and both take up again where the round is then', () => {
+  for (const gone of [0, 3_000]) { // The server stopped too, or went on without this TV.
+    const card = soundCard()
+    const player = createPlayer(card.Context, () => false)
+    let now = run(player, card, { seconds: 10 })
+    now = run(player, card, { from: now.ms, at: now.at, seconds: 0.6, round: 0 })
+    const [count, before] = [card.played.length, now.all.at(-1).heard]
+    assert.equal(card.level, 0)
+    now = run(player, card, { from: now.ms, at: now.at, seconds: 2.4, round: 0 })
+    assert.equal(card.played.length, count, 'not one more note')
+    assert.ok(now.all.every(({ heard }) => heard === before), 'the dancer waits')
+    now = run(player, card, { from: now.ms + gone, at: now.at, seconds: 3 })
+    assert.equal(card.level, 1)
+    assert.ok(card.played.length > count)
+    assert.ok(Math.abs(now.all.at(-1).heard - now.ms) < 60, `${now.all.at(-1).heard - now.ms} ms off`)
+    now.all.forEach(({ heard }, i) => assert.ok(heard >= (now.all[i - 1]?.heard ?? before), 'never back'))
+  }
+})
+
+test('a round whose clock is slower or quicker than the sound is caught up bit by bit, and the dancer never goes back or leaps', () => {
+  for (const round of [0.975, 1.025]) {
+    const card = soundCard()
+    const player = createPlayer(card.Context, () => false)
+    const { all } = run(player, card, { seconds: 70, round })
+    all.slice(1).forEach(({ heard, ms }, i) => {
+      const step = heard - all[i].heard
+      assert.ok(step > 0 && step < 40, `${round}: ${step.toFixed(0)} ms in one picture, at ${ms.toFixed(0)}`)
+      assert.ok(Math.abs(ms - heard) < 200, `${round}: ${(ms - heard).toFixed(0)} ms off`)
+    })
+    assert.equal(card.stopped, 0, 'no note was cut off')
+  }
 })
 
 test('when everything stands still, so do the band and the dancer, and both go on from there', () => {
@@ -86,7 +121,7 @@ test('when everything stands still, so do the band and the dancer, and both go o
   now = run(player, card, { from: now.ms, at: now.at, seconds: 4, isStill: true })
   assert.equal(card.level, 0)
   const count = card.played.length
-  assert.ok(now.all.every(({ heard }) => heard === before))
+  assert.ok(now.all.every(({ heard }) => heard === now.all[0].heard && Math.abs(heard - before) < 40), 'not one step')
   now = run(player, card, { from: now.ms, at: now.at, seconds: 2 })
   assert.equal(card.level, 1)
   assert.ok(Math.abs(now.all.at(-1).heard - (before + 2_000)) < 60)

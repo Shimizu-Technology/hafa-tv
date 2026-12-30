@@ -7,10 +7,10 @@ import { LEFT_ELBOW, LEFT_HAND } from '../../body/body.mjs'
 import { MAX_FRAME_BYTES } from '../../live/world.mjs'
 import { startTable } from '../../table.mjs'
 import { helloThen, openCamera, playBody, playBodyRound, pretendBodyTv } from '../../test-body.mjs'
-import { DANCERS, LAZY, play } from './bench.test.mjs'
+import { DANCERS, LAZY, WRISTS, onlyOne, play } from './bench.test.mjs'
 import { dancer } from './bot.test.mjs'
-import { SONGS } from './moves.mjs'
-import { OWN, WOW, frame, lengthOf } from './rules.mjs'
+import { FIRST_POSE, MOVES, SONGS } from './moves.mjs'
+import { ALMOST, OWN, WOW, frame, lengthOf } from './rules.mjs'
 
 const folder = new URL('.', import.meta.url)
 const good = DANCERS['dances well']
@@ -24,11 +24,38 @@ test('standing or sitting still earns nothing, and neither do arms that are only
 test('waving all the time earns a little, and dancing a lot more', () => {
   for (const { name: song } of SONGS) {
     const small = play({ song, a: DANCERS['a child of five'], times: 1 }).full
-    assert.ok(small >= 55, `${song}: a child of five fills ${small} %`)
+    assert.ok(small >= { island: 71, disco: 92, party: 85 }[song], `${song}: a child of five fills ${small} %`)
     for (const name of ['waves one hand', 'waves both, quickly', 'flails, one after the other', 'hops about, arms hanging']) {
       const { full, score } = play({ song, a: LAZY[name], times: 1 })
-      assert.ok(score > 0 && full <= 25 && full * 2.5 < small, `${song}, ${name}: ${full} %`)
+      assert.ok(score > 0 && full <= 25 && full * 3 < small, `${song}, ${name}: ${full} %`)
     }
+  }
+})
+
+test('one movement for the whole song is not dancing along, however well it fits a move now and then', () => {
+  for (const { name: song } of SONGS) {
+    for (let id = 0; id < FIRST_POSE; id++) {
+      const { full } = play({ song, a: onlyOne(id), times: 1 })
+      assert.ok(full <= 35, `${song}, only "${MOVES[id][0]}": ${full} %`)
+    }
+    const { full } = play({ song, a: LAZY['flails up and down'], times: 1 })
+    assert.ok(full <= 25, `${song}, flails: ${full} %`)
+  }
+})
+
+test('one wrist that the camera gets wrong is nobody dancing', () => {
+  for (const { name: song } of SONGS) for (const [name, make] of Object.entries(WRISTS)) {
+    const { score } = play({ song, a: make(), times: 1 })
+    assert.ok(score <= 1, `${song}, ${name}: ${score} stars`)
+  }
+})
+
+test('whoever copies at half speed on a chair gets something for it, and kind words', () => {
+  for (const { name: song } of SONGS) {
+    const words = new Set()
+    const { full } = play({ song, a: DANCERS['copies at half speed, on a chair'], times: 1, onStep: ({ players }) => words.add(players[0].said[1]) })
+    assert.ok(full >= 25 && full <= 40, `${song}: ${full} %`)
+    assert.ok(words.has(ALMOST))
   }
 })
 

@@ -374,11 +374,11 @@
           if (i >= 0) sounding.splice(i, 1)
         }
       },
-      hush: function () {
+      hush: function (seconds) {
         sounding.forEach(function (one) {
           one.gain.gain.cancelScheduledValues(0)
-          one.gain.gain.setTargetAtTime(0, audio.currentTime, 0.02)
-          try { one.source.stop(audio.currentTime + 0.12) } catch (_) { /* It hadn't begun, or was over. */ }
+          one.gain.gain.setTargetAtTime(0, audio.currentTime, seconds / 6)
+          try { one.source.stop(audio.currentTime + seconds) } catch (_) { /* It hadn't begun, or was over. */ }
         })
         sounding = []
       }
@@ -389,6 +389,7 @@
 
   var AHEAD = 1 // Seconds of notes that are handed over early, so a stutter of the picture is never heard.
   var LOST = 300 // Further than this from the round, in ms, and the band begins again at the right place.
+  var STALE = 450 // No news from the round for so long, in ms: the TV has lost it, and the band waits for the next.
   var STUCK = 600
 
   // Context: the browser's way to make sound, or nothing. isOff: has somebody turned the sound off?
@@ -400,6 +401,10 @@
     var playing = null // { song, time, ms, rate, next }: at `time` on the clock of the sound the song was at `ms`.
     var heard = 0
     var heardAt = 0
+    var newest = null // Where the round was last, and since when it's been there.
+    var newsAt = 0
+    var shown = -Infinity // The dancer never goes back behind this.
+    var bentAt = 0
     var last = -1 // The clock of the sound, and when it last moved.
     var movedAt = 0
 
@@ -436,16 +441,17 @@
       return at - movedAt < STUCK
     }
 
-    function stop() {
+    // seconds: how long the sound takes to go.
+    function stop(seconds) {
       if (!playing) return
       playing = null
       level.gain.cancelScheduledValues(0)
-      level.gain.setTargetAtTime(0, audio.currentTime, 0.03)
-      band.hush()
+      level.gain.setTargetAtTime(0, audio.currentTime, seconds / 4)
+      band.hush(seconds)
     }
 
     function begin(song, ms, at) {
-      if (playing) band.hush()
+      if (playing) band.hush(0.12)
       var notes = notesOf(song)
       var from = (ms + late() * 1000 + 20) * SONGS[song].bpm / 60000
       var next = 0
@@ -465,44 +471,63 @@
       }
     }
 
-    return {
-      // Where the song is, in ms. `ms` is where the round is, and `at` the browser's own clock.
-      follow: function (song, ms, isStill, at) {
-        if (!isAwake(at) || !band.tune(song)) {
-          if (audio && playing) stop()
-          return ms
-        }
-        // While everything stands still, so does the band. Afterwards it goes on from there.
-        if (isStill || ms < -1200) {
-          stop()
-          return ms
-        }
-        if (!playing || playing.song !== song) begin(song, ms, at)
-        var real = place(audio.currentTime) - late() * 1000
-        heard += (at - heardAt) * playing.rate // Between two steps of the sound's clock.
-        heardAt = at
-        heard += Math.abs(real - heard) > 90 ? real - heard : (real - heard) * 0.08
-        var off = real - ms
-        if (Math.abs(off) > LOST) {
-          begin(song, ms, at)
-          off = 0
-        }
-        // Two clocks are never quite the same. A hundredth quicker or slower is nothing anybody hears.
-        var rate = Math.abs(off) < 30 ? 1 : 1 - Math.max(-0.01, Math.min(0.01, off / 8000))
-        if (Math.abs(rate - playing.rate) > 0.002) {
+    function listen(song, ms, at) {
+      if (!playing || playing.song !== song) begin(song, ms, at)
+      var real = place(audio.currentTime) - late() * 1000
+      heard += (at - heardAt) * playing.rate // Between two steps of the sound's clock.
+      heardAt = at
+      heard += Math.abs(real - heard) > 90 ? real - heard : (real - heard) * 0.08
+      var off = real - ms
+      if (Math.abs(off) > LOST) {
+        begin(song, ms, at)
+        off = 0
+      }
+      // Two clocks are never quite the same. The band plays up to a twentieth quicker or slower, in the same key, and gets
+      // there bit by bit, so nobody hears it and the dancer never leaps.
+      if (at - bentAt > 200) {
+        bentAt = at
+        var goal = Math.abs(off) < 30 ? 1 : 1 - Math.max(-0.05, Math.min(0.05, off / 3500))
+        var rate = playing.rate + Math.max(-0.005, Math.min(0.005, goal - playing.rate))
+        if (rate !== playing.rate) {
           playing.ms = place(audio.currentTime)
           playing.time = audio.currentTime
           playing.rate = rate
         }
-        level.gain.setTargetAtTime(isOff() ? 0 : 1, audio.currentTime, 0.05)
-        handOver()
-        return heard
+      }
+      level.gain.setTargetAtTime(isOff() ? 0 : 1, audio.currentTime, 0.05)
+      handOver()
+      return heard
+    }
+
+    return {
+      // Where the song is, in ms. `ms` is where the round is, and `at` the browser's own clock.
+      follow: function (song, ms, isStill, at) {
+        if (ms !== newest) {
+          if (ms < newest - 5000) shown = -Infinity // Another round.
+          newest = ms
+          newsAt = at
+        }
+        var isLost = at - newsAt > STALE
+        var now = ms
+        if (!isAwake(at) || !band.tune(song)) {
+          if (audio && playing) stop(0.12)
+        } else if (isStill || isLost || ms < -1200) {
+          // While everything stands still, so does the band. Afterwards it goes on from there. When the round is lost it
+          // fades instead, and comes in again where the round is then.
+          stop(isLost ? 0.5 : 0.12)
+        } else now = listen(song, ms, at)
+        if (isLost && !isStill) now = Math.max(ms, shown)
+        shown = Math.max(shown, now)
+        return shown
       },
       tune: function (song, at) { if (isAwake(at)) band.tune(song) },
-      stop: function () { if (audio) stop() },
+      stop: function () {
+        shown = -Infinity
+        if (audio) stop(0.12)
+      },
       close: function () {
         if (!audio) return
-        stop()
+        stop(0.12)
         var over = audio.close && audio.close()
         if (over && over.catch) over.catch(function () {})
         audio = null
@@ -644,7 +669,7 @@
   var GREEN = '#58c27a'
   var LIME = '#b8efb0'
   var MOSS = '#1f7a4d'
-  var kit, art, pictures, player, state
+  var kit, art, pictures, player, state, screen
 
   function headOf(song, isWow) {
     return kit.drawn(320, 320, function (c) {
@@ -831,12 +856,23 @@
     g.save()
     g.translate(middle[0], middle[1])
     g.rotate(turn)
-    g.drawImage(pictures.bodies[song], -78, -20, 156, (tall + 52) * 1.05)
+    if (pictures.bodies[song]) g.drawImage(pictures.bodies[song], -78, -20, 156, (tall + 52) * 1.05)
+    else {
+      art.oval(g, 0, tall / 2 + 10, 52, tall / 2 + 26)
+      art.inked(g, SHIRTS[song], 7)
+    }
     g.restore()
     g.save()
     g.translate(points[0][0], points[0][1] - 10)
     g.rotate(turn * 0.5 + Math.sin(beat * Math.PI) * 0.05)
-    g.drawImage((isWow ? pictures.wows : pictures.heads)[song], -100, -118, 200, 200)
+    var head = (isWow && pictures.wows[song]) || pictures.heads[song]
+    if (head) g.drawImage(head, -100, -118, 200, 200)
+    else {
+      art.oval(g, 0, 4, 68, 48)
+      art.inked(g, GREEN, 7)
+      art.dot(g, -40, -34, 14, art.INK)
+      art.dot(g, 40, -34, 14, art.INK)
+    }
     g.restore()
     drawArm(g, a, points[3], points[5], GLOVES[0])
     drawArm(g, b, points[4], points[6], GLOVES[1])
@@ -899,56 +935,82 @@
     return all
   }
 
-  function paintBeach(song, isBright) {
+  // The beach by day and by night, in parts: a TV that opens in the middle of a song can't paint all of it in one picture.
+  function paintBeach(song) {
+    var look = LOOKS[song]
+    var c, i
+    var parts = [
+      function () {
+        pictures.base = kit.drawn(960, 540, function (context) { c = context })
+        var sky = c.createLinearGradient(0, 0, 0, 300)
+        sky.addColorStop(0, look.sky[0])
+        sky.addColorStop(1, look.sky[1])
+        c.fillStyle = sky
+        c.fillRect(0, 0, 960, 540)
+        if (song !== 1) {
+          c.globalAlpha = 0.35
+          art.dot(c, 480, 262, 128, '#fff3c4')
+          c.globalAlpha = 1
+          art.dot(c, 480, 262, 88, song ? '#ffd28a' : '#fff6d6')
+        }
+        c.fillStyle = look.sea
+        c.fillRect(0, 262, 960, 90)
+        c.strokeStyle = look.foam
+        c.lineWidth = 4
+        c.lineCap = 'round'
+        for (i = 0; i < 22; i++) {
+          var x = (i * 211) % 960
+          var y = 276 + (i * 37) % 50
+          c.beginPath()
+          c.moveTo(x, y)
+          c.quadraticCurveTo(x + 18, y - 6, x + 36, y)
+          c.stroke()
+        }
+        c.fillStyle = look.sand
+        c.beginPath()
+        c.moveTo(0, 338)
+        c.quadraticCurveTo(240, 316, 480, 330)
+        c.quadraticCurveTo(720, 344, 960, 322)
+        c.lineTo(960, 540)
+        c.lineTo(0, 540)
+        c.closePath()
+        c.fill()
+      },
+      function () {
+        var leaves = song === 1 ? ['#223a66', '#2c4a7c'] : ['#2f8f63', '#3fae76']
+        palm(c, 34, 380, 262, 1, song === 1 ? '#2a1f4f' : '#8a5a33', leaves)
+        palm(c, 934, 384, 230, -1, song === 1 ? '#2a1f4f' : '#8a5a33', leaves)
+        // The string with its lights.
+        c.strokeStyle = art.INK
+        c.lineWidth = 4
+        c.beginPath()
+        for (i = 0; i <= 90; i++) {
+          var t = i / 90
+          c.lineTo(t * 960, 72 + Math.abs(Math.sin(t * Math.PI * 3)) * 34)
+        }
+        c.stroke()
+        // Where they dance.
+        art.shape(c, [70, 350, 890, 350, 960, 456, 0, 456])
+        art.inked(c, look.floor, 8)
+        c.fillStyle = look.edge
+        c.fillRect(0, 452, 960, 88)
+      },
+      function () { pictures.dim[song] = lit(song, false) },
+      function () { pictures.bright[song] = lit(song, true) }
+    ]
+    function starry(from) {
+      return function () {
+        for (var n = from; n < from + 35; n++) art.dot(c, (n * 167 + 31) % 960, (n * 71 + 13) % 230, n % 7 ? 1.6 : 2.8, n % 3 ? '#ffffff' : '#ffe9a6')
+      }
+    }
+    return song === 1 ? [parts[0], starry(0), starry(35)].concat(parts.slice(1)) : parts
+  }
+
+  // The lamps, off or on.
+  function lit(song, isBright) {
     var look = LOOKS[song]
     return kit.drawn(960, 540, function (c) {
-      var i
-      var sky = c.createLinearGradient(0, 0, 0, 300)
-      sky.addColorStop(0, look.sky[0])
-      sky.addColorStop(1, look.sky[1])
-      c.fillStyle = sky
-      c.fillRect(0, 0, 960, 540)
-      if (song === 1) for (i = 0; i < 70; i++) art.dot(c, (i * 167 + 31) % 960, (i * 71 + 13) % 230, i % 7 ? 1.6 : 2.8, i % 3 ? '#ffffff' : '#ffe9a6')
-      else {
-        c.globalAlpha = 0.35
-        art.dot(c, 480, 262, 128, '#fff3c4')
-        c.globalAlpha = 1
-        art.dot(c, 480, 262, 88, song ? '#ffd28a' : '#fff6d6')
-      }
-      c.fillStyle = look.sea
-      c.fillRect(0, 262, 960, 90)
-      c.strokeStyle = look.foam
-      c.lineWidth = 4
-      c.lineCap = 'round'
-      for (i = 0; i < 22; i++) {
-        var x = (i * 211) % 960
-        var y = 276 + (i * 37) % 50
-        c.beginPath()
-        c.moveTo(x, y)
-        c.quadraticCurveTo(x + 18, y - 6, x + 36, y)
-        c.stroke()
-      }
-      c.fillStyle = look.sand
-      c.beginPath()
-      c.moveTo(0, 338)
-      c.quadraticCurveTo(240, 316, 480, 330)
-      c.quadraticCurveTo(720, 344, 960, 322)
-      c.lineTo(960, 540)
-      c.lineTo(0, 540)
-      c.closePath()
-      c.fill()
-      var leaves = song === 1 ? ['#223a66', '#2c4a7c'] : ['#2f8f63', '#3fae76']
-      palm(c, 34, 380, 262, 1, song === 1 ? '#2a1f4f' : '#8a5a33', leaves)
-      palm(c, 934, 384, 230, -1, song === 1 ? '#2a1f4f' : '#8a5a33', leaves)
-      // The string with its lights.
-      c.strokeStyle = art.INK
-      c.lineWidth = 4
-      c.beginPath()
-      for (i = 0; i <= 90; i++) {
-        var t = i / 90
-        c.lineTo(t * 960, 72 + Math.abs(Math.sin(t * Math.PI * 3)) * 34)
-      }
-      c.stroke()
+      c.drawImage(pictures.base, 0, 0)
       bulbs().forEach(function (at, n) {
         if (isBright) {
           c.globalAlpha = 0.28
@@ -958,11 +1020,6 @@
         art.dot(c, at[0], at[1], 12, art.INK)
         art.dot(c, at[0], at[1], 8.5, isBright ? '#fffbe0' : look.tiles[n % 4])
       })
-      // Where they dance.
-      art.shape(c, [70, 350, 890, 350, 960, 456, 0, 456])
-      art.inked(c, look.floor, 8)
-      c.fillStyle = look.edge
-      c.fillRect(0, 452, 960, 88)
       if (!isBright) {
         c.fillStyle = 'rgba(16,18,58,' + (song === 1 ? 0.3 : 0.38) + ')'
         c.fillRect(0, 0, 960, 540)
@@ -1108,6 +1165,7 @@
 
   function drawCrowd(g, beat, heat, isStill) {
     CROWD.forEach(function (one, i) {
+      if (pictures.fans[one[0]].length < 3) return
       var isAwake = heat * 100 >= one[4]
       var warm = Math.min(1, Math.max(0, heat * 100 - one[4]) / 40)
       var t = isStill || kit.still ? 0 : beat + (i % 2) * 0.5
@@ -1122,12 +1180,23 @@
     })
   }
 
+  // Simple shapes, until the beach is painted.
+  function drawSimply(g, look) {
+    [[look.sky[1], 0, 262], [look.sea, 262, 70], [look.sand, 332, 20], [look.floor, 352, 100], [look.edge, 452, 88]].forEach(function (one) {
+      g.fillStyle = one[0]
+      g.fillRect(0, one[1], 960, one[2])
+    })
+  }
+
   function drawPlace(g, song, beat, heat, isStill) {
-    g.drawImage(pictures.dim[song], 0, 0)
-    g.globalAlpha = Math.min(1, 0.15 + heat)
-    g.drawImage(pictures.bright[song], 0, 0)
-    g.globalAlpha = 1
-    if (song === 1) drawBall(g, kit.still ? 0 : beat, 0.25 + heat * 0.75)
+    if (pictures.dim[song]) g.drawImage(pictures.dim[song], 0, 0)
+    else drawSimply(g, LOOKS[song])
+    if (pictures.bright[song]) {
+      g.globalAlpha = Math.min(1, 0.15 + heat)
+      g.drawImage(pictures.bright[song], 0, 0)
+      g.globalAlpha = 1
+    }
+    if (song === 1 && pictures.ball) drawBall(g, kit.still ? 0 : beat, 0.25 + heat * 0.75)
     drawFloor(g, song, kit.still ? 0 : beat, heat)
     drawCrowd(g, beat, heat, isStill)
   }
@@ -1189,8 +1258,10 @@
   function drawRow(g, song, beat, people) {
     g.fillStyle = 'rgba(10,14,36,0.78)'
     g.fillRect(0, 454, 960, 86)
+    // While they count in, the first two wait side by side, and then the row begins to move.
+    var along = Math.max(beat, INTRO - 2)
     slotsOf(song).forEach(function (slot) {
-      var left = NOW + (slot.from - beat) * WIDE
+      var left = NOW + (slot.from - along) * WIDE
       var wide = (slot.to - slot.from) * WIDE - 10
       if (left > 960 || left + wide < 0) return
       var isNow = beat >= slot.from && beat < slot.to
@@ -1222,6 +1293,7 @@
   }
 
   function drawMeter(g, fill) {
+    if (!pictures.empty) return
     for (var i = 0; i < 5; i++) {
       var part = Math.max(0, Math.min(1, fill / 20 - i))
       var x = 16 + i * 55
@@ -1230,7 +1302,7 @@
     }
   }
 
-  var WORDS = [null, ['Good!', '#8ff0dc'], ['Super!', '#ffd13b'], ['Wow!', '#ff9ccb'], ['Your own dance!', '#8ff0dc']]
+  var WORDS = [null, ['Good!', '#8ff0dc'], ['Super!', '#ffd13b'], ['Wow!', '#ff9ccb'], ['Your own dance!', '#8ff0dc'], ['Nice moves!', '#8ff0dc']]
   var FLIGHT = 750
   var WORD_MS = 1300
 
@@ -1269,13 +1341,13 @@
     // The light around them says how it goes, all the time.
     var glow = state.glow[i] += (live / 100 - state.glow[i]) * Math.min(1, passed / 250)
     g.globalAlpha = 0.15 + glow * 0.85
-    g.drawImage(pictures.glow, spot[0] - 150 * spot[2], spot[1] - 40 * spot[2], 300 * spot[2], 80 * spot[2])
+    if (pictures.glow) g.drawImage(pictures.glow, spot[0] - 150 * spot[2], spot[1] - 40 * spot[2], 300 * spot[2], 80 * spot[2])
     g.globalAlpha = 1
     if (!one.points) return
     on(g, spot[0], spot[1], spot[2], from, function () {
       var word = state.words[i]
       var isWow = word && word.kind === 3 && at - word.at < 1500
-      if (!one.points[9] && !one.points[10]) {
+      if (!one.points[9] && !one.points[10] && pictures.stool) {
         // On a stool, for whoever has no legs in the picture.
         g.drawImage(pictures.stool, (one.points[1] && one.points[2] ? (one.points[1][0] + one.points[2][0]) / 2 : from) - 80, 318, 160, 200)
       }
@@ -1301,14 +1373,14 @@
       var spot = spots(people).them[i]
       var t = (at - word.at) / WORD_MS
       var grow = kit.still ? 1 : t < 0.12 ? 0.5 + t / 0.12 * 0.65 : t < 0.2 ? 1.15 - (t - 0.12) / 0.08 * 0.15 : 1
-      var y = spot[1] - 515 * spot[2] + (people === 2 ? 32 : 26)
-      kit.write(WORDS[word.kind][0], spot[0] - (people === 2 && i ? word.kind === 4 ? 100 : 72 : 0), Math.max(92, y) - 14 * t, word.kind === 4 ? 40 : word.kind === 3 ? 74 : 64, WORDS[word.kind][1], null, grow)
+      // At their feet: above them are the faces, and the camera's picture is up there too.
+      kit.write(WORDS[word.kind][0], spot[0], 402 - 14 * t, word.kind > 3 ? 40 : word.kind === 3 ? 74 : 64, WORDS[word.kind][1], null, grow)
     })
     // Their stars fly to the meter, and it fills when they get there.
     state.flying = state.flying.filter(function (one) {
       var t = (at - one.at) / FLIGHT
       if (t < 0) return true
-      if (t >= 1) return false
+      if (t >= 1 || !pictures.star) return false
       var go = smooth(t)
       var x = one.x + (150 - one.x) * go
       var y = one.y + (36 - one.y) * go - Math.sin(go * Math.PI) * 60
@@ -1319,11 +1391,12 @@
 
   // What the dancer says, in a bubble beside its head.
   function says(g, people, one, two) {
-    // Between the two of it when there are two, out of the way of the words over the players' heads.
-    var x = people === 2 ? 330 + 150 * state.apart : 484
-    var y = people === 2 ? 104 + 4 * state.apart : 196
+    // Between the two of it when there are two, and not while it's turning into them.
+    if (state.apart > 0.03 && state.apart < 0.97) return
+    var x = people === 1 ? 495 : state.apart > 0.5 ? 480 : 330
+    var y = people === 1 ? 196 : state.apart > 0.5 ? 96 : 104
     var size = people === 2 ? 0.82 : 1
-    g.drawImage(pictures.bubble, x - 86 * size, y - 58 * size, 172 * size, 122 * size)
+    if (pictures.bubble) g.drawImage(pictures.bubble, x - 86 * size, y - 58 * size, 172 * size, 122 * size)
     kit.write(one, x, y - 24 * size, people === 2 ? 34 : 42, '#ffffff')
     kit.write(two, x, y + 18 * size, people === 2 ? 34 : 42, '#ffd13b')
   }
@@ -1332,53 +1405,71 @@
     return { song: song, heat: 0, fill: 0, glow: [0, 0], words: [null, null], said: null, flying: [], paper: [], at: null, isOver: false }
   }
 
+  // Everything that's painted once and then only shown. What matters most comes first.
   function makePictures(song) {
-    if (pictures.dim[song]) return
-    pictures.dim[song] = paintBeach(song, false)
-    pictures.bright[song] = paintBeach(song, true)
-    pictures.heads[song] = headOf(song, false)
-    pictures.wows[song] = headOf(song, true)
-    pictures.bodies[song] = bodyOf(song)
+    if (pictures.song === song) return
+    pictures.song = song
+    var beach = pictures.bright[song] ? [] : paintBeach(song)
+    pictures.jobs = beach.concat(pictures.wows[song] ? [] : [
+      function () { pictures.heads[song] = headOf(song, false) },
+      function () { pictures.bodies[song] = bodyOf(song) },
+      function () { pictures.wows[song] = headOf(song, true) }
+    ], pictures.isReady ? [] : [
+      function () { pictures.star = paintStar('#ffd13b') },
+      function () { pictures.empty = paintStar('#8088ad') },
+      function () {
+        pictures.bubble = kit.drawn(344, 244, function (c) {
+          c.scale(2, 2)
+          c.beginPath()
+          c.moveTo(34, 6)
+          c.lineTo(138, 6)
+          c.quadraticCurveTo(166, 6, 166, 34)
+          c.lineTo(166, 78)
+          c.quadraticCurveTo(166, 104, 138, 104)
+          c.lineTo(64, 104)
+          c.lineTo(20, 118)
+          c.lineTo(34, 102)
+          c.quadraticCurveTo(6, 100, 6, 76)
+          c.lineTo(6, 34)
+          c.quadraticCurveTo(6, 6, 34, 6)
+          c.closePath()
+          art.inked(c, '#0f8f83', 6)
+        })
+      },
+      function () {
+        pictures.stool = kit.drawn(320, 400, function (c) {
+          c.scale(2, 2)
+          for (var side = -1; side <= 1; side += 2) art.limb(c, 80 + side * 34, 60, 80 + side * 40, 120, 80 + side * 48, 188, 13, '#b56a34')
+          art.oval(c, 80, 44, 66, 22)
+          art.inked(c, '#e2b372', 7)
+        })
+      },
+      function () {
+        pictures.glow = kit.drawn(300, 80, function (c) {
+          for (var i = 9; i > 0; i--) {
+            c.globalAlpha = 0.16
+            art.oval(c, 150, 40, 15 * i, 4 * i)
+            c.fillStyle = '#fff6b0'
+            c.fill()
+          }
+        })
+      },
+      function () { pictures.ball = paintBall() }
+    ], pictures.isReady ? [] : ['crab', 'gecko', 'bird'].reduce(function (all, who) {
+      return all.concat([0, 1, 2].map(function (how) { return function () { pictures.fans[who][how] = paintFan(who, how) } }))
+    }, []), [function () { pictures.isReady = true }])
+  }
+
+  // One of them for each picture of the TV, so that none takes long.
+  function paintNext() {
+    var job = pictures.jobs.shift()
+    if (job) job()
   }
 
   function mount(tools) {
     kit = tools
     art = kit.art
-    pictures = { dim: [], bright: [], heads: [], wows: [], bodies: [], cards: {}, fans: {}, ball: paintBall(), star: paintStar('#ffd13b'), empty: paintStar('#8088ad') }
-    ;['crab', 'gecko', 'bird'].forEach(function (who) {
-      pictures.fans[who] = [0, 1, 2].map(function (how) { return paintFan(who, how) })
-    })
-    pictures.glow = kit.drawn(300, 80, function (c) {
-      for (var i = 9; i > 0; i--) {
-        c.globalAlpha = 0.16
-        art.oval(c, 150, 40, 15 * i, 4 * i)
-        c.fillStyle = '#fff6b0'
-        c.fill()
-      }
-    })
-    pictures.bubble = kit.drawn(344, 244, function (c) {
-      c.scale(2, 2)
-      c.beginPath()
-      c.moveTo(34, 6)
-      c.lineTo(138, 6)
-      c.quadraticCurveTo(166, 6, 166, 34)
-      c.lineTo(166, 78)
-      c.quadraticCurveTo(166, 104, 138, 104)
-      c.lineTo(64, 104)
-      c.lineTo(20, 118)
-      c.lineTo(34, 102)
-      c.quadraticCurveTo(6, 100, 6, 76)
-      c.lineTo(6, 34)
-      c.quadraticCurveTo(6, 6, 34, 6)
-      c.closePath()
-      art.inked(c, '#0f8f83', 6)
-    })
-    pictures.stool = kit.drawn(320, 400, function (c) {
-      c.scale(2, 2)
-      for (var side = -1; side <= 1; side += 2) art.limb(c, 80 + side * 34, 60, 80 + side * 40, 120, 80 + side * 48, 188, 13, '#b56a34')
-      art.oval(c, 80, 44, 66, 22)
-      art.inked(c, '#e2b372', 7)
-    })
+    pictures = { song: null, jobs: [], isReady: false, base: null, dim: [], bright: [], heads: [], wows: [], bodies: [], cards: {}, fans: { crab: [], gecko: [], bird: [] } }
     state = newState(0)
     player = createPlayer(root.AudioContext || root.webkitAudioContext, function () { return Boolean(root.HafaSound && root.HafaSound.state() === 'off') })
   }
@@ -1390,7 +1481,7 @@
     mount: mount,
     unmount: function () {
       player.close()
-      kit = art = pictures = player = state = null
+      kit = art = pictures = player = state = screen = null
     },
     // A rest begins with it too, and the crowd is still awake then.
     begin: function () {
@@ -1401,13 +1492,20 @@
     // Behind the rest, and on the TV in the set-up picture. There's no dance then, so there's no music either.
     back: function (g, at) {
       player.stop()
-      makePictures(state.song)
+      if (!screen) screen = g // The first thing after mount, before anybody knows which song it is.
+      else {
+        makePictures(state.song)
+        // The picture on a card is drawn only once, so it has all of the beach.
+        if (g !== screen) while (!pictures.bright[state.song]) paintNext()
+        paintNext()
+      }
       drawPlace(g, state.song, at / 700, Math.max(0.3, state.before || 0), false)
     },
     demo: function (g, ms, view) {
       var song = view.song || 0
       state.song = song
       makePictures(song)
+      paintNext()
       player.tune(song, performance.now()) // So that the band is ready when they are.
       var beat = ms / 620
       var show = [0, 10, 4, 1]
@@ -1443,9 +1541,9 @@
         var at = performance.now()
         var spot = spots(show[3].length).them[i]
         state.words[i] = { kind: one[2], at: at }
-        for (var n = 0; n < (one[2] === 4 ? 1 : one[2]); n++) state.flying.push({ x: spot[0] + (n - 1) * 34, y: 170, at: at + 260 + n * 130 })
+        for (var n = 0; n < (one[2] > 3 ? 1 : one[2]); n++) state.flying.push({ x: spot[0] + (n - 1) * 34, y: 170, at: at + 260 + n * 130 })
         if (one[2] === 3) throwPaper(spot[0], 190, 14, -230)
-        best = Math.max(best, one[2] === 4 ? 1 : one[2])
+        best = Math.max(best, one[2] > 3 ? 1 : one[2])
       })
       if (best) kit.sound(['', 'pop', 'good', 'gold'][best])
     },
@@ -1457,6 +1555,7 @@
       state.at = now.at
       state.song = song
       makePictures(song)
+      paintNext()
       var ms = player.follow(song, now.ms, now.isStill, now.at)
       var beat = ms * SONGS[song].bpm / 60000
       var slots = slotsOf(song)

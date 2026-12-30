@@ -7,7 +7,7 @@ import test from 'node:test'
 import { runInNewContext } from 'node:vm'
 import { CENTRES } from '../../body/body.mjs'
 import { FIRST_POSE, INTRO, MOVES, SONGS, poseAt } from './moves.mjs'
-import { isFlipped, planOf } from './rules.mjs'
+import { isFlipped, judgedAt, planOf } from './rules.mjs'
 
 let game
 runInNewContext(readFileSync(new URL('screen.js', import.meta.url), 'utf8'), { HafaBody: { add(_, all) { game = all } } })
@@ -30,6 +30,24 @@ test('in the middle of a move the dancer is just where the rules look for it, fo
         const want = poseAt(slot.id, beat - slot.from, isFlipped(slot, place, people), people === 2)
         onTv.danceAt(song, beat, place, people).forEach((value, i) => assert.ok(Math.abs(value - want[i]) < 1e-9, `${song}, beat ${beat}`))
       }
+    }
+  })
+})
+
+test('whenever somebody is judged, the dancer on the TV has its hands where the rules look for them', () => {
+  SONGS.forEach((_, song) => {
+    const plan = planOf(song)
+    for (const people of [1, 2]) for (let place = 0; place < people; place++) {
+      let looks = 0
+      for (let beat = 0; beat < plan.at(-1).to; beat += 0.05) {
+        const n = judgedAt(plan, beat)
+        if (n < 0) continue
+        looks += 1
+        const want = poseAt(plan[n].id, beat - plan[n].from, isFlipped(plan[n], place, people), people === 2)
+        const shown = onTv.danceAt(song, beat, place, people)
+        for (const i of [0, 2]) assert.ok(Math.hypot(want[i] - shown[i], want[i + 1] - shown[i + 1]) < 1, `song ${song}, beat ${beat.toFixed(2)}: ${Math.hypot(want[i] - shown[i], want[i + 1] - shown[i + 1]).toFixed(0)} apart`)
+      }
+      assert.ok(looks > 20 * plan.length, 'and that is most of the song')
     }
   })
 })

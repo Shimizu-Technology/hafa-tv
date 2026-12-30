@@ -7,6 +7,7 @@ import { newCamera } from '../../test-body.mjs'
 import { mulberry32 } from '../../test-helpers.mjs'
 import { tremble } from '../crab/bench.test.mjs'
 import { dancer } from './bot.test.mjs'
+import { FIRST_POSE, MOVES } from './moves.mjs'
 import * as dance from './rules.mjs'
 
 // a and b: as in games/test-body.mjs, null for nobody and undefined for no news. A picture gets there `age` ms after it was
@@ -60,21 +61,36 @@ export const LAZY = {
   'flails, one after the other': ({ ms }) => ({ left: [380, 200 + swing(ms, 230) * 120], right: [580, 200 - swing(ms, 230) * 120] }),
   'hops about, arms hanging': ({ ms }) => ({ side: swing(ms, 310) * 0.4, duck: Math.abs(swing(ms, 210)) * 0.3 }),
 }
+// One move for the whole song, whatever the dancer does. In time with the music, so the hardest ones to tell from dancing.
+export const onlyOne = id => dancer(0, 1, { only: id })
+// They stand still, and the camera gets one wrist wrong: another place in every picture, or there and back every half second.
+const wrist = where => now => ({ right: where(now) })
+export const WRISTS = {
+  'a wrist that is somewhere else in every picture': () => { const random = mulberry32(7); return wrist(() => [480 + random() * 220, 60 + random() * 280]) },
+  'a wrist that is somewhere else every fifth of a second': () => { const random = mulberry32(9); let [n, at] = [-1, null]; return wrist(({ ms }) => { if (Math.floor(ms / 200) !== n) [n, at] = [Math.floor(ms / 200), [480 + random() * 220, 60 + random() * 280]]; return at }) },
+  'a wrist that leaps there and back': () => wrist(({ ms }) => (ms % 1000 < 500 ? [552, 327] : [560, 100])),
+}
+// Their upper arm is where it was: only the wrist is wrong.
+for (const [name, make] of Object.entries(WRISTS)) WRISTS[name] = () => { const how = make(); return now => ({ ...how(now), elbows: [null, [554, 276]] }) }
 export const DANCERS = {
   'dances well': dancer(0, 1),
   'follows by eye, 350 ms behind': dancer(0, 1, { late: 350, size: 0.9, off: 15, slow: 0.7, drifts: 40 }),
   'on a chair, small movements': dancer(0, 1, { late: 300, size: 0.65, off: 15, slow: 0.7, drifts: 60, sits: true }),
   'a child of five': dancer(0, 1, { late: 380, size: 0.7, off: 25, slow: 1.8, drifts: 110, misses: 4 }),
+  'copies at half speed, on a chair': dancer(0, 1, { late: 350, size: 0.7, off: 15, slow: 1, pace: 0.5, sits: true }),
   'gets every second move': dancer(0, 1, { late: 300, size: 0.8, off: 20, slow: 1, misses: 2 }),
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url) && process.argv[2] === 'numbers') {
   const looks = [{ fps: 30, times: 1 }, { fps: 10, times: 1, age: 250 }, { fps: 6, times: 2, age: (_, random) => 250 + random() * 250 }]
-  for (const [name, a] of Object.entries({ ...LAZY, ...DANCERS })) {
+  const wrists = Object.fromEntries(Object.entries(WRISTS).map(([name, make]) => [name, make]))
+  const ones = Object.fromEntries(MOVES.slice(0, FIRST_POSE).map(([name], id) => [`only "${name}"`, () => onlyOne(id)]))
+  const all = Object.fromEntries(Object.entries({ ...LAZY, ...DANCERS }).map(([name, a]) => [name, () => a]))
+  for (const [name, make] of Object.entries({ ...all, ...wrists, ...ones })) {
     const cells = ['island', 'disco', 'party'].map(song => looks.map((look, i) => {
-      const { score, full, plan } = play({ song, a, seed: i + 1, ...look })
+      const { score, full, plan } = play({ song, a: make(), seed: i + 1, ...look })
       return `${score}/${plan.length * 3} ${full}%`.padEnd(12)
     }).join(' '))
-    console.log(name.padEnd(32), cells.join(' | '))
+    console.log(name.slice(0, 48).padEnd(48), cells.join(' | '))
   }
 }
