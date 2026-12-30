@@ -30,7 +30,7 @@ const point = (joints, i, seen = RULES.seen) => {
 const atSide = ([x], width) => x < 0.032 || x > width - 0.032
 const atEdge = (joint, width) => atSide(joint, width) || joint[1] < 0.015 || joint[1] > 0.985
 
-function upperBody(joints, arms, width, reject) {
+function upperBody(joints, arms, width, reject, allowTurned = false) {
   let left = point(joints, 11)
   let right = point(joints, 12)
   if (!left && !right) return reject('No shoulders')
@@ -40,7 +40,7 @@ function upperBody(joints, arms, width, reject) {
   if (!left || !right) return reject('One shoulder missing')
   const span = Math.hypot(left[0] - right[0], left[1] - right[1])
   if (span < 0.024) return reject('Shoulders too small')
-  if (left[0] < right[0]) return reject('Facing away')
+  if (!allowTurned && left[0] < right[0]) return reject('Facing away')
   const x = mean(left[0], right[0])
   const y = mean(left[1], right[1])
   const head = point(joints, 0)
@@ -197,7 +197,7 @@ export function outlineOf(joints, width) {
   })
 }
 
-export function createMoves({ arms = false, outline = false, rejected = () => {} } = {}) {
+export function createMoves({ arms = false, outline = false, rejected = () => {}, assigned = false } = {}) {
   const jumps = createJumps()
   const heading = () => createSign({ holdMs: 300, initial: SIGN.good })
   let framingSign = heading()
@@ -298,6 +298,13 @@ export function createMoves({ arms = false, outline = false, rejected = () => {}
   }
 
   function choose(people, width, at, rest) {
+    if (assigned) {
+      if (player && at - player.at >= LOST_MS) {
+        player = null
+        relearn()
+      }
+      return people[0] ?? null
+    }
     // Whoever is all in the picture comes first, then somebody half in it, like an adult beside the phone, and
     // last somebody far too small to play.
     const tier = body => ({ [SIGN.good]: 2, [SIGN.nearer]: 0 })[framing(body, width, arms, null, false)] ?? 1
@@ -333,7 +340,7 @@ export function createMoves({ arms = false, outline = false, rejected = () => {}
     return first
   }
 
-  function see({ at, width, bodies, dark = false, rest = false, meet = false }) {
+  function see({ at, width, bodies, dark = false, rest = false, meet = false, centre = arms ? null : 0.5 }) {
     if (at <= seenAt) return NONE
     if (at - seenAt >= 500) facingSign = createSign({ holdMs: 300, initial: SIGN.nobody })
     seenAt = at
@@ -376,7 +383,7 @@ export function createMoves({ arms = false, outline = false, rejected = () => {}
     player = follow(look, before)
     // The model sometimes sees one person twice. That's nobody else. Whoever was seen beside the player before is.
     const isBeside = other && at - togetherAt < KEEP_POSE_MS
-    const second = people.find(item => item !== body &&
+    const second = !assigned && people.find(item => item !== body &&
       (Math.hypot(item.x - body.x, item.y - body.y) >= 0.4 * Math.max(item.span, body.span) ||
         (isBeside && distance(item, other, at, true) < Infinity)))
     if (second) {
@@ -400,7 +407,7 @@ export function createMoves({ arms = false, outline = false, rejected = () => {}
       learning.push(look)
       if (at - learning[0].at >= LEARN_MS) base = stance(learning)
     }
-    if (arms) {
+    if (arms && centre === null) {
       if (rest) placeChairInRest(look, width, a.height >= 75 && b.height >= 75)
       else settleChair(look, width, quiet, meet)
     }
@@ -453,8 +460,8 @@ export function createMoves({ arms = false, outline = false, rejected = () => {}
       }
     }
     const inAir = jumps.inAir() || at - jumpedAt < (arms ? 650 : 220)
-    const centre = arms ? (chair === null ? x : chair * width) : width / 2
-    const side = fixed((centre - x) / middle.size * 100)
+    const middleX = centre === null ? (chair === null ? x : chair * width) : centre * width
+    const side = fixed((middleX - x) / middle.size * 100)
     const lean = fixed((axis - middle.axis) / middle.size * 230)
 
     if (base && before && quiet && !duck && !inAir && !newStance.length && Math.abs(low) < 0.16) {
@@ -471,6 +478,85 @@ export function createMoves({ arms = false, outline = false, rejected = () => {}
   }
 
   return see
+}
+
+// Ranks two-body assignments together so a single detection never feeds both places. A face in the
+// raw right half belongs to A because the TV reflects the picture.
+export function createBodyMoves({ arms, people, rejected = () => {} }) {
+  const options = { arms, outline: true, rejected }
+  if (people !== 2) {
+    const see = createMoves(options)
+    return look => [see({ ...look, centre: 0.5 })]
+  }
+  const centres = [0.75, 0.25]
+  const moves = centres.map(() => createMoves({ ...options, assigned: true }))
+  let tracks = [null, null]
+  let oldWidth = null
+  let crossedAt = null
+  let lastLook = -Infinity
+
+  function cost(body, track, at) {
+    if (!track) return Infinity
+    // Keep the direction over a short overlap without predicting across the whole 1.2-second hold.
+    const projectedAt = Math.min(at, track.at + 180)
+    return distance(body, track, projectedAt, true)
+  }
+
+  return look => {
+    const { width, at, bodies, dark } = look
+    if (oldWidth !== null && Math.abs(oldWidth - width) > 0.15) tracks = [null, null]
+    oldWidth = width
+    const expire = track => track && at - track.at < LOST_MS ? track : null
+    tracks = tracks.map(expire)
+    const candidates = dark ? [] : bodies.map(joints => upperBody(joints, arms, width, rejected, true)).filter(Boolean)
+    const distinct = (a, b) => Math.hypot(a.x - b.x, a.y - b.y) >= 0.4 * Math.max(a.span, b.span)
+    const scores = tracks.map(track => candidates.map(body => cost(body, track, at)))
+    let chosen = [null, null]
+    let best = Infinity
+    for (let a = -1; a < candidates.length; a++) {
+      for (let b = -1; b < candidates.length; b++) {
+        if (a >= 0 && b >= 0 && (a === b || !distinct(candidates[a], candidates[b]))) continue
+        const score = (a < 0 ? 4 : scores[0][a]) + (b < 0 ? 4 : scores[1][b])
+        if (score < best) {
+          best = score
+          chosen = [candidates[a] ?? null, candidates[b] ?? null]
+        }
+      }
+    }
+    for (const i of [0, 1]) {
+      if (tracks[i]) continue
+      const other = chosen[1 - i]
+      const unused = candidates.filter(body =>
+        other ? distinct(body, other) : (body.x >= width / 2) === (i === 0))
+      chosen[i] = unused.reduce((nearest, body) =>
+        !nearest || Math.abs(body.x - centres[i] * width) < Math.abs(nearest.x - centres[i] * width) ? body : nearest, null)
+    }
+    if (!tracks[0] && !tracks[1] && chosen.filter(Boolean).length === 1) {
+      const first = chosen.find(Boolean)
+      const second = candidates.filter(body => distinct(first, body)).sort((a, b) => b.span - a.span)[0]
+      if (second) chosen = [first, second].sort((a, b) => b.x - a.x)
+    }
+    const [a, b] = chosen
+    if (!look.meet || at - lastLook > STANCE_GAP_MS) crossedAt = null
+    lastLook = at
+    const crossed = look.meet && a && b && a.x < width / 2 && b.x > width / 2 &&
+      b.x - a.x >= Math.max(a.size, b.size)
+    if (!crossed) crossedAt = null
+    else {
+      crossedAt ??= at
+      if (at - crossedAt >= 700) {
+        chosen.reverse()
+        tracks.reverse()
+        moves.reverse()
+        crossedAt = null
+      }
+    }
+    // A gap shorter than LOST_MS reserves the identity. Send nobody until that player is seen again.
+    return chosen.map((body, i) => {
+      if (body) tracks[i] = follow(describe(body, at), tracks[i])
+      return moves[i]({ ...look, centre: centres[i], bodies: body ? [body.joints] : [] })
+    })
+  }
 }
 
 // The same held gesture counts once in this rest, even when it was raised before the TV asked.

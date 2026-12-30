@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#08131c">
-  <title>Pier Run camera</title>
+  <title>Game camera</title>
   <link rel="stylesheet" href="/camera/page.css">
   <script type="module" src="/camera/page.js"></script>
 </head>
@@ -16,7 +16,7 @@
       <div class="edge"></div>
     </div>
     <header>
-      <span id="title">Pier Run</span>
+      <span id="title">Game camera</span>
       <span id="on" hidden>Camera on</span>
       <button id="info" type="button" aria-label="Camera report" aria-controls="report" aria-expanded="false" hidden>i</button>
     </header>
@@ -41,7 +41,7 @@
           <ul class="setup-steps" role="list">
             <li>Lay the phone on its side under the TV, screen facing you</li>
             <li>Clear the floor. Mind the ceiling fan. Bare feet or shoes, no socks</li>
-            <li>One player in the picture</li>
+            <li id="players-in-picture">One player in the picture</li>
           </ul>
         </div>
       </div>
@@ -50,6 +50,7 @@
       <div id="lens" role="group" aria-label="Camera lens" hidden>
         <button id="front" type="button" aria-pressed="true">Front</button>
         <button id="back-lens" type="button" aria-pressed="false">Back</button>
+        <button id="wide" type="button" aria-pressed="false" hidden>Wide</button>
       </div>
       <p id="ipad" hidden>On iPad, open Control Center, tap Video Effects or the camera’s name, then turn off Center Stage.</p>
       <div class="actions">

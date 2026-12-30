@@ -111,7 +111,7 @@ h1 {
 }
 [data-preview="on"] h1 { font-size: clamp(1.8rem, 7vw, 3.6rem); }
 [data-mode="live"] h1 { color: var(--mint); }
-[data-mode="live"][data-step="run"] h1,
+[data-mode="live"]:is([data-step="run"], [data-step="play"]) h1,
 [data-mode="live"][data-step="rest"] h1 { font-size: clamp(1.1rem, 4vw, 1.6rem); letter-spacing: 0; }
 [data-mode="warning"] h1 { color: var(--warn); }
 p { margin: 0; }
@@ -159,7 +159,8 @@ p { margin: 0; }
   border-radius: 3rem;
   background: #25424f;
 }
-#lens button { border: 0; border-radius: 3rem; background: transparent; color: #fff; }
+#lens[data-wide="true"] { grid-template-columns: repeat(3, minmax(44px, 1fr)); }
+#lens button { padding-inline: .25rem; border: 0; border-radius: 3rem; background: transparent; color: #fff; }
 #lens [aria-pressed="true"] { background: var(--mint); color: #08261f; }
 #lens button:disabled { opacity: .8; }
 .actions, #report { display: grid; gap: .4rem; width: 100%; }
@@ -213,10 +214,22 @@ button:focus-visible, a:focus-visible, textarea:focus-visible { outline: .2rem s
 #copied { color: var(--mint); font-size: .875rem; }
 #report-text { width: 100%; height: 5rem; }
 @media (orientation: landscape) and (max-height: 540px) {
+  [data-mode="setup"] .controls {
+    grid-template-columns: minmax(14rem, 1fr) minmax(0, 1.3fr);
+    align-items: center;
+    width: min(100%, 39rem);
+  }
+  [data-mode="setup"] .sign h1 { font-size: clamp(2rem, 6vw, 3.5rem); }
+  [data-mode="setup"] #ipad { grid-column: 1 / -1; }
   #setup { grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 1rem; }
   .setup-picture { width: clamp(7rem, 25vw, 13rem); }
 }
 @media (orientation: landscape) {
+  /* Keep both figures clear of the controls on the right. */
+  [data-people="2"] .mirror {
+    left: calc(50% - min(7vw, 3.5rem));
+    max-width: calc(100vw - min(14vw, 7rem));
+  }
   /* A wide screen has room for the words beside the player. */
   [data-preview="on"] .sign {
     justify-self: start;

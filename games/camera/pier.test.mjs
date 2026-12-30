@@ -250,7 +250,7 @@ test('the mirror sends only its live seat’s game numbers and outline, and turn
   const seeing = () => sign('I see you!', 60_000)
 
   await navigate()
-  await sign('Pier Run isn’t playing')
+  await sign('No body game is playing')
   assert.equal(await page.run('askedFor.length'), 0)
   assert.equal(await page.run("document.getElementById('back').getAttribute('href')"), '/')
   assert.ok(!requests.some(url => url.includes('/camera/model/')))

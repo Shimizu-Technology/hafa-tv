@@ -26,15 +26,20 @@ export function createOutline(canvas) {
     if (drawn) ink.clearRect(0, 0, canvas.width, canvas.height)
     drawn = false
   }
-  function draw(points, wide) {
+  function draw(points, wide, second) {
     clear()
-    if (!points) return
+    if (!points && !second) return
     const width = Math.round(256 * Math.min(1, wide / 100))
     const height = Math.round(256 * Math.min(1, 100 / wide))
     if (canvas.width !== width || canvas.height !== height) {
       canvas.width = width
       canvas.height = height
     }
+    if (points) drawBody(points, width, height)
+    if (second) drawBody(second, width, height)
+    drawn = true
+  }
+  function drawBody(points, width, height) {
     const x = i => points[2 * i] * width / 100
     const y = i => points[2 * i + 1] * height / 100
     const seen = i => points[2 * i] >= 0
@@ -63,7 +68,6 @@ export function createOutline(canvas) {
       ink.arc(x(i), y(i), radius, 0, Math.PI * 2)
     }
     ink.fill()
-    drawn = true
   }
   return { draw, clear }
 }
@@ -120,12 +124,14 @@ function deviceOf(agent, touch) {
 }
 
 export function createReport() {
+  let title = 'Pier Run'
+  let maxPoses = 2
   const model = readings(1_000)
   const light = readings(255)
   const replies = readings(5_000)
   const gaps = readings(5_000)
   const ages = readings(1_000)
-  const bodies = [0, 0, 0]
+  const bodies = [0, 0, 0, 0]
   const thrown = new Map()
   const signs = new Map()
   let looks = 0
@@ -192,8 +198,9 @@ export function createReport() {
       smallSent++
       if (taken) smallTaken++
     },
+    game(name) { title = name },
     picture(lens, w, h) {
-      facing = lens === 'environment' ? 'Back' : 'Front'
+      facing = lens === 'wide' ? 'Wide' : ['environment', 'back'].includes(lens) ? 'Back' : 'Front'
       if (w && h) {
         size = w + ' × ' + h
         orientation = w > h ? 'Lying' : 'Upright'
@@ -219,7 +226,8 @@ export function createReport() {
         zeroAt = null
       }
       lookingAt ??= at
-      bodies[Math.min(2, data.people)]++
+      maxPoses = Math.max(maxPoses, data.poses ?? 2)
+      bodies[Math.min(3, data.people)]++
       model.add(data.model)
       light.add(data.brightness)
       for (const why of data.reasons) thrown.set(why, (thrown.get(why) ?? 0) + 1)
@@ -251,7 +259,9 @@ export function createReport() {
     endLook,
     text(at, agent, touch, camera) {
       const elapsed = lookingFor + (lookingAt === null ? 0 : at - lookingAt)
-      const bodyShares = bodies.map(n => looks ? Math.round(100 * n / looks) + '%' : '—')
+      const counts = bodies.slice(0, maxPoses + 1)
+      const labels = counts.map((_, i) => i).join(' / ')
+      const bodyShares = counts.map(n => looks ? Math.round(100 * n / looks) + '%' : '—')
       const reasons = [...thrown].map(([why, n]) => why + ' ' + n).join(', ')
       const signTimes = Object.keys(WORDS).map(code => {
         const [word, detail] = WORDS[code]
@@ -259,12 +269,12 @@ export function createReport() {
         return (detail ? word + ' (' + detail + ')' : word) + ' ' + seconds(time)
       })
       return [
-        'Pier Run camera report',
+        title + ' camera report',
         'Device and browser: ' + deviceOf(agent, touch),
         'Camera: ' + (facing || '—'),
         'Picture size: ' + (size || '—'),
         'Picture: ' + (orientation || '—'),
-        'Chip: ' + (chip || '—') + ' · Lite, up to 2 bodies',
+        'Chip: ' + (chip || '—') + ' · Lite, up to ' + maxPoses + ' bodies',
         'Pictures a second (asked / given): ' + ((camera?.asked ?? asked) ?? '—') + ' / ' + rate(givenBy(camera) ?? given),
         'Camera frames / bitmap drops: ' + (captured + (camera?.frames ?? 0)) + ' / ' + (dropped + (camera?.dropped ?? 0)),
         'Looking for: ' + seconds(elapsed),
@@ -272,8 +282,8 @@ export function createReport() {
         'Look gaps (half / 95% / longest): ' + gaps.part(0.5) + ' / ' + gaps.part(0.95) + ' / ' + Math.round(gapMax) + ' ms',
         'Look gaps over 250 / 500 ms: ' + gap250 + ' / ' + gap500,
         'Model (half / 95%): ' + model.part(0.5) + ' / ' + model.part(0.95) + ' ms',
-        'Looks with 0 / 1 / 2 bodies: ' + bodyShares.join(' / '),
-        'Raw body counts (0 / 1 / 2): ' + bodies.join(' / '),
+        'Looks with ' + labels + ' bodies: ' + bodyShares.join(' / '),
+        'Raw body counts (' + labels + '): ' + counts.join(' / '),
         'Longest without a body: ' + Math.round(Math.max(longestZero, zeroFor(Math.min(at, (lastLook ?? at) + 500)))) + ' ms',
         'Bodies thrown away: ' + (reasons || 'None'),
         'Signs: ' + signTimes.join(', '),
