@@ -164,15 +164,16 @@ export function bodyPhone({ hello, cheer, thumb: pad = null }) {
   }
 
   function thumbPad() {
+    const { words, button: name } = pad ?? { words: 'Slide your thumb' } // The loader wants one, and may be fooled.
     const look = PAINTS[view.slot % PAINTS.length]
     const surface = ctx.el('div', 'body-pad')
     surface.setAttribute('role', 'application')
-    surface.setAttribute('aria-label', `Pad. ${pad.words}`)
+    surface.setAttribute('aria-label', `Pad. ${words}`)
     surface.style.backgroundColor = look.deep
     surface.style.setProperty('--live-knob', look.colour)
-    const press = pad.button ? ctx.el('button', 'body-press', pad.button) : null
+    const press = name ? ctx.el('button', 'body-press', name) : null
     if (press) press.type = 'button'
-    root.replaceChildren(ctx.el('p', 'body-words', pad.words), surface, ...(press ? [press] : []))
+    root.replaceChildren(ctx.el('p', 'body-words', words), surface, ...(press ? [press] : []))
     parts = { buttons: [] }
     ctx.input.pad(surface, press ? { button: press } : {})
   }

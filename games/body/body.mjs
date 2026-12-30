@@ -304,6 +304,7 @@ export function bodyGame({ sit, seconds, unit, thumb = false, begin, play, show,
       waited: 0,
       still: false,
       away: 0,
+      begun: false, // Somebody was seen after "go", in a picture from after it. Without that a round counts for nothing.
       round: begin({ people: count, little, options: state.options, random }),
     }
   }
@@ -359,7 +360,9 @@ export function bodyGame({ sit, seconds, unit, thumb = false, begin, play, show,
     world.clock += 1
     if (world.clock <= 0) return
     const at = world.clock * STEP_MS
-    play(world.round, crowd.people.map(person => placeOf(crowd, person, at)), { at, left: (PLAY_STEPS - world.clock) * STEP_MS, random })
+    const places = crowd.people.map(person => placeOf(crowd, person, at))
+    world.begun ||= places.some(({ here, seenAt }) => here && seenAt >= 0)
+    play(world.round, places, { at, left: (PLAY_STEPS - world.clock) * STEP_MS, random })
     if (world.clock >= PLAY_STEPS || isDone(world.round)) world.end = 'done'
   }
 
@@ -377,7 +380,7 @@ export function bodyGame({ sit, seconds, unit, thumb = false, begin, play, show,
     const { crowd } = world
     const quiet = crowd.by === 'camera' && crowd.quietMs >= OUT_MS
     if (world.kind === 'meet') return { why: world.end, quiet, middles: world.middles }
-    return world.kind === 'play' ? { why: world.end, quiet, result: world.clock > 0 ? clean(result(world.round)) : null } : { why: world.end, quiet }
+    return world.kind === 'play' ? { why: world.end, quiet, result: world.begun ? clean(result(world.round)) : null } : { why: world.end, quiet }
   }
 
   // [kind, head, a list for each place, mirror, what the game shows]
