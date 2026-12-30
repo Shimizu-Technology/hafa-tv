@@ -84,7 +84,7 @@ test('the opposite lean tips the cutout to the other side and the early wall sta
   page.draw([row(4, -21, 1, 1), row(5, 21)], [shifted(0, 270), shifted(1, 690)], 4, 7)
   const heads = page.paints.filter(p => p.mode === 'destination-out' && p.path?.y === 166)
   assert.equal(heads.length, 2)
-  assert.ok(heads[0].path.x < 258 && heads[1].path.x > 623)
+  assert.ok(heads[0].path.x < 245 && heads[1].path.x > 605)
   const wallScales = page.paints.filter(p => p.context === 'tv' && p.scale?.[0] > 0.25 && p.scale[0] < 0.3)
   assert.equal(wallScales.length, 2)
   assert.ok(page.words.includes('Switch!'))
@@ -99,4 +99,14 @@ test('a lane that was empty never draws or splashes, while a seen lane can sink'
   frame([empty, played])
   frame([[...empty.slice(0, 2), 1, ...empty.slice(3)], [...played.slice(0, 2), 1, ...played.slice(3)]])
   assert.deepEqual(sounds, ['splash'])
+})
+
+test('on a fit the figure comes in front of the departing wall, with room beside the mirror', () => {
+  const { draw, paints } = screen()
+  const passed = [5, 7, 4, 78, -18, 21, 0, 20, 1, 0]
+  draw([passed, passed], [shifted(0, 270), shifted(1, 690)], 100, 9)
+  const wall = paints.findIndex(paint => paint.bitmap)
+  const puppet = paints.findIndex(paint => paint.points)
+  assert.ok(wall >= 0 && puppet > wall)
+  assert.ok(paints.filter(p => p.bitmap).every(p => p.x + p.bitmap < 792))
 })

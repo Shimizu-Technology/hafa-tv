@@ -17,7 +17,7 @@
     ['#f3b457', '#a95a41', '#ffe192']
   ]
   var MIDDLE = { 1: [480], 2: [270, 690] }
-  var LANES = { 1: [480], 2: [258, 623] }
+  var LANES = { 1: [480], 2: [245, 605] }
   var WALL_WIDTH = 351
   var BUFFER_WIDTH = 362
   var SCALE = 0.74
@@ -284,19 +284,22 @@
     var pose = bodyAt(one, count, i)
     var outcome = item[2]
     var reaction = Math.min(1, item[7] / 77)
-    g.save()
-    if (!kit.still && outcome >= 3) {
-      var hop = Math.sin(reaction * Math.PI)
-      g.translate(0, -hop * 21)
-      shift(g, x, HIP, 1 + hop * 0.075)
-    }
     var distant = !outcome && !kit.still && advance < 0.56
-    if (!distant) drawFigure(g, one, pose, outcome, false)
-    g.restore()
+    var inFront = distant || outcome >= 3
+    if (!inFront) drawFigure(g, one, pose, outcome, false)
     coral(g, x, item, pose, advance, contact, reaction, colours)
-    if (!outcome) {
-      drawFigure(g, one, pose, outcome, !distant)
-      if (!kit.still && advance < 0.78) guide(g, target(x, item, pose), item[1], Math.min(0.65, (0.78 - advance) * 3))
+    if (inFront) {
+      g.save()
+      if (!kit.still && outcome >= 3) {
+        var hop = Math.sin(reaction * Math.PI)
+        g.translate(0, -hop * 21)
+        shift(g, x, HIP, 1 + hop * 0.075)
+      }
+      drawFigure(g, one, pose, outcome, false)
+      g.restore()
+    } else if (!outcome) drawFigure(g, one, pose, outcome, true)
+    if (!outcome && !kit.still && advance < 0.78) {
+      guide(g, target(x, item, pose), item[1], Math.min(0.65, (0.78 - advance) * 3))
     }
     effects(g, x, outcome, reaction, pose, colours)
     var words = RESULTS[outcome] || (outcome === 1 ? '' : LABELS[item[0]])
