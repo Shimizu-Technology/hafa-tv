@@ -88,7 +88,7 @@ test('honest adults and children can make all seven moves through a late camera'
 })
 
 test('shared timing is interpolated at 6, 15 and 30 looks/s, with a 60 ms tie', t => {
-  const truth = 250 + 240 * ((327 - (205 - 0.32 * 125)) / (327 - 75))
+  const truth = 250 + 240 * ((327 - (205 + 0.15 * 125)) / (327 - 75))
   for (const fps of [6, 15, 30]) {
     const errors = []
     for (let start = 0; start < 1000 / fps; start += 7) {
@@ -208,7 +208,7 @@ test('the player who stays can still take all seven, and a late arrival gets a n
   })
   assert.deepEqual(round.score, [7, 0])
   assert.ok(results.every(({ hits }) => hits[1] === null))
-  let warning = false
+  let warning = false, restarted = false
   play({ cast: [steady, steady], onStep(round) {
     if (round.n === 2 && round.at > 20_200 && !warning) {
       warning = true
@@ -217,15 +217,17 @@ test('the player who stays can still take all seven, and a late arrival gets a n
     if (round.n === 2 && round.recovered === false && warning && round.at < 22_000) {
       assert.equal(round.phase, WAIT)
       assert.ok(round.duel.cue >= 22_000)
+      restarted = true
     }
   } })
+  assert.ok(restarted)
 })
 
 test('obscured pictures never give the computer a free point, and a solo best stays in hundredths', () => {
-  const { round: blind } = play({ cast: [constPose({ lost: RIGHT_HAND })] })
+  const { round: blind } = play({ cast: [({ t, cue }) => t > cue - 50 ? null : {}] })
   assert.deepEqual(blind.score, [0, 0])
   const { round, results } = play({ cast: [reacts(240)], little: true })
-  assert.ok(round.score[0] >= 5)
+  assert.ok(round.score[0] >= 3 && round.score[0] <= 5)
   assert.equal(round.best, Math.min(...results.map(({ times }) => times[0])))
 })
 
@@ -321,4 +323,44 @@ test('a late TV can draw both standing players and two jets halfway through a ti
     t.diagnostic(`late TV, tied replay in two: ${cold.draws} calls, ${bytes} bytes`)
   } })
   assert.ok(sampled && joinedDuringCue)
+})
+
+test('raised arms never arm and the first villager gives a little player extra time', () => {
+  const held = constPose({ left: 'up', right: 'up' })
+  const opening = ({ little }) => {
+    let armed = false
+    const { round } = play({ cast: [held], little, until: SLOT_MS - STEP, onStep(current) {
+      armed ||= current.duel.lanes[0].armed
+    } })
+    assert.equal(armed, false)
+    assert.equal(round.score[0], 0)
+    return round.duel.bot
+  }
+  assert.ok(opening({ little: true }) - opening({ little: false }) >= 200)
+})
+
+test('both fake signs vary their lead and some duels have no decoy', () => {
+  const short = beginRound({ people: 1, random: () => 0.05 })
+  const long = beginRound({ people: 1, random: () => 0.95 })
+  assert.ok(short.plan[2].fakeLead >= 1160 && long.plan[2].fakeLead <= 2067)
+  assert.ok(long.plan[2].fakeLead - short.plan[2].fakeLead >= 750)
+  assert.ok(short.plan.slice(1).some(duel => duel.fake === 0))
+})
+
+test('the rendered winner follows the winning side', async () => {
+  const t = await startTable({ folder, players: 2, options: { people: 'two' } })
+  const page = await pretendBodyTv(folder)
+  const a = helloThen(person(0, 2, { reaction: 680, miss: false }))
+  const b = helloThen(person(1, 2, { reaction: 220, miss: false }))
+  openCamera(t)
+  playBodyRound(t, { a, b })
+  const words = new Set()
+  const outcome = playBodyRound(t, { a, b, onStep(numbers) {
+    page.paint(t, numbers)
+    page.texts.forEach(word => words.add(word))
+  } })
+  assert.deepEqual(outcome.result.each, [0, 7])
+  assert.ok(words.has('RIGHT wins!'))
+  assert.ok(words.has('Right wins!'))
+  assert.ok(!words.has('LEFT wins!') && !words.has('Left wins!'))
 })

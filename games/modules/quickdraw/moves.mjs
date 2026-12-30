@@ -23,29 +23,19 @@ export function readPose({ joints, points }) {
   const legHeights = legs.map(leg => leg.map(i => joints[i]?.[1]))
     .filter(leg => !leg.includes(undefined))
   const stands = legHeights.length > 0 && legHeights.every(([hip, knee, foot]) =>
-    knee - hip > torso * 0.5 && foot - hip > torso * 1.35)
+    knee - hip > torso * 0.65 && foot - hip > torso * 1.35)
+  const shoulders = [LEFT_SHOULDER, RIGHT_SHOULDER]
   const elbows = [LEFT_ELBOW, RIGHT_ELBOW]
   const wrists = [LEFT_HAND, RIGHT_HAND]
-  const arms = wrists.map((joint, i) => {
-    const wrist = high(joint)
-    const elbow = high(elbows[i])
-    if (wrist === null || elbow === null) return null
-    const hand = points[joint]
-    const bend = points[elbows[i]]
-    if (!hand || !bend) return null
-    const shoulder = points[i ? RIGHT_SHOULDER : LEFT_SHOULDER]
-    const way = Math.sign(shoulder[0] - points[i ? LEFT_SHOULDER : RIGHT_SHOULDER][0])
-    const out = (hand[0] - shoulder[0]) * way / 125
-    const elbowOut = (bend[0] - shoulder[0]) * way / 125
-    return { wrist, elbow, out, elbowOut }
-  })
-  const hands = wrists.map(i => points[i])
+  const centre = (points[LEFT_SHOULDER][0] + points[RIGHT_SHOULDER][0]) / 2
+  const horizontal = i => points[i] ? (points[i][0] - centre) / 125 : null
+  const arms = wrists.map((joint, i) => ({
+    wrist: high(joint), elbow: high(elbows[i]), handX: horizontal(joint), elbowX: horizontal(elbows[i]),
+    shoulderX: horizontal(shoulders[i]),
+  }))
   return {
     top: top[1], hip: hips?.[1], nose: joints[NOSE]?.[1], feet: [LEFT_FOOT, RIGHT_FOOT].map(i => joints[i]?.[1]),
-    span, torso, stands, arms, hands, joints,
-    centre: (points[LEFT_SHOULDER][0] + points[RIGHT_SHOULDER][0]) / 2,
-    leftArm: points[LEFT_SHOULDER][0] < points[RIGHT_SHOULDER][0] ? 0 : 1,
-    down: arms.every(arm => arm && arm.wrist < -0.63 && arm.elbow < -0.13 && arm.out < 0.5),
+    span, torso, stands, arms, joints,
   }
 }
 
@@ -56,44 +46,104 @@ export function changedPlayer(a, b) {
   return (size < 0.73 && width < 0.76) || (size > 1.38 && width > 1.34)
 }
 
-// A quiet start has room for small camera tremors. Take the second largest displacement so one wild joint cannot
-// release or reset it. Use fixed reference joints here so a slow wave can't move the reference along with itself.
-export function motion(a, b) {
-  const distance = a.joints.slice(0, LEFT_KNEE).flatMap((joint, i) =>
-    joint && b.joints[i] ? [length(joint, b.joints[i]) / a.torso] : [])
-  return distance.sort((x, y) => y - x)[1] ?? 0
+const ARM_FIELDS = ['wrist', 'elbow', 'handX', 'elbowX']
+const difference = (a, b) => Number.isFinite(a) && Number.isFinite(b) ? a - b : null
+const vertical = (now, rest, key) => {
+  const d = difference(rest[key], now[key])
+  return d === null ? null : d / rest.torso
+}
+const gap = pose => {
+  const [a, b] = pose.arms
+  return [a.wrist, b.wrist, a.handX, b.handX].every(Number.isFinite)
+    ? Math.hypot(a.wrist - b.wrist, a.handX - b.handX) : null
 }
 
-function rise(before, after, torso) {
-  return before === undefined || after === undefined ? null : (before - after) / torso
+export function calmPose(looks) {
+  const median = values => {
+    const good = values.filter(Number.isFinite).sort((a, b) => a - b)
+    return good.length ? good[Math.floor(good.length / 2)] : null
+  }
+  const pose = looks.at(-1).pose
+  const mid = key => median(looks.map(look => look.pose[key]))
+  return {
+    ...pose, top: mid('top'), hip: mid('hip'), nose: mid('nose'), torso: mid('torso'),
+    feet: pose.feet.map((_, i) => median(looks.map(look => look.pose.feet[i]))),
+    arms: pose.arms.map((arm, i) => ({
+      ...arm, ...Object.fromEntries(ARM_FIELDS.map(key => [key, median(looks.map(look => look.pose.arms[i][key]))])),
+    })),
+  }
 }
 
-// Progress reaches 1 at the judging line. Missing joints produce null, never a low score or an instant crossing.
+// Relative arms and vertical body travel distinguish a gesture from shifting your weight or stepping sideways.
+export function motion(now, rest) {
+  const changes = now.arms.flatMap((arm, i) => ARM_FIELDS.map(key => Math.abs(difference(arm[key], rest.arms[i][key]) ?? 0)))
+  changes.push(...['top', 'hip', 'nose'].map(key => Math.abs(vertical(now, rest, key) ?? 0)))
+  return changes.sort((a, b) => b - a)[1]
+}
+
+export function already(kind, way, pose) {
+  if (pose.arms.some(arm => arm.wrist > 0.26 || (arm.wrist === null && arm.elbow > 0.09))) return true
+  if (kind !== FISH && kind !== STRETCH) return false
+  return pose.arms.some(arm => arm.handX !== null && arm.shoulderX * way > 0 && (arm.handX - arm.shoulderX) * way > 0.77 && Math.abs(arm.wrist ?? 2) < 0.64)
+}
+
+export function jumpedEarly(now, rest) {
+  const lifts = now.arms.map((arm, i) => {
+    const wrist = difference(arm.wrist, rest.arms[i].wrist)
+    const elbow = difference(arm.elbow, rest.arms[i].elbow)
+    return (wrist !== null && wrist >= 0.48 && (elbow ?? 0) >= 0.14) || (elbow ?? 0) >= 0.52
+  })
+  const top = vertical(now, rest, 'top')
+  const nose = vertical(now, rest, 'nose')
+  const hip = vertical(now, rest, 'hip')
+  const close = difference(gap(rest), gap(now))
+  const hands = now.arms.map((arm, i) => Math.abs(difference(arm.handX, rest.arms[i].handX) ?? 0))
+  return lifts.some(Boolean) || (close >= 0.46 && hands.every(d => d >= 0.15)) ||
+    (top <= -0.33 && nose <= -0.39) || (top >= 0.28 && hip >= 0.28)
+}
+
+function raised(arm, rest) {
+  const wrist = difference(arm.wrist, rest.wrist)
+  const elbow = difference(arm.elbow, rest.elbow)
+  // An overhead wrist can leave the top of the picture. A risen elbow can carry that arm through the last part.
+  if (wrist === null) return elbow === null ? null : Math.min(elbow / 0.32, (arm.elbow + 0.48) / 0.45)
+  const corroboration = Math.max((elbow ?? 0) / 0.095, (0.72 - wrist) / 0.22)
+  return Math.min(wrist / 0.31, (arm.wrist + 0.78) / 0.63, corroboration)
+}
+
+function point(arm, rest, way) {
+  if (arm.handX === null || rest.handX === null || arm.wrist === null) return null
+  return Math.min((arm.handX - rest.handX) * way / 0.27, (arm.handX - arm.shoulderX) * way / 0.46,
+    (1.02 - Math.abs(arm.wrist)) / 0.25)
+}
+
+// Progress reaches 1 at the judging line. Each gesture compares the current pose with this player's own calm pose.
 export function progress(kind, way, pose, rest) {
-  const { arms, hands, torso } = pose
-  const raised = arms.map(arm => arm && Math.min((arm.wrist + 0.7) / 1.02, (arm.elbow + 0.52) / 0.46))
-  if (kind === HAND) return raised.some(Number.isFinite) ? max(raised) : null
-  if (kind === BOTH) return both(...raised)
+  const { arms } = pose
+  if (kind === HAND || kind === BOTH) {
+    const lifts = arms.map((arm, i) => raised(arm, rest.arms[i]))
+    return kind === BOTH ? both(...lifts) : lifts.some(Number.isFinite) ? max(lifts) : null
+  }
   if (kind === CLAP) {
-    if (both(...raised) === null) return null
-    return Math.min(...raised, (1.46 - length(...hands) / 125) / 0.94)
+    const apart = gap(pose)
+    const closed = difference(gap(rest), apart)
+    if (closed === null) return null
+    return Math.min(closed / 0.21, (1.12 - apart) / 0.64)
   }
   if (kind === FISH || kind === STRETCH) {
-    const arm = arms[way < 0 ? pose.leftArm : 1 - pose.leftArm]
-    return arm && Math.min(arm.out / 0.70, arm.elbowOut / 0.29, (0.70 - Math.abs(arm.wrist)) / 0.37)
+    const reaches = arms.map((arm, i) => point(arm, rest.arms[i], way))
+    return reaches.some(Number.isFinite) ? max(reaches) : null
   }
 
-  const top = rise(rest.top, pose.top, torso)
-  const head = rise(rest.nose, pose.nose, torso)
-  const hip = rise(rest.hip, pose.hip, torso)
+  const top = vertical(pose, rest, 'top')
   if (kind === HOP) {
-    const feet = pose.feet.map((foot, i) => rise(rest.feet[i], foot, torso))
+    const hip = vertical(pose, rest, 'hip')
+    const feet = pose.feet.map((foot, i) => difference(rest.feet[i], foot))
     if (hip === null || feet.some(foot => foot === null)) return null
-    return Math.min(top / 0.24, hip / 0.24, ...feet.map(foot => foot / 0.14))
+    return Math.min(top / 0.069, hip / 0.069, ...feet.map(foot => foot / rest.torso / 0.061))
   }
-  // A seated bow can move the shoulders and head without moving the hips.
-  if (head === null) return null
-  return Math.min(-top / 0.23, -head / 0.26)
+  const nose = vertical(pose, rest, 'nose')
+  return nose === null ? null : Math.min(-top / (pose.stands ? 0.095 : 0.075), -nose / 0.12)
 }
 
 export function crossed(before, after) {
@@ -102,10 +152,33 @@ export function crossed(before, after) {
 }
 
 export function openedClap(closed, open) {
-  // The next picture may already show open hands. Both wrists have to move apart while both elbows stay up.
-  if (progress(BOTH, 0, open, open) < 1) return false
-  return open.hands.every(([x], i) => {
-    const away = i === open.leftArm ? -1 : 1
-    return ((x - open.centre) - (closed.hands[i][0] - closed.centre)) * away >= 9
+  // An actual short clap can reopen on the next picture, but a single bad wrist can't move both hands apart.
+  return open.arms.every((arm, i) => {
+    const away = Math.sign(arm.shoulderX)
+    const moved = difference(arm.handX, closed.arms[i].handX)
+    const level = difference(arm.wrist, closed.arms[i].wrist)
+    return moved !== null && level !== null && moved * away >= 0.065 && Math.abs(level) < 0.31
   })
+}
+
+// If the link skips a pose, a clear second joint can corroborate the first one.
+export function supported(kind, way, pose, rest) {
+  if (kind === CLAP) {
+    return pose.arms.every((arm, i) => {
+      const toward = -Math.sign(arm.shoulderX)
+      return (difference(arm.handX, rest.arms[i].handX) ?? 0) * toward >= 0.16
+    })
+  }
+  if (kind === HAND || kind === BOTH) {
+    const clear = pose.arms.map((arm, i) => {
+      const base = rest.arms[i]
+      return raised(arm, base) >= 1 && (difference(arm.elbow, base.elbow) ?? 0) >= 0.19
+    })
+    return kind === BOTH ? clear.every(Boolean) : clear.some(Boolean)
+  }
+  if (kind === FISH || kind === STRETCH) {
+    return pose.arms.some((arm, i) => point(arm, rest.arms[i], way) >= 1 &&
+      (difference(arm.elbowX, rest.arms[i].elbowX) ?? 0) * way >= 0.15)
+  }
+  return false
 }

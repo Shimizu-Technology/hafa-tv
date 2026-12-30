@@ -6,7 +6,7 @@
   var LEFT = 1, RIGHT = 2, DRAW = 3
   var INK = '#163837', CREAM = '#fff4ce', YELLOW = '#ffd274', RED = '#a8393b'
   var GREEN = '#187669', BLUE = '#55cce5', SHADOW = 'rgba(102,65,42,.24)'
-  var WORDS = ['Raise!', 'Both!', 'Clap!', 'Duck!', 'Hop!', 'Stretch!', 'Point!', 'Opposite!']
+  var WORDS = ['Raise!', 'Both!', 'Clap!', 'Duck!', 'Hop!', 'Stretch!', 'Point!', 'Duck!']
   var VILLAGERS = ['Auntie', 'Postie', 'Baker', 'Fisher', 'Coach', 'Captain', 'Grandma']
   var HATS = ['#ed8055', '#9a83bc', '#f6da7e', '#62b7a3', '#f187a4', '#7db9d6', '#ffbb58']
   var kit, art, village, geckos, stool, tiles, fakeTiles, hats, shown, beat, called
@@ -346,7 +346,7 @@
     var head = points[0] || [middle, points[1][1] - 65]
     oval(g, middle, 506, 57, 10, SHADOW)
     if (look.chair) g.drawImage(stool, middle - 58, hips + 2, 116, Math.max(84, 509 - hips))
-    art.drawPuppet(g, slot, points, { face: look.wet || look.surprised ? (look.wet > 2 ? 'dizzy' : 'wow') : 'happy' })
+    art.drawPuppet(g, slot, points, { face: look.surprised || look.wet === 1 ? 'wow' : 'happy' })
     if (look.villager) {
       var tilted = look.wet * 0.14
       g.save()
@@ -381,9 +381,9 @@
   }
 
   function score(g, name, number, x, side) {
-    board(g, x - 67, 17, 134, 70, side < 0 ? '#325951' : '#795037')
-    kit.fit(name, x, 35, 20, 113, CREAM)
-    kit.write(String(number), x, 63, 37, YELLOW)
+    board(g, x - 62, 365, 124, 68, side < 0 ? '#325951' : '#795037')
+    kit.fit(name, x, 385, 20, 108, CREAM)
+    kit.write(String(number), x, 411, 34, YELLOW)
   }
 
   function jumpingFish(g, sides, ms, still) {
@@ -480,25 +480,25 @@
 
     drawGecko(g, phase === GO ? 1 : phase === FAKE ? 2 : replay ? 3 : 0, ms, still)
     score(g, labels[0], scoreNow[0], 82, -1)
-    score(g, labels[1], scoreNow[1], 708, 1)
-    if (solo && show[9] >= 0) plaque(g, 'Camera best  ' + (show[9] / 100).toFixed(2) + ' s', 134, 114, 240, 21)
+    score(g, labels[1], scoreNow[1], 882, 1)
+    if (solo && show[9] >= 0) plaque(g, 'Your best: ' + (show[9] / 100).toFixed(2) + ' s', 126, 469, 224, 21)
     kit.write('DUEL  ' + (n + 1) + ' / 7', 480, 66, 23, CREAM)
 
     if (phase === END) {
-      var end = scoreNow[0] === scoreNow[1] ? 'A tie!' : labels[scoreNow[0] > scoreNow[1] ? 0 : 1] + (solo && scoreNow[0] > scoreNow[1] ? ' WIN!' : ' WINS!')
-      board(g, 280, 109, 400, 165, GREEN)
-      kit.fit(end, 480, 168, 55, 368, CREAM)
-      kit.write('Seven duels', 480, 223, 27, YELLOW)
+      var end = scoreNow[0] === scoreNow[1] ? 'A tie!' : scoreNow[0] > scoreNow[1]
+        ? (solo ? 'You beat the village!' : 'Left wins!') : (solo ? 'Village wins!' : 'Right wins!')
+      board(g, 350, 113, 260, 121, GREEN)
+      kit.fit(end, 480, 160, 40, 230, CREAM)
+      kit.write('Seven duels', 480, 205, 22, YELLOW)
     } else if (phase === REPLAY) {
       var said = verdict === DRAW ? 'Both soaked!' : verdict === LEFT ? labels[0] + ' wins!' : verdict === RIGHT ? labels[1] + ' wins!' : 'No splash!'
       if (solo && verdict === LEFT) said = 'You win!'
-      board(g, 330, 113, 300, 120, verdict ? GREEN : '#805836')
+      board(g, 350, 113, 260, 120, verdict ? GREEN : '#805836')
       kit.write(replay ? 'SLOW MOTION' : 'DUEL ' + (n + 1), 480, 139, 18, YELLOW)
-      kit.fit(said, 480, 184, 40, 272, CREAM)
+      kit.fit(said, 480, 184, 40, 228, CREAM)
       times.forEach(function (time, i) {
         if (time < 0) return
-        var note = !solo || i === 0 ? 'Camera  ' : ''
-        plaque(g, note + (time / 100).toFixed(2) + ' s', centers[i], 514, 189, 23)
+        plaque(g, (time / 100).toFixed(2) + ' s', centers[i], 514, 130, 26)
       })
       var splashAt = still ? 0.48 : Math.max(0, (since - 550) / 1070)
       if (splashAt < 1) {
@@ -512,15 +512,15 @@
       if (move === 6 && !solo) way = 1
       var active = phase === GO ? 1 : 0
       if (!solo && show[2][1] !== move) {
-        g.drawImage(tile(move, active, way), 298, 98, 181, 148)
-        g.drawImage(tile(show[2][1], active, show[3][1] + 1), 482, 98, 181, 148)
+        g.drawImage(tile(move, active, way), 350, 112, 127, 108)
+        g.drawImage(tile(show[2][1], active, show[3][1] + 1), 483, 112, 127, 108)
       } else g.drawImage(tile(move, active, way), 358, 96)
       if (move === 6 && active) jumpingFish(g, show[3], ms - show[10] * 10, still)
-      if (phase === WAIT) plaque(g, 'Wait…', 480, 306, 148, 27)
-    } else plaque(g, 'Hands down', 480, 187, 235, 34, '#805836')
+      if (phase === WAIT) plaque(g, 'Wait…', 480, 500, 132, 26)
+    } else plaque(g, 'Stay still…', 480, 187, 235, 32, '#805836')
 
     if (phase === WAIT || phase === FAKE || phase === GO) flag.forEach(function (status, i) {
-      if (status === RESET && phase === WAIT) plaque(g, 'Hands down', centers[i], 514, 172, 24)
+      if (status === RESET && phase === WAIT) plaque(g, 'Stay still…', centers[i], 514, 172, 24)
       if (status === EARLY || status === TWICE) plaque(g, 'Too soon!', centers[i], 514, 172, 24, RED)
       if (status === OUT) plaque(g, 'Find your spot', centers[i], 514, 190, 24)
       if (status === RETURNING) plaque(g, 'Next duel', centers[i], 514, 172, 24)
