@@ -239,6 +239,58 @@ test('whoever stands up or sits down before "go" is read again, and in the round
   assert.equal(at(-60, chair, sits, () => (n++ % 12 === 0 ? sits() : stands())), 0)
 })
 
+test('the 3 s and the half second go by what is seen: not while they are away, not over a gap, and not while they walk closer', () => {
+  // Starts "To the middle" for somebody who stands at 0.55, and says in which step it stopped.
+  const settledAt = give => {
+    const { game, seats } = watched({ sit: true })
+    const { state } = game.start({ seats, options: {}, now: 0 })
+    const world = game.world({ ...state, step: 'meet', camera: 'p1' }, { seats })
+    for (let n = 0; !game.over(world); n++) {
+      game.step(world, { p1: give(n, newCamera({ torso: 16 })) })
+      if (world.crowd.people[0].middle?.own) return n
+    }
+    return null
+  }
+  const there = camera => legs(camera({ side: 0.55 }), 9, 24)
+  const [straight, away] = [settledAt((n, camera) => sent(there(camera))), settledAt((n, camera) => sent(n >= 50 && n < 100 ? camera(null) : there(camera)))]
+  assert.ok(straight >= 88 && straight <= 95, `${straight}`)
+  assert.ok(away >= 188 && away <= 195, `${away}: all over again`)
+  const blink = settledAt((n, camera) => sent(n >= 50 && n < 54 ? camera(null) : there(camera)))
+  assert.ok(blink >= 142 && blink <= 149, `${blink}: also after a moment`)
+  // From 10 to 19 % of the picture's height, always at the same place in it.
+  const walks = n => { const torso = 10 + n * 0.1; return sent(legs(newCamera({ torso })({ side: 0.9 * 10 / torso + 0.36 }), Math.round(torso * 0.56), Math.round(torso * 1.5))) }
+  assert.equal(settledAt(n => walks(Math.min(n, 89))) >= 150, true)
+
+  // Two pictures where they look as if they sat, half a second apart, and nothing new in between.
+  const { play } = watched({ sit: true })
+  const camera = newCamera({ torso: 20 })
+  const [stands, sits] = [legs(camera({}), 12, 30), legs(camera({}), 3, 18)]
+  const read = new Set()
+  play({ steps: 80, give: (n, now) => { read.add(now.crowd.people[0].middle?.stands); return n < 20 || n > 35 ? sent(stands) : sent(sits, n < 35 ? (n - 20) * STEP_MS : 0) } })
+  assert.ok(!read.has(false), [...read].join())
+})
+
+test('nobody gets a middle of their own where their arms do not fit, however they were read, and the hello ends all the same', () => {
+  const meet = (people, look, ...how) => {
+    const { game, seats } = watched({ sit: true })
+    const { state } = game.start({ seats, options: { people }, now: 0 })
+    const world = game.world({ ...state, step: 'meet', camera: 'p1' }, { seats })
+    const camera = newCamera({ count: how.length, ...look })
+    const asked = new Set()
+    while (!game.over(world)) { game.step(world, { p1: sent(camera(...how)) }); asked.add(game.frame(world)[2][0][1]) }
+    const { why, middles } = game.over(world)
+    return { why, own: middles.map(({ own }) => own), asked: asked.has(MIDDLE), steps: world.step }
+  }
+  // Their legs aren't in the picture. At 93 % of it a hand would be outside.
+  const edge = meet('one', { torso: 16 }, { side: 3.55, sits: true })
+  assert.deepEqual([edge.why, edge.own, edge.asked], ['done', [false], true])
+  assert.ok(edge.steps < 9 * 30, `${edge.steps}`)
+  // Two who nearly touch each other in the middle of the picture.
+  const close = meet('two', { torso: 16 }, { side: 1.6, sits: true }, { side: -1.6, sits: true })
+  assert.deepEqual([close.why, close.own, close.asked], ['done', [false, false], true])
+  assert.deepEqual(meet('one', { torso: 16 }, { side: 1.5, sits: true }).own, [true])
+})
+
 test('somebody on a chair far beside the middle moves as far to both sides as anybody', () => {
   const { seen, play } = watched({ sit: true })
   const camera = newCamera({ wide: 178, torso: 20 })
@@ -421,6 +473,24 @@ test('cut off before anybody was seen after "go", it counts for nothing, whichev
       assert.deepEqual([t.tv().step, t.state().round, t.state().results], ['camera', 0, []], `${name} ${clock}`)
       t.waitForDeadline()
       assert.equal(t.view().moment.title, 'See you next time!', name)
+    }
+  }
+})
+
+test('somebody who comes back in a picture from after "go" has a round that counts, also while everything still stands still', () => {
+  for (const age of [100, 250, 400]) {
+    for (const [comesBack, score] of [[true, { score: 0, each: [0, 0] }], [false, null]]) {
+      const { game, seats } = watched()
+      const { state } = game.start({ seats, options: {}, now: 0 })
+      const world = game.world({ ...state, step: 'play', camera: 'p1', on: true }, { seats, random: () => 0.5 })
+      const camera = newCamera({ age })
+      const step = (how, room) => game.step(world, { p1: sent(camera(how)) }, () => 0.5, room)
+      while (world.clock < -34) step({})
+      while (!world.still) step(null) // The camera still speaks, and sees nobody.
+      assert.ok(world.clock > 0, 'it noticed just after "go"')
+      for (let n = 0; n < 20; n++) step(comesBack ? {} : null)
+      step({}, { closed: true })
+      assert.deepEqual(game.over(world).result, score, `${age} ${comesBack}`)
     }
   }
 })
