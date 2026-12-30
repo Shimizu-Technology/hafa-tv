@@ -21,6 +21,7 @@ export function play({ song = 'island', people = 1, a, b = null, seed = 1, age =
   const { round } = world
   const onTheWay = []
   let [news, newsAt, next] = [null, 0, 0]
+  let [quiet, kindAt, said] = [0, 0, -1] // The longest time without a kind word: ms, and seconds in the end.
   while (dance.over(world) === null) {
     const ms = world.clock * STEP_MS
     if (world.step >= next) {
@@ -44,9 +45,16 @@ export function play({ song = 'island', people = 1, a, b = null, seed = 1, age =
       newsAt = world.step
     }
     dance.step(world, { p1: { more: news, moreMs: (world.step - newsAt) * STEP_MS, pressed: false } }, random)
+    const [n, word] = round.players[0].said
+    if (n !== said) {
+      if (said < 0) kindAt = world.clock * STEP_MS // Nobody can hear one before the first move is over.
+      quiet = Math.max(quiet, world.clock * STEP_MS - kindAt)
+      if (word > 0) kindAt = world.clock * STEP_MS
+      said = n
+    }
     onStep(round, world)
   }
-  return { round, plan: round.plan, world, ...dance.over(world).result }
+  return { round, plan: round.plan, world, quiet: Math.max(quiet, world.clock * STEP_MS - 1600 - kindAt) / 1000, ...dance.over(world).result }
 }
 
 const swing = (ms, speed) => Math.sin(ms / speed)
@@ -78,6 +86,7 @@ export const DANCERS = {
   'on a chair, small movements': dancer(0, 1, { late: 300, size: 0.65, off: 15, slow: 0.7, drifts: 60, sits: true }),
   'a child of five': dancer(0, 1, { late: 380, size: 0.7, off: 25, slow: 1.8, drifts: 110, misses: 4 }),
   'copies at half speed, on a chair': dancer(0, 1, { late: 350, size: 0.7, off: 15, slow: 1, pace: 0.5, sits: true }),
+  'copies at half speed with one arm, on a chair': dancer(0, 1, { late: 350, size: 0.7, off: 15, slow: 1, pace: 0.5, arms: [1, 0], sits: true }),
   'gets every second move': dancer(0, 1, { late: 300, size: 0.8, off: 20, slow: 1, misses: 2 }),
 }
 

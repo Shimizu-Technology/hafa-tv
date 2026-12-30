@@ -33,18 +33,34 @@ The phone at 320x568, 390x844 and 844x390: `phone-camera-*`, `phone-meet-*`, `ph
 | | Island (39) | Disco (45) | Party (63) |
 | --- | ---: | ---: | ---: |
 | Stands or sits still, arms held up or out | 0 | 0 | 0 |
-| Stands still, and the camera gets one wrist wrong | 0 | 0 | 0 to 1 (2 %) |
-| Waves one hand | 6 (19 %) | 8 (22 %) | 8 (16 %) |
-| Waves both quickly, or flails both arms | 6 (19 %) | 8 (22 %) | 8 (16 %) |
-| Hops about | 4 (13 %) | 7 (19 %) | 5 (10 %) |
-| One move of the dancer for the whole song, the best of 16 | 9 (29 %) | 12 (33 %) | 12 (24 %) |
-| Copies at half speed, on a chair | 8 (26 %) | 11 (31 %) | 16 (32 %) |
+| Stands still, and the camera gets one wrist wrong | 0 | 0 | 0 |
+| Waves one hand | 4 (13 %) | 5 (14 %) | 8 (16 %) |
+| Waves both quickly, or flails both arms | 6 (19 %) | 8 (22 %) | 12 (24 %) |
+| Hops about | 5 (16 %) | 8 (22 %) | 5 (10 %) |
+| One move of the dancer for the whole song, the best of 16 | 10 (32 %) | 12 (33 %) | 17 (34 %) |
+| Copies at half speed, on a chair | 15 (48 %) | 16 (44 %) | 22 (44 %) |
+| The same with one arm only | 13 (42 %) | 11 (31 %) | 18 (36 %) |
 | A child of five | 24 (77 %) | 33 (92 %) | 43 (85 %) |
 | Gets every second move | 21 (67 %) | 28 (78 %) | 47 (93 %) |
 | On a chair, small movements | 34 (100 %) | 43 (100 %) | 59 (100 %) |
 | Dances well, or 350 ms behind | 39 (100 %) | 45 (100 %) | 63 (100 %) |
 
-With six pictures a second that tremble twice as much as recorded ones, one move for the whole song gets up to 44 %, and a wrong wrist up to 22 %.
+With six pictures a second that tremble twice as much as recorded ones and are a quarter to half a second old, the worst of three runs: the most for those who don't dance along, the least for the others.
+
+| | Island | Disco | Party |
+| --- | ---: | ---: | ---: |
+| Stands or sits still, arms held up or out | 0 % | 0 % | 0 % |
+| One wrist wrong | 1 star | 1 star | 1 star |
+| Waves or flails | 19 % | 28 % | 46 % |
+| One move for the whole song, the best of 16 | 32 % | 42 % | 50 % |
+| Copies at half speed, on a chair | 45 % | 44 % | 44 % |
+| The same with one arm only | 32 % | 31 % | 30 % |
+| A child of five | 67 % | 89 % | 81 % |
+| On a chair, small movements | 93 % | 100 % | 100 % |
+
+Repeating one move or flailing can still get past 40 % there, in single rounds of the party song. Every stricter rule that was tried took more from the child than from them.
+
+The longest time without a kind word, for whoever copies at half speed: 9 s with two arms. With one arm it is up to 13 s at 30 pictures a second, and up to 16 s with the six bad ones.
 
 ## A TV that opens in the middle of a song
 

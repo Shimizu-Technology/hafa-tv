@@ -54,8 +54,29 @@ test('whoever copies at half speed on a chair gets something for it, and kind wo
   for (const { name: song } of SONGS) {
     const words = new Set()
     const { full } = play({ song, a: DANCERS['copies at half speed, on a chair'], times: 1, onStep: ({ players }) => words.add(players[0].said[1]) })
-    assert.ok(full >= 25 && full <= 40, `${song}: ${full} %`)
+    assert.ok(full >= 25 && full <= 50, `${song}: ${full} %`)
     assert.ok(words.has(ALMOST))
+  }
+})
+
+// Six pictures a second that tremble twice as much, each a quarter to half a second old: about the worst there is.
+const SELDOM = [1, 2, 3].map(seed => ({ seed, fps: 6, times: 2, age: (_, random) => 250 + random() * 250 }))
+
+test('nobody who copies as well as they can waits long for a kind word, however slow, and with one arm too', () => {
+  for (const { name: song } of SONGS) for (const [arms, least] of [['', 40], [' with one arm', 28]]) {
+    const { quiet, full } = play({ song, a: DANCERS[`copies at half speed${arms}, on a chair`] })
+    assert.ok(quiet < 14 && full >= least, `${song}${arms}: ${quiet.toFixed(0)} s without one, ${full} %`)
+  }
+})
+
+test('with six pictures a second a wrong wrist earns next to nothing, one movement not much, and a child as much as ever', () => {
+  for (const { name: song } of SONGS) {
+    const most = make => Math.max(...SELDOM.map(look => play({ song, a: make(), ...look }).score))
+    for (const [name, make] of Object.entries(WRISTS)) assert.ok(most(make) <= 2, `${song}, ${name}: ${most(make)} stars`)
+    const mean = make => SELDOM.reduce((sum, look) => sum + play({ song, a: make(), ...look }).full, 0) / SELDOM.length
+    const others = { 'flails up and down': () => LAZY['flails up and down'], swimming: () => onlyOne(MOVES.findIndex(([name]) => name === 'Swim')) }
+    for (const [name, make] of Object.entries(others)) assert.ok(mean(make) < 45, `${song}, ${name}: ${mean(make).toFixed(0)} %`)
+    assert.ok(mean(() => DANCERS['a child of five']) >= 65 && mean(() => DANCERS['on a chair, small movements']) >= 90, song)
   }
 })
 

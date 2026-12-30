@@ -9,6 +9,8 @@ import { FIRST_POSE, INTRO, SONGS, poseAt } from './moves.mjs'
 
 const TORSO = 125 // On the stage: games/body/people.mjs.
 const DELAYS = Array.from({ length: 11 }, (_, i) => i * 50)
+// Somebody slower than the dancer, or later than half a second: how fast they do a move, and how far they are behind.
+const SLOWER = [0.5, 0.67].flatMap(pace => [200, 500, 900].map(delay => ({ pace, delay })))
 const AFTER = 1_600 // The last chord fades.
 const SKIP = 1.1 // The first beats of a move are for getting there.
 const LEAVE = 0.6 // In its last ones the dancer goes over into the next move already, so nobody is judged by them.
@@ -23,8 +25,13 @@ const OWN_EVERY = 3 // Whoever only dances their own dance gets a star for every
 const ALIKE = 60 // The dancer's kind of movement, only at another speed or out of time, is a star each time. How far apart, as below.
 const OTHER = 25 // Two moves of the dancer are this different at least, or it says nothing that theirs are the same.
 const KEPT = 3 // So many moves are remembered.
-const CHANGES = 0.4 // Of the dancer's change from one of those to this one. Whoever changes less goes on with what they did before,
+const CHANGES = 0.35 // Of the dancer's change from one of those to this one. Whoever changes less goes on with what they did before,
 const SAME = 3 // and from the third time on that's their own dance, however well it happens to fit.
+const MOVED = 5 // Whatever goes less far than this is asked by nobody whether it changes.
+const LUCK = 3 // With few pictures two halves of one movement look different too. So many times what that makes is taken off.
+const SLOW = [0.3, 0.25] // How clearly somebody has to be the dancer, only slower: in this move, and in the last ones together.
+const AGREE = 0.75 // How closely a hand goes with its own elbow.
+const WILD = 1_200 // A hand that goes this far, squared, without its elbow is a mistake of the camera.
 const GRADES = [0.2, 0.42, 0.64]
 const HOLDS = [0.4, 0.6, 0.78]
 export const FULL = 0.8 // Of all the stars there are fills the meter.
@@ -60,7 +67,8 @@ function readBody(points, centre) {
   return [...hands, (middle[0] - centre) / TORSO * 100, (middle[1] - 205) / TORSO * 100, ...elbows]
 }
 
-const newTally = () => DELAYS.map(() => ({ ms: 0, near: 0, sums: Array(6 * (HEARD + 1)).fill(0), elbows: Array(4 * 4).fill(0) }))
+// One for each delay, and then one for each way to be slower.
+const newTally = () => [...DELAYS, ...SLOWER].map(() => ({ ms: 0, looks: 0, near: 0, sums: Array(6 * (HEARD + 1)).fill(0), arms: Array(4 * 6).fill(0) }))
 
 function count(tally, body, pose, ms) {
   let near = 0
@@ -72,6 +80,7 @@ function count(tally, body, pose, ms) {
   }
   if (hands === 0) return
   tally.ms += ms
+  tally.looks += 1
   tally.near += near / hands * ms
   for (let i = 0; i < 6; i++) {
     const [theirs, ours] = [body[i], pose[i]]
@@ -84,12 +93,11 @@ function count(tally, body, pose, ms) {
     tally.sums[n + 4] += ours * ours * ms
     tally.sums[n + 5] += theirs * ours * ms
   }
-  body.slice(6).forEach((at, i) => {
-    if (at === null) return
-    tally.elbows[i * 4] += ms
-    tally.elbows[i * 4 + 1] += at * ms
-    tally.elbows[i * 4 + 3] += at * at * ms
-  })
+  for (let i = 0; i < 4; i++) {
+    const [hand, elbow] = [body[i], body[6 + i]]
+    if (hand === null || elbow === null) continue
+    ;[1, hand, elbow, hand * hand, elbow * elbow, hand * elbow].forEach((value, n) => { tally.arms[i * 6 + n] += value * ms })
+  }
 }
 
 // How well they moved with the dancer, 0 to 1: the same way at the same time, and not only a little. 0 for standing still.
@@ -109,27 +117,57 @@ function rhythm({ sums }) {
   return clamp((both / Math.sqrt(theirs * ours) - 0.2) / 0.55, 0, 1) * clamp((both / ours - 0.12) / 0.28, 0, 1)
 }
 
-// Did they dance at all, whatever it was? A hand, or all of them, has to go further than any trembling, and another joint has
-// to go with it: one wrist alone is a mistake of the camera.
-function isMoving({ sums, elbows }) {
-  const moved = (list, i) => (list[i] > 0 ? list[i + 3] / list[i] - (list[i + 1] / list[i]) ** 2 : 0)
-  const [lx, ly, rx, ry, x, y] = [0, 1, 2, 3, 4, 5].map(i => moved(sums, i * (HEARD + 1)))
-  const bends = [0, 1].map(side => Math.max(moved(elbows, side * 8), moved(elbows, side * 8 + 4)))
-  if (Math.max(x, y) > 700) return true
-  return [Math.max(lx, ly), Math.max(rx, ry)].some((hand, side, hands) => hand > 700 && (bends[side] > 170 || hands[1 - side] > 700 || Math.max(x, y) > 170))
+const spread = (ms, sum, squares) => (ms > 0 ? Math.max(0, squares / ms - (sum / ms) ** 2) : 0)
+
+// For each arm: how far its hand goes, how far the elbow, and whether the two go together from picture to picture.
+const armsOf = ({ arms }) => [0, 1].map(side => {
+  let [far, bend, both] = [0, 0, 0]
+  for (const i of [side * 2, side * 2 + 1]) {
+    const [ms, hand, elbow, hands, elbows, products] = arms.slice(i * 6, i * 6 + 6)
+    if (ms === 0) continue
+    far += spread(ms, hand, hands)
+    bend += spread(ms, elbow, elbows)
+    both += products / ms - hand / ms * (elbow / ms)
+  }
+  return { far, bend, agrees: both > AGREE * Math.sqrt(far * bend) }
+})
+
+// Did they dance at all, whatever it was? The body, both hands, or a hand with its elbow has to go further than any trembling.
+function isMoving(tally) {
+  const [lx, ly, rx, ry, x, y] = [0, 1, 2, 3, 4, 5].map(i => spread(...[0, 1, 3].map(n => tally.sums[i * (HEARD + 1) + n])))
+  const hands = [Math.max(lx, ly), Math.max(rx, ry)]
+  if (Math.max(x, y) > 500 || Math.min(...hands) > 900) return true
+  return armsOf(tally).some(({ bend, agrees }, side) => hands[side] > 600 && bend > 150 && agrees)
 }
 
-// What kind of movement it was, without its rhythm: where each of the six things was, and how far it went. Theirs, or the dancer's.
-const kindOf = ({ sums }, whose) => [0, 1, 2, 3, 4, 5].flatMap(i => {
-  const n = i * (HEARD + 1)
-  const ms = sums[n]
-  if (ms === 0) return [null, null]
-  const mean = sums[n + 1 + whose] / ms
-  return [mean, Math.sqrt(Math.max(0, sums[n + 3 + whose] / ms - mean * mean))]
+// One wrist that leaps about while nothing else of them moves nearly as far.
+function isWild(tally) {
+  const [wild, right] = [false, true].map(whose => Math.max(0, ...armsOf(tally).filter(({ agrees }) => agrees === whose).map(({ far }) => far)))
+  return wild > WILD && right < wild * 0.3
+}
+
+// What kind of movement it was, without its rhythm: where each of the six things was, how far it went, and how sure that is.
+// Theirs, or the dancer's.
+const kindOf = ({ looks, sums }, whose) => [0, 1, 2, 3, 4, 5].map(i => {
+  const [ms, sum, squares] = [0, 1 + whose, 3 + whose].map(n => sums[i * (HEARD + 1) + n])
+  if (ms === 0) return null
+  const far = spread(ms, sum, squares)
+  return [sum / ms, Math.sqrt(far), whose === 0 ? far / looks : 0]
 })
-function apart(a, b) {
-  const squares = a.map((value, i) => (value === null || b[i] === null ? null : (value - b[i]) ** 2)).filter(square => square !== null)
-  return squares.length === 0 ? 0 : Math.sqrt(squares.reduce((sum, square) => sum + square, 0) / squares.length)
+// Which of the six moved, in one of these kinds at least: both ways of a hand, or both of the body.
+function movesIn(kinds) {
+  const moved = [0, 1, 2, 3, 4, 5].map(i => kinds.some(kind => [i, i ^ 1].some(k => (kind[k]?.[1] ?? 0) > MOVED)))
+  return moved.slice(0, 4).some(Boolean) ? moved : moved.map(() => true)
+}
+function apart(a, b, isAsked) {
+  let [sum, n] = [0, 0]
+  a.forEach((one, i) => {
+    if (!isAsked[i] || !one || !b[i]) return
+    const [mean, far, luck] = one
+    sum += Math.max(0, (mean - b[i][0]) ** 2 + (far - b[i][1]) ** 2 - LUCK * (luck + b[i][2]))
+    n += 2
+  })
+  return n === 0 ? 0 : Math.sqrt(sum / n)
 }
 
 const shapeOf = ({ ms, near }) => (ms === 0 ? 0 : near / ms)
@@ -138,7 +176,7 @@ const worth = (tally, isPose) => (isPose ? shapeOf(tally) : shapeOf(tally) * rhy
 // Their own delay: what fits now, and what fitted before.
 function delayOf(player, tallies, isPose) {
   let best = 0
-  const sums = tallies.map((tally, i) => player.fits[i] + (isPose ? 0 : rhythm(tally)))
+  const sums = DELAYS.map((_, i) => player.fits[i] + (isPose ? 0 : rhythm(tallies[i])))
   sums.forEach((sum, i) => { if (sum > sums[best]) best = i })
   return best
 }
@@ -154,6 +192,7 @@ const newPlayer = () => ({
   stars: 0,
   own: 0, // Moves in which they danced, but something else.
   kinds: [], // What kind of movement the last moves were, theirs and the dancer's.
+  slow: 0, // How clearly they were the dancer lately, only slower.
   same: 0, // So many moves in a row they went on as before, while the dancer did something else.
 })
 
@@ -182,13 +221,14 @@ function look(round, player, place, i) {
   const ms = clamp(place.seenAt - player.seen, 0, LONGEST_LOOK)
   player.seen = place.seenAt
   if (!body) return
-  DELAYS.forEach((delay, k) => {
+  ;[...DELAYS, ...SLOWER].forEach((how, k) => {
+    const { delay, pace } = k < DELAYS.length ? { delay: how, pace: 1 } : how
     const beat = (place.seenAt - delay) / round.beat
     const n = judgedAt(round.plan, beat)
     if (n < player.open) return
     const slot = round.plan[n]
     const tallies = player.tallies[n] ??= newTally()
-    count(tallies[k], body, poseAt(slot.id, beat - slot.from, isFlipped(slot, i, round.people), round.people === 2), ms)
+    count(tallies[k], body, poseAt(slot.id, (beat - slot.from) * pace, isFlipped(slot, i, round.people), round.people === 2), ms)
   })
 }
 
@@ -201,10 +241,20 @@ function judge(round, player, n) {
   if (!tallies) { player.grades[n] = null; return }
   const k = delayOf(player, tallies, isPose)
   if (tallies[k].ms < ENOUGH * (slot.to - slot.from - SKIP - LEAVE) * round.beat) { player.grades[n] = null; return }
-  const good = worth(tallies[k], isPose)
+  const isLeap = !isPose && isWild(tallies[k])
+  const good = isLeap ? 0 : worth(tallies[k], isPose)
   // Did they change when the dancer did? One movement for the whole song fits a move now and then, and isn't dancing along.
   const [theirs, ours] = [0, 1].map(whose => kindOf(tallies[k], whose))
-  const changes = player.kinds.map(([before, dancers]) => [apart(theirs, before), apart(ours, dancers)]).filter(([, change]) => change >= OTHER)
+  // Only what they move is asked: whoever sits there with one arm hanging down can't change more than the other one.
+  const changes = player.kinds.map(([before, dancers]) => {
+    const moved = movesIn([theirs, before])
+    return [apart(theirs, before, moved), apart(ours, dancers, moved)]
+  }).filter(([, change]) => change >= OTHER)
+  const slow = Math.max(...tallies.slice(DELAYS.length).map(rhythm))
+  player.slow += (slow - player.slow) * 0.4
+  // Somebody who sits still trembles in the picture too, but then the hand no more than the elbow.
+  const isArm = armsOf(tallies[k]).some(({ far, bend, agrees }) => agrees && far > bend * 1.15)
+  const isSlow = !isLeap && isArm && slow >= SLOW[0] && player.slow >= SLOW[1]
   if (changes.length > 0) player.same = Math.min(...changes.map(([change, dancers]) => change / dancers)) < CHANGES ? player.same + 1 : 0
   player.kinds = [...player.kinds.slice(1 - KEPT), [theirs, ours]]
   const isSame = player.same >= SAME
@@ -213,8 +263,8 @@ function judge(round, player, n) {
   const grade = isSame || (isPose && player.stars < WOW) ? NOTHING : limits.filter(limit => good >= limit).length
   if (!isPose) player.fits = player.fits.map((fit, i) => fit * 0.7 + rhythm(tallies[i]))
   let word = grade
-  if (grade === NOTHING && !isPose && isMoving(tallies[k])) {
-    if (!isSame && apart(theirs, ours) < ALIKE) word = ALMOST
+  if (grade === NOTHING && !isPose && (isSlow || good >= GRADES[0] || isMoving(tallies[k]))) {
+    if (isSlow || (!isSame && apart(theirs, ours, movesIn([theirs])) < ALIKE)) word = ALMOST
     else if (++player.own === OWN_EVERY) [word, player.own] = [OWN, 0]
   }
   player.grades[n] = word > WOW ? GOOD : grade

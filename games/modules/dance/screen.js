@@ -404,6 +404,7 @@
     var newest = null // Where the round was last, and since when it's been there.
     var newsAt = 0
     var shown = -Infinity // The dancer never goes back behind this.
+    var handed = { song: -1, notes: 0 } // So many notes of this song the band has had. None of them is played twice in a round.
     var bentAt = 0
     var last = -1 // The clock of the sound, and when it last moved.
     var movedAt = 0
@@ -441,6 +442,11 @@
       return at - movedAt < STUCK
     }
 
+    function forget() {
+      shown = -Infinity
+      handed.notes = 0
+    }
+
     // seconds: how long the sound takes to go.
     function stop(seconds) {
       if (!playing) return
@@ -455,7 +461,8 @@
       var notes = notesOf(song)
       var from = (ms + late() * 1000 + 20) * SONGS[song].bpm / 60000
       var next = 0
-      while (next < notes.length && notes[next].at < from) next++
+      if (handed.song !== song) handed = { song: song, notes: 0 }
+      while (next < notes.length && (next < handed.notes || notes[next].at < from)) next++
       playing = { song: song, time: audio.currentTime, ms: ms + late() * 1000, rate: 1, next: next }
       heard = ms
       heardAt = at
@@ -468,6 +475,7 @@
         var when = playing.time + (notes[playing.next].at * beat * 1000 - playing.ms) / 1000 / playing.rate
         if (when > audio.currentTime + AHEAD) return
         if (when >= audio.currentTime) band.play(notes[playing.next], when, beat)
+        handed.notes = playing.next + 1
       }
     }
 
@@ -503,7 +511,7 @@
       // Where the song is, in ms. `ms` is where the round is, and `at` the browser's own clock.
       follow: function (song, ms, isStill, at) {
         if (ms !== newest) {
-          if (ms < newest - 5000) shown = -Infinity // Another round.
+          if (ms < newest - 5000) forget() // Another round.
           newest = ms
           newsAt = at
         }
@@ -522,7 +530,7 @@
       },
       tune: function (song, at) { if (isAwake(at)) band.tune(song) },
       stop: function () {
-        shown = -Infinity
+        forget()
         if (audio) stop(0.12)
       },
       close: function () {

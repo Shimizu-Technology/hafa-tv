@@ -99,6 +99,41 @@ test('when no more frames come, nothing more is handed over, the band fades, and
   }
 })
 
+test('after a cut no note is played a second time, however far the two clocks were apart, and a new round has them all again', () => {
+  for (const song of songs.keys()) {
+    const card = soundCard()
+    const player = createPlayer(card.Context, () => false)
+    const beat = 60_000 / songs[song].bpm
+    let at = 0
+    // The band ahead of the round, or with it, and the server gone too, or only the way to this TV.
+    for (const round of [0.97, 1]) for (const cut of [1, 3, 20]) for (const gone of [0, cut * 1000]) {
+      let ms = -500
+      const played = new Map()
+      const during = (seconds, speed) => {
+        for (let n = 0; n < seconds * 60; n++) {
+          const count = card.played.length
+          const now = run(player, card, { song, from: ms, at, seconds: 1 / 60, round: speed })
+          ;({ ms, at } = now)
+          for (const when of card.played.slice(count)) {
+            const note = Math.round((now.all[0].heard + (when - card.audio.currentTime) * 1000) / beat * 4)
+            played.set(note, [...played.get(note) ?? [], when])
+          }
+        }
+      }
+      const before = card.played.length
+      during(8, round)
+      const all = notesOf(song).filter(note => note.at * beat > 100 && note.at * beat < 7_000).length
+      assert.ok(card.played.length - before >= all, `a new round of song ${song}: ${card.played.length - before} of ${all} notes`)
+      during(cut, 0)
+      ms += gone
+      during(4, round)
+      for (const [note, times] of played) {
+        assert.ok(Math.max(...times) - Math.min(...times) < 0.1, `song ${song}, clock ${round}, ${cut} s: beat ${note / 4} at ${times.map(time => time.toFixed(2))}`)
+      }
+    }
+  }
+})
+
 test('a round whose clock is slower or quicker than the sound is caught up bit by bit, and the dancer never goes back or leaps', () => {
   for (const round of [0.975, 1.025]) {
     const card = soundCard()

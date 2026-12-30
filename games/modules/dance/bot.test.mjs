@@ -11,8 +11,8 @@ const HANGING = [-58, 98, 58, 98, 0, 0]
 
 // late: how far behind the dancer they are, in ms. size: how large they move, 1 being as the dancer. off: how far their hands
 // are from where they should be, in hundredths of a torso. drifts: ms their rhythm wanders. slow: beats until they've seen that
-// there's a new move. misses: every so many moves they go on with the one before. sits: on a chair, with legs that aren't seen.
-export function dancer(place, count, { late = 120, size = 1, off = 0, drifts = 0, slow = 0, misses = 0, pace = 1, only = null, sits = false } = {}) {
+// there's a new move. misses: every so many moves they go on with the one before. arms: [1, 0] leaves the right one hanging. sits: on a chair, with legs that aren't seen.
+export function dancer(place, count, { late = 120, size = 1, off = 0, drifts = 0, slow = 0, misses = 0, pace = 1, only = null, arms = [1, 1], sits = false } = {}) {
   const x = CENTRES[count][place]
   return ({ show, ms, clock, still }) => {
     if (show.length === 0 || clock < 0 || still) return { sits }
@@ -25,7 +25,7 @@ export function dancer(place, count, { late = 120, size = 1, off = 0, drifts = 0
     if (misses > 0 && n > 0 && n % misses === misses - 1) n -= 1
     const slot = plan[n]
     const pose = only === null ? poseAt(slot.id, (beat - slot.from) * pace, isFlipped(slot, place, count), count === 2) : poseAt(only, beat * pace)
-    return standAs(pose.map((to, i) => (i < 6 ? HANGING[i] + (to - HANGING[i]) * size : to)), x, { sits, off: slot.id >= FIRST_POSE ? off / 2 : off })
+    return standAs(pose.map((to, i) => (i < 6 ? HANGING[i] + (to - HANGING[i]) * size * (i < 4 ? arms[i >> 1] : 1) : to)), x, { sits, off: slot.id >= FIRST_POSE ? off / 2 : off })
   }
 }
 
