@@ -22,7 +22,7 @@ const scene = dark => {
 
 export async function homeScreen({ cards = MUSIC } = {}) {
   const tv = { enabled: name => name !== 'Spotify', dark: true, theme: 'none', message: null, taken: '2019-06-14', games: 'ready',
-    last: null, choice: { state: 'nativeChoice' }, down: false, answer: null, seconds: 60, photos: 0, events: [] }
+    last: null, choice: { state: 'nativeChoice' }, down: false, answer: null, seconds: 60, photos: 0, events: [], clock: () => Date.now() }
   const page = { begin: () => null, submit: () => null }
   const serve = gridHandler(NAME, TV, page, () => {}, {
     jellyfinLocal: '10.0.0.10', combinedTrial: true, comesBack: true, published: {}, gamesHost: GAMES
@@ -59,6 +59,7 @@ export async function homeScreen({ cards = MUSIC } = {}) {
     if (event === 'Games') tv.games = 'opening'
     res.setHeader('X-Hafa-Photos', KEY)
     res.setHeader('X-Hafa-Photo-Count', '3')
+    res.setHeader('X-Hafa-Time', String(tv.clock()))
     reply({ state: 'active', challenge: 'c', games: tv.games, home: { seconds: tv.seconds, theme: tv.theme,
       message: tv.message && { text: tv.message, left: 60000 }, taken: { 0: tv.taken, 1: tv.taken, 2: tv.taken } } })
   })
