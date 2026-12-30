@@ -39,7 +39,8 @@ export function tremble(more, { picture, times, torso, isAway = () => false }) {
 // One round, with a look inside. a and b: ({ ms, phase, plan, round }) => how they stand, null for nobody, undefined for no
 // news from the phone. `ms` is when the picture is taken, and it gets there `age` later. `age` may also be (ms, plan) => ms,
 // so pictures can overtake each other. `times`: how much they tremble, 1 being as recorded.
-export function play({ people = 1, a, b = null, seed = 1, age = 100, torso = 21, fps = 30, times = 0, from = 0, thumb = null, onStep = () => {} }) {
+// `hides`: ms => the joints of the first one that aren't found.
+export function play({ people = 1, a, b = null, seed = 1, age = 100, torso = 21, fps = 30, times = 0, from = 0, hides = () => [], thumb = null, onStep = () => {} }) {
   const seats = [{ id: 'p1', colorSlot: 0, little: false, away: false }]
   const { state } = crab.start({ seats, options: { people: people === 2 ? 'two' : 'one' }, now: 0 })
   const random = mulberry32(seed)
@@ -64,6 +65,7 @@ export function play({ people = 1, a, b = null, seed = 1, age = 100, torso = 21,
         if (hows[0] !== undefined) {
           const more = camera(...hows)
           if (times > 0) tremble(more, { picture: world.step + from, times, torso })
+          for (const joint of hides(clock)) more[10 + joint * 2] = more[11 + joint * 2] = -1
           const late = Math.max(1, Math.round(ageAt(clock) / STEP_MS))
           onTheWay.push({ more, late, due: world.step + late })
         }

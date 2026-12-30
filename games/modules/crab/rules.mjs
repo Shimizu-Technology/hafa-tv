@@ -81,7 +81,7 @@ const CALM_MS = 130 // The middle one of the pictures of so long takes out what 
 const FASTEST = 1.5 // Pixels per ms, 12 torsos a second. Quicker is the model putting a joint elsewhere.
 const LIMIT = 40 // A thumb: this far from where it landed, for so long.
 const THUMB_MS = 250
-const TOGETHER_MS = 250 // Nobody laughs back quicker. After this the crab's laugh is free for the other one.
+const TOGETHER_MS = 250 // From the picture that gave one away. Nobody laughs back quicker, and after this it's free for the other one.
 const LATE_MS = 1_000 // So long after a look its last pictures may still come. games/body/people.mjs takes none that are older.
 const GONE_MS = 400 // Between two pictures with them. A short one is only a picture that missed them.
 
@@ -149,7 +149,7 @@ function judge(round, i, place, phase, ms) {
     if (swings < SWINGS) return
   }
   phase.out[i] = CAUGHT
-  phase.laughAt = Math.min(phase.laughAt, round.at)
+  phase.laughAt = Math.min(phase.laughAt, seenAt) // By the picture too, so a slow phone changes nothing for the other one.
   Object.assign(one, { eyed: 0, near: 0, grab: 0 })
   one.caught += 1
   if (one.mangoes > 0) { one.mangoes -= 1; round.heap += 1 }
@@ -242,7 +242,7 @@ function calmed(looks) {
 }
 
 // How much a camera trembles: whoever sways moves head and shoulders together, and whoever waves moves none of them.
-function wobbling({ calm }) {
+function wobbling(calm) {
   const pairs = [[NOSE, LEFT_SHOULDER], [NOSE, RIGHT_SHOULDER], [LEFT_SHOULDER, RIGHT_SHOULDER]]
   return middle(pairs.map(([a, b]) => swingsBy(k => calm.map(joints => joints[a][k] - joints[b][k]), 2)))
 }
@@ -264,20 +264,26 @@ const upperOf = looks => {
   return { calm, steady: calm[0].map((_, i) => i).filter(i => calm.every(joints => joints[i])) } // Those that were always seen.
 }
 
-// How much the camera trembles is learned all the time, also while the crab looks and everybody stands.
+// How much the camera trembles is learned all the time, also while the crab looks and everybody stands. A nose may be gone
+// for a moment: most of the looks with all three are enough, if they're from all over the 3 s. Without a nose for good it
+// isn't learned, and takes the largest movements: two shoulders alone wobble by 5 to 29 as recorded and by 10 to 45 with
+// twice the trembling, which says nothing.
 function learn(one, ms) {
-  if (one.looks.at(-1).at - one.looks[0].at < SWAY_MS * 0.9) return
-  const upper = upperOf(one.looks)
-  if (![NOSE, LEFT_SHOULDER, RIGHT_SHOULDER].every(i => upper.steady.includes(i))) return
-  const now = wobbling(upper)
+  const { looks } = one
+  const seen = looks.filter(({ calm }) => calm[NOSE] && calm[LEFT_SHOULDER] && calm[RIGHT_SHOULDER])
+  if (looks.at(-1).at - looks[0].at < SWAY_MS * 0.9 || seen.length < looks.length * 0.6 || seen.at(-1).at - seen[0].at < SWAY_MS * 0.7) return
+  const now = wobbling(seen.map(({ calm }) => calm))
   one.wobble = one.wobble === null ? now : one.wobble + (now - one.wobble) * ms / KNOWN_MS
 }
 
+// 1 for a camera like the one that was recorded, and MOST for one that trembles twice as much, such as in a dim room, or until
+// it's known.
+const tremblesOf = ({ wobble }) => (wobble === null ? MOST : 1 + (MOST - 1) * clamp((wobble - WOBBLES) / (WOBBLES_MUCH - WOBBLES), 0, 1))
+
 // Both ways to dance, 0 to 1. looks: [{ at, points, scale, calm }] of the last 3 s.
-function moves({ looks, wobble }) {
-  // 1 for a camera like the one that was recorded, and MOST for one that trembles twice as much, such as in a dim room, or
-  // until it's known.
-  const trembles = wobble === null ? MOST : 1 + (MOST - 1) * clamp((wobble - WOBBLES) / (WOBBLES_MUCH - WOBBLES), 0, 1)
+function moves(one) {
+  const { looks } = one
+  const trembles = tremblesOf(one)
   const upper = upperOf(looks)
   const isKnown = upper.steady.length >= 3 && looks.at(-1).at - looks[0].at >= CALMS_MS * 3
   return Math.max(clamp(danced(newest(looks), trembles) * 2, 0, 1), isKnown ? swayed(upper, trembles) : 0)
@@ -309,7 +315,7 @@ function does(move, one, place, level) {
   if (place.joints === null) return level > 0.5
   const looks = newest(one.looks)
   if (move === WAVE) return [LEFT_HAND, RIGHT_HAND].some((hand, i) => (i ? place.right : place.left) >= 55 && range(all(looks, hand, 0)) > 24)
-  if (move === STOMP) return [LEFT_KNEE, RIGHT_KNEE, LEFT_FOOT, RIGHT_FOOT].some(i => range(all(looks, i, 1)) > 3 * looks.at(-1).scale + 8)
+  if (move === STOMP) return [LEFT_KNEE, RIGHT_KNEE, LEFT_FOOT, RIGHT_FOOT].some(i => range(all(looks, i, 1)) > tremblesOf(one) * (3 * looks.at(-1).scale + 8))
   const turns = range(looks.map(({ points }) => points[RIGHT_SHOULDER] && points[LEFT_SHOULDER] ? points[RIGHT_SHOULDER][0] - points[LEFT_SHOULDER][0] : null).filter(n => n !== null))
   const swings = [LEFT_HAND, RIGHT_HAND].every(hand => range(all(looks, hand, 0)) > 34)
   return turns > 26 || swings || range(all(looks, LEFT_SHOULDER, 0)) > 30

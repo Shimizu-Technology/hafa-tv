@@ -39,6 +39,6 @@ Getting some is easier than being caught. Points of whole rounds with the trembl
 | one hand, 20 pixels to both sides, 1.2 s | 15 to 18 | 43 % | never |
 | the same in 2.2 s | 7 to 10 | 22 % | never |
 
-How much a camera trembles is learned from head and shoulders against each other: up to 26 pixels as recorded, 27 to 59 with twice as much. Where it trembles more, a movement has to be larger to count, so in a dim room the smallest ones may get nothing.
+How much a camera trembles is learned from head and shoulders against each other: up to 26 pixels as recorded, 27 to 59 with twice as much. Where it trembles more, a movement has to be larger to count, so in a dim room the smallest ones may get nothing. A nose that is lost for a moment changes nothing. Where it's never found, the trembling can't be learned, and the smallest movements get nothing either: two shoulders alone wobble by 5 to 29 pixels as recorded and by 10 to 45 with twice as much, which doesn't tell the two apart.
 
 `moved` of the base doesn't tell these apart: two arms that sink within 2 s reach 66, a small wave the same. For dancing it's 0 at 10 pictures a second whatever they do, because it needs four pictures in 300 ms. The game doesn't use it with a camera.

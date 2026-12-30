@@ -139,3 +139,20 @@ test('the smallest movements on a chair get there slowly, take a few, and are ne
     assert.ok(average > good * 0.18 && average < good * 0.5, name)
   }
 })
+
+test('a nose that is lost for a moment, again and again, costs nobody the mangoes, and earns none', t => {
+  const hides = ms => (ms % 2_500 < 370 ? [0] : [])
+  for (const fps of [10, 15, 30]) {
+    const more = { fps, hides, age: 250, seed: 1, times: 1 }
+    const { score, caught } = play({ ...more, a: ({ ms }) => TINY['leans a little, slowly'](ms) })
+    const idle = [1, 2].flatMap(times => [12, 21, 32].map(torso => play({ ...more, times, torso, a: () => ({ sits: true }) }).score))
+    t.diagnostic(`${fps} pictures a second: leans ${score}, sits still ${idle.join(' ')}`)
+    assert.ok(score >= 6 && caught === 0)
+    assert.ok(idle.every(one => one === 3))
+  }
+})
+
+test('trembling legs are no stomping', () => {
+  const { score, round } = play({ a: () => ({}), seed: 17, torso: 32, fps: 10, age: 500, times: 2, from: 50 })
+  assert.deepEqual([score, round.each[0].invites], [3, 0])
+})

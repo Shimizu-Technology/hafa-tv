@@ -293,6 +293,14 @@ test('whoever laughs with the crab when the other one is caught is not caught fo
   assert.deepEqual(both.round.each.map(({ golds }) => golds), [0, 0])
 })
 
+test('whoever danced before the other one was caught is caught too, or not, but the same on every phone', () => {
+  const swings = (ms, x) => ({ left: [x - 80, 230 + 100 * Math.sin(ms / 830 * 2 * Math.PI)], right: [x + 80, 230 + 100 * Math.sin(ms / 830 * 2 * Math.PI)] })
+  const from = (start, x) => ({ ms, phase }) => (phase.kind === LOOK ? swings(Math.max(0, ms - phase.from - start), x) : {})
+  const said = [60, 100, 250, 500].map(age => play({ people: 2, age, a: from(0, 270), b: from(1_240, 690) }).round.each.map(({ caught, golds }) => [caught, golds]))
+  for (const one of said) assert.deepEqual(one, said[0])
+  assert.deepEqual(said[0][0], [7, 0])
+})
+
 test('one of two leaves in the middle: the other plays on, and the leaver keeps what is in the basket', () => {
   const { each, round } = play({ people: 2, a: good(270), b: now => (now.ms > 30_000 ? null : good(690)(now)) })
   assert.ok(each[0] > 30 && each[1] > 3, `${each}`)
