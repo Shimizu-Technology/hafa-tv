@@ -28,8 +28,8 @@ export const SHARED_PEER_SOCKET_LIMIT = 64
 export const SHARED_PEER_TRY_LIMIT = 50
 export const COMMAND_PER_SEC_LIMIT = 5
 export const INPUT_PER_SEC_LIMIT = 80
-export const MAX_INPUT_BYTES = 512 // Room for 40 numbers in `more`.
-const MAX_MORE = 40
+export const MAX_INPUT_BYTES = 704 // Room for 72 numbers in `more`.
+const MAX_MORE = 72 // Over 40 only from the camera of a body game: stream.mjs.
 
 const JSON_TYPE = 'application/json'
 const ALLOWED_DO_TYPES = new Set([

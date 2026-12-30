@@ -4,11 +4,13 @@
 import { randomBytes } from 'node:crypto'
 import { isFar } from './far/seat.mjs'
 import { createLiveClock } from './live/world.mjs'
-import { createMirror } from './mirror-picture.mjs'
+import { cameraSeat, createMirror } from './mirror-picture.mjs'
 import { createPasses } from './passes.mjs'
 import { createPhotoNames } from './photo-names.mjs'
 
 export const STREAM_HIGH_WATER_BYTES = 256 * 1024
+// `more` of an input is at most this long, except from the camera of a body game: http.mjs has the limit for that one.
+const MAX_MORE = 40
 // The results hold the menu, the options, everyone twice and their notes: up to 10 KiB with 14 games, on the
 // TV and on the crown player's phone. The TV takes drawings of 80 KB on the same stream, and the cut-off for
 // what a page hasn't read yet is far above this.
@@ -843,6 +845,7 @@ export function createRoomHub({
     if (!room) return { ok: false, status: 410, code: 'room-closed' }
     const check = checkPlayerConnection(tokenHash, connection)
     if (!check.ok) return check
+    if (thumb.more?.length > MAX_MORE && cameraSeat(room.getState()) !== check.player.id) return { ok: false, status: 409, code: 'not-camera' }
     const code = live.input(check.player.id, connection, thumb, now())
     return code ? { ok: false, status: 409, code } : { ok: true, status: 200 }
   }
