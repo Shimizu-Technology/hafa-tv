@@ -258,7 +258,15 @@
       var y = was === undefined ? bubbles[i + 3] : kit.art.mix(now.from[2][was + 3], bubbles[i + 3], now.mix)
       drawBubble(g, bubbles[i], bubbles[i + 1], x, y, bubbles[i + 4], now.at)
     }
+    // One that isn't in the newer numbers any more is there until those are reached: then frame() says where it went.
+    var stays = {}
+    for (i = 0; i < bubbles.length; i += 5) stays[bubbles[i]] = true
+    for (i = 0; i < now.from[2].length; i += 5) {
+      var old = now.from[2].slice(i, i + 5)
+      if (known[old[0]] && !stays[old[0]] && !popped[old[0]]) drawBubble(g, old[0], old[1], old[2], old[3], old[4], now.at)
+    }
     leaving = leaving.filter(function (one) {
+      if (popped[one.bubble[0]]) return false // A late picture still had a hand on it.
       if (one.at === null) one.at = now.at
       var left = 1 - (now.at - one.at) / LEAVE_MS
       if (left > 0 && !kit.still) drawBubble(g, one.bubble[0], one.bubble[1], one.bubble[2], one.bubble[3], one.bubble[4] * left, now.at)

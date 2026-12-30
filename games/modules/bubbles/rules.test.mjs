@@ -37,7 +37,7 @@ function moment(...bubbles) {
   // As if they had been there for a while.
   const put = (...more) => {
     world.round.bubbles = more.map(([kind, x, y, r = 40, speed = 0], n) => (
-      { n: 100 + world.step + n, kind, x, y, r, speed, sways: 0, drift: 0, from: -Infinity, slips: 0, first: null, trail: [{ at: world.round.at - 900, x, y: y + speed * 0.9 }, { at: world.round.at, x, y }] }))
+      { n: 100 + world.step + n, kind, x, y, r, speed, sways: 0, drift: 0, from: -Infinity, slips: 0, first: null, trail: [{ at: world.round.at - 900, x, y: y + speed * 0.9, r }, { at: world.round.at, x, y, r }] }))
   }
   put(...bubbles)
   return { go, put, round: world.round }
@@ -195,8 +195,9 @@ test('a bubble that turned is where it went, and not on the short way', () => {
     const { go, put, round } = moment()
     put([JELLY, 700, 300, 32])
     const { at } = round
-    round.bubbles[0].trail = [{ at: at - 400, x: 560, y: 420 }, { at: at - 200, x: 700, y: 380 }, { at, x: 700, y: 300 }]
+    round.bubbles[0].trail = [{ at: at - 400, x: 560, y: 420, r: 32 }, { at: at - 200, x: 700, y: 380, r: 32 }, { at, x: 700, y: 300, r: 32 }]
     go(null)
+    round.seen[0] = -Infinity // As if their last picture was from long before.
     go({ right: hand, sits: true }, 480)
     go({ right: hand, sits: true }, 100)
     assert.equal(round.tingles[0][1] > 0, tingles, `${hand}`)
@@ -559,7 +560,57 @@ test('a picture that comes after a newer one moves no bubble', () => {
   assert.deepEqual([round.bubbles[0].x, round.bubbles[0].y, round.each[0]], [630, 462, 0])
 })
 
+test('a picture from before a gap comes too late as well', () => {
+  for (const [age, popped] of [[500, 0], [0, 1]]) {
+    const { go, put, round } = moment()
+    go({})
+    put([BUBBLE, 680, 300, 24])
+    go({ sign: 4 })
+    go({ right: [680, 300] }, age)
+    assert.equal(round.each[0], popped, `${age} ms`)
+  }
+})
+
+test('a late picture meets a first one as large as it was then', () => {
+  for (const [then, popped] of [[40, 1], [22, 0]]) {
+    const { go, put, round } = moment()
+    go(null)
+    put([BUBBLE, 680, 300, 22])
+    round.seen[0] = -Infinity
+    round.bubbles[0].trail = [{ at: round.at - 900, x: 680, y: 300, r: then }, { at: round.at - 200, x: 680, y: 300, r: then }, { at: round.at, x: 680, y: 300, r: 22 }]
+    // Outside of the 52 pixels it's now, and inside of the 70 it was.
+    go({ right: [742, 300] }, 300)
+    assert.equal(round.each[0], popped, `${then}`)
+  }
+})
+
 // ---------------------------------------------------------------- the TV
+
+test('the TV: one that gets away never blinks, and one that popped late is gone at once', async () => {
+  const t = await table()
+  const page = await pretendBodyTv(folder)
+  playBodyRound(t, { a: stand, onStep: (numbers, tick) => {
+    if (tick > 200) return
+    page.paint(t, numbers)
+    if (tick < 200) return
+    const [kind, head, places, mirror, [score, tingles]] = numbers
+    const having = (bubbles, pops = []) => [kind, head, places, mirror, [score, tingles, bubbles, pops]]
+    const [there, away, late] = [having([900, BUBBLE, 300, 200, 40]), having([]), having([], [900, BUBBLE, 300, 200, 0])]
+    const all = node => [node, ...node.children.flatMap(all)]
+    const g = all(page.root).find(({ tag }) => tag === 'canvas').getContext()
+    let seen = 0
+    // Round, and in its place. The +1 of a burst is wider than it's high.
+    g.drawImage = (picture, x, y, wide, high) => { if (Math.abs(x + wide / 2 - 300) < 1 && Math.abs(y + high / 2 - 200) < 1 && Math.abs(wide / high - 1) < 0.1) seen += 1 }
+    const drawn = (from, to, mix) => { seen = 0; page.panel.draw(from, to, mix, to); return seen }
+    page.panel.frame(there)
+    assert.equal(drawn(there, there, 0), 1)
+    assert.equal(drawn(there, away, 0.5), 1, 'on the way to the numbers without it')
+    page.panel.frame(away)
+    assert.equal(drawn(away, away, 0), 1, 'it gets small')
+    page.panel.frame(late)
+    assert.equal(drawn(late, late, 0), 0, 'it popped')
+  } })
+})
 
 test('the TV: every pop once with its sound, the tingle, and never more than an old TV can draw', async t => {
   for (const options of [{}, two]) {
