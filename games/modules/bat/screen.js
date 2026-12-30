@@ -265,17 +265,25 @@
     night = kit.drawn(960, 540, function (g) { landscape(g, true) })
     island = kit.drawn(960, 270, ridge)
     sprites = [0, 1, 2, 3, 4, 5, 6].map(function (kind) {
-      return kit.drawn(216, 210, function (g) {
-        g.translate(108, 105)
+      return kit.drawn(244, 294, function (g) {
+        g.translate(122, 147)
         if (kind < 3) fruit(g, kind)
         else if (kind === 3) fireflies(g, 0)
-        else if (kind === 4) { g.translate(-9, -5); g.scale(0.88, 0.88); palm(g) }
+        else if (kind === 4) {
+          oval(g, -9, 75, 38, 11, '#547b71', INK)
+          line(g, [-47,81,-30,85,-1,85,28,80], '#9bb9a3', 2.5)
+          g.translate(-9, -5)
+          g.scale(0.88, 0.88)
+          palm(g)
+        }
         else if (kind === 5) cliff(g)
         else owl(g)
       })
     })
     tree = kit.drawn(360, 320, treeArt)
-    flock = kit.drawn(220, 110, function (g) { g.translate(110, 55); bat(g, 0, 0, false, true) })
+    flock = [-18, 0, 16, 0].map(function (wing) {
+      return kit.drawn(220, 140, function (g) { g.translate(110, 70); bat(g, wing, 0, false, true) })
+    })
     shore = kit.drawn(380, 270, function (g) {
       poly(g, [0,139,49,148,76,166,115,177,145,202,192,223,264,248,326,270,0,270], '#344a59', INK, 3)
       poly(g, [0,157,68,169,106,193,148,209,216,247,259,270,0,270], '#52736a')
@@ -363,7 +371,11 @@
     var px = mix(480, item[2], depth)
     var py = mix(HORIZON, item[3], depth)
     var nudge = kind < 3 ? smooth((d - 0.69) / 0.31) : 0
-    if (Math.hypot(x - px, y - py) < 92) { px = mix(px, x, nudge * 0.31); py = mix(py, y, nudge * 0.27) }
+    var dx = x - px, dy = y - py
+    if (dx * dx + dy * dy < 92 * 92) {
+      px = mix(px, x, nudge * 0.31)
+      py = mix(py, y, nudge * 0.27)
+    }
     var pass = state ? smooth(since / 500) : 0
     if (pass) {
       px += (px < x ? -1 : 1) * pass * (kind >= 4 ? 240 : 125)
@@ -371,11 +383,12 @@
     }
     g.save()
     g.globalAlpha = Math.min(1, d * 8) * (1 - pass)
+    var scale = depth * (kind === 3 ? 1.92 : 1) * (1 + pass * 0.65)
     if (kind === 3 && !kit.still) {
       g.translate(px, py)
-      g.scale(depth, depth)
+      g.scale(scale, scale)
       fireflies(g, ms / 2100)
-    } else stamp(g, sprites[kind], px, py, depth * (1 + pass * 0.65))
+    } else stamp(g, sprites[kind], px, py, scale)
     g.restore()
   }
 
@@ -391,7 +404,8 @@
       var px = mix(480 + side * (520 - i * 12), 480 + side * (26 + i * 4), smooth(p))
       var py = mix(342 + i * 7 % 137, 177 + i * 19 % 85, p)
       if (!kit.still) py += 9 * Math.sin(i + ms / 200)
-      stamp(g, flock, px, py, (1 - p) * 0.38 + 0.085)
+      var wing = kit.still ? 1 : (Math.floor(ms / 105) + i * 3) % flock.length
+      stamp(g, flock[wing], px, py, (1 - p) * 0.38 + 0.085)
     }
     g.restore()
   }

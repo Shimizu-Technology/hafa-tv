@@ -88,16 +88,14 @@ function readWings(round, place) {
     return
   }
   if (!w.up) {
-    if (left < w.lowL || right < w.lowR) w.at = seenAt
-    w.lowL = Math.min(w.lowL, left)
-    w.lowR = Math.min(w.lowR, right)
+    // Keep the trough and crest from a single look, so alternating banks don't add up to a flap.
+    if (left + right < w.lowL + w.lowR) Object.assign(w, { at: seenAt, lowL: left, lowR: right })
     if (left - w.lowL >= WING_CHANGE && right - w.lowR >= WING_CHANGE) {
       Object.assign(w, { up: true, highL: left, highR: right })
     }
     return
   }
-  w.highL = Math.max(w.highL, left)
-  w.highR = Math.max(w.highR, right)
+  if (left + right > w.highL + w.highR) Object.assign(w, { highL: left, highR: right })
   if (w.highL - left < WING_CHANGE || w.highR - right < WING_CHANGE) return
   flap(round, seenAt)
   round.stroke = { at: seenAt, lowL: left, lowR: right, highL: left, highR: right, up: false }
