@@ -209,6 +209,7 @@ export const GAMES = Object.freeze({
   ball: AT_HOME,
   boom: AT_HOME,
   canoe: AT_HOME,
+  crab: AT_HOME, // It takes a camera in front of this TV.
   eels: AT_HOME,
   golf: AT_HOME,
   pier: AT_HOME, // It takes a camera in front of this TV.

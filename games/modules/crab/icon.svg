@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <g stroke="#1A2332" stroke-width="8" stroke-linecap="round" stroke-linejoin="round">
+    <circle cx="128" cy="128" r="112" fill="#2C7A5C"/>
+    <path d="M22 92 A112 112 0 0 1 234 92 Q128 70 22 92 Z" fill="#FFCF74"/>
+    <path d="M30 182 Q128 160 226 182 A112 112 0 0 1 30 182 Z" fill="#F6D694"/>
+    <ellipse cx="150" cy="196" rx="24" ry="17" fill="#FF9D2E"/>
+    <ellipse cx="192" cy="190" rx="22" ry="17" fill="#FF9D2E"/>
+    <ellipse cx="156" cy="132" rx="66" ry="46" fill="#6F55BD"/>
+    <path d="M202 172 C236 170 246 138 226 116 Q222 134 210 134 Q206 124 210 112 C184 120 180 156 202 172 Z" fill="#E8604C"/>
+    <path d="M136 98 L132 74 M178 98 L184 74" stroke-width="22"/>
+    <path d="M136 98 L132 74 M178 98 L184 74" stroke="#6F55BD" stroke-width="10"/>
+    <circle cx="131" cy="66" r="24" fill="#6F55BD"/>
+    <circle cx="186" cy="66" r="24" fill="#FFFFFF"/>
+    <path d="M117 68 Q131 80 145 68" fill="none" stroke-width="7"/>
+    <circle cx="178" cy="72" r="10" fill="#1A2332" stroke="none"/>
+    <path d="M150 140 Q164 132 178 140" fill="none" stroke-width="7"/>
+    <path d="M72 164 Q48 146 44 112 M98 164 Q122 146 122 118" fill="none" stroke-width="25"/>
+    <path d="M72 164 Q48 146 44 112 M98 164 Q122 146 122 118" fill="none" stroke="#E8455F" stroke-width="12"/>
+    <path d="M76 202 L68 226 M96 202 L108 220" fill="none" stroke-width="25"/>
+    <path d="M76 202 L68 226 M96 202 L108 220" fill="none" stroke="#E8455F" stroke-width="12"/>
+    <path d="M70 156 Q56 190 68 206 Q86 214 104 206 Q116 190 100 156 Z" fill="#E8455F"/>
+    <circle cx="61" cy="114" r="11" fill="#E8455F"/>
+    <circle cx="109" cy="114" r="11" fill="#E8455F"/>
+    <ellipse cx="85" cy="136" rx="33" ry="29" fill="#E8455F"/>
+    <circle cx="74" cy="132" r="7" fill="#1A2332" stroke="none"/>
+    <circle cx="96" cy="132" r="7" fill="#1A2332" stroke="none"/>
+    <path d="M74 146 Q85 150 96 146 Q94 157 85 157 Q76 157 74 146 Z" fill="#8C1C30" stroke-width="4"/>
+  </g>
+</svg>
