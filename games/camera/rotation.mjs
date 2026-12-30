@@ -13,7 +13,8 @@ const TURNS = [0, 90, -90]
 const TRIAL_LOOKS = 3
 const CONFIRM_LOOKS = 10
 const LOST_MS = 3_000
-const ACROSS_MS = 1_000
+const WRONG_WAY_MS = 1_000
+const RECENT_UPRIGHT_MS = 1_000
 // A long absence still gives most looks to the last confirmed angle.
 const SEARCH = [0, 0, 0, 1, 1, 0, 0, 0, 2, 2]
 
@@ -29,32 +30,39 @@ function upright(body) {
   return axis.some(([point, down]) => (point[1] - y) * down > Math.abs(point[0] - x))
 }
 
-function across(body) {
+function wrongWay(body) {
   const [left, right] = [body[11], body[12]]
   if (!(left?.[2] >= 0.65 && right?.[2] >= 0.65)) return false
   const x = (left[0] + right[0]) / 2
   const y = (left[1] + right[1]) / 2
   const points = [body[0], body[23], body[24]].filter(point => point?.[2] >= 0.65)
-  return points.length > 0 && points.every(point =>
+  const hips = [body[23], body[24]].filter(point => point?.[2] >= 0.65)
+  const sideways = points.length > 0 && points.every(point =>
     Math.abs(point[0] - x) > Math.max(0.025, 1.7 * Math.abs(point[1] - y)))
+  const upsideDown = hips.length > 0 && hips.every(point =>
+    y - point[1] > Math.max(0.025, 1.5 * Math.abs(point[0] - x)))
+  return sideways || upsideDown
 }
 
 export function createRotation(preferred = 0) {
   let active = TURNS.includes(preferred) ? preferred : 0
   let trial = active
   let tested = 0
+  let nextAlternate = 1
   let found = 0
-  let steady = 0
+  let uprightLooks = 0
   let lastUprightAt = -Infinity
-  let acrossAt = null
+  let wrongAt = null
   let hunting = false
   let searchAt = 0
 
-  function keepTrial() {
+  function keepTrial(at) {
     active = trial
-    steady = found
+    uprightLooks = found
+    lastUprightAt = at
     found = tested = searchAt = 0
-    acrossAt = null
+    nextAlternate = 1
+    wrongAt = null
     hunting = false
     return { turn: active, use: true }
   }
@@ -63,21 +71,21 @@ export function createRotation(preferred = 0) {
     const use = trial === active
     if (use && bodies.some(upright)) {
       lastUprightAt = at
-      acrossAt = null
+      wrongAt = null
       hunting = false
       found = searchAt = 0
       return { turn: active, use: true }
     }
     if (use && bodies.length) {
       // Keep using these joints for play. Only sustained evidence changes where the model looks.
-      acrossAt = bodies.every(across) ? acrossAt ?? at : null
-      if (acrossAt !== null && at - acrossAt >= ACROSS_MS) hunting = true
+      wrongAt = bodies.every(wrongWay) ? wrongAt ?? at : null
+      if (wrongAt !== null && at - wrongAt >= WRONG_WAY_MS) hunting = true
     }
     if (!hunting && at - lastUprightAt < LOST_MS) return { turn: active, use }
     hunting = true
 
     if (!use && bodies.some(upright)) {
-      if (++found >= 2) return keepTrial()
+      if (++found >= 2) return keepTrial(at)
       // The model can spend its first look at the new angle dropping the old tracks.
       if (SEARCH[searchAt] === 0) return { turn: active, use: false }
     } else found = 0
@@ -91,24 +99,28 @@ export function createRotation(preferred = 0) {
   return {
     next: () => trial,
     see(bodies, at) {
-      if (steady >= CONFIRM_LOOKS) return seeConfirmed(bodies, at)
+      if (uprightLooks >= CONFIRM_LOOKS) return seeConfirmed(bodies, at)
 
       const seen = bodies.some(upright)
-      if (trial === active && seen) {
-        steady++
+      const use = trial === active
+      if (use && seen) {
+        uprightLooks++
         lastUprightAt = at
         found = tested = 0
         return { turn: active, use: true }
       }
-      steady = 0
-      if (trial !== active && seen) {
-        if (++found >= 2) return keepTrial()
+      if (use && at - lastUprightAt < RECENT_UPRIGHT_MS) return { turn: active, use }
+      if (!use && seen) {
+        if (++found >= 2) return keepTrial(at)
       } else found = 0
       if (++tested >= TRIAL_LOOKS) {
-        trial = TURNS[(TURNS.indexOf(trial) + 1) % TURNS.length]
+        if (use) {
+          trial = TURNS[(TURNS.indexOf(active) + nextAlternate) % TURNS.length]
+          nextAlternate = nextAlternate === 1 ? 2 : 1
+        } else trial = active
         tested = found = 0
       }
-      return { turn: active, use: false }
+      return { turn: active, use }
     },
   }
 }

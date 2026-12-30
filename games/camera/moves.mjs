@@ -14,6 +14,8 @@ const RISEN_MS = 500
 const LOW_AGAIN_MS = 3_600 // Longer than anybody has to stay down for a branch, from when it's first seen.
 const SMOOTH_MS = 55
 const STANCE_GAP_MS = 230
+const CHAIR_ROLL = 0.03
+const REST_CHAIR_MS = 500
 const DUCK = 0.22
 const UP = 0.12
 
@@ -221,6 +223,7 @@ export function createMoves({ arms = false, outline = false, rejected = () => {}
   let inMeet = false
   let chair = null
   let chairLooks = []
+  let restChair = null
   let wrists = []
 
   function relearn() {
@@ -228,6 +231,7 @@ export function createMoves({ arms = false, outline = false, rejected = () => {}
     learningOrigin = null
     learning = []
     chairLooks = []
+    restChair = null
     recent = []
     newStance = []
     risen = []
@@ -245,19 +249,35 @@ export function createMoves({ arms = false, outline = false, rejected = () => {}
 
   function settleChair(look, width, quiet, meet) {
     if (chair !== null && !meet) return
+    if (!quiet || look.roll > CHAIR_ROLL) {
+      chairLooks = []
+      return
+    }
     const size = base?.size ?? look.size
     chairLooks = chairLooks.filter(sample => look.at - sample.at <= 750)
     const first = chairLooks[0]
     const last = chairLooks.at(-1)
-    if (!quiet || (first && (!inStance(look, first) || Math.abs(look.x - first.x) > size * 0.18 ||
-      look.at - last.at > STANCE_GAP_MS))) chairLooks = []
-    if (!quiet) return
+    if (first && (!inStance(look, first) || Math.abs(look.x - first.x) > size * 0.18 ||
+      look.at - last.at > STANCE_GAP_MS)) chairLooks = []
 
     chairLooks.push(look)
     if (!base || look.at - chairLooks[0].at < LEARN_MS) return
     const x = stance(chairLooks).x
     if (chair === null || Math.abs(x - chair * width) > size * 0.5) chair = x / width
     chairLooks = []
+  }
+
+  function placeChairInRest(look, width, raised) {
+    if (!raised || look.roll > CHAIR_ROLL) {
+      restChair = null
+      return
+    }
+    const { at, x } = look
+    if (!restChair || at - restChair.last > STANCE_GAP_MS) restChair = { from: at, used: false }
+    restChair.last = at
+    if (restChair.used || at - restChair.from < REST_CHAIR_MS) return
+    chair = x / width
+    restChair.used = true
   }
 
   function armsJump(at, rise) {
@@ -327,11 +347,16 @@ export function createMoves({ arms = false, outline = false, rejected = () => {}
     const people = dark ? [] : bodies.map(joints => upperBody(joints, arms, width, reject)).filter(Boolean)
     const body = choose(people, width, at, rest)
     for (const person of people) if (person !== body) rejected(body ? 'Other body' : 'Didn’t match the player')
+    if (inRest !== rest) {
+      restChair = null
+      chairLooks = []
+    }
     inRest = rest
     const turned = !body && !dark && bodies.length === 1 && isTurned(bodies[0])
     if (!turned && facingSign.shown() === SIGN.turned) facingSign = createSign({ holdMs: 300, initial: SIGN.nobody })
     const facing = facingSign.see(turned ? SIGN.turned : SIGN.nobody, at)
     if (!body) {
+      restChair = null
       framingSign.see(framingSign.shown(), at)
       if (dark) return { ...NONE, sign: SIGN.dark }
       if (facing === SIGN.turned) {
@@ -369,7 +394,10 @@ export function createMoves({ arms = false, outline = false, rejected = () => {}
       learning.push(look)
       if (at - learning[0].at >= LEARN_MS) base = stance(learning)
     }
-    if (arms) settleChair(look, width, quiet, meet)
+    if (arms) {
+      if (rest) placeChairInRest(look, width, a.height >= 75 && b.height >= 75)
+      else settleChair(look, width, quiet, meet)
+    }
     if (newStance.length && at - newStance.at(-1).at > STANCE_GAP_MS) newStance = []
     if (base && quiet && !jumps.inAir() && at - jumpedAt >= 650 && changedHeight(player, base)) {
       newStance.push(look)

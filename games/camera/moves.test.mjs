@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
+import { act as pierAct, start as pierStart, step as pierStep, world as pierWorld } from '../modules/pier/rules.mjs'
 import { createMoves, createRestGesture, outlineOf, SIGN } from './moves.mjs'
 import { createRotation } from './rotation.mjs'
 
@@ -159,6 +160,25 @@ test('the seated middle learns a settled position during hello, including a seco
   for (let i = 0; i < 25; i++) assert.equal(look(0.68, 'play').side, atSide)
   for (let i = 0; i < 25; i++) assert.equal(look(0.68, 'rest').side, atSide)
   assert.ok(atSide >= 60, 'play and rest keep the seated middle')
+})
+
+test('both arms up in rest settle the chair after half a second with level shoulders', () => {
+  const see = createMoves({ arms: true })
+  let at = 0
+  const get = (x, raised = false, angle = 0) => {
+    const body = person({ x, left: raised ? 0.7 : -0.6, right: raised ? 0.7 : -0.6, seated: true })
+    return angle ? rollAround(body, angle, [x, 0.72]) : body
+  }
+  const look = (b, rest = false) => see({ at: at += 40, width: 1.1, bodies: [b], meet: !rest, rest })
+  for (let i = 0; i < 18; i++) look(get(0.55))
+  for (let i = 1; i <= 10; i++) look(get(0.55 + i * 0.013), true)
+  for (let i = 0; i < 24; i++) assert.equal(look(get(0.68), true).side, -76)
+  for (let i = 0; i < 20; i++) look(get(0.68, true, Math.PI / 6), true)
+  assert.ok(look(get(0.68), true).side <= -70, 'tilted shoulders cannot set a new chair')
+  for (let i = 0; i < 13; i++) assert.ok(look(get(0.68, true), true).side <= -70)
+  assert.equal(look(get(0.68, true), true).side, 0)
+  for (let i = 1; i <= 8; i++) look(get(0.68 + i * 0.01, true), true)
+  assert.ok(look(get(0.76, true), true).side <= -40, 'the same held gesture only sets the chair once')
 })
 
 test('seated play uses head and shoulders, counts a slow reach, and re-arms at the chest', () => {
@@ -637,6 +657,39 @@ function rollAround(body, angle, pivot) {
     const dy = y - pivot[1]
     return [pivot[0] + dx * cos - dy * sin, pivot[1] + dx * sin + dy * cos, seen]
   })
+}
+
+for (const degrees of [25, 32]) {
+  for (const held of [300, 500, 1_500]) {
+    for (const direction of [-1, 1]) {
+      test(`Pier Run hello preserves the chair through a ${direction * degrees}° lean held for ${held} ms`, () => {
+        const player = { id: 'made-up', colorSlot: 0 }
+        const seats = [player]
+        const start = pierStart({ seats, options: { moves: 'arms' }, now: 0 }).state
+        const state = pierAct(start, { seats, player, now: 0, action: { type: 'camera', on: 'yes' } }).state
+        const world = pierWorld(state, { seats })
+        const see = createMoves({ arms: true })
+        const pivot = [0.55, 0.48 + 1.65 * 0.148]
+        let leanAt = null
+        let pose
+        for (let i = 0; i < 300; i++) {
+          const at = i * 1_000 / 30
+          if (world.part === 4) leanAt ??= at
+          const raising = world.part === 2
+          const base = person({ seated: true, down: world.part === 3 ? 0.37 : 0,
+            left: raising ? 0.75 : -0.6, right: raising ? 0.75 : -0.6 })
+          const amount = leanAt === null ? 0 : Math.min(1, (at - leanAt) / 130, Math.max(0, (leanAt + 130 + held + 130 - at) / 130))
+          const body = rollAround(base, direction * degrees * Math.PI / 180 * amount, pivot)
+          pose = see({ at, width: 1.1, bodies: [body], meet: world.end === null })
+          const { sign, side, crouch, lean, left, right, jump } = pose
+          if (world.end === null) pierStep(world, { [player.id]: { pressed: jump, more: [sign, side, crouch, lean, left, right, 0, 110] } })
+          if (world.end !== null && leanAt !== null && at - leanAt > held + 480) break
+        }
+        assert.equal(world.end, 'done', 'a player can finish the real hello')
+        assert.equal(pose.side, 0, 'the upright seat still has its original middle')
+      })
+    }
+  }
 }
 
 const MARKS = Array.from({ length: 10 }, (_, i) => 2.4 + i * 7.1)

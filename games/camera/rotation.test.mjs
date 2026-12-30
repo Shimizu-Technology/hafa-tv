@@ -12,7 +12,7 @@ for (const expected of [0, 90, -90]) {
     for (let look = 0; look < 20; look++) {
       const trial = rotation.next()
       found = rotation.see([trial === expected ? upright : sideways], look * 33)
-      if (found.use) assert.equal(found.turn, expected)
+      if (found.use && trial === expected) assert.equal(found.turn, expected)
     }
     assert.deepEqual(found, { turn: expected, use: true })
     for (let look = 0; look < 2; look++) assert.equal(rotation.see([], 660 + look * 33).turn, expected)
@@ -125,3 +125,85 @@ test('an upright player wins over someone lying in the same picture', () => {
     assert.deepEqual(rotation.see(bodies, look * 40), { turn: 0, use: true })
   }
 })
+
+
+const turnedBody = angle => {
+  const s = Math.sin(angle * Math.PI / 180)
+  const c = Math.cos(angle * Math.PI / 180)
+  return Object.fromEntries(Object.entries(upright).map(([joint, [x, y, vis]]) =>
+    [joint, [0.5 + (x - 0.5) * c - (y - 0.5) * s, 0.5 + (x - 0.5) * s + (y - 0.5) * c, vis]]))
+}
+
+for (const [from, to] of [[-90, 90], [90, -90], [-90, 0], [90, 0]]) {
+  test(`keeps the present angle while switching from ${from}° to ${to}°`, () => {
+    const rotation = createRotation()
+    for (let look = 0; look < 50; look++) {
+      rotation.see([turnedBody(rotation.next() - from)], look * 40)
+    }
+    assert.equal(rotation.next(), from)
+    for (let elapsed = 0; elapsed < 4_000; elapsed += 40) {
+      const trial = rotation.next()
+      const result = rotation.see([turnedBody(trial - to)], 2_000 + elapsed)
+      if (result.turn === to) {
+        assert.equal(result.use, true)
+        return
+      }
+      assert.equal(result.turn, from)
+      assert.equal(result.use, trial === from)
+    }
+    assert.fail('the new angle did not win')
+  })
+}
+
+test('a standing player takes back the upright angle after a person lies in the picture for two seconds', () => {
+  const rotation = createRotation()
+  let result
+  for (let at = 0; at < 2_000; at += 40) {
+    result = rotation.see([turnedBody(rotation.next() - 90)], at)
+  }
+  assert.equal(result.turn, 90)
+  for (let at = 2_000; at < 6_000; at += 40) {
+    const trial = rotation.next()
+    result = rotation.see([turnedBody(trial)], at)
+    if (result.turn === 0 && result.use) return
+    assert.equal(result.turn, 90)
+  }
+  assert.fail('the standing player did not restore the upright angle')
+})
+
+test('a cropped body reaches the movement detector before the first confirmation', () => {
+  const rotation = createRotation()
+  const cropped = { 11: [0.58, 0.35, 1], 12: [-0.01, 0.38, 0.22] }
+  assert.deepEqual(rotation.see([cropped], 0), { turn: 0, use: true })
+})
+
+for (const rate of [30, 12]) {
+  for (const missed of [0.43, 0.55]) {
+    test(`keeps at least 99% of good looks when ${Math.round(missed * 100)}% miss at ${rate} looks/s`, t => {
+      let total = 0
+      let skipped = 0
+      let worst = 0
+      for (let seed = 1; seed <= 32; seed++) {
+        let rng = seed * 259
+        let good = 0
+        let lost = 0
+        const rotation = createRotation()
+        for (let i = 0; i < rate * 60; i++) {
+          rng = (Math.imul(rng, 1_664_525) + 1_013_904_223) >>> 0
+          const visible = rng / 2 ** 32 >= missed
+          const trial = rotation.next()
+          const pose = rotation.see(visible && trial === 0 ? [upright] : [], i * 1_000 / rate)
+          if (visible) {
+            good++
+            if (trial !== 0 || !pose.use) lost++
+          }
+        }
+        worst = Math.max(worst, lost / good)
+        total += good
+        skipped += lost
+      }
+      t.diagnostic(JSON.stringify({ rate, missed, retained: total - skipped, good: total, worst }))
+      assert.ok(worst <= 0.01)
+    })
+  }
+}

@@ -214,7 +214,8 @@ function render() {
   $('info').hidden = !mine
   $('outline-only').hidden = mode === 'end' || !(mine || canStart()) || pictures.refused()
   $('outline-only').setAttribute('aria-checked', String(outlineOnly))
-  setText('privacy', pictures.refusal() === 'home-only' ? HOME_ONLY : outlineOnly || pictures.refused() ? 'No picture leaves this device.' : 'Your picture goes only to your TV. Nothing is saved.')
+  setText('privacy', outlineOnly ? 'No picture leaves this device.' : pictures.refusal() === 'home-only' ? HOME_ONLY
+    : pictures.refused() ? 'No picture leaves this device.' : 'Your picture goes only to your TV. Nothing is saved.')
   $('info').setAttribute('aria-expanded', String(reportOpen))
   $('report').hidden = !(usedCamera && (!mine || reportOpen))
 }

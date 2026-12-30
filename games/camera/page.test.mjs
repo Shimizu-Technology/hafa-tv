@@ -776,6 +776,23 @@ test('with "Outline only" from the last time no picture is ever sent, and away f
   assert.ok(away.isHidden('outline-only'))
 })
 
+test('a chosen outline takes precedence over an earlier Tailscale refusal', async () => {
+  const page = await cameraPage({ mirrorStatus: 403, mirrorError: 'home-only' })
+  await page.start()
+  await page.advance(250)
+  assert.equal(page.privacy(), HOME_ONLY)
+  page.tap('outline-only')
+  assert.equal(page.privacy(), 'No picture leaves this device.')
+})
+
+test('another picture refusal clears the earlier home-only reason in the report', () => {
+  const report = createReport()
+  report.pictureRefused('home-only')
+  assert.match(report.text(1_000, 'Safari', 1), /Picture to the TV: home-only/)
+  report.pictureRefused('unavailable')
+  assert.doesNotMatch(report.text(1_000, 'Safari', 1), /home-only|Tailscale/)
+})
+
 test('a jump the TV never got does not come out of nowhere later, and one that is only late still counts', async () => {
   for (const [outage, expected] of [[1_500, 0], [300, 2]]) {
     const time = clock()

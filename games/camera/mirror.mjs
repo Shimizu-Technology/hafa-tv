@@ -230,7 +230,7 @@ export function createReport() {
       signAt = at
     },
     pictureRefused(reason) {
-      if (reason === 'home-only' || reason === null) pictureRefusal = reason
+      pictureRefusal = reason
     },
     answer(ms, status, kind, error) {
       if (status === 0) givenUp++

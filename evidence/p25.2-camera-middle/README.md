@@ -10,7 +10,7 @@ Chromium received a generated person from a canvas camera at the camera page's n
 
 ## Rotation and seated follow-up
 
-The confirmed angle stays in use through brief gaps. After three seconds without an upright body, or a second of clearly sideways bodies, the camera searches again. Six of every ten looks still use the confirmed angle. At the confirmed angle the movement detector receives every body the model gives it, including cropped and bowed poses. The seated middle is taken after a settled stance and can change to a new settled spot during the hello. It stays fixed through play and rest.
+The confirmed angle stays in use through brief gaps. After three seconds without an upright body, or a second of clearly sideways or upside-down bodies, the camera searches again. Six of every ten looks still use the confirmed angle. At the confirmed angle the movement detector receives every body the model gives it, including cropped and bowed poses. The seated middle is taken after a settled stance and can change to a new settled spot during the hello. It stays fixed through play and rest.
 
 These timings replay the repo’s recorded hop and lunge joints through the rotation gate and move detector. Each row uses ten gaps across the two recordings. The baseline ran the movement detector from `main` at `25cd5e6` on the same frames. Times include the injected gap and are measured from its first omitted look to the first recovered pose. The replay measures the camera logic’s extra delay without measuring a phone’s model inference or reacquisition.
 
@@ -40,3 +40,19 @@ An 800 ms sideways lean produced the same moves with the rotation gate enabled a
 Chromium with the pinned model and a fixed 480 × 640 synthetic camera frame recovered in 1,454 ms when laid one way, 1,277 ms on the return, 1,264 ms when laid the other way, and 1,442 ms on the second return. The times run from changing the source content to the corrected preview and a seen player.
 
 A two-subject replay with the pinned model and two pose slots exposed an empty first look after an angle change. When the second look found an upright body, the camera now takes one more look to confirm it. The fixture accepted the new angle at 1,560 ms after the source changed.
+
+
+## Independent review follow-up
+
+The simulated phone could be picked up from either side or turned straight to the other side, with the last accepted angle in use while the model checked. The upright angle also returned when a standing person replaced someone lying in the frame for two seconds. Before confirmation, cropped poses still go to the movement detector at the current angle.
+
+| Simulated misses | Camera looks/s | Good looks retained | Worst trial |
+| ---: | ---: | ---: | ---: |
+| 43% | 30 | 32,790 of 32,794 | 99.80% |
+| 55% | 30 | 25,849 of 25,861 | 99.63% |
+| 43% | 12 | 13,146 of 13,150 | 99.48% |
+| 55% | 12 | 10,344 of 10,356 | 99.06% |
+
+Each row replays 32 seeded one-minute tracks. The rotation-free baseline retains each good look. These are simulated missed looks, independent of the subject-size measurements.
+
+Tests drove Pier Run’s hello through the camera-input path. Leaning 25° or 32° to either side, held for 0.3, 0.5, or 1.5 seconds, left the seated middle where it was. The rest case changed the middle only after half a second with both arms raised and level shoulders. Outline-only preference takes precedence over the visible Tailscale note, and a subsequent picture refusal replaces the earlier reason in the report.
