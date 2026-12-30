@@ -182,6 +182,30 @@ test('both arms up in rest settle the chair after half a second with level shoul
   assert.ok(look(get(0.76, true), true).side <= -40, 'the same held gesture only sets the chair once')
 })
 
+for (const [lean, tilt] of [[7, 0], [12, 0], [16, 0], [0, 8], [0, 12]]) {
+  test(`a seat ${lean}° off with a phone tilted ${tilt}° learns a middle in hello and rest`, () => {
+    const see = createMoves({ arms: true })
+    let at = 0
+    function look(x, rest, raised = false) {
+      const body = person({ x, seated: true, left: raised ? 0.85 : -0.6, right: raised ? 0.85 : -0.6 })
+      body[23] = [x + 0.05, 0.74, 1]
+      body[24] = [x - 0.05, 0.74, 1]
+      const shift = 0.30 * Math.tan(lean * Math.PI / 180)
+      for (const i of [0, 11, 12, 15, 16]) body[i][0] += shift
+      const joints = rollAround(body, tilt * Math.PI / 180, [x, 0.74])
+      return see({ at: at += 40, width: 1.1, bodies: [joints], meet: !rest, rest })
+    }
+
+    for (let i = 0; i < 45; i++) assert.equal(look(0.5, false).side, 0)
+    for (let i = 1; i <= 10; i++) look(0.5 + i * 0.012, false)
+    assert.ok(look(0.62, true).side <= -60, 'the first seat was learned')
+    for (let i = 0; i < 13; i++) assert.ok(look(0.62, true, true).side <= -60)
+    assert.equal(look(0.62, true, true).side, 0, 'the raised arms set the new seat')
+    for (let i = 1; i <= 10; i++) look(0.62 - i * 0.012, true)
+    assert.ok(look(0.5, true).side >= 60, 'side is now relative to the new seat')
+  })
+}
+
 test('seated play uses head and shoulders, counts a slow reach, and re-arms at the chest', () => {
   const { look, watch } = camera({ arms: true })
   const sit = move => person({ seated: true, ...move })

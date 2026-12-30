@@ -15,12 +15,14 @@ const CONFIRM_LOOKS = 10
 const LOST_MS = 3_000
 const WRONG_WAY_MS = 1_000
 const RECENT_UPRIGHT_MS = 1_000
+const SIDEWAYS_GRACE_MS = 500
+const RIVAL_SIZE = 0.75
 // A long absence still gives most looks to the last confirmed angle.
 const SEARCH = [0, 0, 0, 1, 1, 0, 0, 0, 2, 2]
 
 function bodySize(body) {
   const [left, right, leftHip, rightHip] = [body[11], body[12], body[23], body[24]]
-  if (!left || !right) return 0
+  if (!(left?.[2] >= 0.5 && right?.[2] >= 0.5)) return 0
   const w = Math.hypot(left[0] - right[0], left[1] - right[1])
   if (!(leftHip?.[2] >= 0.5 && rightHip?.[2] >= 0.5)) return w
   const trunk = Math.hypot(
@@ -73,6 +75,8 @@ export function createRotation(preferred = 0) {
   let wrongAt = null
   let hunting = false
   let searchAt = 0
+  let lastSidewaysAt = -Infinity
+  let extended = false
 
   function keepTrial(at) {
     active = trial
@@ -81,6 +85,8 @@ export function createRotation(preferred = 0) {
     found = tested = searchAt = 0
     nextAlternate = 1
     wrongAt = null
+    lastSidewaysAt = -Infinity
+    extended = false
     hunting = false
     return { turn: active, use: true }
   }
@@ -96,38 +102,42 @@ export function createRotation(preferred = 0) {
     }
     if (use && body) {
       // Keep using these joints for play. Only sustained evidence changes where the model looks.
-      wrongAt = wrongWay(body) ? wrongAt ?? at : null
+      wrongAt = wrongWay(body) || at - lastSidewaysAt < SIDEWAYS_GRACE_MS ? wrongAt ?? at : null
       if (wrongAt !== null && at - wrongAt >= WRONG_WAY_MS) hunting = true
     }
     if (!hunting && at - lastUprightAt < LOST_MS) return { turn: active, use }
     hunting = true
 
-    if (!use && seen) {
-      if (++found >= 2) return keepTrial(at)
-      // The model can spend its first look at the new angle dropping the old tracks.
-      if (SEARCH[searchAt] === 0) return { turn: active, use: false }
-    } else found = 0
+    if (!use && seen && ++found >= 2) return keepTrial(at)
+    // One extra look lets the model confirm the angle after dropping an old track or missing a frame.
+    if (!use && found && !extended && SEARCH[searchAt] === 0) {
+      extended = true
+      return { turn: active, use: false }
+    }
 
     const next = SEARCH[searchAt]
     searchAt = (searchAt + 1) % SEARCH.length
-    trial = TURNS[(TURNS.indexOf(active) + next) % TURNS.length]
+    const nextTrial = TURNS[(TURNS.indexOf(active) + next) % TURNS.length]
+    if (nextTrial !== trial) {
+      found = 0
+      extended = false
+    }
+    trial = nextTrial
     return { turn: active, use }
   }
 
   return {
     next: () => trial,
     see(bodies, at) {
-      // If the two largest disagree, the larger one wins. Smaller bodies cannot vote.
-      let leader = null
-      let largest = -1
-      for (const body of bodies) {
-        const size = bodySize(body)
-        if (size > largest) {
-          leader = body
-          largest = size
-        }
-      }
-      const seen = leader !== null && !wrongWay(leader) && upright(leader)
+      const sizes = bodies.map(bodySize)
+      const largest = Math.max(...sizes)
+      const leader = bodies[sizes.indexOf(largest)] ?? null
+      const rivals = bodies.filter((_, i) => sizes[i] >= RIVAL_SIZE * largest)
+      const stands = body => !wrongWay(body) && upright(body)
+      // Prefer the browser angle for a sizable standing player. A sideways rival can reopen the search.
+      if (trial === active && trial !== 0 && bodies.length > 1 && rivals.some(wrongWay)) lastSidewaysAt = at
+      const seen = trial === 0 ? rivals.some(stands)
+        : leader !== null && stands(leader) && at - lastSidewaysAt >= SIDEWAYS_GRACE_MS
       if (uprightLooks >= CONFIRM_LOOKS) return seeConfirmed(leader, seen, at)
 
       const use = trial === active
