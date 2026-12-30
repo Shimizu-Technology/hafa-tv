@@ -15,6 +15,7 @@ const LOW_AGAIN_MS = 3_600 // Longer than anybody has to stay down for a branch,
 const SMOOTH_MS = 55
 const STANCE_GAP_MS = 230
 const CHAIR_ROLL = 0.03
+const CHAIR_MOVE_MS = 1_500
 const REST_CHAIR_MS = 500
 const DUCK = 0.22
 const UP = 0.12
@@ -117,6 +118,7 @@ const describe = ({ x, y, size, span, head, hip, ankles, tilt, left, right }, at
   at, x, y, size, span, head: head?.[1] ?? null, hip: hip?.[1] ?? null,
   floor: ankles.every(Boolean) ? mean(ankles[0][1], ankles[1][1]) : null,
   roll: 1 - (left[0] - right[0]) / span,
+  headOverHip: head && hip ? Math.abs(head[0] - hip[0]) : null,
   axis: hip ? hip[0] - x : tilt,
 })
 
@@ -247,28 +249,32 @@ export function createMoves({ arms = false, outline = false, rejected = () => {}
     jumps.reset()
   }
 
+  function uprightChair(look) {
+    return look.roll <= CHAIR_ROLL && (look.headOverHip === null || look.headOverHip <= look.span * 0.23)
+  }
+
   function settleChair(look, width, quiet, meet) {
     if (chair !== null && !meet) return
-    if (!quiet || look.roll > CHAIR_ROLL) {
+    const size = base?.size ?? look.size
+    if (!quiet || !uprightChair(look) || (chair !== null && Math.abs(look.x - chair * width) <= size * 0.5)) {
       chairLooks = []
       return
     }
-    const size = base?.size ?? look.size
-    chairLooks = chairLooks.filter(sample => look.at - sample.at <= 750)
+    const hold = chair === null ? LEARN_MS : CHAIR_MOVE_MS
+    chairLooks = chairLooks.filter(sample => look.at - sample.at <= hold + STANCE_GAP_MS)
     const first = chairLooks[0]
     const last = chairLooks.at(-1)
     if (first && (!inStance(look, first) || Math.abs(look.x - first.x) > size * 0.18 ||
       look.at - last.at > STANCE_GAP_MS)) chairLooks = []
 
     chairLooks.push(look)
-    if (!base || look.at - chairLooks[0].at < LEARN_MS) return
-    const x = stance(chairLooks).x
-    if (chair === null || Math.abs(x - chair * width) > size * 0.5) chair = x / width
+    if (!base || look.at - chairLooks[0].at < hold) return
+    chair = stance(chairLooks).x / width
     chairLooks = []
   }
 
   function placeChairInRest(look, width, raised) {
-    if (!raised || look.roll > CHAIR_ROLL) {
+    if (!raised || !uprightChair(look)) {
       restChair = null
       return
     }

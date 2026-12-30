@@ -152,7 +152,8 @@ test('the seated middle learns a settled position during hello, including a seco
 
   for (let i = 1; i <= 8; i++) look(0.70 + i * 0.0125)
   assert.ok(look(0.8).side <= -80, 'arriving is not enough to teach a new seat')
-  for (let i = 0; i < 20; i++) look(0.8)
+  for (let i = 0; i < 30; i++) assert.ok(look(0.8).side <= -80, 'the replacement needs 1.5 seconds')
+  for (let i = 0; i < 15; i++) look(0.8)
   assert.equal(look(0.8).side, 0, 'the new settled seat is still part of hello')
 
   for (let i = 1; i <= 12; i++) look(0.8 - i * 0.01, 'play')
@@ -659,10 +660,10 @@ function rollAround(body, angle, pivot) {
   })
 }
 
-for (const degrees of [25, 32]) {
+for (const [degrees, shoulderDegrees] of [[25, 25], [32, 32], [25, 12], [32, 13]]) {
   for (const held of [300, 500, 1_500]) {
     for (const direction of [-1, 1]) {
-      test(`Pier Run hello preserves the chair through a ${direction * degrees}° lean held for ${held} ms`, () => {
+      test(`Pier Run hello preserves the chair through a ${direction * degrees}° lean with ${shoulderDegrees}° shoulders held for ${held} ms`, () => {
         const player = { id: 'made-up', colorSlot: 0 }
         const seats = [player]
         const start = pierStart({ seats, options: { moves: 'arms' }, now: 0 }).state
@@ -679,7 +680,17 @@ for (const degrees of [25, 32]) {
           const base = person({ seated: true, down: world.part === 3 ? 0.37 : 0,
             left: raising ? 0.75 : -0.6, right: raising ? 0.75 : -0.6 })
           const amount = leanAt === null ? 0 : Math.min(1, (at - leanAt) / 130, Math.max(0, (leanAt + 130 + held + 130 - at) / 130))
+          const flatter = degrees !== shoulderDegrees
+          if (flatter) {
+            base[23] = [pivot[0] + 0.05, pivot[1], 1]
+            base[24] = [pivot[0] - 0.05, pivot[1], 1]
+          }
           const body = rollAround(base, direction * degrees * Math.PI / 180 * amount, pivot)
+          if (flatter) {
+            const middle = [11, 12].reduce(([x, y], i) => [x + body[i][0] / 2, y + body[i][1] / 2], [0, 0])
+            const flat = rollAround(body, direction * (shoulderDegrees - degrees) * Math.PI / 180 * amount, middle)
+            for (const i of [11, 12]) body[i] = flat[i]
+          }
           pose = see({ at, width: 1.1, bodies: [body], meet: world.end === null })
           const { sign, side, crouch, lean, left, right, jump } = pose
           if (world.end === null) pierStep(world, { [player.id]: { pressed: jump, more: [sign, side, crouch, lean, left, right, 0, 110] } })

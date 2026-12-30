@@ -56,3 +56,9 @@ The simulated phone could be picked up from either side or turned straight to th
 Each row replays 32 seeded one-minute tracks. The rotation-free baseline retains each good look. These are simulated missed looks, independent of the subject-size measurements.
 
 Tests drove Pier Run’s hello through the camera-input path. Leaning 25° or 32° to either side, held for 0.3, 0.5, or 1.5 seconds, left the seated middle where it was. The rest case changed the middle only after half a second with both arms raised and level shoulders. Outline-only preference takes precedence over the visible Tailscale note, and a subsequent picture refusal replaces the earlier reason in the report.
+
+## Foreground player and seated hello
+
+The largest body guides orientation, using shoulder width or torso length. The pose detector still receives all bodies. In tests with one or two players, the largest player held the angle with a smaller person lying behind them. The largest player also recovered the angle within two seconds when the sofa person entered first or stayed behind during a five-second absence.
+
+The camera kept the first settled upright seat through the Pier Run hello, including 25° and 32° leans with shoulders tilted only 12° and 13°. A genuine seat change took 1.5 seconds upright at the new place. Both-arm recalibration in rest also checks that the head is over the hips when both hips are visible. A visible head above both hips held the current angle with a cropped shoulder.

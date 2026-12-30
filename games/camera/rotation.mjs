@@ -18,10 +18,28 @@ const RECENT_UPRIGHT_MS = 1_000
 // A long absence still gives most looks to the last confirmed angle.
 const SEARCH = [0, 0, 0, 1, 1, 0, 0, 0, 2, 2]
 
+function bodySize(body) {
+  const [left, right, leftHip, rightHip] = [body[11], body[12], body[23], body[24]]
+  if (!left || !right) return 0
+  const w = Math.hypot(left[0] - right[0], left[1] - right[1])
+  if (!(leftHip?.[2] >= 0.5 && rightHip?.[2] >= 0.5)) return w
+  const trunk = Math.hypot(
+    (left[0] + right[0] - leftHip[0] - rightHip[0]) / 2,
+    (left[1] + right[1] - leftHip[1] - rightHip[1]) / 2,
+  )
+  return Math.max(w, trunk)
+}
+
 // A sideways detection can have shoulders even when its head and hips run across the picture.
 function upright(body) {
   const [left, right] = [body[11], body[12]]
-  if (left?.[2] < 0.5 || right?.[2] < 0.5 || !left || !right) return false
+  if (!(left?.[2] >= 0.5 && right?.[2] >= 0.5)) {
+    // When a shoulder is cut off, a visible head over the hips can still hold the current angle.
+    const [head, leftHip, rightHip] = [body[0], body[23], body[24]]
+    if (!(head?.[2] >= 0.65 && leftHip?.[2] >= 0.65 && rightHip?.[2] >= 0.65)) return false
+    const up = (leftHip[1] + rightHip[1]) / 2 - head[1]
+    return up > Math.max(0.03, 1.5 * Math.abs((leftHip[0] + rightHip[0]) / 2 - head[0]))
+  }
   const x = (left[0] + right[0]) / 2
   const y = (left[1] + right[1]) / 2
   const axis = [[body[0], -1], [body[23], 1], [body[24], 1]].filter(([point]) =>
@@ -67,24 +85,24 @@ export function createRotation(preferred = 0) {
     return { turn: active, use: true }
   }
 
-  function seeConfirmed(bodies, at) {
+  function seeConfirmed(body, seen, at) {
     const use = trial === active
-    if (use && bodies.some(upright)) {
+    if (use && seen) {
       lastUprightAt = at
       wrongAt = null
       hunting = false
       found = searchAt = 0
       return { turn: active, use: true }
     }
-    if (use && bodies.length) {
+    if (use && body) {
       // Keep using these joints for play. Only sustained evidence changes where the model looks.
-      wrongAt = bodies.every(wrongWay) ? wrongAt ?? at : null
+      wrongAt = wrongWay(body) ? wrongAt ?? at : null
       if (wrongAt !== null && at - wrongAt >= WRONG_WAY_MS) hunting = true
     }
     if (!hunting && at - lastUprightAt < LOST_MS) return { turn: active, use }
     hunting = true
 
-    if (!use && bodies.some(upright)) {
+    if (!use && seen) {
       if (++found >= 2) return keepTrial(at)
       // The model can spend its first look at the new angle dropping the old tracks.
       if (SEARCH[searchAt] === 0) return { turn: active, use: false }
@@ -99,9 +117,19 @@ export function createRotation(preferred = 0) {
   return {
     next: () => trial,
     see(bodies, at) {
-      if (uprightLooks >= CONFIRM_LOOKS) return seeConfirmed(bodies, at)
+      // If the two largest disagree, the larger one wins. Smaller bodies cannot vote.
+      let leader = null
+      let largest = -1
+      for (const body of bodies) {
+        const size = bodySize(body)
+        if (size > largest) {
+          leader = body
+          largest = size
+        }
+      }
+      const seen = leader !== null && !wrongWay(leader) && upright(leader)
+      if (uprightLooks >= CONFIRM_LOOKS) return seeConfirmed(leader, seen, at)
 
-      const seen = bodies.some(upright)
       const use = trial === active
       if (use && seen) {
         uprightLooks++
