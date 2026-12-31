@@ -184,7 +184,7 @@ test('on: only its own files may use WebAssembly and the camera, nothing outside
     const { headers, bytes } = await get(server, path)
     assert.equal(headers['content-security-policy'], GAME_SECURITY_HEADERS['Content-Security-Policy'], path)
     assert.equal(headers['permissions-policy'], 'camera=(), microphone=(), geolocation=(), display-capture=()', path)
-    assert.doesNotMatch(String(bytes), /["'`/]camera\b/, `${path} says nothing about the page`)
+    assert.doesNotMatch(String(bytes), /\/camera\b/, `${path} says nothing about the page`)
   }
   assert.equal((await get(server, '/camera', 'POST')).status, 405)
   for (const path of ['/camera/', '/camera/model/', '/camera/measure.mjs', '/camera/model.sha256', '/camera/model/../assets.mjs']) assert.equal((await get(server, path)).status, 404, path)

@@ -534,13 +534,25 @@ export const controlRoutes = new Map(Object.entries({
     ...read('member', ({ acted }) => {
       const { configured, available, state, guestUrl, passes, seat } = acted
       const room = state?.room
+      const id = room && (room.game ?? state.chosen)
+      const game = room && state.games.find(item => item.id === id)
       return {
         configured, available,
-        room: room ? { id: room.id, status: room.status, game: room.game ?? state.chosen, title: state.games.find(game => game.id === (room.game ?? state.chosen))?.title ?? null } : null,
+        room: room ? { id: room.id, status: room.status, game: id, title: game?.title ?? null, ...(game?.picture && { picture: game.picture }) } : null,
         guestUrl, ...(available ? { passes, seat } : {})
       }
     }),
     act: ({ identity, games, recheck }, signal) => games.readState({ signal, recheck }, identity.id)
+  },
+  // A picture that's new or different at the games service. All others are this server's own, at /game-icons/.
+  '/api/games/picture/:id': {
+    ...read('member', ({ acted }) => acted),
+    type: 'image/svg+xml; charset=utf-8', param: /[a-z][a-z0-9-]{1,19}/, query: { v: /[0-9a-f]{16}/ }, visible: () => true,
+    act({ id, games }) {
+      const svg = games.picture(id)
+      if (!svg) throw new ControlError(404, 'not-found')
+      return svg
+    }
   },
   // The way into the room for this phone, which everybody who's signed in may have, or for the one a guest points at
   // the page of somebody who runs games. The games have only a home address, so away from home there's none.

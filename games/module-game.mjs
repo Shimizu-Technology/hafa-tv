@@ -361,6 +361,9 @@ export function moduleGame({ manifest, rules, data = {}, year = yearNow }) {
     goal: manifest.goal,
     group: manifest.group,
     body: manifest.body ?? null, // Somebody plays it in front of a camera.
+    camera: manifest.camera ?? false, // So it is here too, by the game's own page.
+    plays: manifest.plays ?? null,
+    alone: manifest.alone ?? false,
     order: manifest.order,
     needs: manifest.needs,
     min,

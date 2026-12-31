@@ -158,7 +158,8 @@ test('choosing: only what can be played, one ring that goes where the phone is, 
   assert.equal(await table.text('.tv-roster-count'), '1')
   // Nobody has touched the remote, so nothing speaks of its buttons.
   assert.equal(await table.text('.tv-action-reason'), 'Lion, press Play on your phone')
-  assert.equal(await table.text('[data-game-id="draw"] .tv-wall-reason'), 'Needs 1 more')
+  // Too few players: the tile is grey, and how many play says the rest.
+  assert.deepEqual(await table.tv.run(`(tile => [tile.classList.contains('is-unavailable'), ...[...tile.querySelectorAll('.tv-wall-count, .tv-wall-reason')].filter(node => !node.hidden).map(node => node.textContent)])(document.querySelector('[data-game-id="draw"]'))`), [true, '2 to 8'])
 
   await walkTo(table, 'draw')
   await table.press('Enter')

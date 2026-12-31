@@ -8,7 +8,6 @@ import { qrSvg } from './qr.js'
 //
 //   place            goes above the games
 //   isKnown()        there's an answer, so the row is where it will be
-//   show(on)         with or without the games under it
 //   refresh(), stop()
 
 const CAMERA_POLL_MS = 3_000
@@ -24,7 +23,6 @@ export function cameraRow({ api, awake, viewer, openModal, closeModal, onAccessL
   const place = node('div', '', 'games-camera')
   place.hidden = true
   let camera = null // { off } or { off, name, doing, wanted, url }
-  let shown = false
   let drawnKey = ''
   let timer = null
   let looking = false
@@ -77,7 +75,7 @@ export function cameraRow({ api, awake, viewer, openModal, closeModal, onAccessL
   }
 
   function draw() {
-    place.hidden = !shown || !camera || camera.off
+    place.hidden = !camera || camera.off
     const here = isHere() && Boolean(camera?.name)
     const key = JSON.stringify([camera?.off, camera?.name, camera?.doing, here])
     if (key === drawnKey) return
@@ -200,10 +198,6 @@ export function cameraRow({ api, awake, viewer, openModal, closeModal, onAccessL
   return {
     place,
     isKnown: () => camera !== null,
-    show(on) {
-      shown = on
-      place.hidden = !shown || !camera || camera.off
-    },
     refresh: () => void look(),
     stop() {
       stopped = true

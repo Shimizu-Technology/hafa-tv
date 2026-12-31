@@ -105,9 +105,10 @@
 //   viewer = { role: 'tv' } | { role: 'player', tokenHash } | { role: 'player', playerId }
 //   - TV view includes `setup: { chosen, packKind, options, games }` in the lobby and the results. During a game it
 //     has `canSkip`. `leaving: true` with `leavingInMs` means nobody is here and it's about to close.
-//   - Joined player view includes `setup: { game, title, icon, ok, why, packKind, needed, crown }`: the chosen
+//   - Joined player view includes `setup: { game, title, icon, uses, plays, ok, why, packKind, needed, crown }`: the chosen
 //     game, and who can change it (`crown: { id, name, avatar }`). For the crown also `little`, plus `games`
 //     and the chosen game's `options` in the lobby and the results.
+//   - Each of `games` has its `icon` and what shelf.mjs says about it: `uses`, `count`, `plays` and `alone`.
 //   - Every player has a `colorSlot`, 0 to 7, in `players`, `you` and `standings`: theirs until they leave.
 //   - `icon` is the address of a game's picture, or null for the two older games, whose picture the pages draw.
 //   - The how-to is `status: 'playing', stage: 'how-to'` with `game`, `title`, `goal`, `timeLeftMs`, `durationMs`
@@ -138,7 +139,7 @@ import { backToLobby, goOn, howTo, isHowTo, showHowTo } from './how-to.mjs'
 import { computeStandings } from './scoring.mjs'
 import { createGames } from './registry.mjs'
 import { changeSettings, readSettings, shownOptions } from './settings.mjs'
-import { byPlace } from './shelf.mjs'
+import { byPlace, factsOf } from './shelf.mjs'
 import { isAgainstWords } from './rivals.mjs'
 import { endGameToResults, newStage } from './stages.mjs'
 
@@ -330,9 +331,10 @@ export function gameList({ games, packs, players, photos = [], far }) {
   })
 }
 
-// The same list for the pages, with each game's picture.
+// The same list for the pages, with each game's picture and what the shelf says about it.
 const iconOf = ({ id, manifest }) => (manifest ? `/games/${id}/${manifest.icon}` : null)
-const gamesWithIcons = state => gameList(state).map(game => ({ ...game, icon: iconOf(state.games.get(game.id)) }))
+const gamesWithIcons = state => gameList(state).map(game =>
+  ({ ...game, icon: iconOf(state.games.get(game.id)), ...factsOf(state.games.get(game.id), MAX_SEATS) }))
 
 const chosenGame = state => state.games.get(state.settings.chosen)
 const packOf = (state, gameId) => state.packs.get(state.settings.options[gameId].pack) ?? null
@@ -1394,6 +1396,7 @@ export function viewFor(state, viewer, now = state.lastNow) {
     const chosen = chosenGame(state)
     const crown = state.players.find(p => p.id === state.hostId)
     const missing = missingFor(chosen, state)
+    const { uses, plays } = factsOf(chosen, MAX_SEATS)
     const base = {
       viewer: 'player',
       status: state.status,
@@ -1403,6 +1406,8 @@ export function viewFor(state, viewer, now = state.lastNow) {
         game: chosen.id,
         title: chosen.title,
         icon: iconOf(chosen),
+        uses,
+        plays,
         ok: missing.why === null,
         ...missing,
         packKind: packOf(state, chosen.id)?.kind ?? null,

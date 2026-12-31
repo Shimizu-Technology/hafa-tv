@@ -159,7 +159,7 @@ test('the crown phone chooses a game and its settings, and every phone shows wha
   const { server, room, crown, guest, tap, sent } = table
   assert.deepEqual(await crown.run(`[...document.querySelectorAll('.phone-wall-tile')].map(btn => btn.dataset.gameId)`), ALL)
   assert.deepEqual(await crown.run(`[...document.querySelectorAll('.phone-wall-group-label')].map(node => node.textContent)`),
-    ['Little kids', 'Everyone', 'Teens and adults'])
+    ['Phones: no camera'])
   await guest.until(says('Lion chooses'))
   assert.equal(await guest.run(`document.querySelectorAll('.phone-wall-tile').length`), 0)
   server.hub.dispatch({ type: 'set-name', tokenHash: room().players[0].tokenHash, name: 'Tasi' })

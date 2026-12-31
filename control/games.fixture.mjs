@@ -35,6 +35,7 @@ export const player = (n, over = {}) => ({
   isHost: n === 1, connected: true, away: false, ...over
 })
 
+// `about` on a game of `list` is what the control server adds to it for the page: `uses`, `plays`, `alone` and `picture`.
 export function fakeGames({ now = () => 0, moveMs = 4_000, chosen = 'match', packs, catalog = CATALOG } = {}) {
   const list = catalog.map(([id, title, group, min, max, options]) => ({
     id, title, group, min, max, missing: null,
@@ -81,9 +82,9 @@ export function fakeGames({ now = () => 0, moveMs = 4_000, chosen = 'match', pac
         },
         chosen: fake.chosen,
         options: game(fake.chosen).options.filter(option => option.values.length > 1).map(option => ({ ...option, value: valueOf(fake.chosen, option) })),
-        games: list.map(({ id, title, group, min, max, missing, short }) => {
+        games: list.map(({ id, title, group, min, max, missing, short, about }) => {
           const why = missing ?? (present < min ? 'players' : null)
-          return { id, title, group, min, max, ok: !why, why, ...(short ? { short } : {}) }
+          return { id, title, group, min, max, ok: !why, why, ...(short ? { short } : {}), ...about }
         })
       })
     },
@@ -248,8 +249,9 @@ export function fakeFar({ now = () => Date.now(), opensAtOnce = true } = {}) {
 // The made-up game server on a Unix socket. A handler may answer in its place, and returns true when it did.
 // With `passes` (a list its passes land in) it lets phones in without the letters, and `games.seats` says who sits
 // where. Without, it's one from before the passes, which doesn't know that question. `far` is fakeFar(), or null for a
-// house that isn't set up for it. Without, it's a game server that doesn't know that question either.
-export async function createFakeGameServer(gamesDir, { passes, far, ...options } = {}) {
+// house that isn't set up for it. Without, it's a game server that doesn't know that question either. The same with
+// `shelf`, what it says about each game, and `pictures`, which it has by the game's id.
+export async function createFakeGameServer(gamesDir, { passes, far, shelf, pictures = {}, ...options } = {}) {
   const sockPath = join(gamesDir, 'control.sock')
   const games = fakeGames(options)
   const calls = []
@@ -261,10 +263,13 @@ export async function createFakeGameServer(gamesDir, { passes, far, ...options }
     const entry = { method: req.method, path: req.url, body: text ? JSON.parse(text) : null }
     if (!passes && ['/seats', '/pass'].includes(req.url)) return sendJson(res, 400, { error: 'bad-request' })
     if (far === undefined && req.url.startsWith('/far')) return sendJson(res, 400, { error: 'bad-request' })
+    if (!shelf && (req.url === '/shelf' || req.url.startsWith('/picture/'))) return sendJson(res, 400, { error: 'bad-request' })
     calls.push(entry)
     if (await handler?.(entry, res)) return
     if (req.method === 'GET' && req.url === '/state') return sendJson(res, 200, games.state())
     if (req.url === '/seats') return sendJson(res, 200, { room: games.room?.id ?? null, seats: games.seats ?? {} })
+    if (req.url === '/shelf') return sendJson(res, 200, { games: shelf })
+    if (req.url.startsWith('/picture/')) return sendJson(res, 200, { svg: pictures[req.url.slice('/picture/'.length)] })
     if (req.url === '/pass') {
       const { room, holder, home, runs } = entry.body
       if (room !== games.room?.id) return sendJson(res, 409, { error: games.room ? 'stage-changed' : 'no-room' })

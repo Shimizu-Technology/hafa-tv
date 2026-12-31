@@ -96,6 +96,11 @@ test('a bad game is left out with its reason, and the others start', async t => 
     'no-default': [{}, { options: options('b', 'c') }, 'bad-manifest'],
     'serves-rules': [{}, { phone: ['phone.js', 'phone.css', 'rules.mjs'] }, 'bad-manifest'],
     'serves-data': [{}, { phone: ['phone.js', 'phone.css', 'data/words.json'] }, 'bad-manifest'],
+    'plays-without': [{}, { plays: { most: 2, how: 'at-a-time' } }, 'bad-manifest'],
+    'camera-by-turns': [{}, { camera: true, plays: { most: 1, how: 'at-a-time' } }, 'bad-manifest'],
+    'camera-false': [{}, { camera: false }, 'bad-manifest'],
+    'alone-for-two': [{}, { alone: true, players: { min: 2, max: 8 } }, 'bad-manifest'],
+    'alone-maybe': [{}, { alone: 'yes' }, 'bad-manifest'],
     'climbs': [{}, { phone: ['phone.js', 'phone.css', '../reef/icon.svg'] }, 'bad-manifest'],
   }
   const games = Object.fromEntries(Object.entries(bad).map(([id, [files, changes]]) => [id, { ...filesOf(id, changes), ...files }]))
@@ -112,11 +117,12 @@ ${RULES}export const world = () => null, step = world, frame = world, scene = wo
 `
   const thumbed = rules.replace('sit: true', 'sit: true, thumb: true')
   const people = structuredClone(PEOPLE_ROW)
-  const body = (id, more = {}, files = {}) => ({ ...filesOf(id, { kind: 'live', body: { sit: true }, thumb: 'none', options: [people], ...more }), 'rules.mjs': rules, ...files })
+  const plays = { most: 2, how: 'at-a-time' }
+  const body = (id, more = {}, files = {}) => ({ ...filesOf(id, { kind: 'live', body: { sit: true }, thumb: 'none', plays, options: [people], ...more }), 'rules.mjs': rules, ...files })
   const other = { ...people, label: 'How many' }
   const wrong = {
     stands: [body('stands', { body: { sit: false } }), 'bad-rules'],
-    plain: [body('plain', { body: undefined }), 'bad-rules'],
+    plain: [body('plain', { body: undefined, camera: true }), 'bad-rules'],
     turns: [body('turns', { kind: 'turns' }), 'bad-manifest'],
     more: [body('more', { body: { sit: true, lie: true } }), 'bad-manifest'],
     size: [body('size', { body: { sit: true, mirror: 'small' } }), 'bad-manifest'],
@@ -127,6 +133,9 @@ ${RULES}export const world = () => null, step = world, frame = world, scene = wo
     noted: [body('noted', { thumb: undefined }, { 'rules.mjs': thumbed, 'phone.js': 'bodyPhone({ hello: "Hi" })\n// thumb: { words: "Slide" }\n/* thumb: { } */' }), 'bad-rules'],
     unsaid: [body('unsaid', { thumb: undefined }), 'bad-manifest'],
     denied: [body('denied', { thumb: 'none' }, { 'rules.mjs': thumbed, 'phone.js': 'bodyPhone({ thumb: { words: "Slide" } })' }), 'bad-manifest'],
+    uncounted: [body('uncounted', { plays: undefined }), 'bad-manifest'],
+    crowded: [body('crowded', { plays: { most: 1, how: 'at-a-time' } }), 'bad-manifest'],
+    twice: [body('twice', { camera: true }), 'bad-manifest'],
     taken: [body('taken', { phone: ['phone.js', 'phone.css', 'body.js'] }, { 'body.js': '' }), 'bad-manifest'],
   }
   const { modules: [good], rejected } = await loadModules([folder(t, { good: body('good'), ...Object.fromEntries(Object.entries(wrong).map(([id, [files]]) => [id, files])) })])

@@ -540,9 +540,18 @@ there the answer is 409 `home-only`, and nothing keeps it or writes it down.
 `POST /api/games/camera/remove` takes the camera away at once, and the log says who
 did. "Use this phone" opens the same address on this phone, with the way back.
 
-The page offers every game the server lists, in three groups. Opening them
-needs the TV service to list `game` in `actions`. The pictures are the
-games' own `games/modules/<game id>/icon.svg`, the same as on the TV and the
-play page; the two older games' are in `games/look/icons/`. The server reads them once at startup,
-serves them at `/game-icons/`, and leaves out anything that isn't a plain
-drawing. A game without a picture shows its first letter.
+The page offers every game the server lists, in two parts: with the camera and
+with phones. Opening them needs the TV service to list `game` in `actions`.
+What a game is played with, by how many and whether it's fun alone is the game
+server's word: `GET /shelf` on its socket, asked once a minute. No state or command waits for it
+or for a picture. An older one doesn't know that question, and then there's one part.
+
+A game's picture is its own `games/modules/<game id>/icon.svg`, the same as on the
+TV and the play page; the two older games' are in `games/look/icons/`. The server
+reads them once at startup and serves them at `/game-icons/`. The two services can be from
+different releases, so `/shelf` also has a mark of each picture. One that's new or different
+there comes over the socket, is kept in memory, and is served at
+`/api/games/picture/<game id>`. Only one with the mark on the shelf is used. Until it's here the
+page has this server's own, and one that fails is asked for again a minute later. Either way it's
+left out if it isn't a plain drawing, or has nothing in it.
+A game without a picture shows its first letter.
