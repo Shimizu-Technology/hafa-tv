@@ -7,13 +7,15 @@
  *     frame, view, begin, unmount                            the same
  *     results(g, view, at, last) the end of the game, under the page's buttons. `last` is the last view of the game, or null
  *     tune                       its music: { file, from, long }, in seconds. It has to go on past both ends of that part
- *     sounds                     its own sounds: { file, clips: { name: [from s, for s, loudness, 'the TV\'s own'] } }
- *   kit: { still, name, words, light, sound, calm, change, drawn }
+ *     sounds                     its own sounds: { file, clips: { name: [from s, for s, how loud, 'the TV\'s own'] } }. 1 is as loud
+ *                                as anything may be here, whatever the file has. "How loud" below is the only place that says it
+ *   kit: { still, name, words, light, sound, calm, change, comes, drawn }
  *     words(g, text, x, y, size, how)   how: { style: 'display', 'italic' or 'label', colour, align, room }
  *     light()                    how much lighter the scene has to be on this TV: 0 to 4. The steps are below
  *     sound(name)                one of the game's own clips, or a sound of the TV's
  *     calm(yes)                  the music makes room for words
  *     change()                   what's on the screen now melts into what comes next
+ *     comes()                    0 while the moment before is still going, then up to 1: for words that would lie over the old ones
  */
 (function (root) {
   'use strict'
@@ -184,18 +186,49 @@
     }
   }
 
+  // --- How loud ---
+  //
+  // Here and nowhere else, for every game with the look. A file may be as loud as it likes: what's played of it is measured, and
+  // turned down to what's here. The TV's own sounds are the yardstick (games/live/sound.js): a family sets its TV once, for all
+  // games. All three are the loudest 0.4 s of a sound, and loudness.test.mjs measures it with real files.
+
+  var EFFECT = 0.05 // -26 dB, like the TV's own fanfare. A clip says how much of it it wants.
+  var MUSIC = 0.0155 // 10 dB under that,
+  var CALM = 0.0078 // and 16 dB while somebody reads or listens.
+
+  // How strong a part of a sound is where it's strongest.
+  function strengthOf(sound, from, long) {
+    var rate = sound.sampleRate
+    var step = long > 5 ? 7 : 3 // Every third number is enough to know it.
+    var part = Math.round(rate / 10)
+    var sums = []
+    for (var c = 0; c < sound.numberOfChannels; c++) {
+      var data = sound.getChannelData(c)
+      var end = Math.min(data.length, Math.round((from + long) * rate))
+      for (var i = Math.max(0, Math.round(from * rate)), n = 0; i < end; i += step, n += step) {
+        var at = Math.floor(n / part)
+        sums[at] = (sums[at] || 0) + data[i] * data[i] * step / sound.numberOfChannels
+      }
+    }
+    var most = 0
+    for (var k = 0; k < sums.length; k++) most = Math.max(most, sums[k] + (sums[k + 1] || 0) + (sums[k + 2] || 0) + (sums[k + 3] || 0))
+    return Math.sqrt(most / (4 * part))
+  }
+  function turnedTo(level, strength) { return strength > 0 ? Math.min(1, level / strength) : 0 }
+  function clipGain(sound, part) { return turnedTo(EFFECT * clamp(part[2], 0, 1), strengthOf(sound, part[0], part[1])) }
+  function tuneGain(strength, isCalm) { return turnedTo(isCalm ? CALM : MUSIC, strength) }
+
   // --- Music ---
 
-  var LOUD = 0.5
-  var CALM = 0.2
-  var heard = { files: {}, wanted: null, playing: null, calm: false }
+  var GOES_MS = 600 // A tune that ends has gone after this, and none begins before.
+  var heard = { files: {}, wanted: null, playing: null, calm: false, quietAt: 0 }
 
   function bus() { return root.HafaSound && root.HafaSound.bus ? root.HafaSound.bus() : null }
 
   function fetchSound(address) {
     if (!address || heard.files[address] !== undefined) return
     heard.files[address] = null
-    getBytes(address, function (bytes) { heard.files[address] = { bytes: bytes, sound: null, asked: false } })
+    getBytes(address, function (bytes) { heard.files[address] = { bytes: bytes, sound: null, asked: false, gains: {} } })
   }
   // Read once there's something to play it with, which is after somebody's first press of a key.
   function ready(address, audio) {
@@ -215,14 +248,19 @@
       heard.playing = null
       try {
         var t = on.audio.currentTime
-        on.gain.gain.setTargetAtTime(0, t, 0.25)
-        on.source.stop(t + 1.5)
+        // Switched off, nobody hears it any more: it ends at once, or it would still be there under the next one.
+        if (to) {
+          on.gain.gain.setTargetAtTime(0, t, GOES_MS / 6000)
+          heard.quietAt = now() + GOES_MS
+        }
+        on.source.stop(to ? t + GOES_MS / 1000 : t)
       } catch (_) { /* It's gone already. */ }
     }
     if (!to || !heard.wanted) return
     if (!heard.playing) {
-      var sound = ready(heard.wanted.file, to.audio)
+      var sound = now() >= heard.quietAt && ready(heard.wanted.file, to.audio)
       if (!sound) return
+      var strength = strengthOf(sound, heard.wanted.from, heard.wanted.long)
       var source = to.audio.createBufferSource()
       var gain = to.audio.createGain()
       source.buffer = sound
@@ -231,16 +269,16 @@
       source.loopStart = heard.wanted.from
       source.loopEnd = heard.wanted.from + heard.wanted.long
       gain.gain.setValueAtTime(0.0001, to.audio.currentTime)
-      gain.gain.setTargetAtTime(heard.calm ? CALM : LOUD, to.audio.currentTime, 0.5)
+      gain.gain.setTargetAtTime(tuneGain(strength, heard.calm), to.audio.currentTime, 0.5)
       source.connect(gain)
       gain.connect(to.out)
       source.start(to.audio.currentTime, source.loopStart)
-      heard.playing = { audio: to.audio, source: source, gain: gain, file: heard.wanted.file, calm: heard.calm }
+      heard.playing = { audio: to.audio, source: source, gain: gain, strength: strength, file: heard.wanted.file, calm: heard.calm }
       return
     }
     if (heard.playing.calm !== heard.calm) {
       heard.playing.calm = heard.calm
-      heard.playing.gain.gain.setTargetAtTime(heard.calm ? CALM : LOUD, to.audio.currentTime, 0.18)
+      heard.playing.gain.gain.setTargetAtTime(tuneGain(heard.playing.strength, heard.calm), to.audio.currentTime, 0.18)
     }
   }
 
@@ -252,9 +290,11 @@
     var sound = ready(own.file, to.audio)
     if (!sound) return false
     try {
+      var gains = heard.files[own.file].gains
+      if (gains[name] === undefined) gains[name] = clipGain(sound, part)
       var source = to.audio.createBufferSource()
       var gain = to.audio.createGain()
-      gain.gain.value = part[2]
+      gain.gain.value = gains[name]
       source.buffer = sound
       source.connect(gain)
       gain.connect(to.out)
@@ -267,6 +307,7 @@
 
   var melting = null // The last picture of the moment before, and when it began to go. It outlives a panel on purpose.
   var MELT_MS = 420
+  var changedAt = -Infinity
 
   function keepPicture(g) {
     var from = g.canvas
@@ -274,8 +315,11 @@
     if (!melting) melting = { canvas: paint.layer(from.width, from.height, function () {}), at: 0 }
     if (melting.canvas.width !== from.width) { melting.canvas.width = from.width; melting.canvas.height = from.height }
     melting.canvas.getContext('2d').drawImage(from, 0, 0)
-    melting.at = now()
+    melting.at = changedAt = now()
   }
+  // Two moments have their words and their mirror in different places, or different words in the same one. So the new ones come
+  // when nearly nothing is left of the old.
+  function comes() { return story.math.ease(clamp((now() - changedAt - MELT_MS * 0.95) / 220, 0, 1)) }
   function melt(g) {
     if (!melting) return
     var t = (now() - melting.at) / MELT_MS
@@ -317,14 +361,18 @@
       still: ctx.reducedMotion, name: ctx.name, words: words, light: light, drawn: paint.layer,
       sound: function (name) { if (!clip(own, name)) ctx.sound(own && own.clips[name] && own.clips[name][3] || name) },
       calm: function (yes) { heard.calm = Boolean(yes) },
-      change: null
+      comes: comes, change: null
     }
   }
+
+  // The camera's set-up has the page's own look, but while the house's camera turns on there's only a word or two to say.
+  function isWhole(view) { return view.step !== 'camera' || Boolean(root.HafaHouse && root.HafaHouse.waits(view)) }
 
   function add(id, game) {
     var kit, g, light, ctx
     var lastView = null
-    var lastStep = null
+    var wasStill = false
+    var isOver = false // `lastView` stays, for the results.
     var tune = game.tune ? { file: '/games/' + id + '/' + game.tune.file, from: game.tune.from, long: game.tune.long } : null
 
     function lighter() { return light.step() }
@@ -367,9 +415,9 @@
       begin: game.begin,
       frame: game.frame,
       view: function (view) {
-        if (lastStep !== null && lastStep !== view.step && view.step !== 'camera' && lastStep !== 'camera') keepPicture(g)
-        lastStep = view.step
+        if (lastView && !isOver && lastView.step !== view.step && isWhole(view) && isWhole(lastView)) keepPicture(g)
         lastView = view
+        isOver = false
         return game.view ? game.view(view) : false
       },
       // On a small canvas of its own the shared part has made the place smaller already.
@@ -381,6 +429,8 @@
         onScreen(c, function () { game.demo(c, ms, view) })
       },
       draw: function (c, now) {
+        // Everything stops, or goes on.
+        if (wasStill !== now.isStill) { wasStill = now.isStill; keepPicture(g) }
         begins()
         onScreen(c, function () { game.draw(c, now) })
       },
@@ -393,27 +443,32 @@
         lightBefore = light.step()
         if (ctx.went) ctx.went(light.went())
         heard.wanted = null
-        lastStep = null
+        isOver = true
         if (game.unmount) game.unmount()
         // In a moment the results ask for it again. If they don't come, nothing would stop it.
         setTimeout(followMusic, 600)
         g = ctx = null
       },
+      isWhole: isWhole,
       look: look(open),
       results: results(id, game, tune, function () { return lastView })
     }
     root.HafaBody.add(id, theirs)
   }
 
-  var LABEL = 29
+  var LABEL = 32
 
   // What the shared part of the body games asks for in place of its own.
   function look(open) {
     var FILLS = { '#ffffff': COLOURS.cream, '#ffd23f': COLOURS.gold, '#ffd13b': COLOURS.gold, '#5ff0c5': COLOURS.mint, '#ff9c8f': '#ffb39c' }
     return {
       open: open,
+      comes: comes,
       good: COLOURS.mint, almost: COLOURS.gold, wrong: '#f39a80', dark: '#2b2234',
-      corner: { upright: [780, 28, 132, 176], lying: [760, 28, 152, 114] }, // Inside what every TV shows.
+      // Where the mirror goes: inside what every TV shows, and over the page's two lines at the bottom left.
+      large: { upright: [59, 34, 300, 400], lying: [59, 66, 440, 330] },
+      beside: { upright: [59, 100, 240, 320], lying: [59, 152, 320, 240] },
+      corner: { upright: [780, 28, 132, 176], lying: [760, 28, 152, 114] },
       write: function (g, text, x, y, size, fill, align, grow, room) {
         var how = { style: size >= 44 ? 'display' : 'label', colour: FILLS[fill] || fill || COLOURS.cream, align: align || 'center', room: align === 'left' ? Math.min(room || 912, Math.max(200, 912 - x)) : room }
         g.save()
@@ -424,8 +479,6 @@
       },
       // Right before a game: beside whoever plays, where it's dark, and never over them.
       before: function (g, text, sign, number, t) {
-        // What was there before melts away first.
-        if (number === '3') g.globalAlpha = clamp(t * 3.5 - 0.9, 0, 1)
         words(g, text, 52, 190, 58, { colour: sign ? COLOURS.gold : COLOURS.cream, style: 'display', room: 330 })
         if (sign) return sign(150, 290)
         g.save()
@@ -434,7 +487,6 @@
         g.scale(by, by)
         words(g, number, 0, 74, 220, { colour: COLOURS.gold, style: 'italic', align: 'center' })
         g.restore()
-        g.globalAlpha = 1
       },
       veil: function (g) {
         g.fillStyle = 'rgba(47,36,56,0.8)'
@@ -453,10 +505,10 @@
         var middle = box[0] + box[2] / 2
         var y = box[1] + box[3]
         if (!tone) {
-          g.font = STYLES.label[0] + 18 + STYLES.label[1]
-          var half = widthOf(g, g.font, text) / 2
-          paint.oval(g, middle - half - 3, y + 15, 4.5, 4.5, '#4f9f7e')
-          words(g, text, middle + 7, y + 21, 18, { align: 'center', colour: COLOURS.ink, room: box[2] - 16 })
+          g.font = STYLES.label[0] + 21 + STYLES.label[1]
+          var half = Math.min(widthOf(g, g.font, text), box[2] - 16) / 2
+          paint.oval(g, middle - half - 3, y + 17, 5, 5, '#4f9f7e')
+          words(g, text, middle + 7, y + 24, 21, { align: 'center', colour: COLOURS.ink, room: box[2] - 16 })
           return
         }
         g.font = STYLES.label[0] + 25 + STYLES.label[1]
@@ -523,6 +575,7 @@
   story.widthTo = widthTo
   story.lettersReady = function () { return lettersCame } // For whoever keeps a picture with words in it.
   story.lightness = lightness
+  story.loudness = { strengthOf: strengthOf, clipGain: clipGain, tuneGain: tuneGain } // For the test that measures them.
   story.WIDE = WIDE
   story.HIGH = HIGH
 }(typeof window !== 'undefined' ? window : this))

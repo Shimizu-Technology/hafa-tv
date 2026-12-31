@@ -239,6 +239,56 @@ test('one phone alone in the house: it chooses, is the camera, and stays the pla
   for (const page of [tv, phone]) assert.deepEqual(await page.run('wrong'), [])
 })
 
+// Coconut Bowling has a look of its own (games/storybook/). While the house's camera turns on, or needs somebody, the TV
+// already has it, and the page's own look never shows between the title and "I see you!".
+test('a game with a look of its own keeps it while the house camera turns on', { timeout: 120_000 }, async t => {
+  const all = await open(t)
+  if (!all) return
+  const { server, tv, ipad, code, room, shot, step, camera, start, end } = all
+  await tv.run(`(() => {
+    const stage = document.getElementById('stage')
+    window.seen = []
+    const look = () => {
+      const step = document.querySelector('.house-cover:not([hidden])') ? 'house' : document.querySelector('.body-cards') ? 'cards' : document.querySelector('.game-bowling canvas') ? 'game' : 'page'
+      const now = step + (stage.hasAttribute('data-look') ? '' : ' plain')
+      if (seen.at(-1) !== now) seen.push(now)
+      requestAnimationFrame(look)
+    }
+    look()
+  })()`)
+  const seen = () => tv.run('seen.splice(0, seen.length - 1)')
+  server.hub.camera.giveCode(server.hub.camera.who()?.rev ?? null)
+  const device = await ipad(code(), { apple: true })
+  await device.until(press('Allow the camera'))
+  await device.until(says('Leave me under the TV'))
+
+  // Ready under the TV: from the title to whoever stands there, by itself.
+  await seen()
+  start('bowling')
+  await until(() => step() === 'meet' && camera() === 'house', 'on by itself')
+  await tv.until(`document.querySelector('.game-bowling canvas')`)
+  await end()
+  assert.deepEqual((await seen()).filter(name => / plain$/.test(name) && !name.startsWith('page')), [])
+
+  // Asleep: its words have the game's place behind them, and are gone as it comes back.
+  const address = await device.run('location.href')
+  await device.go('about:blank')
+  await until(() => room().house?.doing === 'asleep', 'asleep', 15_000)
+  start('bowling')
+  await until(() => step() === 'ready', 'the title')
+  server.hub.dispatch({ type: 'operator-skip', stage: room().stageNumber })
+  await tv.until(says('Open Hafa TV on the iPad'))
+  assert.deepEqual(await tv.run(`[document.getElementById('stage').hasAttribute('data-look'), document.querySelector('.game-bowling canvas').style.visibility, getComputedStyle(document.querySelector('.house-title')).fontFamily.includes('Fraunces')]`), [true, '', true])
+  await new Promise(resolve => setTimeout(resolve, 900))
+  await shot(tv, 'tv-look-asleep')
+  await device.go(address.split('#')[0])
+  await until(() => step() === 'meet' && camera() === 'house', 'on again', 20_000)
+  await tv.until(`!document.querySelector('.house-cover:not([hidden])')`)
+  await end()
+  assert.deepEqual((await seen()).filter(name => / plain$/.test(name) && !name.startsWith('page')), [])
+  for (const page of [tv, device]) assert.deepEqual(await page.run('wrong'), [])
+})
+
 // The other pages here have the party's screen. The TV has a page of its own around the same pictures (screen/tv.js).
 test('the page of a real TV shows the code that adds the camera, also after it loads again', { timeout: 60_000 }, async t => {
   const browser = await openBrowser(t, { args: ['--ignore-certificate-errors', `--host-resolver-rules=MAP ${HOST} 127.0.0.1`] })

@@ -512,7 +512,7 @@
       if (cell.total) words(g, cell.total, x + wide / 2 - 2, top + 76, 31, { align: 'center', colour: '#46313d', room: wide - 14 })
     })
     top += 110
-    var high = Math.min(60, 262 / said.rows.length)
+    var high = Math.min(60, 252 / said.rows.length)
     said.rows.forEach(function (row, i) {
       var y = top + i * high
       if (row.isNow) B.rect(g, -8, y, 436, high - 3, 14, 'rgba(255,236,196,0.2)')
@@ -538,7 +538,7 @@
       c.restore()
     }
     g.globalAlpha = alpha
-    g.drawImage(card.canvas, 54 - 30 * (1 - alpha), 38)
+    g.drawImage(card.canvas, 54, 38)
     g.globalAlpha = 1
   }
 
@@ -572,7 +572,8 @@
   function shout(g, main, sub, age, style) {
     var t = kit.still ? 1 : clamp(age / 260, 0, 1)
     g.save()
-    g.globalAlpha = clamp(t * 1.6, 0, 1)
+    // It comes when the words before it have gone, and goes while the camera leaves the pins.
+    g.globalAlpha = clamp(t * 1.6, 0, 1) * (kit.still ? 1 : play.phase === ROLL ? 1 - play.here : clamp((play.close - 0.35) / 0.3, 0, 1))
     g.translate(80, 330)
     var s = kit.still ? 1 : 0.72 + 0.28 * pop(t)
     g.scale(s, s)
@@ -640,8 +641,8 @@
   var play // What this page remembers between two pictures. The numbers of the game are in every frame.
   function anew() {
     play = {
-      close: 0, before: null, who: story.follower(), row: null, since: 0, hand: null, launch: null, fell: [], rack: 0, rackAt: -1e9,
-      downAt: null, side: 1, gave: null, savedAt: 0, saidAt: -1e9, phase: null
+      close: 0, here: 1, tookAt: null, before: null, who: story.follower(), row: null, since: 0, hand: null, launch: null, fell: [], rack: 0, rackAt: -1e9,
+      downAt: null, side: 1, gave: null, ghost: null, savedAt: 0, saidAt: -1e9, phase: null
     }
   }
 
@@ -749,20 +750,26 @@
     // It stays in the hand that threw last until the other one swings. Both arms move in a swing, and the higher one is it.
     if (d[11] >= 0 && d[11] !== play.side && pose[5 + d[11]][1] < pose[6 - d[11]][1] - 14) { play.side = d[11]; play.gave = at }
     var hand = play.side
-    var x = STAND_X - 330 * (1 - enter)
+    var x = STAND_X - 90 * (1 - enter)
     var size = STAND
     // A throw goes through the whole body. The arms stay the player's own.
     var lunge = play.launch && !kit.still ? lungeAt(at - play.launch.at) : 0
     if (lunge > 0 && !play.who.sits) pose = lunged(pose, lunge)
     if (enter > 0 && enter < 1 && play.phase < ROLL && !play.who.sits) pose = walking(pose, at, 1 - enter)
-    shadow(g, x + 8, STAND_Y + 2, 108 * size, 17)
-    if (kit.light() < 2) shadow(g, x + 10, STAND_Y + 1, 66 * size, 9)
-    g.save()
-    g.globalAlpha = alpha
-    g.translate(x, STAND_Y)
-    g.scale(size, size)
-    story.figure(slot).draw(g, pose, { face: face, at: kit.still ? 0 : at, seat: play.who.sits, look: play.who.look, front: hand })
-    g.restore()
+    // Half there, it's one picture that's half there. Painted part by part, its bones would show.
+    var to = alpha < 1 ? ghost() : g
+    shadow(to, x + 8, STAND_Y + 2, 108 * size, 17)
+    if (kit.light() < 2) shadow(to, x + 10, STAND_Y + 1, 66 * size, 9)
+    to.save()
+    to.translate(x, STAND_Y)
+    to.scale(size, size)
+    story.figure(slot).draw(to, pose, { face: face, at: kit.still ? 0 : at, seat: play.who.sits, look: play.who.look, front: hand })
+    to.restore()
+    if (to !== g) {
+      g.globalAlpha = alpha
+      g.drawImage(to.canvas, 0, 0, W, H)
+      g.globalAlpha = 1
+    }
     var in1 = held(pose, hand)
     if (play.gave && at - play.gave < 160) {
       var in0 = held(pose, 1 - hand)
@@ -770,6 +777,11 @@
       in1 = [mix(in0[0], in1[0], t), mix(in0[1], in1[1], t)]
     }
     return [x + in1[0] * size, STAND_Y + in1[1] * size]
+  }
+  function ghost() {
+    if (!play.ghost) play.ghost = B.layer(W, H, function () {}).getContext('2d')
+    play.ghost.clearRect(0, 0, W, H)
+    return play.ghost
   }
   function held(pose, hand) {
     var palm = pose[5 + hand]
@@ -901,18 +913,28 @@
     list.forEach(function (one) { one.draw() })
     if (phase === AIM && !now.isStill) aimDots(g, d[5], at)
 
-    // Whoever bowls steps up from the left, throws, and makes room for the pins.
-    var enter = kit.still ? 1 : out((at - play.since) / 620)
-    var seen = clamp(1.6 - close * 5, 0, 1)
     var face = isStrike || phase === REACT && cue === SPARE || phase === FINISH ? 'cheer' : phase === REACT && (cue === GUTTER || cue === MISS) ? 'oh' : phase === AIM || phase === ROLL ? 'focus' : 'smile'
-    var hand = bowler(g, now.people[0], all[row].slot, d, at, enter - 1.1 * ease(close * 3), seen, face)
-    if (hand && phase < ROLL) {
-      play.hand = hand
-      if (phase !== NEXT) coconut(g, hand[0], hand[1], 31, Math.sin(at / 700) * 0.2 - 0.4)
-    }
     g.restore()
 
-    if (phase === ROLL && d[8] && ball[2]) {
+    // Whoever bowls steps up, throws, and makes room for the pins: where they stand, and before the camera moves much, or they
+    // would go through their own scorecard. The words beside them come and go at the same time.
+    var isSaved = phase === ROLL && Boolean(d[8] && ball[2])
+    if (kit.still) play.here = 1
+    else play.here = clamp(play.here + (aim || isSaved || phase === ROLL && bz > 3.4 || close > 0.22 ? -dt / 130 : dt / 260), 0, 1)
+    var enter = kit.still ? 1 : out((at - play.since) / 620)
+    var hand = bowler(g, now.people[0], all[row].slot, d, at, enter, play.here * clamp(enter * 1.7 - 0.2, 0, 1), face)
+    if (hand && phase < ROLL) {
+      play.hand = hand
+      if (phase === NEXT) play.tookAt = null
+      else {
+        if (play.tookAt === null) play.tookAt = at
+        g.globalAlpha = play.here
+        coconut(g, hand[0], hand[1], 31 * (kit.still ? 1 : out((at - play.tookAt) / 200)), Math.sin(at / 700) * 0.2 - 0.4)
+        g.globalAlpha = 1
+      }
+    }
+
+    if (isSaved) {
       if (!play.savedAt) play.savedAt = at
       splash(g, d[8], at)
     }
@@ -922,11 +944,10 @@
     front(g, at, 70 * close)
     if (now.ms < 0) return
     if (now.isStill) return // The camera has something to say, in the middle of the picture.
-    var isSaved = phase === ROLL && d[8] && ball[2]
     if (!isSaved) play.savedAt = 0
     var isNear = close > 0.35 || kit.still
     var isCalled = isSaved || isNear && (strikeAge >= 0 || phase === REACT) || strikeAge >= 0 && phase === ROLL
-    var words = clamp(1 - close * 2.6, 0, 1)
+    var words = play.here * kit.comes()
     if (!isCalled && words > 0 && !(phase === REACT && at - play.saidAt < 700)) column(g, sayCard(now.view, values, all), words)
     if (d[6] === 2 && (phase === SETTLE || phase === AIM)) coach(g, all[row].slot, play.who.sits, at)
     if (!isCalled) return
@@ -1096,15 +1117,17 @@
 
   var end = null // The drums and names, painted once for each result.
   function results(g, view, at, last) {
-    ending(g, view, at, endOf(view, last), view.moment ? view.moment.title : null, view.endMessage || '', true)
+    // What stood there before the page had its buttons goes on, and doesn't come a second time.
+    ending(g, view, at + restFor, endOf(view, last), view.moment ? view.moment.title : null, view.endMessage || '', true, last && last.result || view.result)
   }
 
-  function ending(g, view, at, list, title, note, hasButtons) {
+  function ending(g, view, at, list, title, note, hasButtons, result) {
     var many = list.length
     var best = many ? list[0].score : 0
     var tie = many > 1 && list[1].score === best
-    var none = !best && !(view.result && view.result.rolls)
-    var isDone = !view.result || view.result.done !== false
+    // All of them can have rolled to the end and hit nothing. A page that came later only has the title to go by.
+    var none = !best && (result ? !result.rolls : title === 'See you at the lane!')
+    var isDone = !result || result.done !== false
     if (!title) title = !isDone ? 'Score so far' : none ? 'See you at the lane!' : tie ? 'Tie for first!' : list[0].name + ' wins!'
     var isWin = / wins!$/.test(title)
     var isWide = many > 3
@@ -1114,10 +1137,10 @@
       var rank = 0
       while (list[rank].score !== one.score) rank++
       var x = many < 4 ? ROOMS[many][i] : ROOMS[many][0] + ROOMS[many][1] * i
-      var y = (many === 1 ? 476 : 464) + Math.min(rank, 4) * (isWide ? 10 : 14)
+      var y = (many === 1 ? 462 : 450) + Math.min(rank, 4) * (isWide ? 10 : 14)
       return { one: one, isFirst: isFirst, x: x, size: SIZES[many], wide: WIDTHS[many], y: y }
     })
-    var bottom = 602
+    var bottom = 588 // Over the page's line at the bottom left.
     var key = JSON.stringify([list, title, note, isDone]) + story.lettersReady() + kit.still
     if (!end || end.key !== key) {
       if (!end) end = { canvas: B.layer(W, H, function () {}) }
@@ -1133,7 +1156,7 @@
     }
 
     g.drawImage(art.end, 0, 0, W, H)
-    var t = kit.still ? 9000 : at
+    var t = kit.still ? 9000 : Math.max(0, at - 340) // When what was there has gone.
     if (!kit.still && kit.light() < 1) {
       for (var i = 0; i < 16; i++) {
         var f = art.flecks[i]
@@ -1201,9 +1224,11 @@
   }
 
   var restFrom = null
+  var restFor = 0
   function rest(g, view, at) {
     if (restFrom === null) restFrom = at
-    ending(g, view, at - restFrom, endOf(view, null), null, view.lost ? 'The camera is away. Look at your phones.' : '', false)
+    restFor = at - restFrom
+    ending(g, view, restFor, endOf(view, null), null, view.lost ? 'The camera is away. Look at your phones.' : '', false, view.result)
   }
 
   // --- What's heard ---
@@ -1214,6 +1239,7 @@
     if (!d) return
     var phase = values[0]
     restFrom = null
+    restFor = 0
     if (before) {
       if (phase !== before[0]) {
         if (phase === NEXT) kit.sound('turn')
@@ -1236,9 +1262,9 @@
     sounds: {
       file: 'sounds.mp3',
       clips: {
-        turn: [0.19, 1.21, 0.5, 'go'], aim: [1.65, 0.65, 0.35, 'tick'], throw: [2.55, 1.85, 0.8, 'dash'], pin: [4.65, 0.26, 0.5, 'knock'],
-        crash: [5.16, 1.21, 0.9, 'bonk'], strike: [6.62, 2.11, 0.9, 'win'], spare: [8.98, 1.95, 0.8, 'gold'],
-        gutter: [11.18, 0.75, 0.7, 'oops'], splash: [12.18, 0.47, 0.8, 'splash']
+        turn: [0.19, 1.21, 0.6, 'go'], aim: [1.65, 0.65, 0.35, 'tick'], throw: [2.55, 1.85, 0.7, 'dash'], pin: [4.65, 0.26, 0.5, 'knock'],
+        crash: [5.16, 1.21, 0.75, 'bonk'], strike: [6.62, 2.11, 0.9, 'win'], spare: [8.98, 1.95, 0.8, 'gold'],
+        gutter: [11.18, 0.75, 0.65, 'oops'], splash: [12.18, 0.47, 0.65, 'splash']
       }
     },
     mount: function (tools) {
@@ -1247,7 +1273,7 @@
       card = end = null
       restFrom = null
     },
-    begin: function () { before = null; play = null; restFrom = null },
+    begin: function () { before = null; play = null; restFrom = null; restFor = 0 },
     view: function (view) {
       var all = bowlers(view)
       all.forEach(function (one) { story.figure(one.slot) })

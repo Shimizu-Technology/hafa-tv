@@ -102,6 +102,27 @@ test('the hand on the TV goes where the hand is, and both of them meet', () => {
   assert.ok(side[1][0] - side[5][0] > 80 && Math.abs(side[5][1] - side[1][1]) < 30, 'an arm to the side')
 })
 
+// A hand that's up and what it holds are one thing: the head never comes between them.
+test('whatever a hand does, it’s in front of the head as soon as it would touch it, and it stays where it is then', () => {
+  for (const [name, joints] of Object.entries(MOVES)) {
+    for (const looks of [6, 10, 30]) {
+      const one = story.follower()
+      for (let at = 0; at < 3_000; at += 1000 / 60) {
+        const pose = one.see(joints(Math.floor(at * looks / 1000) * 1000 / looks), at)
+        if (!pose) continue
+        for (const i of [0, 1]) {
+          const hand = pose[5 + i]
+          // The head is about 66 wide and 56 high each way, and a hand 16.
+          const touches = ((hand[0] - pose[0][0]) / 82) ** 2 + ((hand[1] - pose[0][1]) / 72) ** 2 < 0.94
+          if (touches) assert.ok(story.isInFront(pose, i), `${name}, ${looks} looks, at ${Math.round(at)}`)
+          if (hand[1] > pose[1 + i][1] + 60) assert.ok(!story.isInFront(pose, i), `${name}: an arm that hangs is behind the cheeks`)
+        }
+      }
+    }
+  }
+  assert.ok(story.isInFront(story.poses.cheer, 0) && !story.isInFront(story.poses.stand, 1))
+})
+
 test('it sits down when they do, and one wrong look isn’t enough', () => {
   assert.equal(follow(MOVES['standing still'], 10).one.sits, false)
   assert.equal(follow(MOVES['on a chair'], 10).one.sits, true)
@@ -220,6 +241,49 @@ test('the words right before a game are beside whoever plays, with the way to go
   assert.ok(signs.length === 1 && signs[0][0] < 300)
 })
 
+// --- Music, with a loudspeaker that only writes down what it's told ---
+
+test('one tune at a time, also when the sound goes off and on again at once, and never as loud as a clip', () => {
+  let time = 0
+  let isOn = true
+  const playing = []
+  const audio = {
+    get currentTime() { return time / 1000 },
+    createGain: () => ({ gain: { value: 1, setValueAtTime() {}, setTargetAtTime(to) { this.value = to } }, connect() {} }),
+    createBufferSource: () => ({
+      connect(gain) { this.gain = gain.gain },
+      start() { this.from = time; this.until = Infinity; playing.push(this) },
+      stop(at) { this.until = at * 1000 },
+    }),
+    decodeAudioData: (_, done) => done({ sampleRate: 1_000, numberOfChannels: 1, getChannelData: () => new Float32Array(41_000).fill(0.5) }),
+  }
+  const own = vm.createContext({ console, performance: { now: () => time }, setTimeout: () => {}, HafaSound: { bus: () => (isOn ? { audio, out: {} } : null) } })
+  own.XMLHttpRequest = class { open() {} send() { this.status = 200; this.response = {}; this.onload() } }
+  own.HafaBody = { add: (_, game) => { own.theirs = game } }
+  for (const file of FILES) vm.runInContext(read(file), own)
+  const g = new Proxy({ canvas: { width: 1280, height: 720 } }, { get: (all, key) => all[key] ?? (() => {}), set: () => true })
+  const game = { title: 'Try', tune: { file: 'tune.mp3', from: 1, long: 38 }, mount: kit => { game.kit = kit }, demo() {} }
+  own.HafaStory.add('try', game)
+  own.theirs.look.open(g, { reducedMotion: false })
+  own.theirs.mount()
+  const heard = () => playing.filter(({ from, until }) => from <= time && time < until)
+  const goOn = ms => { for (const end = time + ms; time < end; time += 20) { own.theirs.demo(g, time, {}); assert.ok(heard().length <= 1, `${heard().length} at ${time}`) } }
+  goOn(1_000)
+  assert.equal(heard().length, 1)
+  const loud = heard()[0].gain.value
+  game.kit.calm(true)
+  goOn(100)
+  assert.ok(loud > 0 && heard()[0].gain.value < loud * 0.7, 'quieter while there is something to read')
+  for (const pause of [40, 300, 900]) {
+    isOn = false
+    goOn(pause)
+    assert.equal(heard().length, 0, 'off is off')
+    isOn = true
+    goOn(200)
+    assert.equal(heard().length, 1)
+  }
+})
+
 // --- Who gets it ---
 
 const LOOKS_OF_IT = /HafaStory|screen\/storybook|Fraunces/
@@ -255,7 +319,7 @@ test('its rules for the page reach only a screen that has the look', () => {
   const css = read('page.css').replace(/\/\*[\s\S]*?\*\//g, '')
   const rules = [...css.matchAll(/([^{}]+)\{/g)].flatMap(([, list]) => list.trim().split(',')).map(rule => rule.trim()).filter(rule => rule && !rule.startsWith('@') && !/^(from|to|\d+%)$/.test(rule))
   assert.ok(rules.length > 5)
-  for (const rule of rules) assert.match(rule, /data-look|look-/, rule)
+  for (const rule of rules) assert.ok(rule.startsWith('.stage[data-look]'), rule)
   for (const never of [/\bgap\s*:/, /\binset\s*:/, /position:\s*fixed/, /url\(/, /@import/]) assert.doesNotMatch(css, never)
 })
 

@@ -447,6 +447,11 @@
       28, 16, 56, 58, 1, clamp(far / 54, 0.62, 1.05))
   }
 
+  // A hand as high as the chin is in front of the head, for all of them: people's hands are, and what it holds is too. Lower
+  // down the head comes last, because its cheeks and a mane lie over the shoulders.
+  var CHIN = 70 // Under the middle of the head, with half a hand.
+  function isInFront(p, i) { return p[5 + i][1] < p[0][1] + CHIN }
+
   function draw(own, g, p, how) {
     var limbs = own.fur.limbs || own.fur
     var s = halfway(p[1], p[2]), h = halfway(p[7], p[8])
@@ -464,9 +469,7 @@
     put(g, part(own, 'jacket'), s[0], s[1], turn, 75, 17, 150, 160, span, tall)
     // The arm that throws comes last, in front of everything.
     var last = how.front === 0 ? 0 : 1
-    // Ears and a mane as wide as those would hide a hand that's up beside them.
-    var isWide = own.fur.kind === 'elephant' || own.fur.kind === 'lion'
-    var over = [0, 1].map(function (i) { return isWide && p[5 + i][1] < p[1 + i][1] - 6 && Math.abs(p[5 + i][0] - p[0][0]) > 44 })
+    var over = [isInFront(p, 0), isInFront(p, 1)]
     if (!over[1 - last]) arm(g, own, limbs, p, 1 - last)
     if (!over[last]) arm(g, own, limbs, p, last)
     var face = how.face || 'smile'
@@ -828,6 +831,7 @@
 
   story.figure = figure
   story.follower = follower
+  story.isInFront = isInFront
   story.forgetFigures = forget
   story.warmFigures = warmFigures
   story.poses = poses

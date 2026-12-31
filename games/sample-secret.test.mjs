@@ -141,7 +141,13 @@ test('every game in the repo loads, and its panels are safe for the pages they r
   const { modules, rejected } = await loadModules([MODULES_DIR, SAMPLES_DIR])
   assert.deepEqual(rejected, [])
   assert.equal(createGames({ modules }).size, modules.length + 2)
-  for (const { manifest: { id }, files } of modules) {
+  // The shared look (games/storybook/) also styles the page around the game, and only while the page says so.
+  const LOOK = '.stage[data-look]'
+  const lookStyle = readFileSync(join(MODULES_DIR, '../storybook/page.css'), 'utf8')
+  const without = css => css.replace(/\/\*[\s\S]*?\*\//g, '')
+  const selectorsOf = css => (without(css).replace(/@[^{]+\{/g, '').match(/[^{}]+(?=\{)/g) ?? []).flatMap(list => list.split(',')).map(part => part.trim())
+  for (const selector of selectorsOf(lookStyle)) assert.ok(selector.startsWith(LOOK), `page.css: "${selector}" must start with ${LOOK}`)
+  for (const { manifest: { id, look }, files } of modules) {
     const text = asset => asset.bytes.toString('utf8')
     const all = [...files.phone, ...files.tv]
     for (const [path, asset] of all.filter(([name]) => name.endsWith('.js'))) {
@@ -155,9 +161,11 @@ test('every game in the repo loads, and its panels are safe for the pages they r
       assert.doesNotMatch(code, /\b(?:const|let|class|async|await)\b|=>|`/, `${path}: the TV's browser is old`)
     }
     for (const [path, asset] of all.filter(([name]) => name.endsWith('.css'))) {
-      const css = text(asset).replace(/\/\*[\s\S]*?\*\//g, '')
-      const selectors = css.replace(/@[^{]+\{/g, '').match(/[^{}]+(?=\{)/g) ?? []
-      for (const selector of selectors.flatMap(list => list.split(',')).map(part => part.trim())) {
+      const css = without(text(asset))
+      const isDressed = look !== undefined && path.endsWith('/screen.css')
+      assert.equal(text(asset).includes(lookStyle), isDressed, path)
+      // What's left of it is the game's own, which never leaves its panel.
+      for (const selector of selectorsOf(isDressed ? text(asset).replace(lookStyle, '') : text(asset))) {
         assert.ok(selector.startsWith(`.game-${id}`) || /^(from|to|\d+%)$/.test(selector), `${path}: "${selector}" must start with .game-${id}`)
       }
       if (path.endsWith('/screen.css')) assert.doesNotMatch(css, /(?:^|[;{\s])(?:(?:row-|column-)?gap|inset)\s*:|position\s*:\s*fixed/, path)
