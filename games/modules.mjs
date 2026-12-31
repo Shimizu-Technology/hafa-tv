@@ -86,8 +86,9 @@ export function validateManifest(manifest, folder) {
   check(Array.isArray(needs) && needs.every(need => NEEDS.includes(need)), `needs may only name ${NEEDS.join(', ')}`)
   check(kind === 'turns' || kind === 'live', 'kind must be turns or live')
   check(thumb === undefined || (kind === 'live' && THUMBS.includes(thumb)), `thumb is for a live game, and one of ${THUMBS.join(', ')}`)
-  check(body === undefined || (kind === 'live' && hasKeys(body, ['sit']) && typeof body.sit === 'boolean'),
-    'body is for a live game played in front of a camera, and it is { "sit": true } or { "sit": false }')
+  check(body === undefined || (kind === 'live' && typeof body?.sit === 'boolean' &&
+    (hasKeys(body, ['sit']) || (hasKeys(body, ['sit', 'mirror']) && body.mirror === 'large'))),
+    'body needs a live game, a boolean sit, and may ask for a large camera picture')
   check(Array.isArray(options) && options.length <= 3 && new Set(options.map(row => row?.key)).size === options.length,
     'options must be at most 3 different rows')
   for (const [i, all] of options.entries()) {
@@ -176,6 +177,8 @@ export async function loadModule(dir, folder) {
 
   const manifest = parseJson(bytes.get('game.json'), 'game.json')
   validateManifest(manifest, folder)
+  // This switch belongs to the server's picture route, outside the serialized room registry.
+  if (manifest.body?.mirror) Object.defineProperty(manifest.body, 'mirror', { enumerable: false, writable: false, configurable: false })
   const listed = new Set(['game.json', 'rules.mjs', manifest.icon, ...manifest.phone, ...manifest.tv, ...manifest.server])
   for (const file of listed) must(bytes.has(file), 'missing-file', `${file} is listed but isn't there`)
   for (const file of names) must(listed.has(file), 'unlisted-file', `${file} isn't in game.json`)
@@ -216,6 +219,14 @@ export async function loadModule(dir, folder) {
     [`/games/${manifest.id}/${file}`, { type: TYPES[ending(file)], bytes: bytes.get(file) }]))
   const files = { phone: web(manifest.phone), tv: web(manifest.tv) }
   if (manifest.body) addBodyFiles(manifest.id, files)
+  // The manifest is the single switch for both ends. Only the camera phone learns its upload format.
+  if (manifest.body?.mirror === 'large') {
+    const phone = rules.phone
+    rules = { ...rules, phone(state, context) {
+      const view = phone(state, context)
+      return view?.body?.role === 'camera' ? { ...view, body: { ...view.body, picture: 'large' } } : view
+    } }
+  }
   const data = Object.fromEntries(manifest.server.filter(file => ending(file) === 'json').map(file =>
     [file.slice(file.lastIndexOf('/') + 1, -5), parseJson(bytes.get(file), file)]))
   return { manifest, rules, data, files }

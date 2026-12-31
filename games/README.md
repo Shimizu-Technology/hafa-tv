@@ -101,6 +101,11 @@ The camera phone can send small pictures so that whoever plays sees themselves o
 
 The picture is gone when the camera is off, the round, the game or the room is over, the seat's connection or the TV's page is another one or gone, or nothing new came for 2 s. The server reads the parts of the JPEG, leaves out whatever a phone writes beside the picture, and never decodes it.
 
+Silly Mirror declares `"body": { "sit": true, "mirror": "large" }` in its manifest. Its camera may send baseline JPEGs at 640 × 480 or 480 × 640, up to 96 KiB and 12 a second, during play. The camera worker takes the JPEG and the two small outlines from the same capture. The request carries the outlines, aspect and age in `X-Hafa-Pose`. The signed TV stream gets those numbers only in the separate picture event. A large-picture address returns its exact JPEG or 404, so a newer picture can never inherit the old one's joints. The camera sends an empty readiness check before capturing each large JPEG. The server waits for the signed TV to fetch the previous picture, with a 400 ms limit if it misses the event. On a slower connection the camera encodes to a smaller byte budget so pose input has room. Other games keep their small pictures and existing event shape.
+
+The TV holds one large picture at a time, with up to two seconds of images during the echo trick. Changing tricks or leaving the round clears that history and cancels the pending image. Turning the camera off or choosing Outline only clears the current picture and the echoes. The rest and results use drawn figures.
+
+
 ### Choosing and starting a game
 
 Three screens can choose a game, change its settings and start it. They follow the same rules, the last one wins, and every page is sent the result.

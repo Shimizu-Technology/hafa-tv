@@ -1,4 +1,4 @@
-// The small picture of whoever stands in front of the camera, on its way from the camera page to the TV. It shows a
+// The picture of whoever stands in front of the camera, on its way from the camera page to the TV. It shows a
 // family in their living room, so there's only ever one of it, the newest, and only here in memory:
 //
 //   the camera page -> POST /api/mirror (http.mjs) -> hub.mirror() (stream.mjs) -> createMirror() here
@@ -10,9 +10,11 @@ import { randomBytes } from 'node:crypto'
 import { isFar } from './far/seat.mjs'
 
 export const MIRROR_MAX_BYTES = 32 * 1024
+export const LARGE_PICTURE_MAX_BYTES = 96 * 1024
 export const MIRROR_PER_SEC_LIMIT = 12
 export const MIRROR_READ_MS = 1_000 // One that takes longer to arrive is too old to be a mirror.
 export const MIRROR_QUIET_MS = 2_000
+const TV_READ_MS = 400
 
 // `n` counts up on each connection, also when a picture failed, so a late one never comes back over a newer one.
 const SEND_ADDRESS = /^\/api\/mirror\?connection=([\w-]{1,64})&round=([1-9]\d{0,8})&n=([1-9]\d{0,8})$/
@@ -39,9 +41,10 @@ const EOI = 0xd9
 const NEEDED = [DQT, DHT, SOF0]
 const isExtra = marker => (marker >= 0xe0 && marker <= 0xef) || marker === 0xfe
 
-function hasRightSize(part) {
+function hasRightSize(part, large) {
   if (part.length !== 19 || part[4] !== 8 || part[9] !== 3) return false
   const [height, width] = [part.readUInt16BE(5), part.readUInt16BE(7)]
+  if (large) return (width === 480 && height === 640) || (width === 640 && height === 480)
   return (width === 240 && height === 320) || (width === 320 && height === 240)
 }
 
@@ -55,11 +58,11 @@ function isOneScan(bytes, from) {
   return false
 }
 
-// The JPEG as the TV gets it, or null when it isn't a plain one of 240 x 320 or 320 x 240. It's read part by part and
+// The JPEG as the TV gets it, or null when it isn't a plain one in the game's declared size. It's read part by part and
 // never decoded. Only what draws the picture is copied: whatever a phone writes beside it (a place, a time, the
 // device, a smaller picture, words) stays out.
-export function cleanPicture(bytes) {
-  if (bytes.length < 4 || bytes.length > MIRROR_MAX_BYTES || bytes[0] !== 0xff || bytes[1] !== 0xd8) return null
+export function cleanPicture(bytes, large = false) {
+  if (bytes.length < 4 || bytes.length > (large ? LARGE_PICTURE_MAX_BYTES : MIRROR_MAX_BYTES) || bytes[0] !== 0xff || bytes[1] !== 0xd8) return null
   const parts = [bytes.subarray(0, 2)]
   const seen = new Set()
   for (let at = 2; at + 4 <= bytes.length;) {
@@ -71,7 +74,7 @@ export function cleanPicture(bytes) {
       const isWhole = NEEDED.every(one => seen.has(one)) && part.length === 14 && part[4] === 3 && isOneScan(bytes, end)
       return isWhole ? Buffer.concat([...parts, bytes.subarray(at)]) : null
     }
-    if (marker === SOF0 && (seen.has(SOF0) || !hasRightSize(part))) return null
+    if (marker === SOF0 && (seen.has(SOF0) || !hasRightSize(part, large))) return null
     if (NEEDED.includes(marker) || marker === DRI) parts.push(part)
     else if (!isExtra(marker)) return null
     seen.add(marker)
@@ -84,6 +87,22 @@ export function cleanPicture(bytes) {
 
 // Pier Run, and every game with "body" in its game.json. All of them keep the camera's seat in `state.camera`.
 const hasCamera = ({ kind }, games) => kind === 'pier' || Boolean(games?.get(kind)?.body)
+
+export const takesLargePicture = state => state?.games?.get(state.game?.kind)?.body?.mirror === 'large'
+const canShowLarge = ({ game: { state } }) => state?.step === 'play' && state.on && !state.closed && !state.turning
+
+// The outline belongs to the same capture as the JPEG. Only this small, fixed shape can accompany it.
+export function readPicturePose(header) {
+  if (typeof header !== 'string' || header.length > 230) return null
+  const fields = header.split(',')
+  if (fields.length !== 54 || !fields.every(field => /^(?:-1|0|[1-9][0-9]{0,2})$/.test(field))) return null
+  const [wide, age, ...joints] = fields.map(Number)
+  if (wide < 40 || wide > 250 || age < 0 || age > 750 || joints.some(n => n > 100)) return null
+  for (let i = 0; i < joints.length; i += 2) {
+    if ((joints[i] < 0) !== (joints[i + 1] < 0)) return null
+  }
+  return { wide, age, joints }
+}
 
 // Whose device is the game's camera right now: from "getting ready" until the camera is off or the game is over.
 export const cameraSeat = state => (state?.status === 'playing' && state.game && hasCamera(state.game, state.games) ? state.game.state?.camera ?? null : null)
@@ -108,9 +127,9 @@ export function createMirror({ now, here, changed, autoTimer = true, newName = (
   const isLate = ({ connection, n }) => last?.connection === connection && n <= last.n
 
   function isStillRight(state) {
-    const { seat, connection, round } = picture
+    const { seat, connection, round, pose } = picture
     const player = state?.players.find(({ id }) => id === seat)
-    return cameraSeat(state) === seat && state.stageNumber === round && player?.connected === true && player.connectionId === connection
+    return cameraSeat(state) === seat && (!pose || canShowLarge(state)) && state.stageNumber === round && player?.connected === true && player.connectionId === connection
   }
 
   return {
@@ -120,12 +139,13 @@ export function createMirror({ now, here, changed, autoTimer = true, newName = (
     refuse(state, player, ask) {
       if (!here()) return 'no-tv'
       if (isFar(player) || cameraSeat(state) !== player.id) return 'not-camera'
-      if (ask.round !== state.stageNumber) return 'old-round'
+      if (ask.round !== state.stageNumber || (takesLargePicture(state) && !canShowLarge(state))) return 'old-round'
       return isLate(ask) ? 'old-number' : null
     },
-    keep(player, { connection, round, n }, bytes) {
+    waiting: () => Boolean(picture?.pose && !picture.read && now() - picture.at < TV_READ_MS),
+    keep(player, { connection, round, n }, bytes, pose = null) {
       last = { connection, n }
-      picture = { bytes, seat: player.id, connection, round, at: now() }
+      picture = { bytes, seat: player.id, connection, round, at: now(), pose }
       number += 1
       name ??= newName()
       clearTimeout(timer)
@@ -138,7 +158,7 @@ export function createMirror({ now, here, changed, autoTimer = true, newName = (
     // "Outline only". One that's still on its way is late now, and isn't taken any more.
     off(state, player, { connection, n }) {
       if (!here()) return 'no-tv'
-      if (cameraSeat(state) !== player.id) return 'not-camera'
+      if (isFar(player) || cameraSeat(state) !== player.id) return 'not-camera'
       if (isLate({ connection, n })) return 'old-number'
       last = { connection, n }
       drop()
@@ -158,9 +178,16 @@ export function createMirror({ now, here, changed, autoTimer = true, newName = (
       const n = picture ? number : 0
       if (n === told) return null
       told = n
-      return n === 0 ? { n } : { n, src: `/mirror/${name}/${n}` }
+      if (n === 0) return { n }
+      const src = `/mirror/${name}/${n}`
+      const { pose, round, at } = picture
+      return pose ? { n, src, round, wide: pose.wide, age: pose.age + Math.max(0, Math.round(now() - at)), joints: pose.joints } : { n, src }
     },
-    // A slow TV asks for one that has been replaced by now. Then it gets the newest, and never an older one.
-    find: ask => (picture && ask.name === name && ask.number <= number ? picture.bytes : null),
+    // Small pictures can substitute the newest. Large pictures must match the exact outline sent with their URL.
+    find(ask) {
+      if (!picture || ask.name !== name || (picture.pose ? ask.number !== number : ask.number > number)) return null
+      picture.read = true
+      return picture.bytes
+    },
   }
 }
