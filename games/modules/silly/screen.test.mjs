@@ -5,7 +5,12 @@ import { pretendBodyTv } from '../../test-body.mjs'
 async function booth() {
   const page = await pretendBodyTv(new URL('.', import.meta.url))
   const { panel, window } = page
-  const canvas = page.root.children[0].children[0].getContext()
+  const listeners = new Map()
+  panel.unmount()
+  window.document.addEventListener = (event, fn) => listeners.set(event, fn)
+  window.document.removeEventListener = event => listeners.delete(event)
+  panel.mount(page.root, page.ctx)
+  const canvas = page.root.children.at(-1).children[0].getContext()
   let clears = 0
   canvas.clearRect = () => { clears++ }
   const img = []
@@ -45,7 +50,11 @@ async function booth() {
     return img.find(picture => picture.src === src)
   }
   panel.update(props)
-  return { panel, props, at, send, move, active, img, clears: () => clears }
+  const hide = hidden => {
+    window.document.hidden = hidden
+    listeners.get('visibilitychange')?.()
+  }
+  return { panel, props, at, send, move, active, img, hide, clears: () => clears }
 }
 
 test('echo holds two seconds at most, with a bounded number of images', async () => {
@@ -149,5 +158,26 @@ test('an expired notice cannot displace an eligible image queued behind a decode
   send(4, 2000)
   decoding.onload()
   assert.equal(img.at(-1).src, '/mirror/synthetic/2')
+  panel.unmount()
+})
+
+test('hiding the TV clears the echo, the canvas and its outstanding decode', async () => {
+  const { panel, move, send, active, hide, clears } = await booth()
+  move(4)
+  send().onload()
+  send().onload()
+  move(4)
+  const arrives = send().onload
+  assert.equal(active().length, 3)
+  const before = clears()
+  hide(true)
+  assert.equal(clears(), before + 1)
+  assert.equal(active().length, 0)
+  arrives()
+  assert.equal(send(), undefined)
+  hide(false)
+  assert.equal(active().length, 0)
+  send().onload()
+  assert.equal(active().length, 1)
   panel.unmount()
 })

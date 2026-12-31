@@ -7,11 +7,11 @@ const [COSTUME, STRETCH, WAVES, LIGHT, ECHO, SEA, TWINS, PARROT] = TRICKS.map((_
 const handTrack = () => ({ base: null, calm: null, anchor: null, held: 0, seen: -Infinity, first: null, angle: 0, angleBase: 0, angleAnchor: 0, drift: 0, rawAnchor: null, settle: 0,
   recent: [], excursion: 0, armed: true })
 const fresh = () => ({ seen: -Infinity, changedAt: -Infinity, clap: false, wiggle: 0, motionMs: 0, paid: 0,
-  charge: 0, costume: 0, parrot: 0, birdAt: -Infinity, hands: [handTrack(), handTrack()], centre: handTrack(), shape: null, noise: 0, value: 0 })
+  charge: 0, costume: 0, parrot: 0, birdAt: -Infinity, hands: [handTrack(), handTrack()], centre: handTrack(), shape: null, noise: 0, value: 0, apart: null })
 
 const distance = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1])
 
-function follow(hand, point, torso, at, dt, angle = 0) {
+function follow(hand, point, torso, at, dt, angle = 0, wrist = true) {
   if (!point) return null
   if (at - hand.seen > 600) Object.assign(hand, handTrack())
   hand.seen = at
@@ -20,7 +20,8 @@ function follow(hand, point, torso, at, dt, angle = 0) {
   hand.calm = hand.calm ? point.map((n, i) => hand.calm[i] + (n - hand.calm[i]) * blend) : point
   hand.angle = hand.first === null ? angle : hand.angle + (angle - hand.angle) * blend
   hand.first ??= at
-  if (at - hand.first <= 400) {
+  // Between booths a wrist can already be raised. Let a lowered wrist set its new rest.
+  if (at - hand.first <= 400 || wrist && hand.calm[1] > hand.base[1] + torso * 0.05) {
     hand.base = hand.calm
     hand.angleBase = hand.angle
   }
@@ -28,13 +29,19 @@ function follow(hand, point, torso, at, dt, angle = 0) {
   const travel = distance(hand.calm, hand.base) / torso
   const lift = (hand.base[1] - hand.calm[1]) / torso
   const moving = travel >= 0.23 && Math.abs(turn) >= 4
-  if (travel <= 0.19 && Math.abs(turn) < 5) hand.armed = true
+  if (travel <= 0.21 && Math.abs(turn) < 7) hand.armed = true
   hand.excursion = moving ? hand.excursion + dt : 0
 
   // Measure travel between filtered positions. A burst of noisy readings cannot earn a sweep.
   while (hand.recent.length && at - hand.recent[0].at > 950) hand.recent.shift()
   const sweep = hand.recent.some(sample => at - sample.at >= 140 &&
     Math.abs(hand.angle - sample.angle) >= 7 && distance(hand.calm, sample.point) >= torso * 0.16)
+  const sideSweep = wrist && hand.recent.some(sample => {
+    const age = at - sample.at
+    const sideways = Math.abs(hand.calm[0] - sample.point[0]) / torso
+    return age >= 100 && age <= 540 && (sideways >= 0.13 && Math.abs(hand.angle - sample.angle) >= 3 ||
+      sideways >= 0.22 && hand.angle >= 62 && sample.angle >= 62)
+  })
   hand.recent.push({ at, point: hand.calm, angle: hand.angle })
   if (!hand.anchor) {
     hand.anchor = hand.calm
@@ -52,7 +59,8 @@ function follow(hand, point, torso, at, dt, angle = 0) {
     hand.rawAnchor = point
     hand.settle = 0
   } else hand.settle += dt
-  return { travel, lift, turn, angle: hand.angle, sweep, still: hand.held >= 300, settled: hand.settle >= 320 }
+  return { travel, lift, turn, angle: hand.angle, sweep, sideSweep, still: hand.held >= 300, settled: hand.settle >= 320,
+    sideways: Math.abs(hand.calm[0] - hand.base[0]) / torso }
 }
 
 function begin({ people, random }) {
@@ -83,20 +91,27 @@ function gesture(one, place, trick, dt) {
     return follow(one.hands[i], w && s && [(w[0] - s[0]) * 1.25, w[1] - s[1]], torso, at, dt, angles[i])
   })
   const middle = a && b && [(a[0] + b[0]) * 0.65, (a[1] + b[1]) / 2]
-  const sway = follow(one.centre, middle, torso, at, dt, place.lean + place.side)
+  const sway = follow(one.centre, middle, torso, at, dt, place.lean + place.side, false)
   const hand = predicate => hands.some(move => move && move.angle >= 18 && predicate(move))
   const angleFloor = one.noise > 0.12 ? 18 : 14
   const lifting = move => move && move.lift >= 0.15 + noise && move.turn >= 3 && move.angle >= angleFloor
   const bending = move => move && (move.angle >= 18 || (move.angle >= angleFloor && move.lift >= 0.19))
   const sweep = hand(move => move.sweep && move.travel >= 0.16 + noise)
+  const softSweep = move => move?.sideSweep && move.angle >= angleFloor && one.noise < 0.10
   const lift = Math.max(0, ...hands.map(move => lifting(move) ? move.lift - noise : 0))
   const lifted = hands.some(move => lifting(move) && move.settled)
   const higher = hand(move => lifting(move) && move.settled)
   const posed = hand(move => move.travel >= 0.2 + noise && Math.abs(move.turn) >= 7 && move.settled)
   if (trick === COSTUME) {
-    const close = left && right && distance(left, right) < Math.max(7, torso * 0.56)
-    const clap = Boolean(close && hand(move => move.travel >= 0.24 + noise && move.turn >= 8))
-    const wave = hands.some((move, i) => bending(move) && move.travel >= 0.23 + noise && one.hands[i].armed && one.hands[i].excursion >= 160 && move.settled)
+    const apart = left && right ? distance(left, right) / torso : null
+    if (apart !== null) one.apart = Math.max(apart, (one.apart ?? apart) - dt / 4000)
+    const close = apart !== null && apart < Math.max(7 / torso, 0.56)
+    const together = close && one.apart - apart >= 0.42 + noise
+    const clap = Boolean(together || close && hand(move => move.travel >= 0.24 + noise && move.turn >= 8))
+    const wave = hands.some((move, i) => move && one.hands[i].armed && (
+      bending(move) && move.sweep && move.travel >= 0.23 + noise && one.hands[i].excursion >= 160 && one.noise < 0.12 ||
+      softSweep(move)
+    ))
     if ((wave || clap && !one.clap) && at - one.changedAt >= 700) {
       one.costume = (one.costume + 1) % 6
       one.changedAt = at
@@ -121,10 +136,13 @@ function gesture(one, place, trick, dt) {
   }
   const perchedOut = one.parrot > 0 && hand(move => move.travel >= 0.2 + noise && Math.abs(move.turn) >= 7 && move.settled)
   const swaying = sway?.sweep && sway.travel >= 0.16 + noise
-  const moving = trick === STRETCH ? (higher || lifted && one.noise < 0.10) : swaying || sweep
-  one.motionMs = moving ? one.motionMs + dt : 0
-  const target = one.motionMs < 520 ? 0
-    : trick === STRETCH ? Math.max(0, Math.min(100, (lift - 0.17) * 180)) : 55
+  const smallSway = sway && one.noise < 0.12 && sway.sideways >= 0.11 + noise && Math.abs(sway.turn) >= 3
+  const raising = move => lifting(move) && move.lift >= 0.18 + noise && move.turn >= 5 && move.angle >= 16
+  const moving = trick === STRETCH ? hands.some(raising) : trick === WAVES ? swaying || smallSway : sweep || hands.some(softSweep)
+  // A brief gap in the signal spends accumulated movement instead of restarting the gesture.
+  one.motionMs = Math.max(0, Math.min(480, one.motionMs + (moving ? dt : -dt)))
+  const target = one.motionMs < 260 ? 0
+    : trick === STRETCH ? Math.max(0, Math.min(100, (lift - 0.13) * 185)) : 55
   one.wiggle += (target - one.wiggle) * dt / (dt + 220)
   const charge = Math.round(one.wiggle / 5) * 5
   if (charge === 0 || Math.abs(charge - one.charge) >= 10) one.charge = charge

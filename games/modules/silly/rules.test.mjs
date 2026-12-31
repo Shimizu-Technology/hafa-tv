@@ -92,7 +92,8 @@ test('joining in earns more giggles than idle, arms up or waving through all eig
 
 test('recorded camera tremble cannot change hats, flush a perched bird, or drive the tricks', async t => {
   for (const times of [1, 1.5]) for (const torso of [12, 21]) for (const noisyAngles of [false, true]) {
-    let hats = 0, landings = 0, departures = 0, last = 0, distortion = 0
+    let hats = 0, landings = 0, departures = 0, last = 0
+    const peaks = Array(8).fill(0)
     const a = await play({ torso, trembles: times, noisyAngles, change: () => () => ({}), observe([, trick, , [[hat, charge, parrot]]]) {
       if (trick === 0 && hat !== last) hats++
       if (trick === 7 && parrot !== last) {
@@ -100,12 +101,36 @@ test('recorded camera tremble cannot change hats, flush a perched bird, or drive
         if (last) departures++
       }
       last = trick === 0 ? hat : trick === 7 ? parrot : 0
-      distortion = Math.max(charge, distortion)
+      peaks[trick] = Math.max(charge, peaks[trick])
     } })
-    t.diagnostic(JSON.stringify({ times, torso, noisyAngles, hats, landings, departures, distortion, giggles: a.result.score }))
+    t.diagnostic(JSON.stringify({ times, torso, noisyAngles, hats, landings, departures, peaks, giggles: a.result.score }))
     assert.ok(hats === 0 && landings === 1 && departures === 0)
     assert.ok(a.result.score <= 8)
-    assert.ok(distortion <= 10)
+    assert.ok(Math.max(...peaks) <= 10)
+  }
+})
+
+test('quiet players still get at most two hats per minute on average across shuffled rounds', async t => {
+  for (const times of [1, 1.5]) {
+    const groups = []
+    for (const torso of [12, 16, 21]) for (const raised of [false, true]) {
+      let hats = 0
+      for (const seed of [13, 37, 59, 71, 149, 237]) {
+        let last = 0
+        await play({ torso, seed, trembles: times, noisyAngles: true,
+          change: () => () => raised ? { left: [408, 137] } : {},
+          observe([, trick, , [[hat]]]) {
+            if (trick !== 0) return
+            if (hat !== last) hats++
+            last = hat
+          },
+        })
+      }
+      groups.push({ torso, raised, hats })
+    }
+    t.diagnostic(`${times}× jitter, hats per minute: ${JSON.stringify(groups)}`)
+    assert.ok(groups.every(group => group.hats <= 4))
+    assert.ok(groups.reduce((sum, group) => sum + group.hats, 0) / groups.length <= 2)
   }
 })
 

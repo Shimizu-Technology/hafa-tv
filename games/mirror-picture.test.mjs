@@ -416,6 +416,11 @@ test('large pictures stay with the signed TV, on the exact pose and the current 
 
   assert.equal((await house.get(two.src)).status, 200)
   assert.deepEqual(await codeOf(probe(camera)), [200, undefined])
+  assert.deepEqual(await codeOf(camera.picture(sized(90), { headers: { 'X-Hafa-Picture-Check': '1' } })), [400, 'invalid-picture'],
+    'the readiness check cannot carry bytes even when the camera may send a picture')
+  assert.deepEqual(await codeOf(camera.picture(Buffer.alloc(0), {
+    round: state().stageNumber - 1, headers: { 'X-Hafa-Picture-Check': '1' },
+  })), [409, 'old-round'])
   assert.equal((await house.get(two.src)).status, 200, 'a readiness check does not clear the picture')
   for (const ms of [50, 150, 300]) {
     const shot = sized(ms % 127)
@@ -433,10 +438,16 @@ test('large pictures stay with the signed TV, on the exact pose and the current 
 })
 
 test('the large picture takes nothing from a shared or unknown network', LIMIT, async t => {
-  const { camera, tv } = await openHouse(t, { game: 'silly', sharedPeer: null })
-  assert.deepEqual(await codeOf(camera.picture(Buffer.alloc(0))), [403, 'home-only'])
-  assert.deepEqual(await codeOf(camera.picture(makePicture({ width: 640, height: 480 }), { headers: largeHeaders })), [403, 'home-only'])
-  assert.deepEqual(tv.heard, [])
+  for (const sharedPeer of ['127.0.0.1', null]) {
+    const { camera, tv, state } = await openHouse(t, { game: 'silly', sharedPeer })
+    assert.equal((await camera.act('camera', { on: 'yes' })).status, 200)
+    assert.equal((await camera.command({ type: 'skip', stage: state().stageNumber })).status, 200)
+    assert.equal(state().game.state.step, 'play')
+    assert.deepEqual(await codeOf(camera.picture(Buffer.alloc(0), { headers: { 'X-Hafa-Picture-Check': '1' } })), [403, 'home-only'])
+    assert.deepEqual(await codeOf(camera.picture(Buffer.alloc(0))), [403, 'home-only'])
+    assert.deepEqual(await codeOf(camera.picture(makePicture({ width: 640, height: 480 }), { headers: largeHeaders })), [403, 'home-only'])
+    assert.deepEqual(tv.heard, [])
+  }
 })
 
 test('without Pier Run, and in it before anybody is the camera, no phone may send one', LIMIT, async t => {
@@ -787,7 +798,7 @@ test('every look at the room drops a picture that isn’t the camera’s any mor
   mirror.keep(PLAYER, ASK, makePicture())
   mirror.check(STATE)
   assert.ok(isThere())
-  t.mock.timers.tick(MIRROR_QUIET_MS - 1)
+  t.mock.timers.tick(1_999)
   assert.ok(isThere())
   t.mock.timers.tick(1)
   assert.ok(!isThere())
@@ -804,7 +815,7 @@ test('every look at the room drops a picture that isn’t the camera’s any mor
   }
   // With a clock that jumped while no timer ran.
   mirror.keep(PLAYER, ASK, makePicture())
-  time += MIRROR_QUIET_MS
+  time += 2_000
   mirror.check(STATE)
   assert.ok(!isThere())
 })
