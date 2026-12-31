@@ -72,7 +72,7 @@ test('natural gestures through camera processing, with delay, dropped frames and
 })
 
 test('repeating one lazy strategy scores far less than playing across the deck', t => {
-  const rows = []
+  const rows = [], failures = []
   for (const mode of ['honest', 'still', 'up', 'wave', 'jump']) {
     let hits = 0, freeze = 0, total = 0
     const byKind = Array(MOVES.length).fill(0)
@@ -87,13 +87,14 @@ test('repeating one lazy strategy scores far less than playing across the deck',
     }
     rows.push(`${mode} | ${hits}/${total} | ${freeze}/30`)
     t.diagnostic(`${mode}: ${byKind.join(',')}`)
-    if (mode === 'honest') assert.ok(hits >= total * 0.9, rows.at(-1))
-    else {
+    if (mode === 'honest') {
+      if (hits < total * 0.9) failures.push(rows.at(-1))
+    } else {
       const ceiling = { still: 0.06, up: 0.28, wave: 0.40, jump: 0.26 }
-      assert.ok(hits <= total * ceiling[mode], rows.at(-1))
-      if (mode === 'jump') assert.equal(freeze, 0, rows.at(-1))
+      if (hits > total * ceiling[mode] || mode === 'jump' && freeze > 0) failures.push(rows.at(-1))
     }
   }
+  assert.deepEqual(failures, [])
   t.diagnostic(['Strategy | Moves scored | Freeze scored', ...rows].join('\n'))
 })
 

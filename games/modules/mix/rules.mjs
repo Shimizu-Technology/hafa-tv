@@ -104,7 +104,7 @@ export function begin({ people, little, random }) {
 function finish(round, card, at) {
   card.resolved = at
   if (!card.boss) card.phase = REACT
-  const lanes = card.lanes.map(lane => lane.hit ? HIT : lane.eligible && lane.span >= 600 && lane.hole <= 700 && card.until - lane.at <= 440 ? MISS : AWAY)
+  const lanes = card.lanes.map(lane => lane.hit ? HIT : lane.eligible && lane.span >= 600 && lane.hole <= 580 && !lane.lost && card.until - lane.at <= 440 ? MISS : AWAY)
   const value = card.kind === POP && card.variant && !card.boss ? 3 : 1
   card.lanes.forEach((lane, i) => {
     lane.outcome = lanes[i]
@@ -133,6 +133,11 @@ function judge(round, card, places, at) {
   for (const [i, lane] of card.lanes.entries()) {
     const place = places[i]
     const when = place?.seenAt
+    if (at >= card.since + (card.boss ? BOSS_READ : CUE_MS)) {
+      if (!place?.here) lane.missingSince ??= at
+      if (lane.missingSince !== undefined && at - lane.missingSince >= 550) lane.lost = true
+      if (place?.here) lane.missingSince = undefined
+    }
     if (when < card.since || when > card.until || !place?.here) continue
     const way = round.people === 2 ? (i === 0 ? -1 : 1) : card.way
     const ms = when - card.since + (card.boss ? CUE_MS - BOSS_READ : 0)

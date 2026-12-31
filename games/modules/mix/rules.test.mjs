@@ -59,7 +59,7 @@ test('a missed card returns slower in its other version, and the round never run
   const round = begin({ people: 1, random: mulberry32(2) })
   for (let at = STEP_MS; at <= 90_010; at += STEP_MS) {
     for (const lane of round.current.lanes) Object.assign(lane, { eligible: true, span: 700, at })
-    play(round, [], { at })
+    play(round, [{ here: true, seenAt: -Infinity }], { at })
   }
   assert.ok(round.cards.length >= MIN_TURNS && round.cards.length <= MAX_TURNS)
   assert.equal(round.shells, 0)
@@ -292,6 +292,15 @@ test('a few glimpses or a lost second of the move cannot crack a coconut', () =>
   play(gone, [], { at: 4650 })
   assert.equal(gone.current.lanes[0].outcome, AWAY)
   assert.equal(gone.shells, 5)
+
+  // The last look was fairly recent, but tracking was lost during the grace
+  // period. Sparse frames alone do not describe this kind of absence.
+  const lost = duckRound()
+  for (let at = 1600; at <= 2700; at += 100) play(lost, [duckPlace(at)], { at })
+  play(lost, [], { at: 2730 })
+  play(lost, [], { at: 3350 })
+  assert.equal(lost.current.lanes[0].outcome, AWAY)
+  assert.equal(lost.shells, 5)
 })
 
 test('a known pose needs fresh confirmation after a gap and a paused card reads anew', () => {
