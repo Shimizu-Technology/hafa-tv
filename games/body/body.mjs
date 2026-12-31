@@ -63,10 +63,13 @@ const clean = value => JSON.parse(JSON.stringify(value))
 //   play(round, places, { at, left, random })            30 times a second while somebody is there. ms since the start, ms left
 //   show(round)                                          -> the numbers the TV's panel gets, lists in lists
 //   isDone(round)                                        optional: true ends the round before its time
+//   lastRound(state)                                     optional: a game with a scorecard spanning rounds ends when it's full
+//   continuous                                           optional: keep playing across round boundaries, without a rest
+//   settling(round)                                      optional: an action already made plays out through camera gaps
 //   result(round)                                        -> { score, each: [a, b], ... } plain data for `line` and the TV
 //   line(results)                                        -> one friendly, true line about the last one of them
 //   tv(state)                                            optional: more for the TV's view, such as an option
-export function bodyGame({ sit, seconds, unit, thumb = false, begin, play, show, isDone = () => false, result, line, tv: own = () => ({}) }) {
+export function bodyGame({ sit, seconds, unit, thumb = false, begin, play, show, isDone = () => false, lastRound = state => state.round >= ROUNDS, settling = () => false, continuous = false, result, line, tv: own = () => ({}) }) {
   if (typeof sit !== 'boolean' || !(seconds >= 30 && seconds <= MOST_SECONDS)) throw new TypeError(`a body game needs sit and 30 to ${MOST_SECONDS} seconds`)
   const PLAY_STEPS = seconds * 30
 
@@ -111,12 +114,15 @@ export function bodyGame({ sit, seconds, unit, thumb = false, begin, play, show,
     return [first, seats.find(({ colorSlot }) => colorSlot !== first)?.colorSlot ?? (first + 4) % 8]
   }
 
-  const isLast = state => state.round >= ROUNDS
+  const isLast = state => (continuous && Boolean(state.stopping)) || lastRound(state)
   const toCamera = (state, now, off = false) => ({ ...state, step: 'camera', camera: null, on: false, off, closed: false, turning: false, thumb: null, dueAt: now + CAMERA_MS })
   const toMeet = (state, meets = 1) => ({ ...state, step: 'meet', on: true, off: false, thumb: null, middles: null, meets, dueAt: null })
   const toEnd = state => ({ ...state, step: 'over', dueAt: null })
-  // The only way into a round, so there's never a seventh.
-  const toPlay = (state, seats) => (isLast(state) ? toEnd(state) : { ...state, step: 'play', round: state.round + 1, slots: slotsNow(state, seats), shown: false, dueAt: null })
+  // The only way into a round, so the game stops at its round limit.
+  const toPlay = (state, seats) => (isLast(state) ? toEnd(state) : {
+    ...state, step: 'play', round: state.round + 1, slots: slotsNow(state, seats), shown: false, dueAt: null,
+    ...(continuous ? { continued: state.step === 'play' } : {}),
+  })
   const toRest = (state, now, breathMs = state.camera ? CAMERA_BREATH_MS : THUMB_BREATH_MS) => ({ ...state, step: 'rest', breathAt: now + breathMs, breathMs, dueAt: null })
   // After the last round nobody needs a camera any more, so the rest just goes on without one.
   const withoutCamera = (state, now) => toRest({ ...state, camera: null, on: false }, now, Math.max(1_000, state.breathAt - now))
@@ -142,6 +148,7 @@ export function bodyGame({ sit, seconds, unit, thumb = false, begin, play, show,
         : { ...state, shown: true, results: [...state.results, { ...outcome.result, by: state.thumb ?? state.camera, camera: state.camera !== null }] }
       if (gone) Object.assign(next, { camera: null, on: false, closed: false })
       if (gone && !isLast(next)) return to(toCamera(next, now, true))
+      if (continuous && !isLast(next)) return to(outcome.why === 'lost' ? toMeet(next) : toPlay(next, seats))
       return to(toRest({ ...next, thumb: isHere(seats, state.thumb) ? state.thumb : null }, now))
     }
     if (gone && !isLast(state)) return to(toCamera(state, now, true))
@@ -197,7 +204,10 @@ export function bodyGame({ sit, seconds, unit, thumb = false, begin, play, show,
     // The first screen goes by with OK on the remote. A phone has its buttons there.
     if (state.step === 'ready') return by === 'crown' ? { refuse: 'not-now' } : { state: toCamera(state, now), window: true }
     if (state.step === 'meet') return { state: toPlay(state, seats), window: true }
-    if (state.step === 'play') return { state: toRest(state, now), window: true }
+    if (state.step === 'play') {
+      if (continuous) return state.stopping ? { refuse: 'not-now' } : { state: { ...state, stopping: true }, window: false }
+      return { state: toRest(state, now), window: true }
+    }
     // With nobody to play, the phones have their buttons.
     if (state.step === 'rest' && (isLast(state) || hasPlayer(state, seats))) return { state: toPlay(state, seats), window: true }
     return { refuse: 'not-now' }
@@ -300,11 +310,11 @@ export function bodyGame({ sit, seconds, unit, thumb = false, begin, play, show,
     const little = by === 'thumb' ? state.little : seats.some(player => player.little)
     return {
       ...base,
-      clock: -COUNT_STEPS, // Stands still while nobody's there.
+      clock: continuous && state.continued ? 0 : -COUNT_STEPS, // Stands still while nobody's there.
       waited: 0,
       still: false,
       away: 0,
-      wentAt: null, // "Go", on the world's own clock, which never stands still.
+      wentAt: continuous && state.continued ? 0 : null, // "Go", on the world's own clock, which never stands still.
       begun: false, // Somebody was seen in a picture from after "go". Without that a round counts for nothing.
       round: begin({ people: count, little, options: state.options, random }),
     }
@@ -313,7 +323,8 @@ export function bodyGame({ sit, seconds, unit, thumb = false, begin, play, show,
   // `room` is this game's state in the room as it is now: a camera that says it's off can't tell the world itself.
   function step(world, inputs, random, room = null) {
     world.step += 1
-    if (world.kind === 'play' && room?.closed) { world.end = 'closed'; return world }
+    if (world.kind === 'play' && continuous && room?.stopping && !settling(world.round)) { world.end = 'stopped'; return world }
+    if (world.kind === 'play' && room?.closed && !settling(world.round)) { world.end = 'closed'; return world }
     follow(world.crowd, inputs[world.who], world.step * STEP_MS, world.kind !== 'play' || world.clock < 0)
     if (world.kind === 'meet') meetStep(world)
     if (world.kind === 'play') playStep(world, random)
@@ -353,7 +364,7 @@ export function bodyGame({ sit, seconds, unit, thumb = false, begin, play, show,
       if (crowd.inPlace >= GLIMPSE) world.away = 0
       if (crowd.inPlace < BACK) return
       world.still = false
-    } else if (crowd.out >= OUT) {
+    } else if (crowd.out >= OUT && !settling(world.round)) {
       world.still = true
       return
     }

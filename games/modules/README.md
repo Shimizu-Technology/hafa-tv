@@ -69,7 +69,7 @@ Every function gets the state and returns `{ state, points, window, reply, used,
 - **A player's colour is their `colorSlot`**, 0 to 7, on every seat in the rules, and on each of `players` and `you` in the panels. It's theirs from joining until they leave. Never take the colour from the place in `seats` or `players`: when somebody leaves, everyone after them moves up. Someone who joins later may get the colour of someone who left.
 - **Little player:** read `seat.little` when a round starts and give one or two gentle helps. Never mark it on the TV.
 - **Don't ask the same thing twice in an evening.** Return `used: ['q12']` when a round shows it, not at the start of the game, so a game that ends early uses up nothing it didn't show. The next game's `start` gets the ids as `used`, the oldest first, also after End game and in a new room. The server keeps each game's last 300 in memory, forgets them once the game has used nothing for 12 hours, and sends them to no screen. **With too few unused ones left, take those, then start the list again from the front of `used`:** `[...fresh, ...used].slice(0, rounds)` in the sample.
-- **End with one clear moment:** `finished` returns `{ moment: { text } }`, saying why the winner won. Points decide the places unless you return `standings`. **A team won?** Add `title`, at most 24 letters: `{ title: 'Coral team wins!', text: '3 to 2', ids: [everyone in it] }`. Without it, everybody in first place "tied". While the game goes on, return `null`: nothing at all is an error.
+- **End with one clear moment:** `finished` returns `{ moment: { text } }`, saying why the winner won. Points decide the places unless you return `standings`. **A team won?** Add `title`, at most 24 letters: `{ title: 'Coral team wins!', text: '3 to 2', ids: [everyone in it] }`. Without it, everybody in first place "tied". While the game goes on, return `null`: nothing at all is an error. A game that exports `namedResults = true` gets the room names in its seats and can use up to 160 letters in the final result text for its own scorecard.
 - **Too few players left ends the game early.** Then `finished(state, { seats, early })` is asked once more, with `early: true` and only the people still there in `seats`. Return the moment and the notes for what was played so far. A skipped round wasn't played. `null` shows just the points so far.
 - **A game without points** says `"points": false` in `game.json`, for example because points would give away who voted for whom. Then `points` and a `place` are errors, every `score` in a view is `null`, and the results show each player's `note` in the order people sit. Give everyone one.
 - **No `await` at the top of `rules.mjs`.** The server waits for every game before it opens, so one that never ends keeps all of them from starting.
@@ -178,6 +178,9 @@ Somebody stands or sits in front of the TV, a phone under it is the camera, and 
 | `play(round, places, { at, left, random })` | One step, 30 a second. `at` is ms since "go", `left` ms to the end. Not called while everything stands still |
 | `show(round)` | The numbers your TV panel gets, lists in lists. With everything else a frame has 1 KiB: stay under 500 bytes |
 | `isDone(round)` | Optional: `true` ends the round early |
+| `lastRound(state)` | Optional: chooses when the match has enough rounds. The default is six. |
+| `continuous` | Optional: starts the next live round with the same camera and without a countdown. The game can restore its card from the previous result. Skip asks the active world to save its result and go to the final rest. |
+| `settling(round)` | Optional: a committed action is still playing out. Body lets it settle during a camera gap or a request to end a continuous match. |
 | `result(round)` | `{ score, each: [a, b] }` and whatever else `line` needs. A camera that ends after "go" still gets here, with what they have by then. Until somebody was seen in a picture from after "go" the round counts for nothing, and this isn't asked |
 | `line(results)` | One friendly line about the last of them, and it has to be true |
 | `tv(state)` | Optional: more for the TV's view, such as `state.options.speed` |
@@ -198,12 +201,14 @@ Somebody stands or sits in front of the TV, a phone under it is the camera, and 
 |---|---|
 | `title` | Over the set-up pictures: "Reach for the stars" |
 | `mount(kit)`, `unmount()` | `kit` is `{ art, still, sound, write, fit, drawn }`. `kit.write(text, x, y, size, fill)` paints big words, `kit.fit(text, x, y, size, room, fill)` never wider than `room`, `kit.drawn(width, height, paint)` a picture drawn ahead. `kit.still`: they asked for less motion |
+| `hideTime` | Optional: leave out the round timer for matches that span multiple live rounds. |
+| `rest(g, view, at)` | Optional: draw the rest over `back`, for example the final scorecard. Body still draws the camera corner. |
 | `back(g, at)` | The background, also behind the rest and on the TV in the set-up picture |
 | `demo(g, ms, view)` | The first screen: show in a few seconds what one does, with few words |
 | `view(view)` | Optional. The panel's view, each time it changes: what the rules' `tv` gave, and `photo`, `{ id, step, src }` or `null`, for a game with photos |
 | `begin()` | A round begins, or the picture starts again in the middle of one: forget what you've told |
 | `frame(show, { ms, isStill })` | The newest numbers of `show`, for sounds and what happens once. The same ones can come twice |
-| `draw(g, now)` | The round: `now` is `{ from, to, mix, newest, ms, left, at, people, isStill }`. The first four are your `show` numbers, as in any live game. `ms` and `left` are the clock of the round, which stands still when everything does. `at` is the browser's own, for what only moves for its looks |
+| `draw(g, now)` | The round: `now` is `{ from, to, mix, newest, ms, left, at, people, view, isStill }`. The first four are your `show` numbers, as in any live game. `ms` and `left` are the clock of the round, which stands still when everything does. `at` is the browser's own, for what only moves for its looks |
 
 `now.people` has for each place `{ slot, here, side, crouch, jumps, moved, points, joints }`. `kit.art.drawPuppet(g, one.slot, one.points, { face, hands })` draws them as the beast of the island games with their own arms and legs. They're always from the newest frame, so hands never wait: draw them from here and never from `show`. `kit.art.standIn({ x, left, right, duck, sits })` makes points up for `demo`. Leave the middle at the top (x 320 to 640, y 0 to 60) to the time and the corner on the right (from x 785, to y 225) to the small mirror. The rest is yours, and no flashing.
 
