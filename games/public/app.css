@@ -1927,6 +1927,51 @@ html:has(.start-dock) {
   }
 }
 
+/* One row, whatever the size of the letters. What doesn't fit goes on to the edge of the page, and scrolls. */
+.phone-filters {
+  display: flex;
+  gap: 8px;
+  margin: -2px calc(-1 * var(--pad)) -4px;
+  padding: 6px var(--pad);
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+}
+
+.phone-filters::-webkit-scrollbar {
+  display: none;
+}
+
+.phone-filter {
+  flex: none;
+  min-height: 44px;
+  padding: 0 14px;
+  border-radius: 999px;
+  border: 1.5px solid var(--border);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 0.95rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.phone-filter[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--ink-dark);
+}
+
+.uses-icon {
+  flex: none;
+  width: 1.35em;
+  height: 1.35em;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
 .phone-wall-groups {
   display: flex;
   flex-direction: column;
@@ -1941,11 +1986,13 @@ html:has(.start-dock) {
 }
 
 .phone-wall-group-label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   margin: 0;
-  font-size: 0.88rem;
+  font-size: 1.05rem;
   font-weight: 800;
-  letter-spacing: 0.05em;
-  text-transform: uppercase;
+  line-height: 1.2;
   color: var(--accent);
 }
 
@@ -2056,12 +2103,28 @@ html:has(.start-dock) {
   max-width: 100%;
 }
 
+/* How many play, or what the game still needs. */
 .phone-wall-reason {
+  max-width: 100%;
   font-size: 0.8rem;
-  font-weight: 700;
+  font-weight: 600;
   line-height: 1.2;
-  color: var(--gold);
+  color: var(--ink-muted);
   overflow-wrap: break-word;
+}
+
+.phone-wall-tile.is-unavailable .phone-wall-reason {
+  font-weight: 700;
+  color: var(--gold);
+}
+
+.phone-wall-uses {
+  position: absolute;
+  top: 6px;
+  left: 7px;
+  width: 18px;
+  height: 18px;
+  color: var(--ink-muted);
 }
 
 /* Settings rows (at most 3 rows) */
@@ -2174,6 +2237,16 @@ html:has(.start-dock) {
   font-size: min(1.3rem, 10vw);
   margin-top: 2px;
   overflow-wrap: break-word;
+}
+
+.guest-chosen-facts {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 4px 0 0;
+  font-size: 0.9rem;
+  font-weight: 700;
+  color: var(--ink);
 }
 
 .guest-chosen-status {
