@@ -99,6 +99,8 @@
     var may = serialsOf(next)
     var lost = serialsOf(view).filter(function (serial) { return may.indexOf(serial) < 0 })
     view = next
+    // While they find their place nothing else is painted here yet.
+    if (view.step === 'meet') view.slots.slice(0, view.people).forEach(clothOf)
     lost.forEach(dropSmall)
     Object.keys(kept).forEach(function (serial) { if (may.indexOf(Number(serial)) < 0) dropSmall(serial) })
     var isPlayed = view.step === 'play' && view.photo
@@ -114,7 +116,12 @@
     image.onload = function () {
       if (mine !== loading || !(image.naturalWidth > 0)) return
       image.onload = image.onerror = null
-      var ready = function () { if (mine === loading) mine.parts = partsOf(image, mine) }
+      // The first part unpacks it, which takes longest: between two pictures of the stage, and not in one.
+      var ready = function () {
+        if (mine !== loading) return
+        mine.parts = partsOf(image, mine)
+        mine.parts.shift()()
+      }
       // Where the browser can, it unpacks the picture beside everything else.
       if (image.decode) image.decode().then(ready, ready)
       else ready()
@@ -685,9 +692,13 @@
     })
   }
 
+  function clothOf(slot) {
+    var n = slot % art.PAINTS.length
+    return pictures.cloths[n] || (pictures.cloths[n] = clothPicture(art.PAINTS[n]))
+  }
+
   function drawCloth(g, slot, x, y, side, turn) {
-    var picture = pictures.cloths[slot % art.PAINTS.length]
-    if (!picture) picture = pictures.cloths[slot % art.PAINTS.length] = clothPicture(art.PAINTS[slot % art.PAINTS.length])
+    var picture = clothOf(slot)
     g.save()
     g.translate(x, y)
     g.rotate((side ? 0.12 : -0.12) + turn * 3)
