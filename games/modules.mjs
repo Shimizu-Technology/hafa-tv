@@ -17,7 +17,7 @@ import { Script } from 'node:vm'
 import { PEOPLE_ROW } from './body/body.mjs'
 import { DEFAULT_ART_DIR, validateSvg } from './content.mjs'
 import { LIVE_FUNCTIONS, PHOTO_FUNCTIONS, RULE_FUNCTIONS, validateActions } from './module-game.mjs'
-import { GROUPS, HOW_TO_MOVES } from './shelf.mjs'
+import { GROUPS, HOW_TO_MOVES, WAYS_TO_PLAY } from './shelf.mjs'
 
 const MODULE_DIR = dirname(fileURLToPath(import.meta.url))
 export const MODULES_DIR = join(MODULE_DIR, 'modules')
@@ -71,8 +71,8 @@ const ending = file => file.slice(file.lastIndexOf('.') + 1)
 
 export function validateManifest(manifest, folder) {
   const check = (ok, message) => must(ok, 'bad-manifest', message)
-  const { points = true, howTo, thumb, doing, body, ...rest } = isObject(manifest) ? manifest : {}
-  check(hasKeys(rest, MANIFEST_KEYS), `game.json must have exactly: ${MANIFEST_KEYS.join(', ')}. It may have howTo, doing, points if it has none, thumb and body`)
+  const { points = true, howTo, thumb, doing, body, camera, plays, alone = false, ...rest } = isObject(manifest) ? manifest : {}
+  check(hasKeys(rest, MANIFEST_KEYS), `game.json must have exactly: ${MANIFEST_KEYS.join(', ')}. It may have howTo, doing, points if it has none, thumb, body, camera, plays and alone`)
   check(typeof points === 'boolean', 'points must be true or false')
   const { id, title, goal, group, order, players, icon, options, needs, kind } = manifest
   must(!RESERVED_IDS.includes(id), 'reserved-id', `"${id}" is taken`)
@@ -120,9 +120,20 @@ export function validateManifest(manifest, folder) {
   check(manifest.phone.includes('phone.js') && manifest.phone.includes('phone.css'), 'phone must list phone.js and phone.css')
   check(manifest.tv.includes('screen.js') && manifest.tv.includes('screen.css'), 'tv must list screen.js and screen.css')
   check(!manifest.server.includes('rules.mjs') && !manifest.server.includes('game.json'), 'game.json and rules.mjs are never listed')
+  checkWhoPlays({ body, camera, plays, alone }, { kind, players, people }, check)
   check(doing === undefined || (isObject(doing) && Object.entries(doing).every(([step, line]) => /^[a-z][a-z-]*$/.test(step) && isText(line, MAX_DOING_LETTERS))),
     `doing must be a line of 1 to ${MAX_DOING_LETTERS} letters for each step it names`)
   if (howTo !== undefined) checkHowTo(howTo, manifest, check)
+}
+
+// What the shelf says about it: with the camera or not, how many really play, and whether it's any fun alone.
+function checkWhoPlays({ body, camera, plays, alone }, { kind, players, people }, check) {
+  check(camera === undefined || (camera === true && !body && kind === 'live'), 'camera is true for a live game that uses the camera without "body", which says so already')
+  check(typeof alone === 'boolean' && (!alone || players.min === 1), 'alone must be true or false, and a game that needs more players is never for one')
+  if (!body && !camera) return check(plays === undefined, 'plays is for a game with the camera. In any other one everybody plays')
+  check(hasKeys(plays, ['most', 'how']) && WAYS_TO_PLAY.includes(plays.how) && Number.isInteger(plays.most) && plays.most >= 1 && plays.most <= players.max &&
+    plays.most >= (plays.how === 'turns' ? 2 : 1), `a game with the camera needs plays: { most, how }, and how is one of ${WAYS_TO_PLAY.join(', ')}`)
+  check(!people || (plays.most === 2 && plays.how === 'at-a-time'), 'a game with the people row is for 2 at a time')
 }
 
 function checkHowTo(howTo, { icon, phone, tv }, check) {

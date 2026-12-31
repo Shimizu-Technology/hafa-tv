@@ -222,11 +222,13 @@ export async function startGames(config, {
   const resolvedGuestAssets = guestAssets ?? checkStartup('missing-guest-assets', () =>
     loadGuestAssets({ publicDir, art: content.art, modules }))
   // Pier Run and the camera test share these files. Without a good model the rest of the games still start.
+  let hasCamera = false
   if (config.cameraDir) {
     try {
       const { loadCameraAssets } = await import('./camera/assets.mjs')
       if (!isAbsolute(config.cameraDir)) throw new Error('not an absolute path')
       for (const [route, asset] of loadCameraAssets(config.cameraDir)) resolvedGuestAssets.set(route, asset)
+      hasCamera = true
       report('gamesCameraOn')
     } catch {
       report('gamesCameraFilesWrong')
@@ -256,7 +258,7 @@ export async function startGames(config, {
   let closed = false
 
   const games = createGames({ modules, packs: content.packsById })
-  let settings = defaultSettings(games)
+  let settings = defaultSettings(games, { hasCamera })
   let lastCode = null
   let lastRoom = null // What its games have used goes on into the next room, in party mode too.
   function makeNewRoom(currentOrigin) {
@@ -427,6 +429,7 @@ export async function startGames(config, {
           packs: content.packsById,
           getSettings: () => settings,
           getPhotos: () => photos,
+          pictures: new Map(modules.map(({ manifest: { id, icon }, files }) => [id, files.phone.get(`/games/${id}/${icon}`).bytes])),
           changeSetting: change => {
             if (hub.getRoom()) {
               // On the family's page a game may be chosen before the people for it are in.

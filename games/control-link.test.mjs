@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { generateKeyPairSync, sign } from 'node:crypto'
+import { createHash, generateKeyPairSync, sign } from 'node:crypto'
 import { once } from 'node:events'
 import {
   chmodSync,
@@ -36,7 +36,7 @@ import {
 import { DRAW_READY_MS, DRAW_REVEAL_MS, DRAW_WATCH_MS } from './draw.mjs'
 import { hashToken } from './http.mjs'
 import { MATCH_GET_READY_MS, MATCH_REVEAL_MS } from './match.mjs'
-import { SAMPLES_DIR, loadModule } from './modules.mjs'
+import { MODULES_DIR, SAMPLES_DIR, loadModule } from './modules.mjs'
 import { createRoom } from './room.mjs'
 import { createGames } from './registry.mjs'
 import { configFromEnv, startGames } from './server.mjs'
@@ -759,6 +759,24 @@ test('control socket end-to-end: settings across rooms, restart resets, simultan
   assert.equal(s0.data.room, null)
   assert.equal(s0.data.v, 2)
   assert.equal(s0.data.chosen, 'match')
+
+  // What the shelf says, and every game's picture, for a control page that may be from another release.
+  const { data: { games: shelf } } = await controlRequest(sock, 'GET', '/shelf')
+  assert.deepEqual(shelf.map(game => game.id).sort(), s0.data.games.map(game => game.id).sort())
+  assert.equal(shelf[0].id, 'mix')
+  assert.deepEqual({ ...shelf[0], picture: null }, { id: 'mix', uses: 'camera', count: '1 or 2', plays: '1 or 2 at a time', alone: true, picture: null })
+  for (const { id, picture } of shelf) {
+    const reply = await controlRequest(sock, 'GET', `/picture/${id}`)
+    if (['match', 'draw'].includes(id)) assert.deepEqual([picture, reply.status], [null, 400])
+    else {
+      assert.equal(reply.data.svg, readFileSync(join(MODULES_DIR, id, 'icon.svg'), 'utf8'), id)
+      assert.equal(picture, createHash('sha256').update(reply.data.svg).digest('hex').slice(0, 16), id)
+    }
+  }
+  for (const [method, path] of [['GET', '/picture/'], ['GET', '/picture/chess'], ['GET', '/picture/../state'], ['POST', '/shelf']]) {
+    assert.equal((await controlRequest(sock, method, path)).status, 400, path)
+  }
+
   const optionValue = (answer, key) => answer.data.options.find(row => row.key === key).value
 
   const preSet = await controlRequest(sock, 'POST', '/set', { game: 'match', key: 'length', value: 'short' })

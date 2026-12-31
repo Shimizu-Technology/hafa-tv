@@ -3,9 +3,24 @@
 
 export const GROUPS = Object.freeze(['little', 'everyone', 'grown'])
 
-// By group, in it by the game's own number, and by title where two games took the same one.
+// How whoever is in front of the camera takes part: side by side, or one after the other.
+export const WAYS_TO_PLAY = Object.freeze(['at-a-time', 'turns'])
+
+const usesCamera = ({ body, camera }) => Boolean(body || camera)
+
+// What every screen says about a game, in the same words: what it's played with, for how many, and whether it's any fun
+// alone. In front of a camera a few play and the rest cheer, so there it's never "1 to 8 players".
+//   { uses: 'camera', count: '1 or 2', plays: '1 or 2 at a time', alone: true }
+export function factsOf(game, seats) {
+  const [least, most] = game.plays ? [1, game.plays.most] : [game.min, seats]
+  const count = least === most ? `${least}` : `${least} ${most === least + 1 ? 'or' : 'to'} ${most}`
+  const plays = !game.plays ? `${count} players` : game.plays.how === 'turns' ? `${count}, take turns` : `${count} at a time`
+  return { uses: usesCamera(game) ? 'camera' : 'phones', count, plays, alone: game.alone === true }
+}
+
+// The ones with the camera first. Then by group, in it by the game's own number, and by title where two took the same one.
 export const byPlace = (a, b) =>
-  GROUPS.indexOf(a.group) - GROUPS.indexOf(b.group) || a.order - b.order || (a.title < b.title ? -1 : 1)
+  usesCamera(b) - usesCamera(a) || GROUPS.indexOf(a.group) - GROUPS.indexOf(b.group) || a.order - b.order || (a.title < b.title ? -1 : 1)
 
 // How a picture may move in the moment before a game. Both pages have an animation for each: howto-move-….
 export const HOW_TO_MOVES = Object.freeze([

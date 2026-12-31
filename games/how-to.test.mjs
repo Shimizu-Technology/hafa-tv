@@ -79,7 +79,7 @@ test('the crown phone chooses a game and its settings, by the same rules as ever
 test('every phone knows the chosen game, whether it can start, and who has the crown', () => {
   const t = table()
   t.run({ type: 'choose', game: 'trio', ahead: true })
-  const setup = { game: 'trio', title: 'The trio', icon: '/games/trio/art/me.svg', ok: false, why: 'players', packKind: null, needed: 3 }
+  const setup = { game: 'trio', title: 'The trio', icon: '/games/trio/art/me.svg', uses: 'phones', plays: '3 to 8 players', ok: false, why: 'players', packKind: null, needed: 3 }
   assert.deepEqual(t.phone(2).setup, { ...setup, crown: { id: 'p1', name: null, avatar: 'avatar-01' } })
   t.run({ type: 'set-name', tokenHash: 't1', name: 'Tasi' })
   t.join(3)
