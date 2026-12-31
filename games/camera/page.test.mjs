@@ -292,6 +292,7 @@ async function cameraPage({ noTv = false, inTrouble = false, step = 'camera', ro
   return {
     said, tracks, set, waits: () => set({ viewer: 'camera', status: 'waiting' }), locks: () => locks, loads: () => loads, dom: element,
     kept: () => tracks.filter(({ readyState }) => readyState === 'live'), denied: () => { asksAllowed = false },
+    readyStays: () => set({ ...view, panel: { ...view.panel, camera: true } }), // On, and the TV still says what the game is.
     game: () => set({ viewer: 'camera', status: 'playing', game, title: view.title ?? 'Pier Run', stageNumber: 5, panel: sharedBody ? { body: { step: 'camera', role: null, ...sharedBody } } : { step: 'camera', role: null, moves: 'jump' } }),
     ...time, start, look, requests, small, pairedDrops: () => pairedDrops,
     privacy: () => element('privacy').textContent, tap: id => element(id).emit('click'), isHidden: id => element(id).hidden, text: id => element(id).textContent,
@@ -1176,6 +1177,17 @@ test('three games in a row: on by itself, off when it ends, and nobody touches t
     assert.equal(page.visits.length, 0, 'it never leaves this page')
   }
   assert.equal(page.requests.some(({ path }) => path === '/api/do'), false)
+})
+
+test('on before the TV has said what the game is, it waits for that and doesn\'t give up', async () => {
+  const page = await cameraPage({ camera: { ...HOUSE_CAMERA, allowed: true }, deferReadyView: true, sharedBody: { people: 1, sit: false } })
+  page.game()
+  await page.advance(0)
+  page.look(cleanPose())
+  await page.advance(0)
+  page.readyStays()
+  for (let i = 0; i < 12; i++) { page.look(cleanPose()); await page.advance(1_000) }
+  assert.deepEqual([last(page), claims(page)], ['on', ['soon', 'yes']])
 })
 
 test('allowed for good in Safari, nothing stays open and nothing is ever asked', async () => {

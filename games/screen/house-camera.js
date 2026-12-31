@@ -13,8 +13,12 @@
     return ['The ' + house.name + ' is turning on', 'Stand in front of the TV']
   }
 
-  // Set up once, it needs none of the pictures for setting up. Those are for a new one, and for a house without any.
-  function waits(view) { return Boolean(view.house) && !view.house.isNew }
+  // Set up once, it needs none of the pictures for setting up. Those are for a house without any, and for a new one,
+  // as soon as nobody has to do anything with it first.
+  function waits(view) {
+    var house = view.house
+    return Boolean(house) && (!house.isNew || house.doing === 'tap' || house.doing === 'asleep')
+  }
 
   function keyOf(view, picture) {
     return ['house', view.house.name, view.house.doing, Boolean(picture), picture && picture.width > picture.height].join()

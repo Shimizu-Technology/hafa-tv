@@ -595,7 +595,7 @@ async function ready(mine) {
   // The reply and the view are independent. Only the view can turn on body input.
   if (!aim()) mine.readyTimer = setTimeout(() => {
     // The house's camera can be on while the TV still shows what the game is.
-    if (attempt === mine && !mine.sending && !(house && panel()?.camera)) stop('The TV couldn’t turn this camera on.')
+    if (attempt === mine && !mine.sending && !(house && view?.panel?.camera)) stop('The TV couldn’t turn this camera on.')
   }, 5_000)
   syncInput()
   render()
