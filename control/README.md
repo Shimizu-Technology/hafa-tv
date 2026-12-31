@@ -473,6 +473,8 @@ the game server and the control server together.
 | `POST /api/games/remove` | `{ room, playerId }` |
 | `POST /api/games/end` | `{ room }` |
 | `GET /api/games/room` | |
+| `GET /api/games/camera` | |
+| `POST /api/games/camera/code`, `/api/games/camera/remove` | `{}` |
 | `POST /api/games/pass` | `{ room, guest }` |
 | `GET /api/games/tv` | |
 | `POST /api/games/tv/return` | `{}` |
@@ -526,6 +528,17 @@ server. When that one names any other address, the answer is 503
 games, refuses to start (`invalid-messenger`). The log says what was done and by whom,
 never a guest's name. A house without that setting or without the program for it,
 and an older game server, are `phase: 'off'`, and then the page shows nothing of it.
+
+**The camera** is one phone or iPad under the TV, for the games people play with
+their body ("The house camera" in `games/README.md`). Whoever has **Start games**
+sees it, adds it, changes it and removes it, in the row above the games.
+`GET /api/games/camera` says how it stands: `{ off, name, doing, wanted, url }`, and
+`{ off: true }` in a house without the camera's page and with an older game server.
+Then the page shows nothing of it. `POST /api/games/camera/code` gives the address
+with a code that makes one device the camera. It's for devices at home, so away from
+there the answer is 409 `home-only`, and nothing keeps it or writes it down.
+`POST /api/games/camera/remove` takes the camera away at once, and the log says who
+did. "Use this phone" opens the same address on this phone, with the way back.
 
 The page offers every game the server lists, in three groups. Opening them
 needs the TV service to list `game` in `actions`. The pictures are the

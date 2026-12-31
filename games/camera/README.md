@@ -1,6 +1,6 @@
 # The camera page
 
-Choose "This phone" in a body game such as Pier Run. The page shows the picture while it gets ready. Choose Front, Back, or Wide when the phone exposes an ultrawide camera, then lay the device on its side under the TV and step back. Upright works too. If the phone keeps the picture sideways, the model tries quarter turns until it sees an upright player. Once confirmed, the angle stays put through brief gaps and leans. After three seconds without an upright body, or a second of clearly sideways or upside-down bodies, the model checks the other angles and still gives most looks to the confirmed one. At the browser’s angle, an upright player at least three quarters the largest body’s size can hold the angle. At a turned angle, a clearly sideways player that size can reopen the search. The game keeps the same camera seat when you change lenses. The phone remembers the lens and each lens’s last upright picture direction. Open `/camera` without `#now` to wait for a tap.
+The page of the phone or iPad under the TV: the house's camera (below), or a player's phone for one game. The page shows the picture while it gets ready. Choose Front, Back, or Wide when the phone exposes an ultrawide camera, then lay the device on its side under the TV and step back. Upright works too. If the phone keeps the picture sideways, the model tries quarter turns until it sees an upright player. Once confirmed, the angle stays put through brief gaps and leans. After three seconds without an upright body, or a second of clearly sideways or upside-down bodies, the model checks the other angles and still gives most looks to the confirmed one. At the browser’s angle, an upright player at least three quarters the largest body’s size can hold the angle. At a turned angle, a clearly sideways player that size can reopen the search. The game keeps the same camera seat when you change lenses. The phone remembers the lens and each lens’s last upright picture direction. Open `/camera` without `#now` to wait for a tap.
 
 `/camera` needs `HAFA_GAMES_CAMERA`, the folder with the body model. If the folder is unset or a file is wrong, the camera routes return 404 and Pier Run offers thumb play. "The camera page" in `games/deploy/README.md` has the install steps. The original jumping trial is at `/camera/test`, including its Reef Run and counting tests.
 
@@ -31,15 +31,15 @@ One phone or iPad that stands under the TV. It's added once and stays the camera
 
 **What's kept.** A random key in a cookie only that device has (`__Host-hafacamera`). The server keeps the key's digest and a plain name, "iPad", "iPhone", "tablet" or "phone", in one file in `HAFA_GAMES_STATE` (mode 600). Without that folder it's remembered until the server stops. The lens, its direction and "Outline only" stay on the device. No picture, address or time is kept.
 
-**It isn't a player.** It has no seat, animal or place, isn't counted, and can't choose or press anything but its own camera. A phone may be both: its seat and its camera know nothing of each other on the server.
+**It isn't a player.** It has no seat, animal or place, isn't counted, and can't choose or press anything but its own camera. A phone may be both: its seat and its camera know nothing of each other on the server. The page keeps such a phone's own seat connected while it's the camera. "Pick a game" leads to the games, and from there the phone goes back to being the camera by itself when a camera game waits, on the play page and on the family page.
 
 | State | How it gets there | The TV, in a camera game | Its own page | The lists |
 |---|---|---|---|---|
 | none | never added, or removed | the pictures for setting up, and a code to scan | | Add a camera |
-| asleep | its page is closed, hidden or silent for 6 s, or its line was gone for 4 s | "Open Hafa TV on the iPad" | | Asleep |
-| tap | its page is open, but the browser would ask first | "Tap the iPad" | "Tap once, then I'm ready" | Needs a tap |
-| ready | its page is open and may use the camera | "The iPad is turning on", for a moment | "I'm the camera", dark and awake | Ready under the TV |
-| on | a camera game is on | "I see you!" and the game | the picture | On |
+| asleep | its page is closed, hidden or silent for 6 s, or its line was gone for 4 s | "Open Hafa TV on the iPad" | | Asleep. Open Hafa TV on it |
+| tap | its page is open, but the browser would ask first | "Tap the iPad" | "Tap once" and a button | Tap it once |
+| ready | its page is open and may use the camera | "The iPad is turning on", for a moment. The first time, the pictures for setting up | "I'm the camera. Leave me under the TV", dark and awake | Ready under the TV |
+| on | a camera game is on | "I see you!" and the game | the picture | On now |
 
 **Who may do what**
 
