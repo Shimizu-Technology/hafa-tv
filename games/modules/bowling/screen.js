@@ -746,6 +746,7 @@
   function bowler(g, one, slot, d, at, enter, alpha, face) {
     var person = one && one.here ? one.points : null
     var pose = play.who.see(person, at, person && one.size && one.size[0])
+    if (!kit.still) alpha *= play.who.here
     if (!pose || alpha <= 0) return null
     // It stays in the hand that threw last until the other one swings. Both arms move in a swing, and the higher one is it.
     if (d[11] >= 0 && d[11] !== play.side && pose[5 + d[11]][1] < pose[6 - d[11]][1] - 14) { play.side = d[11]; play.gave = at }
@@ -776,7 +777,7 @@
       var t = ease((at - play.gave) / 160)
       in1 = [mix(in0[0], in1[0], t), mix(in0[1], in1[1], t)]
     }
-    return [x + in1[0] * size, STAND_Y + in1[1] * size]
+    return [x + in1[0] * size, STAND_Y + in1[1] * size, alpha]
   }
   function ghost() {
     if (!play.ghost) play.ghost = B.layer(W, H, function () {}).getContext('2d')
@@ -928,7 +929,7 @@
       if (phase === NEXT) play.tookAt = null
       else {
         if (play.tookAt === null) play.tookAt = at
-        g.globalAlpha = play.here
+        g.globalAlpha = hand[2]
         coconut(g, hand[0], hand[1], 31 * (kit.still ? 1 : out((at - play.tookAt) / 200)), Math.sin(at / 700) * 0.2 - 0.4)
         g.globalAlpha = 1
       }

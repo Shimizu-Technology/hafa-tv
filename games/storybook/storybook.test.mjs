@@ -136,6 +136,22 @@ test('it sits down when they do, and one wrong look isn’t enough', () => {
   assert.equal(follow(() => moved(STAND, { 9: null, 10: null }), 10).one.sits, false)
 })
 
+test('whoever leaves the picture fades, and so does whoever comes back', () => {
+  const one = story.follower()
+  let before = 0
+  let most = 0
+  const seen = []
+  for (let at = 0; at < 4_000; at += 25) {
+    one.see(at < 1_000 || at >= 2_500 ? STAND : null, at)
+    most = Math.max(most, Math.abs(one.here - before))
+    before = one.here
+    if (at === 975 || at === 1_400 || at === 2_000 || at === 3_000) seen.push(one.here)
+    assert.ok(one.pose || one.here === 0)
+  }
+  assert.deepEqual(seen, [1, 1, 0, 1])
+  assert.ok(most < 0.2, `never more than a fifth from one picture to the next, and it was ${most}`)
+})
+
 test('wrong numbers do nothing, and nobody is nobody', () => {
   const wrong = [undefined, null, [], [[1, 2]], STAND.map(() => null), STAND.map(() => [NaN, 3]), STAND.map(() => [Infinity, 0]), STAND.map(() => [1e9, -1e9]), STAND.map(() => 'x')]
   for (const points of wrong) {

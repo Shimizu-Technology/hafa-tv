@@ -6,6 +6,7 @@
  *   HafaStory.follower()               turns the camera's thirteen joints into a pose, however few and whenever they come
  *     .see(points, at, percent)        with every picture on the screen: 13 of [x, y] or null on the stage of 960 by 540, or null.
  *                                      `percent`: how many of its pixels one percent of the camera's picture is, `size[0]` of a person
+ *     .here                            0 to 1: how much of them to paint, so whoever leaves the picture fades
  *     .pose                            13 points for draw(), or null when nobody is there. Never a broken limb
  *     .sits                            whether to give them a stool
  *   HafaStory.poses, .between(a, b, t), .swapped(pose)   made-up ones: standing, throwing, cheering
@@ -544,6 +545,7 @@
   var REST = { upper: 54, fore: 45, thigh: 43, shin: 39, torso: 87 }
   var GONE_MS = 500 // So long without a joint, and it goes back to where it hangs by itself.
   var AWAY_MS = 700
+  var FADE_MS = 220 // Nobody disappears from one picture to the next, and nobody pops up either.
   var SURE = 40 // Pictures, more or less two thirds of a second: a deep throw isn't sitting down.
   var OTHER = [0, 2, 1, 4, 3, 6, 5, 8, 7, 10, 9, 12, 11] // The same joint of the other side.
 
@@ -623,7 +625,7 @@
     var goodAt = []
     var percent = 6
     var isBack = false
-    var self = { pose: null, sits: false, seenAt: -Infinity }
+    var self = { pose: null, sits: false, here: 0, seenAt: -Infinity }
 
     function reset() {
       [body.turn, body.span, body.head, body.root, arms[0].upper, arms[0].fore, arms[1].upper, arms[1].fore,
@@ -636,6 +638,7 @@
       seatVotes = 0
       self.pose = null
       self.sits = false
+      self.here = 0
     }
 
     function see(points, at, onePercent) {
@@ -647,10 +650,12 @@
         points.filter(isPoint).length >= 3
       if (!has) {
         if (at - hereAt > AWAY_MS) reset()
+        else self.here = Math.min(self.here, clamp((AWAY_MS - at + hereAt) / FADE_MS, 0, 1))
         return self.pose
       }
       if (at - hereAt > AWAY_MS) reset()
       hereAt = self.seenAt = at
+      self.here = clamp(self.here + dt * 1000 / FADE_MS, 0, 1)
       var sum = 0
       for (var i = 0; i < 13; i++) {
         if (isPoint(points[i])) {
