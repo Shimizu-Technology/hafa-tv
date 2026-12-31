@@ -118,18 +118,6 @@
   opacity: 0.85;
 }
 
-.game-pier .pier-steps {
-  margin: 0;
-  padding: 0 0 0 1.4em;
-  font-size: 20px;
-  line-height: 1.35;
-  text-align: left;
-}
-
-.game-pier .pier-steps li {
-  margin-bottom: 8px;
-}
-
 .game-pier .pier-side {
   flex: 1 1 auto;
   min-width: 0;
@@ -352,10 +340,6 @@
 
   .game-pier .is-which .pier-buttons > * {
     min-height: 104px;
-  }
-
-  .game-pier .pier-steps {
-    font-size: 17px;
   }
 
   .game-pier .pier-more {

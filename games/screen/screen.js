@@ -833,6 +833,7 @@
     }
 
     var roomInfo = null
+    var cameraQr = null // The code that adds the house's camera, while a game waits for one.
     var currentView = null
     var currentScreen = 'connecting'
     var currentTurnKey = null
@@ -1402,6 +1403,18 @@
             picture.style.width = picture.style.height = '' // The game's own style says how large.
             return { letters: letters, picture: picture }
           },
+          // How a phone or iPad becomes the house's camera: { key, picture }, while the server has a code for it.
+          cameraCode: function (wide) {
+            if (!cameraQr) return null
+            var picture = document.createElement('canvas')
+            picture.className = 'join-code'
+            picture.setAttribute('role', 'img')
+            picture.setAttribute('aria-label', 'Code that adds the camera')
+            renderQrToCanvas(picture, cameraQr, wide || 600)
+            picture.style.width = picture.style.height = ''
+            return { key: cameraQr.join(''), picture: picture }
+          },
+          house: root.HafaHouse, // What it says while it waits for the house's camera: house-camera.js.
           canvas: root.HafaLive && root.HafaLive.addCanvas,
           sound: function (name) { if (root.HafaSound) root.HafaSound.play(name) },
           stats: live && live.stats,
@@ -2156,6 +2169,9 @@
       leftCol.appendChild(roster)
       var photosBtn = makePhotosBtn('action:photos')
       leftCol.appendChild(photosBtn)
+      var houseMark = el('div', 'house-mark')
+      houseMark.hidden = true
+      leftCol.appendChild(houseMark)
       layout.appendChild(leftCol)
 
       // Right column: 3-group picture wall + Action bar
@@ -2251,6 +2267,7 @@
         chooserBanner: chooserBanner,
         chooserName: chooserName,
         photosBtn: photosBtn,
+        houseMark: houseMark,
         rosterGrid: rosterGrid,
         playerNodes: {},
         wallGroupsEl: wallGroupsEl,
@@ -2283,6 +2300,7 @@
       var full = isRoomFull(view)
 
       shell.layout.className = 'tv-lobby-layout' + (full ? ' is-full' : (count > 5 ? ' is-many is-crowded' : (count > 4 ? ' is-many' : '')))
+      if (root.HafaHouse) root.HafaHouse.mark(shell.houseMark, view && view.house)
       shell.qrPanel.hidden = full
       if (!full) {
         updateQrPanel(shell.qrPanel, INVITE, view)
@@ -3618,6 +3636,10 @@
         roomInfo = data
         render()
       },
+      setCameraCode: function (qr) {
+        cameraQr = qr
+        render()
+      },
       setView: function (data) {
         var goesToShelf = phoneIsChoosing(currentView, data)
         currentView = data
@@ -3901,6 +3923,12 @@
       if (data) {
         renderer.setView(data)
       }
+    })
+
+    es.addEventListener('camera-code', function (ev) {
+      heard()
+      var data = safeParseJson(ev.data)
+      if (data) renderer.setCameraCode(data.qr)
     })
 
     es.addEventListener('beat', function () {

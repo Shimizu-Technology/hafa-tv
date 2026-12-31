@@ -1,0 +1,108 @@
+/* The house's camera on the TV: house-camera.js. */
+#screen-root .house-cover {
+  justify-content: center;
+  text-align: center;
+}
+
+.house-device {
+  position: relative;
+  width: 20vw;
+  height: 13.4vw;
+  margin-bottom: 4vh;
+  border: 0.7vw solid #6fffd0;
+  border-radius: 1.8vw;
+  background: #0b1d2a;
+}
+
+.house-lens {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 4.6vw;
+  height: 4.6vw;
+  margin: -2.3vw 0 0 -2.3vw;
+  border-radius: 50%;
+  background: #6fffd0;
+  animation: house-lens 1.6s ease-in-out infinite;
+}
+
+.is-asleep .house-device,
+.is-tap .house-device {
+  border-color: #ffd13b;
+}
+
+.is-asleep .house-lens,
+.is-tap .house-lens {
+  background: #ffd13b;
+}
+
+.is-asleep .house-lens {
+  height: 0.9vw;
+  margin-top: -0.45vw;
+  border-radius: 0.45vw;
+}
+
+@keyframes house-lens {
+  0%, 100% { opacity: 0.35; }
+  50% { opacity: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .house-lens {
+    animation: none;
+  }
+}
+
+.house-title {
+  font-size: 5.6vw;
+  line-height: 1.12;
+  font-weight: 900;
+  color: #ffd13b;
+}
+
+.house-more {
+  margin-top: 1.4vh;
+  font-size: 2.8vw;
+  line-height: 1.2;
+  font-weight: 800;
+}
+
+.house-or {
+  margin-top: 5vh;
+  font-size: 2.2vw;
+  line-height: 1.2;
+  font-weight: 700;
+  color: #bdd0dc;
+}
+
+/* Whoever stands there sees themselves while it turns on. */
+.house-film canvas {
+  display: block;
+  height: 48vh;
+  margin-bottom: 3vh;
+  border: 0.5vw solid #6fffd0;
+  border-radius: 1.4vw;
+}
+
+.house-film.is-lying canvas {
+  height: 42vh;
+}
+
+/* Beside the list of games. */
+.house-mark {
+  flex: 0 0 auto;
+  margin-top: 6px;
+  padding: 6px 12px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.08);
+  font-size: 20px;
+  line-height: 1.2;
+  font-weight: 700;
+  color: #9ff3dc;
+  text-align: center;
+}
+
+.house-mark.is-asleep,
+.house-mark.is-tap {
+  color: #ffd13b;
+}

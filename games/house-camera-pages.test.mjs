@@ -1,0 +1,166 @@
+// The house's camera on the real pages, in a headless Chrome with its own made-up camera picture: the TV, the phone of
+// whoever chooses, and the device under the TV. Skipped where there is no Chrome. The body model is a stand-in.
+// PICTURES=<folder> keeps a picture of every state.
+
+import assert from 'node:assert/strict'
+import { join } from 'node:path'
+import test from 'node:test'
+import { startFixtureServer } from './fixture-server.mjs'
+import { until } from './live/tv-server.mjs'
+import { MODULES_DIR, SAMPLES_DIR } from './modules.mjs'
+import { openBrowser } from './test-browser.mjs'
+import { DANCER, modelAssets } from './test-model.mjs'
+
+const CAMERA = ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', '--autoplay-policy=no-user-gesture-required']
+const IPAD = 'Mozilla/5.0 (iPad; CPU OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1'
+const IPHONE = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1'
+// `asked` counts how often the browser's camera is opened. `apple`: a browser that forgets its Yes, as Safari does.
+const spy = apple => `(() => {
+  window.wrong = []
+  addEventListener('error', ev => wrong.push(ev.message))
+  addEventListener('unhandledrejection', ev => wrong.push(String(ev.reason)))
+  if (!navigator.mediaDevices) return
+  navigator.wakeLock.request = async () => Object.assign(new EventTarget(), { release: async () => {} }) // Not in a Chrome without a window.
+  window.asked = 0
+  const get = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices)
+  navigator.mediaDevices.getUserMedia = how => { asked++; return get(how) }
+  if (!${apple}) return
+  Object.defineProperty(navigator, 'vendor', { value: 'Apple Computer, Inc.' })
+  navigator.permissions.query = async () => ({ state: 'prompt' })
+})()`
+const says = text => `document.body.innerText.includes(${JSON.stringify(text)})`
+const press = text => `(() => { const node = [...document.querySelectorAll('button, a')].find(node => !node.disabled && node.offsetParent && node.innerText.includes(${JSON.stringify(text)})); node?.click(); return Boolean(node) })()`
+const SIZES = [[320, 568], [390, 844], [844, 390]]
+
+async function open(t) {
+  const browser = await openBrowser(t, { args: CAMERA })
+  if (!browser) { t.skip('no Chrome here'); return null }
+  const server = await startFixtureServer({
+    moduleDirs: [MODULES_DIR, SAMPLES_DIR], restartDelayMs: null, sharedPeer: '192.0.2.1', cameraAssets: modelAssets(t, DANCER),
+  })
+  t.after(() => server.close())
+  async function page({ url, agent, apple = false, ...size }) {
+    const it = await browser.page({ ...size, url: 'about:blank' })
+    if (agent) await it.send('Emulation.setUserAgentOverride', { userAgent: agent, platform: 'iPhone' })
+    await it.send('Emulation.setTouchEmulationEnabled', { enabled: Boolean(size.mobile), maxTouchPoints: 5 })
+    await it.send('Page.addScriptToEvaluateOnNewDocument', { source: spy(apple) })
+    it.go = url => it.send('Page.navigate', { url })
+    await it.go(url)
+    return it
+  }
+  const tv = await page({ width: 1280, height: 720, url: `${server.screenUrl}/` })
+  const phone = await page({ width: 390, height: 844, mobile: true, agent: IPHONE, url: `${server.guestUrl}/#${server.getCode()}` })
+  await phone.until(`document.querySelector('.avatar-tile')`)
+  await phone.run(`document.querySelector('.avatar-tile').click()`)
+  await phone.until(`document.querySelector('.btn-who')?.click() || document.querySelector('.player-bar') !== null`)
+  const room = () => server.getRoom().getState()
+  const run = command => assert.ok(server.hub.dispatch({ stage: room().stageNumber, ...command }).ok, command.type)
+  const shot = async (it, name) => { if (process.env.PICTURES) await it.shot(join(process.env.PICTURES, `${name}.png`)) }
+  return {
+    server, tv, phone, page, room, shot,
+    ipad: (code, more) => page({ width: 1024, height: 768, mobile: true, agent: IPAD, url: `${server.guestUrl}/camera${code ? `#${code}` : ''}`, ...more }),
+    code: () => server.hub.camera.giveCode().code, // The same one again, as whoever scans it.
+    step: () => room().game?.state?.step ?? null,
+    camera: () => room().game?.state?.camera ?? null,
+    start: game => run({ type: 'start-game', tokenHash: room().players[0].tokenHash, game }),
+    // To the end of the game, as the remote does it.
+    async end() {
+      for (let i = 0; i < 40 && room().status === 'playing'; i++) {
+        server.hub.dispatch({ type: 'operator-skip', stage: room().stageNumber })
+        await new Promise(resolve => setTimeout(resolve, 40))
+      }
+      assert.equal(room().status, 'results')
+    },
+  }
+}
+
+// Nothing is cut off, and everything to tap is large enough, at every size of a phone.
+async function fits(all, page, name, [backWide, backHigh] = [390, 844]) {
+  for (const [width, height] of SIZES) {
+    await page.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: true })
+    await page.until(`innerWidth === ${width}`)
+    await page.run(`document.querySelector('.house-row')?.scrollIntoView({ block: 'center' })`)
+    const bad = await page.run(`[...document.querySelectorAll('button, a')].filter(node => node.offsetParent).map(node => {
+      const box = node.getBoundingClientRect()
+      return [node.innerText, Math.round(box.left), Math.round(box.right), Math.round(box.height)]
+    }).filter(([, left, right, high]) => left < 0 || right > innerWidth || high < 44)`)
+    await all.shot(page, `${name}-${width}x${height}`)
+    assert.deepEqual(bad, [], `${name} at ${width} x ${height}`)
+    assert.ok(await page.run(`document.scrollingElement.scrollWidth <= innerWidth`), `${name} is wider than ${width}`)
+  }
+  await page.send('Emulation.setDeviceMetricsOverride', { width: backWide, height: backHigh, deviceScaleFactor: 1, mobile: true })
+}
+
+test('added once, then three games in a row without a tap on it, asleep and back, and removed', { timeout: 120_000 }, async t => {
+  const all = await open(t)
+  if (!all) return
+  const { server, tv, phone, ipad, room, shot, code, step, camera, start, end } = all
+
+  // Whoever chooses adds it from the list.
+  await phone.until(says('No camera yet'))
+  await fits(all, phone, 'phone-row-none')
+  await phone.until(press('Add a camera'))
+  await phone.until(`document.querySelector('.house-code svg')`, 'the code')
+  await fits(all, phone, 'phone-add')
+  const device = await ipad(code(), { apple: true })
+  await device.until(says('Allow the camera'))
+  await shot(device, 'camera-first')
+  await phone.until(`!document.querySelector('.house-sheet')`, 'the sheet closes by itself')
+  await phone.until(says('Tap it once'))
+  await device.until(press('Allow the camera'))
+  await device.until(says('Leave me under the TV'))
+  await shot(device, 'camera-waits')
+  await fits(all, device, 'camera-waits', [1024, 768])
+  await phone.until(says('Ready under the TV'))
+  await fits(all, phone, 'phone-row-ready')
+  await tv.until(says('iPad is the camera'))
+  await shot(tv, 'tv-list-ready')
+
+  for (const [game, i] of [['reach', 1], ['pier', 2], ['bubbles', 3]]) {
+    const asked = await device.run('asked')
+    start(game)
+    await until(() => step() === 'meet' && camera() === 'house', `${game}: on by itself`)
+    await device.until(`document.querySelector('main').dataset.preview === 'on'`)
+    if (i === 1) {
+      await tv.until(`document.querySelector('canvas')`)
+      await shot(device, 'camera-on')
+      await shot(tv, 'tv-i-see-you')
+      await phone.until(says('No camera, my thumb'))
+      await fits(all, phone, 'phone-meet')
+    }
+    await end()
+    await device.until(says('Leave me under the TV'), 'off again')
+    assert.equal(await device.run(`document.querySelector('video').srcObject`), null)
+    assert.equal(await device.run('asked') - asked, 1)
+  }
+
+  // Asleep: everybody hears whose page to open, and it goes on as it comes back.
+  await device.go('about:blank')
+  await phone.until(press('Another game'))
+  await phone.until(says('Asleep'), 'asleep', 15_000)
+  await fits(all, phone, 'phone-row-asleep')
+  start('reach')
+  server.hub.dispatch({ type: 'operator-skip', stage: room().stageNumber })
+  await tv.until(says('Open Hafa TV on the iPad'))
+  await shot(tv, 'tv-asleep')
+  await phone.until(says('Open Hafa TV on the iPad'))
+  await fits(all, phone, 'phone-asleep')
+  await phone.until(press('Use another device'))
+  await phone.until(`document.querySelector('.house-code svg')`, 'a code for another one')
+  await fits(all, phone, 'phone-another')
+  await device.go(`${server.guestUrl}/camera`)
+  await until(() => step() === 'meet' && camera() === 'house', 'back, and on')
+  await end()
+
+  // Removed: twice asked, and gone everywhere.
+  await phone.until(press('Another game'))
+  await phone.until(press('Change'))
+  await phone.until(`document.querySelector('.house-code svg')`)
+  await fits(all, phone, 'phone-change')
+  await phone.until(press('Remove the iPad'))
+  await phone.until(press('Tap again to remove it'))
+  await device.until(says('Not the camera any more'))
+  await shot(device, 'camera-removed')
+  await phone.until(says('No camera yet'))
+  for (const page of [tv, phone, device]) assert.deepEqual(await page.run('wrong'), [])
+})

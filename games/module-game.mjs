@@ -178,6 +178,8 @@ const DOING = Object.freeze({
   none: 'Everybody: play on your phone',
 })
 function doingNow({ doing, kind, thumb = kind === 'live' ? 'steer' : 'none' }, view) {
+  // The house has its camera, so nobody picks one.
+  if (view.house && ['ready', 'camera'].includes(view.step)) return ['asleep', 'tap'].includes(view.house.doing) ? 'Somebody: open the camera' : 'Everybody: stand in front of the TV'
   const at = [view.phase, view.stage, view.step].find(name => typeof name === 'string')
   if (doing) return doing[at] ?? 'Everybody: watch the TV'
   return kind === 'live' && at !== 'play' ? 'Everybody: watch the TV' : DOING[thumb]

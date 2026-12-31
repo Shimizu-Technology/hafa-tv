@@ -6,6 +6,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, wr
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
+import { encodeQR } from '../control/public/qr.js'
 import { CODE_MS, GONE_MS, HOUSE, SILENT_MS, cameraQr, createCameraFile, createHouseCamera } from './house-camera.mjs'
 import { startFixtureServer } from './fixture-server.mjs'
 import { createGuestHandler } from './http.mjs'
@@ -454,5 +455,5 @@ test('a file or folder that is wrong never stops anything', t => {
 })
 
 test('the address that adds one fits its picture for the longest name a house can have', () => {
-  assert.equal(cameraQr(`https://${'a'.repeat(43)}:8756`, NEVER).length, 37)
+  assert.equal(cameraQr(encodeQR, `https://${'a'.repeat(43)}:8756`, NEVER).length, 37)
 })

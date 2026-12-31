@@ -7,7 +7,6 @@
 import { randomBytes } from 'node:crypto'
 import { chmodSync, constants, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
-import { encodeQR } from '../control/public/qr.js'
 
 export const HOUSE = 'house' // What the rules call it where they'd have a player's id. Those are p1, p2, ...
 export const HOUSE_NAMES = Object.freeze(['iPad', 'iPhone', 'tablet', 'phone'])
@@ -22,8 +21,9 @@ const FILE = 'house-camera.json'
 const MOST_BYTES = 1024
 
 // The address that adds a camera, to scan. It's longer than the one that leads into a room, so qr.mjs has no picture for
-// it. The family's page draws codes of any size.
-export const cameraQr = (origin, code) => encodeQR(`${origin}/camera#${code}`).modules.map(row => row.map(Number).join(''))
+// it. The family's page draws codes of any size: `encode` is from control/public/qr.js, and only a server with the
+// camera's page needs that file.
+export const cameraQr = (encode, origin, code) => encode(`${origin}/camera#${code}`).modules.map(row => row.map(Number).join(''))
 
 // One small file, or only memory without a folder. What's wrong with it never keeps the server from starting.
 export function createCameraFile(dir, report = () => {}) {

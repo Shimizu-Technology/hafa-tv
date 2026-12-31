@@ -1,0 +1,52 @@
+/* The house's camera on the play page: house-camera.js. */
+.house-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 0 0 14px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+.house-mark {
+  position: relative;
+  flex: none;
+  width: 42px;
+  height: 28px;
+  border: 2px solid var(--ink-muted);
+  border-radius: 7px;
+}
+.house-mark::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  width: 10px;
+  height: 10px;
+  margin: auto;
+  border: 2px solid var(--ink-muted);
+  border-radius: 50%;
+}
+.house-row[data-doing="ready"] .house-mark, .house-row[data-doing="on"] .house-mark { border-color: var(--accent-strong); }
+.house-row[data-doing="ready"] .house-mark::after { border-color: var(--accent-strong); }
+.house-row[data-doing="on"] .house-mark { background: var(--accent-strong); }
+.house-row[data-doing="on"] .house-mark::after { border-color: var(--ink-dark); background: var(--ink-dark); }
+.house-row[data-doing="tap"] .house-mark, .house-row[data-doing="tap"] .house-mark::after { border-color: var(--gold); }
+.house-row[data-doing="asleep"] .house-mark, .house-row[data-doing="none"] .house-mark { border-style: dashed; }
+.house-words { flex: 1; min-width: 0; line-height: 1.25; }
+.house-words b, .house-words small { display: block; }
+.house-words b { font-size: 17px; }
+.house-words small { color: var(--ink-muted); font-size: 14px; }
+.house-row .house-change { flex: none; width: auto; min-height: 44px; padding: 8px 14px; font-size: 16px; }
+.house-code { display: grid; place-items: center; width: min(210px, 60vw); aspect-ratio: 1; margin: 4px auto; border-radius: 14px; background: #fff; color: var(--ink-dark); }
+.house-code svg { display: block; width: 100%; height: 100%; }
+.house-code p { margin: 0; padding: 12px; font-size: 16px; }
+.house-how { margin: 0; text-align: center; font-size: 17px; font-weight: 700; }
+.house-sheet { max-height: calc(100dvh - 24px); overflow-y: auto; }
+@media (max-height: 600px) {
+  .house-sheet .menu-body { display: none; }
+}
+@media (max-width: 359px) {
+  .house-row { flex-wrap: wrap; }
+  .house-row .house-change { width: 100%; }
+}

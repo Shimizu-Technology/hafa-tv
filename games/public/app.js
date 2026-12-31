@@ -1184,8 +1184,14 @@
     return panels.get(id)
   }
 
+  // The house's camera (house-camera.js). The pages that only borrow from this file don't have it.
+  const houseCamera = root.HafaHouseCamera ? root.HafaHouseCamera.create({
+    el, openSheet, post: postJson, view: () => state.view, connection: () => state.connectionId,
+  }) : null
+
   function makePanelCtx(id, getView) {
     return {
+      camera: houseCamera, // For a game in front of a camera: body/phone.js and Pier Run.
       // act('vote') when the button is made, and what it returns when it's pressed: send({ entry: 1 }).
       // The stage number is taken now, so a late press can't land on the next question.
       act(action) {
@@ -1831,6 +1837,7 @@
     state.sessionEstablished = true
     const data = res.data
     if (data.open === false || data.status === 'closed') {
+      if (houseCamera && houseCamera.goBack()) return
       enterTerminal('closed')
       return
     }
@@ -1840,6 +1847,7 @@
     }
     if (state.pass) return joinWithPass()
     if (data.status === 'unjoined') {
+      if (!state.code && houseCamera && houseCamera.goBack()) return
       state.view = data
       if (state.brokenPass) state.banner = { text: MESSAGES.brokenPass, isError: true }
       state.brokenPass = false
@@ -2692,6 +2700,7 @@
     const setup = readSetup(view)
     const chosenGame = setup.chosen
     if (setup.games.length === 0) return // A game is on.
+    if (houseCamera) houseCamera.row(wall.wrap)
 
     const players = view.players || []
     const here = playersHere(view)

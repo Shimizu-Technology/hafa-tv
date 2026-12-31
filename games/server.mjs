@@ -225,17 +225,20 @@ export async function startGames(config, {
     loadGuestAssets({ publicDir, art: content.art, modules }))
   // Pier Run and the camera test share these files. Without a good model the rest of the games still start.
   let hasCamera = resolvedGuestAssets.has('/camera')
+  let cameraVersion = ''
   if (config.cameraDir) {
     try {
-      const { loadCameraAssets } = await import('./camera/assets.mjs')
+      const { PAGE_VERSION, loadCameraAssets } = await import('./camera/assets.mjs')
       if (!isAbsolute(config.cameraDir)) throw new Error('not an absolute path')
       for (const [route, asset] of loadCameraAssets(config.cameraDir)) resolvedGuestAssets.set(route, asset)
       hasCamera = true
+      cameraVersion = PAGE_VERSION
       report('gamesCameraOn')
     } catch {
       report('gamesCameraFilesWrong')
     }
   }
+  const anyCode = isTv && hasCamera ? await import('../control/public/qr.js') : null
   const resolvedPartyAssets = !isTv
     ? (partyAssets ?? checkStartup('missing-party-assets', () => loadPartyAssets({ screenDir, art: content.art, modules })))
     : null
@@ -304,8 +307,9 @@ export async function startGames(config, {
     autoTimer,
     allAwayCloseMs: isTv ? null : ALL_AWAY_CLOSE_MS,
     keepsMirror: isTv,
-    houseCamera: isTv && hasCamera ? createHouseCamera({ now, file: createCameraFile(config.stateDir, report) }) : null,
-    cameraQr: code => cameraQr(origin.origin, code),
+    houseCamera: anyCode ? createHouseCamera({ now, file: createCameraFile(config.stateDir, report) }) : null,
+    cameraQr: code => cameraQr(anyCode.encodeQR, origin.origin, code),
+    cameraVersion,
     sseHeaders: GAME_SECURITY_HEADERS,
     onSettingsChanged: next => {
       if (isTv) settings = next // Party mode always starts at the defaults.

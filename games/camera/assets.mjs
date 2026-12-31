@@ -17,6 +17,7 @@ const PAGE = Object.freeze({
   '/camera/trial.css': ['text/css', own('trial.css')],
   '/camera/trial.js': ['text/javascript', own('trial.js')],
   '/camera/capture.mjs': ['text/javascript', own('capture.mjs')],
+  '/camera/house.mjs': ['text/javascript', own('house.mjs')],
   '/camera/input.mjs': ['text/javascript', own('input.mjs')],
   '/camera/mirror.mjs': ['text/javascript', own('mirror.mjs')],
   '/camera/moves.mjs': ['text/javascript', own('moves.mjs')],
@@ -30,6 +31,9 @@ const PAGE = Object.freeze({
   '/camera/signs.mjs': ['text/javascript', own('signs.mjs')],
   '/camera/numbers.mjs': ['text/javascript', own('numbers.mjs')],
 })
+
+// For the house's camera, whose page may stay open over an install.
+export const PAGE_VERSION = Object.values(PAGE).reduce((hash, [, bytes]) => hash.update(bytes), createHash('sha256')).digest('hex').slice(0, 12)
 
 // The body model isn't in Git. These are the only files of it that are ever served, with this checksum and size.
 export const MODEL_FILES = Object.freeze(new Map(own('model.sha256').toString('utf8').trim().split('\n').map(line => {

@@ -118,8 +118,10 @@ const liveFile = (file, type) => ({ type: `text/${type}; charset=utf-8`, bytes: 
 
 // The page's half of live games: the thumb on a phone, the picture and the sounds on the TV.
 const LIVE_FILES = Object.freeze({
-  phone: [['/live/phone.js', liveFile('phone.js', 'javascript')], ['/live/phone.css', liveFile('phone.css', 'css')]],
-  tv: [['/screen/live.js', liveFile('tv.js', 'javascript')], ['/screen/sound.js', liveFile('sound.js', 'javascript')]],
+  phone: [['/live/phone.js', liveFile('phone.js', 'javascript')], ['/live/phone.css', liveFile('phone.css', 'css')],
+    ['/house-camera.js', liveFile('../public/house-camera.js', 'javascript')], ['/house-camera.css', liveFile('../public/house-camera.css', 'css')]],
+  tv: [['/screen/live.js', liveFile('tv.js', 'javascript')], ['/screen/sound.js', liveFile('sound.js', 'javascript')],
+    ['/screen/house-camera.js', liveFile('../screen/house-camera.js', 'javascript')], ['/screen/house-camera.css', liveFile('../screen/house-camera.css', 'css')]],
 })
 
 // What a page may ask for by exact address. A game's own files are here only when game.json lists them for

@@ -6,6 +6,7 @@ import crypto from 'node:crypto'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { HOW_TO_MS } from './how-to.mjs'
+import { encodeQR as encodeAny } from '../control/public/qr.js'
 import { cameraQr, createHouseCamera } from './house-camera.mjs'
 import { createRoom } from './room.mjs'
 import { loadContent } from './content.mjs'
@@ -77,7 +78,7 @@ export async function startFixtureServer({
     sseHeaders: GAME_SECURITY_HEADERS,
     report: event => console.error(event),
     houseCamera: guestAssets.has('/camera') ? createHouseCamera({ now: nowMs }) : null,
-    cameraQr: code => cameraQr(guestUrl, code),
+    cameraQr: code => cameraQr(encodeAny, guestUrl, code),
     onRoomClosed: () => {
       if (closed || restartDelayMs === null || restartDelayMs < 0) return
       if (restartTimer) clearTimeout(restartTimer)
