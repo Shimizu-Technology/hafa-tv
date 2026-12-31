@@ -1311,13 +1311,39 @@ test('everything the server sends to a screen is heard on both of its pages', ()
   const found = (name, how) => new Set([...read(name).matchAll(how)].map(([, event]) => event))
   const hears = name => found(name, /es\.addEventListener\('([\w-]+)'/g)
   const [tv, party] = [hears('screen/tv.js'), hears('screen/screen.js')]
-  const sent = found('stream.mjs', /writeScreenEvent\(\w+, '([\w-]+)'/g)
-  for (const event of ['scene', 'frame']) sent.add(event) // These come from live/world.mjs.
-  assert.ok(sent.has('state') && sent.has('camera-code') && sent.has('drawing'))
-  assert.deepEqual([...sent].filter(event => !tv.has(event) || !party.has(event)), [])
-  // Someone's own picture goes to the TV alone, and only the party's screen can be open twice.
-  assert.deepEqual([...tv].filter(event => !party.has(event)), ['mirror'])
-  assert.deepEqual([...party].filter(event => !tv.has(event)), ['replaced'])
+  const sent = new Set([
+    ...found('stream.mjs', /writeScreenEvent\(\w+, '([\w-]+)'/g), ...found('stream.mjs', /formatSSE\('([\w-]+)'/g),
+    ...found('far/evening.mjs', /\btoTv\('([\w-]+)'/g),
+    ...found('live/world.mjs', /\bevent: '([\w-]+)'/g),
+  ])
+  // Whatever goes out without its name in that place would be missed above: only the line that sends evening.mjs' own.
+  assert.equal([...read('stream.mjs').matchAll(/writeScreenEvent\(\w+, (?!')/g)].length, 1)
+  assert.equal([...read('far/evening.mjs').matchAll(/\btoTv\((?!')/g)].length, 0)
+  for (const event of ['state', 'camera-code', 'drawing', 'scene', 'frame', 'mirror', 'replaced', 'guests', 'wave']) assert.ok(sent.has(event), `${event} is found`)
+
+  // The only ones that one of the pages doesn't hear, and why that's right.
+  const ONE_PAGE = {
+    // The picture somebody's phone sends of itself. Only a signed TV may have it: with a party's screen on a computer
+    // the server never keeps one (keepsMirror in server.mjs).
+    mirror: 'tv',
+    // Two windows of a party's screen on one computer. A second TV page has a new key, and the old page hears from its
+    // next signed request that its own is worth nothing any more.
+    replaced: 'party',
+  }
+  const pages = { tv, party }
+  const deaf = [...sent].flatMap(event => Object.keys(pages).filter(page => !pages[page].has(event)).map(page => `${page} doesn't hear ${event}`))
+  const right = Object.entries(ONE_PAGE).map(([event, page]) => `${page === 'tv' ? 'party' : 'tv'} doesn't hear ${event}`)
+  assert.deepEqual(deaf.sort(), right.sort())
+  // It isn't only named there: each one is passed on, and what evening.mjs sends to far.js under its own name.
+  for (const [page, name] of [['tv', 'screen/tv.js'], ['party', 'screen/screen.js']]) {
+    const handlers = new Map([...read(name).matchAll(/es\.addEventListener\('([\w-]+)', function \(\w*\) \{\n([\s\S]*?)\n {4,6}\}\)/g)].map(([, event, body]) => [event, body]))
+    assert.deepEqual([...handlers.keys()].sort(), [...pages[page]].sort(), `every one in ${name} is a function of its own`)
+    for (const [event, body] of handlers) assert.match(body, /\w\(/, `${page}: ${event}`)
+    for (const event of ['guests', 'wave']) assert.ok(handlers.get(event).includes(`renderer.far('${event}', safeParseJson(ev.data))`), `${page}: ${event}`)
+  }
+  // And neither waits for something that never comes.
+  assert.deepEqual([...tv, ...party].filter(event => !sent.has(event)), [])
+  assert.match(read('server.mjs'), /keepsMirror: isTv/)
 })
 
 test('tv.js and tv.html follow old TV browser ES5/CSP rules, share screen.js drawing code, and export key helpers', () => {
@@ -1326,7 +1352,7 @@ test('tv.js and tv.html follow old TV browser ES5/CSP rules, share screen.js dra
   const screenJs = readFileSync(join(MODULE_DIR, 'screen/screen.js'), 'utf8')
   const screenCss = readFileSync(join(MODULE_DIR, 'screen/screen.css'), 'utf8')
 
-  for (const [label, src] of [['tv.js', tvJs], ['screen.js', screenJs]]) {
+  for (const [label, src] of [['tv.js', tvJs], ['screen.js', screenJs], ['far.js', readFileSync(join(MODULE_DIR, 'screen/far.js'), 'utf8')]]) {
     assert.doesNotMatch(src, /innerHTML|outerHTML|insertAdjacentHTML|document\.write/, `${label} must not inject HTML`)
     const stripped = src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '')
     assert.doesNotMatch(stripped, /\b(?:const|let|class|async|await)\b/, `${label} must stay ES5`)
@@ -1464,6 +1490,7 @@ test('tv.js retries failed signed requests with exact same bytes after 500 ms, e
           applyDrawingBatch() {},
           applyDrawingClear() {},
           liveMirror() {},
+          far() {},
         }),
       },
     }

@@ -17,7 +17,7 @@ import { joinBranches } from './join.mjs'
 import { startRelay } from './relay.mjs'
 import { countRefusals, thumbOnPad, wrongPoints } from './party.mjs'
 import { samplePhotos } from './photos.mjs'
-import { findInFile, findPiece, findSecret, mayKnow, quote, readBytes, readView, takeOutFiles, watchSecrets } from './secrets.mjs'
+import { findInFile, findPiece, findSecret, frameLines, mayKnow, quote, readBytes, readView, takeOutFiles, watchSecrets } from './secrets.mjs'
 import { loadGame, simulate, simulateOne } from './simulate.mjs'
 import { readyToStop } from './server.mjs'
 import { TROUBLES } from './trouble.mjs'
@@ -113,6 +113,20 @@ test('without a bot the crown presses what only the crown may, and nobody waits 
   assert.deepEqual(anyAction({ next: { from: 'crown', fields: {} } }, person, true), ['next', {}])
   assert.equal(anyAction({ next: { from: 'crown', fields: {} } }, person, false), null)
   assert.equal(anyAction({}, person, true), null)
+})
+
+test('what a guest from far away gets over their line is searched like what a phone gets', () => {
+  const sent = frame => readBytes(frameLines(JSON.stringify(frame)))
+  const secret = { text: 'coconut' }
+  const view = { status: 'playing', stageNumber: 3, players: [{ id: 'p1', name: 'Bo' }] }
+  assert.equal(findSecret(secret, sent({ me: { ...view, panel: { step: 'guess' } } })), null)
+  for (const frame of [
+    { me: { ...view, panel: { hint: 'coconut' } } }, { screen: { ...view, panel: { hint: 'coconut' } } },
+    { note: { r: 3, n: 'coconut' } }, { did: { n: 1, ok: true, reply: { hint: 'coconut' } } },
+  ]) assert.notEqual(findSecret(secret, sent(frame)), null, JSON.stringify(frame))
+  assert.notEqual(findSecret({ field: 'answerIndex' }, sent({ me: { ...view, panel: { answerIndex: 2 } } })), null)
+  // They have the TV's picture too, so they may know what it may.
+  assert.deepEqual([mayKnow({ tv: true }, 'p1'), mayKnow({ tv: true }, 'p1', true), mayKnow({ knows: ['p2'] }, 'p1', true)], [false, true, false])
 })
 
 test('a secret in the first picture of a live round is found', { skip: !ids.includes('dots') && 'no live games here yet' }, async () => {

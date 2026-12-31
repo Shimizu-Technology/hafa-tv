@@ -1086,7 +1086,7 @@ console.log = line => log(/-reads /.test(line) ? line.replace(/-reads .*/, '-${l
     await works(mac, 'code')
     assert.ok(existsSync(join(mac.gamesCode, 'games/control-link.mjs')))
     const far = readdirSync(join(mac.gamesCode, 'games/far')).sort()
-    assert.deepEqual(far, ['evening.mjs', 'link.mjs', 'list.mjs', 'messenger', 'pictures.mjs', 'rules.mjs', 'seat.mjs', 'shapes.mjs'])
+    assert.deepEqual(far, ['clock.mjs', 'evening.mjs', 'link.mjs', 'list.mjs', 'messenger', 'pauses.mjs', 'pictures.mjs', 'rules.mjs', 'seat.mjs', 'shapes.mjs'])
     assert.deepEqual(readdirSync(join(mac.gamesCode, 'games/far/messenger')).sort(), ['messenger.mjs', 'relay.mjs', 'service.mjs', 'wall.mjs'])
   })
 

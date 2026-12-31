@@ -3193,3 +3193,232 @@ body {
   0% { visibility: hidden; }
   100% { visibility: visible; }
 }
+
+/* ---------------------------------------------------------------------------
+ * Guests from far away (far.js). Nothing of it is there without one.
+ * ------------------------------------------------------------------------- */
+.tv-roster-from {
+  display: flex;
+  flex-wrap: wrap;
+  overflow: hidden;
+  color: #9ff3dc;
+  font-size: 24px;
+  font-weight: 700;
+  line-height: 1.15;
+  white-space: nowrap;
+}
+
+/* How far.js makes room where not every tile would be there whole, each with those before it. First one line for both:
+   the day is short then, the place gives way, and the time never does. */
+.far-fit-1 .tv-roster-from {
+  flex-wrap: nowrap;
+  font-size: 20px;
+}
+
+.far-fit-2 .tv-chooser-banner {
+  display: none;
+}
+
+.far-fit-2 .tv-roster-chip.tv-roster-chip {
+  margin: 1px 0;
+  padding: 1px 8px;
+}
+
+.far-fit-3 .tv-lobby-roster {
+  padding: 3px 10px;
+}
+
+.far-fit-3 .tv-roster-chip.tv-roster-chip {
+  margin: 0;
+  padding: 0 8px;
+}
+
+.far-fit-3 .tv-roster-from {
+  line-height: 1.05;
+}
+
+.far-fit-3 .tv-photos-btn {
+  padding: 6px 12px;
+}
+
+/* The address only when a tile would be cut all the same. */
+.far-fit-4 .room-address {
+  display: none;
+}
+
+.tv-roster-place {
+  min-width: 0;
+  max-width: 100%;
+  margin-right: 17px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* The dot stands in the gap between the two. On a line of its own the time has it outside, where nobody sees it. */
+.tv-roster-time {
+  position: relative;
+  flex: none;
+}
+
+.tv-roster-time::before {
+  content: '\00b7';
+  position: absolute;
+  left: -12px;
+}
+
+/* Low on the screen: what was just won or answered stands above it. */
+.far-hello {
+  position: absolute;
+  z-index: 12;
+  left: 12vw;
+  right: 12vw;
+  bottom: 6vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2.4vh 3vw;
+  border: 0.32vw solid #9ff3dc;
+  border-radius: 3vw;
+  background: #102c3f;
+  box-shadow: 0 2vh 6vh rgba(0, 0, 0, 0.55);
+  pointer-events: none;
+  animation: far-hello-in 0.45s ease-out both;
+}
+
+.far-hello-animal {
+  flex: none;
+  width: 27vh;
+  height: 27vh;
+  margin-right: 2.6vw;
+}
+
+.far-hello-words {
+  min-width: 0;
+}
+
+/* Over the buttons along the bottom, which stay to be seen and to be clicked. */
+.stage[data-screen="lobby"] .far-hello,
+.stage[data-screen="results"] .far-hello {
+  bottom: 17vh;
+}
+
+/* The longest name and place there are take five lines, and those fit. */
+.far-hello-title {
+  color: #ffffff;
+  font-size: 5.4vw;
+  font-weight: 800;
+  line-height: 1.05;
+  word-break: break-word;
+}
+
+.far-hello-name {
+  color: #ffd13b;
+}
+
+.far-hello-place {
+  margin-top: 1vh;
+  color: #9ff3dc;
+  font-size: 3.2vw;
+  font-weight: 700;
+  line-height: 1.2;
+  word-break: break-word;
+}
+
+/* One row between the results and the buttons under them. Only the standings may be behind it. */
+.stage .far-hello.is-low {
+  left: 7vw;
+  right: 7vw;
+  bottom: 5vh;
+  padding: 0.8vh 2vw;
+  border-width: 0.24vw;
+  border-radius: 2vw;
+}
+
+/* Without buttons, a line alone stands at the bottom. */
+.stage .far-hello.is-over {
+  top: 12vh;
+  bottom: auto;
+}
+
+/* Only the TV's own page has buttons there. */
+.stage.tv-mode .far-hello.is-low {
+  top: auto;
+  bottom: 13vh;
+}
+
+.far-hello.is-low .far-hello-animal {
+  width: 10vh;
+  height: 10vh;
+  margin-right: 1.4vw;
+}
+
+.far-hello.is-low .far-hello-words {
+  display: flex;
+  align-items: center;
+}
+
+.far-hello.is-low .far-hello-title {
+  flex: none;
+  font-size: 3.2vw;
+}
+
+.far-hello.is-low .far-hello-place {
+  min-width: 0;
+  margin: 0 0 0 1.4vw;
+  font-size: 2.2vw;
+  line-height: 1.1;
+}
+
+@keyframes far-hello-in {
+  from { opacity: 0; transform: translateY(8vh); }
+  to { opacity: 1; transform: none; }
+}
+
+.far-sky {
+  position: absolute;
+  z-index: 11;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.far-wave-by {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  padding: 0.9vh 1vw;
+  border: 0.24vw solid #9ff3dc;
+  border-radius: 999px;
+  background: rgba(8, 19, 28, 0.94);
+  animation: far-wave-up 2.8s ease-out both;
+}
+
+.far-wave-by img {
+  width: 9.5vh;
+  height: 9.5vh;
+}
+
+.far-wave-by .far-wave-what {
+  margin-left: 0.4vw;
+}
+
+.far-wave-by.is-still {
+  animation: none;
+}
+
+@keyframes far-wave-up {
+  0% { opacity: 0; transform: translateY(2vh) scale(0.7); }
+  12% { opacity: 1; transform: none; }
+  75% { opacity: 1; }
+  100% { opacity: 0; transform: translateY(-18vh); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .far-hello,
+  .far-wave-by {
+    animation: none;
+  }
+}

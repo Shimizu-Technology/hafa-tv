@@ -53,6 +53,12 @@ node games/try/evening.mjs --each --games year,photo --players 8 --pictures out/
 
 The first plays six games in one room, with somebody reloading, leaving, coming late, locking a phone and opening a second tab. The second plays each game twice: choose it, change a setting, play, Play again, and Another game. A folder for each game has its pictures and numbers. The films are put together after the last game, because that work slows the server down so much that it thinks the TV is gone.
 
+```
+node games/try/evening.mjs --games match,draw,likely --players 2 --far 1 --webkit --pictures out/
+```
+
+With `--far 1` or `2` somebody plays from another house as well, through the real messenger and relay on this computer. The TV has to greet them, and after every game a wave goes from home and one comes back.
+
 Every game is chosen on the TV with the arrows and OK, as somebody with the remote does. `--by control` uses the control page's private socket instead, and `--by both` takes turns. `play.mjs` has the same switch.
 
 ## All the branches together

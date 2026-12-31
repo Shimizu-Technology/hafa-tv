@@ -79,6 +79,7 @@ The control page opens an evening (`/far` on the control socket). Without `HAFA_
 - `games/far/evening.mjs` holds an evening: closed until it's opened, who knocked, who's in. The lines both sides say are at the top of it.
 - `games/far/list.mjs` is the one list of what may leave, and `pictures.mjs` copies by it. People at home are animals there unless their names are shown for that evening.
 - `games/far/seat.mjs` is what the room knows about such a player: `far: true` on the seat, the commands they have, and that they never get the crown.
+- `games/far/pauses.mjs` says when a hello or a wave may be on the TV, by the step each game is in. The TV hears of guests with the events `guests` and `wave`, and `screen/far.js`, which draws them, is only asked for with the first guest. The phones at home get `waves` when there's room for one, and send it as `wave` over `/api/do`. The pictures of the four are in `games/waves/`, and not in `games/art/`, because every phone loads all of that. Without a guest none of it is sent.
 - While an evening is open, a game that can't be played from far away has `ok: false` with `why: 'far'` in the list of games, and Start answers `needs-far`.
 
 ### The camera page

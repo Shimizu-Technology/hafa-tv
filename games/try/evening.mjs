@@ -5,6 +5,7 @@
 //   node games/try/evening.mjs --each --players 3 --games fake      choose, change a setting, play, play again, choose another
 //
 //   --by both       who chooses and starts: tv, control or both (choose.mjs)
+//   --far 1         so many more play from another house, up to 2 (guests.mjs)
 //   --seconds 420   the longest a game may take
 //   --seed, --webkit, --tv   as in play.mjs
 //
@@ -44,6 +45,10 @@ export async function playEvening({ plan, folder, say, ...options }, closers) {
   const { room, server } = party
   const id = room.getState().id
   const games = []
+  const last = []
+  const note = list => (name, pass, detail) => list.push({ name, pass: Boolean(pass), detail: pass ? '' : detail })
+  const photograph = name => folder && party.photograph(join(folder, name))
+  await party.far?.welcome(note(last), (name, bytes) => folder && writeFileSync(join(folder, `${name}.png`), bytes))
   for (const [n, { game, trouble = null, set = {}, again = false }] of plan.entries()) {
     say(`\n${n + 1}. ${game}${again ? ', again' : ''}${trouble ? `, ${trouble}` : ''}`)
     // Somebody who closed the page is back for the next game.
@@ -54,6 +59,9 @@ export async function playEvening({ plan, folder, say, ...options }, closers) {
     const numbers = await party.play(game, { seconds: options.seconds, folder: into, trouble, set, by: options.by, again, canFilm: options.canFilm && Boolean(options.film) })
       .catch(error => ({ game, players: party.here().length, seconds: null, checks: [{ name: 'it could be played', pass: false, detail: String(error.message).split('\n')[0] }] }))
     const check = (name, pass, detail) => numbers.checks.push({ name, pass: Boolean(pass), detail: pass ? '' : detail })
+    if (party.far && room.getState().status === 'results') {
+      await party.far.greet(party.here(), party.tv, check, what => photograph(`${String(n + 1).padStart(2, '0')}-${what}`))
+    }
     const same = server.room() === room && room.getState().id === id
     check('it is still the same room', same, `the room was closed: ${room.getState().closeReason}`)
     if (same) {
@@ -77,8 +85,7 @@ export async function playEvening({ plan, folder, say, ...options }, closers) {
     const shown = await until(() => party.tv.page.locator('[data-game-id]').first().isVisible(), 'the games', 4_000).then(() => true, () => false)
     checks.push({ name: '"Another game" shows the games', pass: shown, detail: shown ? '' : 'the TV shows no games' })
   }
-  const last = []
-  if (server.room() === room) await party.end((name, pass, detail) => last.push({ name, pass, detail: pass ? '' : detail }))
+  if (server.room() === room) await party.end(note(last))
   await party.makeFilms()
   return { games, last }
 }
@@ -89,6 +96,7 @@ async function main() {
       games: { type: 'string' }, players: { type: 'string', default: '5' }, each: { type: 'boolean', default: false }, seconds: { type: 'string', default: '420' },
       film: { type: 'string' }, pictures: { type: 'string' }, by: { type: 'string', default: 'tv' }, seed: { type: 'string', default: '1' },
       webkit: { type: 'boolean', default: false }, tv: { type: 'string', default: '1280x720' },
+      far: { type: 'string', default: '0' },
     },
   })
   try { setPriority(15) } catch { /* Already nicer than that. */ }
@@ -126,7 +134,7 @@ async function main() {
       mkdirSync(folder, { recursive: true })
     }
     const { games, last } = await playEvening({
-      plan, folder, film: values.film, another: values.each, by: values.by, players: Number(values.players), seconds: Number(values.seconds), seed: Number(values.seed),
+      plan, folder, film: values.film, another: values.each, by: values.by, players: Number(values.players), far: Number(values.far), seconds: Number(values.seconds), seed: Number(values.seed),
       canFilm: await hasFfmpeg(), slow: 0, drops: 0, tv: values.tv.split('x').map(Number), types: [], browsers: { chromium, webkit }, say: line => { if (!stopping) console.log(line) },
     }, closers)
     const bad = [...games.flatMap(({ checks }) => checks), ...last].filter(({ pass }) => !pass)

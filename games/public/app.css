@@ -251,6 +251,100 @@ a.btn {
   padding-right: 62px;
 }
 
+/* Waving back to a guest from far away. It lies over the player's own animal and shows that same one, so nothing on the
+   page moves or is covered when it comes. Its place is measured (app.js). */
+.wave-btn {
+  position: absolute;
+  z-index: 6;
+  padding: 0;
+  border-radius: 50%;
+  background: #1c3a50;
+  border: 2px solid var(--accent);
+}
+
+.wave-btn img {
+  position: absolute;
+}
+
+.wave-btn .wave-btn-me {
+  top: 8%;
+  left: 8%;
+  width: 84%;
+  height: 84%;
+}
+
+.wave-btn .wave-btn-hand {
+  right: -5%;
+  bottom: -14%;
+  width: 60%;
+  height: 60%;
+}
+
+.wave-card {
+  max-height: 100%;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+/* The words grow with this phone's text. Four beside each other, or two and two once there's no room for that. */
+.wave-card .far-waves {
+  grid-template-columns: repeat(auto-fit, minmax(max(21%, min(45%, (14rem - 100%) * 999)), 1fr));
+}
+
+.wave-card .far-wave {
+  font-size: 0.875rem;
+}
+
+/* Said once an evening, under the button. It looks like the line about the Wi-Fi, and lies over the page. */
+.wave-note {
+  position: absolute;
+  z-index: 6;
+  top: 0;
+  left: calc(env(safe-area-inset-left, 0px) + 12px);
+  right: calc(env(safe-area-inset-right, 0px) + 12px);
+  justify-content: center;
+  width: fit-content;
+  max-width: 420px;
+  transform: none;
+  border-radius: 20px;
+  border-color: var(--accent);
+  overflow-wrap: anywhere;
+  pointer-events: none;
+}
+
+/* The four, here and on the page of a guest from far away (far/page/page.js). */
+.far-waves {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  width: 100%;
+}
+
+.far-wave {
+  min-width: 0;
+  min-height: 72px;
+  padding: 6px 2px;
+  border-radius: 16px;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1.5px solid var(--border);
+  font-size: min(0.875rem, 5.4vw);
+  font-weight: 700;
+  transition: transform 0.12s ease;
+}
+
+.far-wave:active {
+  transform: scale(0.94);
+}
+
+.far-wave img {
+  display: block;
+  width: 40px;
+  height: 40px;
+  margin: 0 auto 2px;
+}
+
 /* Between games it stands in the player's own bar, or beside the way back to Games. */
 .app[data-screen="lobby"] .more-btn,
 .app[data-screen="results"] .more-btn {
@@ -294,6 +388,10 @@ a.btn {
   color: #ffffff;
   text-align: left;
   text-decoration: none;
+}
+
+.menu-item:disabled {
+  opacity: 0.45;
 }
 
 .menu-item.is-next {

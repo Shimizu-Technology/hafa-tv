@@ -42,7 +42,7 @@ async function botOf(id) {
 
 export async function openHouse({
   home = 3, far = 1, seed = 1, evening: withEvening = true, open = withEvening, names = false, modules = MODULES, photos = [], howToMs = 15_000,
-  onLine = () => {}, pace = null,
+  onLine = () => {}, pace = null, today, homeZone,
 } = {}) {
   let time = 10_000
   let connections = 0
@@ -60,7 +60,7 @@ export async function openHouse({
   const lines = []
   const guests = []
   const evening = !withEvening ? null : createEvening({
-    hub, now: () => time, random: people, autoTimer: false, onProblem: error => { throw error }, newConnection: () => `far${++connections}`,
+    hub, now: () => time, random: people, autoTimer: false, onProblem: error => { throw error }, newConnection: () => `far${++connections}`, today, homeZone,
     send(text) {
       if (!pace) lines.push(text)
       onLine(text)
@@ -104,7 +104,7 @@ export async function openHouse({
     return phone
   }
 
-  function addGuest({ letIn = true } = {}) {
+  function addGuest({ letIn = true, place = 'Mangotown', zone = 'Europe/Lisbon' } = {}) {
     const n = guests.length
     const guest = {
       key: String(n + 1).padStart(32, 'a'), isIn: false, me: null, screen: null, got: [], waits: null, isOut: false,
@@ -133,7 +133,7 @@ export async function openHouse({
       picture: () => guest,
     }
     guests.push(guest)
-    guest.tell({ knock: { name: FAR_NAMES[n], place: 'Mangotown', zone: 'Europe/Lisbon', avatar: null } })
+    guest.tell({ knock: { name: FAR_NAMES[n], place, zone, avatar: null } })
     if (letIn) evening.letIn(evening.state().knocks.at(-1).id)
     return guest
   }
@@ -225,7 +225,7 @@ export async function openHouse({
   }
 
   return {
-    hub, evening, guests, phones, lines, tv, problems, state, wait, play, addPhone, addGuest, begin,
+    hub, evening, guests, phones, lines, tv, problems, state, wait, play, addPhone, addGuest, begin, openTv,
     now: () => time,
     hostIsFar: () => isFar(state().players.find(({ id }) => id === state().hostId)),
   }

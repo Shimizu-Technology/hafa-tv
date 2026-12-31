@@ -753,6 +753,7 @@ export function createRoomHub({
 
     // Publish any state changes from `connect` to other viewers (e.g., player returned).
     publish(result, stepTime, { skipPlayerTokenHash: tokenHash })
+    far?.newPhone((event, data) => writePlayerEvent(tokenHash, stream, event, data))
     schedule()
     return { ok: true, status: 200, connectionId: stream.connectionId }
   }
@@ -810,6 +811,7 @@ export function createRoomHub({
     }
     tellCode()
     live.newScreen()
+    far?.newTv()
 
     schedule()
     return { ok: true, status: 200 }
@@ -1137,11 +1139,26 @@ export function createRoomHub({
     letGo: id => live.letGo(id),
     newWatcher: () => live.newOther(),
     isLive: () => live.isOn(),
+    hasTv: () => screenStream !== null,
     toTv: (event, data) => screenStream !== null && writeScreenEvent(screenStream, event, data),
+    toPhones(event, data) {
+      for (const [tokenHash, stream] of [...playerStreams]) {
+        if (playerStreams.get(tokenHash) === stream) writePlayerEvent(tokenHash, stream, event, data)
+      }
+    },
   }
   function letFarIn(evening) {
     far = evening
     return forFar
+  }
+
+  // Somebody at home waves back. It's no command: the room never hears of it.
+  function wave(tokenHash, connection, what) {
+    if (!room) return { ok: false, status: 410, code: 'room-closed' }
+    const check = checkPlayerConnection(tokenHash, connection)
+    if (!check.ok) return check
+    const { ok, code } = far?.wave(check.player.id, what) ?? { ok: false, code: 'not-now' }
+    return ok ? { ok, status: 200 } : { ok, status: 409, code }
   }
 
   function playerCommand(tokenHash, connection, command) {
@@ -1229,6 +1246,7 @@ export function createRoomHub({
     mirrorOff,
     camera: houseCamera ? ofCamera : null,
     playerCommand,
+    wave,
     letFarIn,
     closeRoom,
     closeScreenStream,

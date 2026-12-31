@@ -7,11 +7,11 @@ import { add, art, calm, createPlay, el, nameOf } from './play.js'
 import { createTalk } from './talk.js'
 
 const App = window.HafaGameApp
+const { WAVES, WAVE_GAP_MS } = App
 const at = id => document.getElementById(id)
 const [far, bar, headEl, timeEl, pictureBox, frame, over, root, sky] = ['far', 'far-line', 'far-head', 'far-time', 'far-picture', 'far-frame', 'far-over', 'far-root', 'far-sky'].map(at)
 
 const ANIMALS = Array.from({ length: 12 }, (_, n) => `avatar-${String(n + 1).padStart(2, '0')}`)
-const WAVES = [['wave', 'Wave'], ['heart', 'Heart'], ['laugh', 'Laugh'], ['star', 'Star']]
 const LINK = /^[\w-]{16,64}$/
 const KEPT = 'hafa-far-me'
 const KEPT_LINK = 'hafa-far-link'
@@ -20,7 +20,6 @@ const WIFI_MS = 10_000
 const SEAT_MS = 4 * 60_000 // The house keeps it a little longer.
 const BACK_MS = 2_000
 const TRAY_MS = 6_000
-const WAVE_GAP_MS = 1_100
 const WAVE_MS = 2_600
 const wide = matchMedia('(min-width: 900px) and (min-height: 501px)')
 
