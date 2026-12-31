@@ -166,6 +166,19 @@ test('next to somebody else an arm that points inwards says nothing, for it may 
   assert.equal(round.meter, 0)
 })
 
+test('two of them, and one has only one arm free: over their own chest it points outwards too, and inwards it says nothing', () => {
+  for (const i of [0, 1]) for (const way of [-1, 1]) {
+    const centre = CENTRES[2][i]
+    const { round, go, asked } = table({ people: 2 })
+    asked()
+    // To the right with the left hand, and the other way round.
+    const how = way > 0 ? { left: [centre + 80, 200], elbows: [[centre - 25, 255]] } : { right: [centre - 80, 200], elbows: [undefined, [centre + 25, 255]] }
+    go(HOLD_MS * 2 + 1_400, ...(i === 0 ? [how, {}] : [{}, how]))
+    if (way === i * 2 - 1) assert.deepEqual([round.phase, round.answer], [SHOWS, i], `place ${i}, outwards`)
+    else assert.deepEqual([round.phase, round.meter], [ASKS, 0], `place ${i}, inwards`)
+  }
+})
+
 test('the less is wiped the more it is worth, and who has seen nothing gets one', () => {
   assert.deepEqual([0, 0.19, 0.25, 0.45, 0.5, 0.7, 0.9].map(starsFor), [1, 1, 5, 5, 4, 3, 2])
 })

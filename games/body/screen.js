@@ -28,6 +28,7 @@
   var glass // The mirror: how wide the picture is, and when its last joints came.
   var film // The picture in it, when the phone sends one.
   var told // What has been said already, so a scene never says it twice.
+  var drew = null // The last frame on the stage, to paint it once more.
   var nobodySince // When it began to say that it sees nobody, or null.
   var NOBODY_LONG = 2500 // It says so once it's been so for half a second: 3 s in all.
 
@@ -88,12 +89,14 @@
   }
 
   // Something was on the stage that may not be seen any more, such as a photo that's hidden now. The stage and every word
-  // written so far are emptied at once, and not when the next frame comes.
+  // written so far are emptied at once, and not when the next frame comes. What may still be seen is there again with the
+  // same go, painted from the last frame, so it never blinks.
   function forgetAll() {
     Object.keys(wordCache).forEach(function (key) { wordCache[key].width = wordCache[key].height = 0 })
     wordCache = {}
     g.clearRect(0, 0, WIDTH, HEIGHT)
     game.back(g, 0)
+    if (drew && drew.stage === view.stageNumber) draw(drew.from, drew.to, drew.mixed, drew.newest)
   }
 
   // A number that changes is a new picture each time. Only the last ones are kept: what's still in use comes again.
@@ -754,6 +757,7 @@
   // --- The shell's part ---
 
   function draw(from, to, mixed, newest) {
+    drew = { stage: view.stageNumber, from: from, to: to, mixed: mixed, newest: newest }
     var at = now()
     var fresh = newest || to
     follow(fresh, at)
@@ -763,7 +767,7 @@
   }
 
   function scene() {
-    told = null
+    told = drew = null
     if (game.begin) game.begin()
   }
 
@@ -1027,7 +1031,7 @@
     dropFilm() // Nothing of the family's picture stays behind.
     if (game.unmount) game.unmount()
     art.forget()
-    view = g = reel = cover = stage = ctx = glass = people = kit = null
+    view = g = reel = cover = stage = ctx = glass = people = kit = drew = null
     pictures = wordCache = null
   }
 

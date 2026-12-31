@@ -224,6 +224,29 @@ test('one of the row that is hidden is gone at once from every canvas, while the
   }
 })
 
+test('one of the row that is hidden takes only itself away: the photo of now is on the stage with the same go, in the fog, with its names and in the reveal', async () => {
+  for (const phase of [WIPES, ASKS, SHOWS]) {
+    const { all, a } = await atFirstPhoto()
+    let isDone = false
+    for (let n = 0; n < 2; n++) {
+      let ticks = 0
+      playOn(all, { a, each([, , , , show]) {
+        if (n === 0 || isDone || show[0] !== phase || ++ticks < 10) return
+        isDone = true
+        const { row: [{ id, serial }], photo, serial: now } = all.room.state().foggy
+        const stage = all.tv.canvases.find(({ parentNode }) => parentNode?.className === 'body-stage')
+        assert.ok(stage.marks.has(`/photos/${now}`))
+        hide(all, id)
+        assert.equal(tracesOf(all.tv, `/photos/${serial}`).length, 0, 'the one that was hidden')
+        assert.ok(stage.marks.has(`/photos/${now}`), `phase ${phase}`)
+        const names = phase === WIPES ? [] : phase === ASKS ? photo.choices : [photo.name]
+        for (const name of names) assert.ok(tracesOf(all.tv, name).includes(stage), `${name}, phase ${phase}`)
+      } })
+    }
+    assert.ok(isDone, `phase ${phase}`)
+  }
+})
+
 test('a picture that comes after its photo was hidden, or half of it, is never painted', async () => {
   // How far it was: still loading, still being unpacked, or some of its parts are made already.
   for (const far of ['loading', 'unpacking', 1, 2, 3]) {

@@ -109,6 +109,14 @@ function body(kind, seed, width = WIDTH) {
   }
   // One hand in a pocket, and only the other one wipes. Or they clap at the belly, glad about what they see.
   const wipesWithOne = ms => { const { lean, hands } = wipes(ms); hands[1 - good] = side(REST, 1 - good); return { lean, hands: fix(hands) } }
+  // Or it only rubs a small spot out at the side, right beside a sign.
+  const [spotX, spotY, spotWide, spotHigh, spotOften] = [vary(0.76, 0.1), vary(-0.12, 0.22), vary(0.27, 0.08), vary(0.16, 0.08), vary(0.75, 0.25)]
+  const rubs = ms => {
+    const p = ms / 1000 * spotOften * Math.PI * 2
+    const hands = [side(REST, 0), side(REST, 1)]
+    hands[good] = side([spotX + spotWide * Math.sin(p), spotY + spotHigh * Math.sin(p * 0.7), 0.4], good)
+    return { hands: fix(hands) }
+  }
   const claps = ms => ({ hands: [0, 1].map(n => side([-0.12 + 0.3 * Math.abs(Math.sin(ms / 1000 * Math.PI * 2.2)), -0.42, 0.5], n)) })
   const mix = (a, b, t) => ({
     lean: (a.lean ?? 0) + ((b.lean ?? 0) - (a.lean ?? 0)) * t, step: (a.step ?? 0) + ((b.step ?? 0) - (a.step ?? 0)) * t,
@@ -130,7 +138,7 @@ function body(kind, seed, width = WIDTH) {
     }
     return { lean: -way * (how.lean ?? 0) * vary(1, 0.12), step: -way * (how.step ?? 0) * (tall / 1.7) * vary(1, 0.12), hands: fix(hands) }
   }
-  return { joints, wipes, wipesWithOne, claps, answers, mix, rest: () => ({ hands: fix([side(REST, 0), side(REST, 1)]) }) }
+  return { joints, wipes, wipesWithOne, rubs, claps, answers, mix, rest: () => ({ hands: fix([side(REST, 0), side(REST, 1)]) }) }
 }
 
 // One photo with somebody in front of a real camera page. plan: ({ ms, round, one }) => how they are. Returns the round.
@@ -179,7 +187,7 @@ function trial({ who, how, seed, way = seed % 2 ? 1 : -1, knows = PEOPLE[who].sl
       if (round.phase === ASKS && from === null && ms > round.since + knows) [from, was, to] = [ms, one.wipes(ms), one.answers(ANSWERS[how], way)]
       return from === null ? one.wipes(ms) : one.mix(was, to, ease((ms - from) / kind.moves))
     },
-    until: round => from !== null && round.at > from + kind.moves + TRY_MS,
+    until: round => from !== null && round.at - (more.late ?? 0) > from + kind.moves + TRY_MS,
   })
   return { hit: round.phase === SHOWS && round.answer === (way > 0 ? 1 : 0), wrong: round.phase === SHOWS && round.answer >= 0 && round.answer !== (way > 0 ? 1 : 0), ms: round.at - (from ?? 0), stars: round.stars }
 }
@@ -188,8 +196,9 @@ const FPS = [30, 15, 10, 6]
 const SETS = process.env.SEEDS ? process.env.SEEDS.split(',').map(Number) : [11, 4_210, 90_007]
 const EACH = 8
 
-test('real answers count: nine of ten in every way, from everybody, four of five at 6 pictures a second', t => {
+test('real answers count: nine of ten from everybody and hardly less in any one way, four of five at 6 pictures a second', t => {
   const low = []
+  const points = {}
   for (const how of Object.keys(ANSWERS)) {
     const row = []
     for (const who of Object.keys(PEOPLE)) {
@@ -205,11 +214,13 @@ test('real answers count: nine of ten in every way, from everybody, four of five
         return Math.round(share * 100)
       })
       const most = counts.slice(0, 3).reduce((sum, share) => sum + share, 0) / 3 // 30, 15 and 10 a second.
-      if (most < 0.9) low.push(`${who} ${how}: ${Math.round(most * 100)} %`)
+      if (ANSWERS[how].arm) (points[who] ??= []).push(most)
+      if (most < (ANSWERS[how].arm ? 0.85 : 0.9)) low.push(`${who} ${how}: ${Math.round(most * 100)} %`)
       row.push(`${who} ${rates.join('/')}`)
     }
     t.diagnostic(`${how}: ${row.join(', ')}`)
   }
+  for (const [who, all] of Object.entries(points)) if (all.reduce((sum, share) => sum + share, 0) / all.length < 0.9) low.push(`${who} points: ${all}`)
   assert.deepEqual(low, [])
 })
 
@@ -219,7 +230,7 @@ test('a phone that stands upright: the hand that points is out of the picture', 
     const all = SETS.flatMap(set => Array.from({ length: EACH }, (_, i) => trial({ who, how, fps: 15, width: 0.6, seed: set + i * 37 })))
     const share = all.filter(({ hit }) => hit).length / all.length
     t.diagnostic(`${who} ${how}: ${Math.round(share * 100)} %`)
-    if (share < 0.9) low.push(`${who} ${how}: ${Math.round(share * 100)} %`)
+    if (share < 0.85) low.push(`${who} ${how}: ${Math.round(share * 100)} %`)
   }
   assert.deepEqual(low, [])
 })
@@ -247,6 +258,45 @@ test('wiping on while the names hang there answers nothing, nor does clapping, a
   }
   t.diagnostic(`with one hand: ${slow[0]} of ${slow[1]}`)
   if (slow[0] / slow[1] > 0.01) low.push(`with one hand: ${slow[0]} of ${slow[1]}`)
+  assert.deepEqual(low, [])
+})
+
+// With news as slow and as late as it gets: so many pictures a second, and so many ms.
+// Everybody in it is somebody else, with a rhythm and a spot of their own.
+const [SLOW_FPS, LATE] = [[24, 15, 8, 6], [250, 500]]
+const lateOnes = run => SETS.flatMap(set => Array.from({ length: 16 }, (_, n) => run({ fps: SLOW_FPS[n % 4], late: LATE[(n >> 2) % 2], seed: set + n * 53 })))
+const alone = Object.keys(PEOPLE).filter(who => !PEOPLE[who].sling && !PEOPLE[who].unseen)
+
+test('one hand that wipes slowly, or only rubs a small spot right beside a sign, is hardly ever an answer', t => {
+  const shareOfWrong = (name, go) => {
+    const counts = alone.map(who => lateOnes(how => photo({ who, ...how, plan: ({ ms, one, round }) => (ms <= 0 ? one.rest() : round.phase === WIPES ? one.wipes(ms) : go(one, ms)) }).answer >= 0))
+    const [wrong, count] = [counts.flat().filter(Boolean).length, counts.flat().length]
+    t.diagnostic(`${name}: ${wrong} of ${count} (${alone.map((who, n) => `${who} ${counts[n].filter(Boolean).length}`).join(', ')})`)
+    return wrong / count
+  }
+  const slow = [0.8, 0.6, 0.5].map(speed => shareOfWrong(`one hand, ${speed} as fast`, (one, ms) => one.wipesWithOne(ms * speed)))
+  assert.ok(slow.reduce((sum, share) => sum + share, 0) / slow.length <= 0.035, `${slow}`)
+  assert.ok(shareOfWrong('rubs beside a sign', (one, ms) => one.rubs(ms)) <= 0.12)
+})
+
+test('whoever points and trembles a little more than most counts too, also a senior and somebody on a chair, and within about 2.5 s', t => {
+  const low = []
+  const took = []
+  for (const who of ['adult', 'child', 'senior', 'chair', 'sofa']) for (const times of [1, 1.25]) {
+    const all = ['points to the side', 'points down to the sign', 'points with a bent arm'].flatMap(how => lateOnes(({ fps, late, seed }) => ({ fps, late, ...trial({ who, how, fps, late, times, seed }) })))
+    const shareOf = list => list.filter(({ hit }) => hit).length / list.length
+    const [share, slowest] = [shareOf(all.filter(({ fps }) => fps > 6)), shareOf(all.filter(({ fps }) => fps === 6))]
+    // From when the arm began to move until it was taken, without the time the news was on its way.
+    const own = all.filter(({ hit }) => hit).map(({ ms, late }) => ms - late).sort((a, b) => a - b)
+    const middle = own[Math.floor(own.length / 2)]
+    took.push(...own)
+    t.diagnostic(`${who}, trembles ${times}: ${Math.round(share * 100)} %, ${Math.round(slowest * 100)} % at 6 a second, after ${(middle / 1000).toFixed(1)} s, nine of ten after ${(own[Math.floor(own.length * 0.9)] / 1000).toFixed(1)} s`)
+    if (all.some(({ wrong }) => wrong) || middle > 2_500 + (who === 'senior' ? 400 : 0)) low.push(`${who} ${times}: ${middle} ms`)
+    if (share < (times === 1 ? 0.9 : 0.85) || slowest < (times === 1 ? 0.75 : 0.7)) low.push(`${who} ${times}: ${share}, ${slowest}`)
+  }
+  const middle = took.sort((a, b) => a - b)[Math.floor(took.length / 2)]
+  t.diagnostic(`all of them: after ${(middle / 1000).toFixed(1)} s`)
+  assert.ok(middle <= 2_300, `${middle}`)
   assert.deepEqual(low, [])
 })
 

@@ -146,6 +146,24 @@ test('a photo in the row that gets another name is out of it, also when another 
   assert.deepEqual(t.view().panel.photos, [])
 })
 
+test('a name that is only written differently is another name, for the photo of now and in the row, also when another one keeps the old one', async () => {
+  for (const inRow of [false, true]) for (const twinFirst of [false, true]) {
+    const t = await begin()
+    if (inRow) playBodyRound(t, { a })
+    const { foggy } = t.state()
+    const { id, name, kind } = inRow ? foggy.row[0] : foggy.photo
+    const twin = { ...PHOTOS[0], id: 'made-up-twin', name, kind }
+    const shown = () => { const { panel } = t.view(); return inRow ? panel.photos.length === 1 : panel.photoId === id }
+    const listOf = photos => (twinFirst ? [twin, ...photos] : [...photos, twin])
+    t.photos(listOf(PHOTOS))
+    assert.ok(shown(), 'another one of the same person changes nothing')
+    t.photos(listOf(PHOTOS.map(photo => (photo.id === id ? { ...photo, name: name.toUpperCase() } : photo))))
+    assert.ok(!shown(), `${inRow ? 'in the row' : 'the photo of now'}, ${twinFirst}`)
+    assert.ok(!t.view().panel.photos.some(({ name: other }) => other === name))
+    assert.ok(!JSON.stringify([t.view(), t.phone(t.players()[0])]).includes('label'))
+  }
+})
+
 test('all photos taken away in the middle: a kind end, no photo and no name anywhere', async () => {
   const t = await begin()
   playBodyRound(t, { a })
