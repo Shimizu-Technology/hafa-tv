@@ -422,6 +422,17 @@
         words(g, text, 0, size * 0.34, size, how)
         g.restore()
       },
+      // Right before a game: beside whoever plays, where it's dark, and never over them.
+      before: function (g, text, sign, number, t) {
+        words(g, text, 52, 190, 58, { colour: sign ? COLOURS.gold : COLOURS.cream, style: 'display', room: 330 })
+        if (sign) return sign(150, 290)
+        g.save()
+        g.translate(150, 330)
+        var by = t < 1 ? 0.7 + 0.3 * story.math.pop(t * 5) : 1
+        g.scale(by, by)
+        words(g, number, 0, 74, 220, { colour: COLOURS.gold, style: 'italic', align: 'center' })
+        g.restore()
+      },
       veil: function (g) {
         g.fillStyle = 'rgba(47,36,56,0.8)'
         g.fillRect(-2, -2, 964, 544)

@@ -673,12 +673,14 @@
     drawCorner(signOf(clock >= 0))
     if (clock >= 0) return
     if (clock <= -90 && signOf(false) === TO_THE_MIDDLE) {
+      if (look) return look.before(g, 'To the middle', function (x, y) { drawArrow(x, y, 1.2, wayBack()) })
       write('To the middle', MIDDLE, 130, 84, '#ffd23f')
       drawArrow(MIDDLE, 230, 1.2, wayBack())
       return
     }
     var n = Math.ceil(-clock / 30)
     var t = 1 - (-clock / 30 - (n - 1))
+    if (look) return look.before(g, 'Get ready', null, String(n), still ? 1 : t)
     write(String(n), MIDDLE, 350, 150, '#ffd13b', null, still ? 1 : 1 + 0.35 * Math.max(0, 1 - t * 5))
   }
 

@@ -207,6 +207,19 @@ test('what the TV says at the end is what the service takes, and the line has no
   assert.deepEqual([gameOf(null), gameOf({ getState: () => ({ game: { kind: 'bowling' } }) }), gameOf({ getState: () => ({ lastResult: { game: 'bowling' } }) }), gameOf({ getState: () => ({}) })], [null, 'bowling', 'bowling', null])
 })
 
+test('the words right before a game are beside whoever plays, with the way to go or the number', () => {
+  const said = []
+  const g = new Proxy({ measureText: text => ({ width: text.length * 20 }), fillText: text => said.push(text) }, { get: (own, key) => own[key] ?? (() => {}), set: () => true })
+  let theirs = null
+  page.HafaBody = { add: (id, game) => { theirs = game } }
+  story.add('try', { title: 'Try' })
+  const signs = []
+  theirs.look.before(g, 'To the middle', (x, y) => signs.push([x, y]))
+  theirs.look.before(g, 'Get ready', null, '3', 0.1)
+  assert.deepEqual(said, ['To the middle', 'Get ready', '3'])
+  assert.ok(signs.length === 1 && signs[0][0] < 300)
+})
+
 // --- Who gets it ---
 
 const LOOKS_OF_IT = /HafaStory|screen\/storybook|Fraunces/
