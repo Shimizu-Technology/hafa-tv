@@ -3,6 +3,7 @@
 
 import { randomBytes } from 'node:crypto'
 import { isFar } from './far/seat.mjs'
+import { HOUSE } from './house-camera.mjs'
 import { createLiveClock } from './live/world.mjs'
 import { cameraSeat, createMirror, takesLargePicture } from './mirror-picture.mjs'
 import { createPasses } from './passes.mjs'
@@ -75,6 +76,9 @@ export function createRoomHub({
   allAwayCloseMs = ALL_AWAY_CLOSE_MS,
   sseHeaders = {},
   keepsMirror = false, // Only the signed TV page may have the camera's picture, and party mode has none.
+  houseCamera = null, // house-camera.mjs, on a server that has the camera's page.
+  cameraQr = () => null, // The picture of the address that adds a camera, from its code.
+  cameraVersion = '',
 } = {}) {
   let room = initialRoom
   let roomMeta = initialMeta
@@ -90,6 +94,9 @@ export function createRoomHub({
   const pendingJoins = new Map()
   // { res, req, lastSig, closeOnRoomClose, closed, onClose } | null
   let screenStream = null
+  // The page of the house's camera. It stays open between games and rooms: { res, req, connectionId, ... } | null
+  let cameraStream = null
+  let codeOnTv = null // The code that adds a camera, as the TV has it now.
   let nextBeatAt = null
   let timer = null
   let timerDueAt = null
@@ -140,6 +147,7 @@ export function createRoomHub({
     autoTimer,
     here: () => keepsMirror && screenStream !== null,
     changed: tellMirror,
+    house: houseSeat,
   })
   function tellMirror(gone) {
     if (!screenStream || live.isOn() || (!gone && bufferedBytes(screenStream.res) > 0)) return
@@ -167,7 +175,7 @@ export function createRoomHub({
   }
 
   function hasAnyStream() {
-    return screenStream !== null || playerStreams.size > 0
+    return screenStream !== null || cameraStream !== null || playerStreams.size > 0
   }
 
   function clearScheduledTimer() {
@@ -389,6 +397,7 @@ export function createRoomHub({
     }
 
     far?.published(events, time)
+    tellCamera(time)
 
     // 5. After the views, so the TV knows the round before its scene comes.
     live.sync(room)
@@ -498,6 +507,8 @@ export function createRoomHub({
     if (hasAnyStream() && nextBeatAt !== null && nextBeatAt < earliest) {
       earliest = nextBeatAt
     }
+    const houseDue = houseCamera?.nextAt() ?? null
+    if (houseDue !== null && houseDue < earliest) earliest = houseDue
     return Number.isFinite(earliest) ? earliest : null
   }
 
@@ -536,6 +547,7 @@ export function createRoomHub({
     if (screenStream) {
       writeScreenEvent(screenStream, 'beat', {})
     }
+    if (cameraStream) writeCameraEvent('beat', {})
     for (const [tokenHash, stream] of [...playerStreams.entries()]) {
       writePlayerEvent(tokenHash, stream, 'beat', {})
     }
@@ -544,7 +556,9 @@ export function createRoomHub({
   function tick() {
     if (destroyed) return
     const time = now()
+    if (timerDueAt !== null && time - timerDueAt > STOOD_STILL_MS) houseCamera?.waitLonger(HEAR_AGAIN_MS)
     processOverdue(time)
+    checkCamera()
     live.tick()
     checkMirror()
     sendBeats(time)
@@ -558,6 +572,8 @@ export function createRoomHub({
     lastCloseReason = null
     pendingJoins.clear()
     const time = now()
+    if (room && houseCamera) room.dispatch({ type: 'house-camera', camera: houseCamera.who() }, Math.max(room.getState().lastNow, time), random)
+    codeOnTv = null
     if (screenStream && room) {
       if (roomMeta) {
         writeScreenEvent(screenStream, 'room', roomMeta)
@@ -573,6 +589,7 @@ export function createRoomHub({
     }
     live.sync(room)
     mirror.drop()
+    tellCamera(time)
     schedule()
     far?.newRoom()
   }
@@ -772,6 +789,7 @@ export function createRoomHub({
     res.once?.('error', onClose)
     req?.once?.('close', onClose)
     screenStream = stream
+    codeOnTv = null
     ensureBeatSchedule(time)
 
     if (room && room.getState().status !== 'closed') {
@@ -790,6 +808,7 @@ export function createRoomHub({
       const closedView = { viewer: 'tv', status: 'closed', reason: lastCloseReason ?? 'closed' }
       sendStateToScreen(stream, closedView, true)
     }
+    tellCode()
     live.newScreen()
 
     schedule()
@@ -857,10 +876,10 @@ export function createRoomHub({
   // The camera's picture, or without `bytes` only whether it would be taken.
   function takeMirror(tokenHash, ask, bytes = null, pose = null) {
     if (!room) return { ok: false, status: 410, code: 'room-closed' }
-    const check = checkPlayerConnection(tokenHash, ask.connection)
-    if (!check.ok) return check
+    const { player, refuse } = pictureOf(tokenHash, ask)
+    if (refuse) return refuse
     const state = room.getState()
-    const code = mirror.refuse(state, check.player, ask)
+    const code = mirror.refuse(state, player, ask)
     if (code) return { ok: false, status: 409, code }
     const large = takesLargePicture(state)
     if (bytes && large !== Boolean(pose)) return { ok: false, status: 409, code: 'old-round' }
@@ -868,15 +887,15 @@ export function createRoomHub({
       mirror.check(state)
       if (mirror.waiting()) return { ok: false, status: 429, code: 'picture-wait' }
     }
-    if (bytes) mirror.keep(check.player, ask, bytes, pose)
+    if (bytes) mirror.keep(player, ask, bytes, pose)
     return { ok: true, status: 200, large }
   }
 
   function mirrorOff(tokenHash, ask) {
     if (!room) return { ok: false, status: 410, code: 'room-closed' }
-    const check = checkPlayerConnection(tokenHash, ask.connection)
-    if (!check.ok) return check
-    const code = mirror.off(room.getState(), check.player, ask)
+    const { player, refuse } = pictureOf(tokenHash, ask)
+    if (refuse) return refuse
+    const code = mirror.off(room.getState(), player, ask)
     return code ? { ok: false, status: 409, code } : { ok: true, status: 200 }
   }
 
@@ -884,6 +903,217 @@ export function createRoomHub({
   function screenMirror(ask) {
     mirror.check(room?.getState())
     return mirror.find(ask)
+  }
+
+  // ---- The house's camera (house-camera.mjs). It has a page of its own and no seat, and it's here also without a room.
+
+  function writeCameraEvent(event, data) {
+    const stream = cameraStream
+    return writeToStream(stream, formatSSE(event, data), () => closeCamera(stream))
+  }
+
+  // Its line is gone. Whether that's sleep, the owner of its state decides.
+  function closeCamera(stream) {
+    if (cameraStream === stream) cameraStream = null
+    if (stream.onClose) {
+      for (const [from, type] of [[stream.res, 'close'], [stream.res, 'error'], [stream.req, 'close']]) from?.off?.(type, stream.onClose)
+      stream.onClose = null
+    }
+    houseCamera.closed(stream.connectionId)
+    live.letGo(HOUSE)
+    if (!hasAnyStream()) nextBeatAt = null
+    checkMirror()
+  }
+
+  function houseSeat() {
+    return cameraStream && houseCamera.who() ? { id: HOUSE, connected: true, connectionId: cameraStream.connectionId } : null
+  }
+
+  // A game in front of a camera that has none yet. Its first screen counts too, so the code is there when that's over.
+  function waitsForCamera() {
+    const { status, game, games } = room?.getState() ?? {}
+    if (status !== 'playing' || !(game.kind === 'pier' || games.get(game.kind).body)) return false
+    return ['ready', 'camera'].includes(game.state?.step) && game.state.camera === null
+  }
+
+  // The code only exists while it's good for something, and the TV has it only while its game waits.
+  function tellCode() {
+    if (!houseCamera) return
+    const waits = waitsForCamera()
+    if (!waits) houseCamera.gameHasCamera()
+    else if (!houseCamera.who()) houseCamera.giveCode(false)
+    const code = waits ? houseCamera.code() : null
+    if (!screenStream || code === codeOnTv) return
+    codeOnTv = code
+    writeScreenEvent(screenStream, 'camera-code', { qr: code && cameraQr(code) })
+  }
+
+  // The camera's page hears only of the game it's wanted for. After everything that happens in the room.
+  function tellCamera(time) {
+    if (!houseCamera) return
+    tellCode()
+    if (!cameraStream) return
+    const view = room ? room.view({ role: 'camera' }, time) : { viewer: 'camera', status: 'waiting' }
+    const sig = viewSignature(view)
+    if (sig === cameraStream.lastSig || !fits(view, MAX_PHONE_VIEW_BYTES, 'camera')) return
+    cameraStream.lastSig = sig
+    writeCameraEvent('state', view)
+  }
+
+  // Everybody hears what it is now. The room takes it like any other command.
+  function houseChanged() {
+    if (room && room.getState().status !== 'closed') dispatch({ type: 'house-camera', camera: houseCamera.who() })
+    else tellCamera(now())
+    checkMirror()
+    schedule()
+  }
+
+  function checkCamera() {
+    if (!houseCamera) return
+    const before = JSON.stringify(houseCamera.who())
+    const silent = houseCamera.check()
+    if (silent !== null && cameraStream?.connectionId === silent) {
+      const stream = cameraStream
+      closeCamera(stream)
+      endStreamSafely(stream, false)
+    }
+    if (JSON.stringify(houseCamera.who()) !== before) houseChanged()
+    else tellCode() // One that ran out is a new one now.
+  }
+
+  function dropCamera(event) {
+    const stream = cameraStream
+    if (!stream) return
+    writeCameraEvent(event, {})
+    if (cameraStream === stream) closeCamera(stream)
+    endStreamSafely(stream, false)
+  }
+
+  function removeCamera() {
+    dropCamera('removed')
+    live.letGo(HOUSE)
+    houseCamera.remove()
+    houseChanged()
+  }
+
+  // Takes the place of whichever there was. The room hears of each of them by itself.
+  function addCamera(digest, code, name) {
+    const isSame = houseCamera.isMine(digest)
+    const had = houseCamera.who() !== null
+    const why = houseCamera.add(digest, code, name)
+    if (why) return { ok: false, status: why === 'bad-name' ? 400 : 404, code: why }
+    if (had && !isSame) {
+      dropCamera('removed')
+      live.letGo(HOUSE)
+      if (room && room.getState().status !== 'closed') dispatch({ type: 'house-camera', camera: null })
+    }
+    houseChanged()
+    return { ok: true, status: 200, reply: { mine: true, name } }
+  }
+
+  // From a player's phone: whoever chooses the games, or anybody at home while a game waits and there's no camera.
+  function cameraCode(tokenHash, connection) {
+    if (!room) return { ok: false, status: 410, code: 'room-closed' }
+    const check = checkPlayerConnection(tokenHash, connection)
+    if (!check.ok) return check
+    const mayRun = check.player.id === room.getState().hostId
+    if (isFar(check.player) || (!mayRun && (houseCamera.who() || !waitsForCamera()))) return { ok: false, status: 403, code: 'not-host' }
+    const { code, msLeft } = houseCamera.giveCode(mayRun)
+    tellCode()
+    schedule()
+    return { ok: true, status: 200, reply: { code, msLeft, qr: cameraQr(code) } }
+  }
+
+  function removeCameraFrom(tokenHash, connection) {
+    if (!room) return { ok: false, status: 410, code: 'room-closed' }
+    const check = checkPlayerConnection(tokenHash, connection)
+    if (!check.ok) return check
+    if (isFar(check.player) || check.player.id !== room.getState().hostId) return { ok: false, status: 403, code: 'not-host' }
+    removeCamera()
+    return { ok: true, status: 200 }
+  }
+
+  function openCameraStream(digest, req, res, { onOpen = null } = {}) {
+    const time = now()
+    processOverdue(time)
+    if (!houseCamera.isMine(digest)) return { ok: false, status: 403, code: 'not-camera' }
+    dropCamera('replaced')
+    onOpen?.()
+    prepareSSEResponse(req, res)
+    const stream = cameraStream = { res, req, connectionId: nextConnectionId(), lastSig: null, closed: false, onClose: null }
+    houseCamera.opened(stream.connectionId)
+    stream.onClose = () => {
+      if (stream.closed) return
+      stream.closed = true
+      closeCamera(stream)
+      schedule()
+    }
+    res.once?.('close', stream.onClose)
+    res.once?.('error', stream.onClose)
+    req?.once?.('close', stream.onClose)
+    ensureBeatSchedule(time)
+    writeCameraEvent('connection', { connection: stream.connectionId, version: cameraVersion })
+    tellCamera(time)
+    schedule()
+    return { ok: true, status: 200 }
+  }
+
+  // Everything it sends is held against the device as it is now, so one that was removed can send nothing.
+  function checkCameraConnection(digest, connection) {
+    if (!houseCamera.isMine(digest)) return { ok: false, status: 403, code: 'not-camera' }
+    if (!cameraStream) return { ok: false, status: 409, code: 'not-connected' }
+    return cameraStream.connectionId === connection ? { ok: true } : { ok: false, status: 409, code: 'replaced' }
+  }
+
+  const ofCamera = {
+    isMine: digest => houseCamera.isMine(digest),
+    who: () => houseCamera.who(),
+    add: addCamera,
+    code: cameraCode,
+    removeFrom: removeCameraFrom,
+    openStream: openCameraStream,
+    here(digest, connection, doing) {
+      const time = now()
+      processOverdue(time)
+      const check = checkCameraConnection(digest, connection)
+      if (check.ok && houseCamera.says(connection, doing)) houseChanged()
+      schedule()
+      return check.ok ? { ok: true, status: 200 } : check
+    },
+    act(digest, connection, { stage, action, fields }) {
+      const check = checkCameraConnection(digest, connection)
+      return check.ok ? dispatch({ type: 'house-act', stage, action, fields }) : check
+    },
+    input(digest, connection, thumb) {
+      const check = checkCameraConnection(digest, connection)
+      if (!check.ok) return check
+      if (cameraSeat(room?.getState()) !== HOUSE) return { ok: false, status: 409, code: 'not-camera' }
+      const code = live.input(HOUSE, connection, thumb, now())
+      return code ? { ok: false, status: 409, code } : { ok: true, status: 200 }
+    },
+    stop(digest) {
+      if (!houseCamera.isMine(digest)) return { ok: false, status: 403, code: 'not-camera' }
+      removeCamera()
+      return { ok: true, status: 200 }
+    },
+    // For the family's page, which knows by itself who may ask (control-link.mjs).
+    giveCode() {
+      const given = houseCamera.giveCode(true)
+      tellCode()
+      schedule()
+      return given
+    },
+    remove: removeCamera,
+  }
+
+  // Whose picture it is: the seat's, or the house's camera.
+  function pictureOf(tokenHash, ask) {
+    if (!ask.house) {
+      const check = checkPlayerConnection(tokenHash, ask.connection)
+      return check.ok ? { player: check.player } : { refuse: check }
+    }
+    const check = houseCamera ? checkCameraConnection(tokenHash, ask.connection) : { ok: false, status: 404, code: 'not-found' }
+    return check.ok ? { player: houseSeat() } : { refuse: check }
   }
 
   // What games/far/evening.mjs may do besides dispatch(). Its players have no stream here.
@@ -954,6 +1184,11 @@ export function createRoomHub({
       detachScreenStream(s)
       endStreamSafely(s, true)
     }
+    if (cameraStream) {
+      const s = cameraStream
+      closeCamera(s)
+      endStreamSafely(s, true)
+    }
     room = null
     roomMeta = null
   }
@@ -977,6 +1212,7 @@ export function createRoomHub({
     input,
     mirror: takeMirror,
     mirrorOff,
+    camera: houseCamera ? ofCamera : null,
     playerCommand,
     letFarIn,
     closeRoom,

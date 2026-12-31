@@ -7,10 +7,14 @@ import { createServer } from 'node:https'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { LARGE_PICTURE_MAX_BYTES, MIRROR_MAX_BYTES, MIRROR_PER_SEC_LIMIT, MIRROR_READ_MS, cleanPicture, readPicturePose, readSendAddress } from './mirror-picture.mjs'
+import { DOINGS } from './house-camera.mjs'
 import { createRoomHub } from './stream.mjs'
 
 export const COOKIE_NAME = '__Host-hafagame'
 export const COOKIE_MAX_AGE_S = 4 * 3600
+// The key of the house's camera (house-camera.mjs). It stays, and every visit makes it last anew. No browser keeps one longer.
+export const CAMERA_COOKIE_NAME = '__Host-hafacamera'
+export const CAMERA_COOKIE_MAX_AGE_S = 400 * 24 * 3600
 export const MAX_BODY_BYTES = 4 * 1024
 export const HEADER_TIMEOUT_MS = 10_000
 export const BODY_TIMEOUT_MS = 10_000
@@ -101,11 +105,11 @@ export function parseGameCookie(req, cookieName = COOKIE_NAME) {
   return { token: raw, hash: hashToken(raw) }
 }
 
-function setGameCookie(res, raw, { cookieName = COOKIE_NAME, secure = true } = {}) {
+function setGameCookie(res, raw, { cookieName = COOKIE_NAME, secure = true, maxAge = COOKIE_MAX_AGE_S } = {}) {
   const secureFlag = secure ? ' Secure;' : ''
   res.setHeader(
     'Set-Cookie',
-    `${cookieName}=${raw}; Path=/;${secureFlag} HttpOnly; SameSite=Strict; Max-Age=${COOKIE_MAX_AGE_S}`,
+    `${cookieName}=${raw}; Path=/;${secureFlag} HttpOnly; SameSite=Strict; Max-Age=${maxAge}`,
   )
 }
 
@@ -364,11 +368,20 @@ const API_METHODS = new Map([
   ['/api/input', 'POST'],
 ])
 
+// The house's camera. Everything its own page asks for looks like what a player's seat asks for, one folder further down.
+// `code` and `remove` are the only two for a player's phone. Without the camera's page none of them is there.
+const CAMERA_API = '/api/camera/'
+const CAMERA_METHODS = new Map(['session', 'add', 'here', 'do', 'input', 'stop', 'code', 'remove'].map(name => [CAMERA_API + name, 'POST']))
+CAMERA_METHODS.set(`${CAMERA_API}stream`, 'GET')
+
 const EMPTY_KEYS = new Set()
 const ROOM_KEYS = new Set(['code'])
 const JOIN_KEYS = new Set(['code', 'avatar', 'little'])
 const PASS_KEYS = new Set(['pass', 'avatar', 'name', 'little'])
 const HERE_KEYS = new Set(['connection'])
+const ADD_KEYS = new Set(['code', 'name'])
+const CAMERA_HERE_KEYS = new Set(['connection', 'doing'])
+const CAMERA_DO_KEYS = new Set(['type', 'connection', 'stage', 'action', 'fields'])
 const INPUT_KEYS = new Set(['connection', 'round', 'n', 'x', 'y', 'button', 'more'])
 
 const isWhole = (value, min, max) => Number.isSafeInteger(value) && value >= min && value <= max
@@ -421,6 +434,7 @@ export function createGuestHandler({
   assets = new Map(),
   bodyTimeout = BODY_TIMEOUT_MS,
   cookieName = COOKIE_NAME,
+  cameraCookieName = CAMERA_COOKIE_NAME,
   cookieSecure = true,
   allowMissingOrigin = false,
   report = () => {},
@@ -480,6 +494,73 @@ export function createGuestHandler({
     return hub.mirror(tokenHash, ask, picture, pose)
   }
 
+  const readConnection = ({ connection }) => {
+    if (typeof connection !== 'string' || connection === '') throw new HttpError(400, 'invalid-connection')
+    return connection
+  }
+  const keepCameraCookie = (res, raw) => setGameCookie(res, raw, { cookieName: cameraCookieName, secure: cookieSecure, maxAge: CAMERA_COOKIE_MAX_AGE_S })
+
+  // The house's camera is at home, and so is whoever adds or takes away one. Over Tailscale nobody can tell.
+  async function takeCamera(req, res, path, { peer, seat, expect }) {
+    const { camera } = hub
+    const name = path.slice(CAMERA_API.length)
+    const device = parseGameCookie(req, cameraCookieName)
+    if (sharedPeer === null || peer === sharedPeer) throw new HttpError(403, 'home-only')
+    if (name === 'stream') {
+      checkNoBody(req)
+      if (!device.hash) throw new HttpError(401, 'cookie-required')
+      const opened = camera.openStream(device.hash, req, res, { onOpen: () => keepCameraCookie(res, device.token) })
+      if (!opened.ok) sendRoomResult(res, opened)
+      return { isStream: opened.ok }
+    }
+    if (expect) res.writeContinue?.()
+    const data = await readJsonBody(req, { allowEmpty: name === 'session', maxBytes: name === 'input' ? MAX_INPUT_BYTES : MAX_BODY_BYTES, timeoutMs: bodyTimeout })
+    if (res.destroyed || req.socket?.destroyed) return { isStream: false }
+    const answer = result => {
+      sendRoomResult(res, result)
+      return { isStream: false }
+    }
+
+    if (name === 'session') {
+      assertOnlyKeys(data, EMPTY_KEYS)
+      const raw = device.token ?? nextToken()
+      keepCameraCookie(res, raw)
+      return answer({ ok: true, reply: { mine: camera.isMine(hashToken(raw)), name: camera.who()?.name ?? null } })
+    }
+    if (name === 'code' || name === 'remove') {
+      assertOnlyKeys(data, HERE_KEYS)
+      if (!seat.hash) throw new HttpError(401, 'cookie-required')
+      secondLimits.check(`cmd:${seat.hash}`, COMMAND_PER_SEC_LIMIT)
+      secondLimits.take(`cmd:${seat.hash}`)
+      return answer(camera[name === 'code' ? 'code' : 'removeFrom'](seat.hash, readConnection(data)))
+    }
+    if (!device.hash) throw new HttpError(401, 'cookie-required')
+    if (name === 'add') {
+      assertOnlyKeys(data, ADD_KEYS)
+      countTry('camera', peer, device.hash, JOIN_PEER_LIMIT, JOIN_GLOBAL_LIMIT)
+      return answer(camera.add(device.hash, data.code, data.name))
+    }
+    if (name === 'stop') {
+      assertOnlyKeys(data, EMPTY_KEYS)
+      return answer(camera.stop(device.hash))
+    }
+    if (name === 'here') {
+      assertOnlyKeys(data, CAMERA_HERE_KEYS)
+      if (!DOINGS.includes(data.doing)) throw new HttpError(400, 'invalid-camera')
+      return answer(camera.here(device.hash, readConnection(data), data.doing))
+    }
+    const limit = name === 'input' ? INPUT_PER_SEC_LIMIT : COMMAND_PER_SEC_LIMIT
+    secondLimits.check(`camera-${name}:${device.hash}`, limit)
+    secondLimits.take(`camera-${name}:${device.hash}`)
+    if (name === 'input') {
+      const { connection, thumb } = readInput(data)
+      return answer(camera.input(device.hash, connection, thumb))
+    }
+    assertOnlyKeys(data, CAMERA_DO_KEYS)
+    if (data.type !== 'act') throw new HttpError(400, 'invalid-command')
+    return answer(camera.act(device.hash, readConnection(data), data))
+  }
+
   async function handle(req, res, { peer = req.socket?.remoteAddress, expect = false } = {}) {
     applySecurityHeaders(res)
     try {
@@ -507,7 +588,8 @@ export function createGuestHandler({
       }
 
       const mirrorAsk = readSendAddress(path)
-      const expectedMethod = mirrorAsk ? 'POST' : API_METHODS.get(path)
+      const ofCamera = hub.camera && CAMERA_METHODS.has(path)
+      const expectedMethod = mirrorAsk ? 'POST' : ofCamera ? CAMERA_METHODS.get(path) : API_METHODS.get(path)
       if (!expectedMethod) {
         throw new HttpError(404, 'not-found')
       }
@@ -526,7 +608,8 @@ export function createGuestHandler({
         }
       }
 
-      const cookie = parseGameCookie(req, cookieName)
+      const cookie = parseGameCookie(req, mirrorAsk?.house ? cameraCookieName : cookieName)
+      if (ofCamera) return await takeCamera(req, res, path, { peer, seat: cookie, expect })
 
       if (path === '/api/stream') {
         checkNoBody(req)

@@ -8,6 +8,8 @@
 //
 // What a game writes for all this is in games/modules/README.md.
 
+import { HOUSE } from '../house-camera.mjs'
+
 export const STEPS_PER_SECOND = 30
 export const STEP_MS = 1000 / STEPS_PER_SECOND
 export const FRAMES_PER_SECOND = STEPS_PER_SECOND
@@ -338,11 +340,12 @@ export function createLiveClock({
   // Who the next step is for. Whoever came and left again since the last one is in it this once, as somebody away, so a
   // world and the room's own list never disagree about who came in which place.
   function seatsNow() {
-    const { players } = room.getState()
+    const { players, house } = room.getState()
     const came = arrivals.map(id => players.find(player => player.id === id) ?? { id, away: true })
     const seats = [...players.filter(({ id }) => !arrivals.includes(id)), ...came]
     arrivals = []
-    return seats
+    // The house's camera has no seat, and is heard like one.
+    return house ? [...seats, { id: HOUSE, away: house.doing === 'asleep' }] : seats
   }
 
   function step(time, livedAt) {

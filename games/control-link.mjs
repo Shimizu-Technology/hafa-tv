@@ -294,6 +294,19 @@ export function farAnswer(far, path, body) {
   return result.ok ? { status: 200, body: farState(far) } : refuse(result.code)
 }
 
+// The house's camera (house-camera.mjs), for a page that may run games: the control server is who makes sure of that.
+// Not in ROUTES: no room has to be open for it. `off` is a server without the camera's page. The code is in the one
+// answer to whoever asked for it, and in no other.
+const CAMERA_ROUTES = new Map([
+  ['/camera/code', { fields: {}, run: camera => ({ code: camera.giveCode().code }) }],
+  ['/camera/remove', { fields: {}, run: camera => { camera.remove(); return cameraState(camera) } }],
+])
+function cameraState(camera) {
+  if (!camera) return { off: true }
+  const who = camera.who()
+  return { off: false, name: who?.name ?? null, doing: who?.doing ?? null }
+}
+
 const fits = ({ fields }, body) =>
   hasExactKeys(body, Object.keys(fields)) && Object.entries(fields).every(([key, isRight]) => isRight(body[key]))
 
@@ -420,7 +433,13 @@ export async function startControlLink({
       return
     }
 
-    const route = req.method !== 'POST' ? undefined : path === '/pass' ? PASS_ROUTE : ROUTES.get(path) ?? FAR_ROUTES.get(path)
+    if (path === '/camera' && req.method === 'GET' && !hasIncomingBody(req)) {
+      hub.tick()
+      sendJson(req, res, 200, cameraState(hub.camera))
+      return
+    }
+
+    const route = req.method !== 'POST' ? undefined : path === '/pass' ? PASS_ROUTE : ROUTES.get(path) ?? FAR_ROUTES.get(path) ?? CAMERA_ROUTES.get(path)
     if (!route) {
       sendJson(req, res, 400, { error: 'bad-request' }, true)
       return
@@ -454,6 +473,11 @@ export async function startControlLink({
       return
     }
     hub.tick()
+    if (CAMERA_ROUTES.has(path)) {
+      if (hub.camera) sendJson(req, res, 200, route.run(hub.camera))
+      else sendJson(req, res, 409, { error: 'not-now' })
+      return
+    }
     if (route === PASS_ROUTE) {
       const given = hub.givePass(body.room, body.holder, body.home, body.runs)
       if (given.ok) sendJson(req, res, 200, { pass: given.pass })

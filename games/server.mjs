@@ -40,6 +40,7 @@ import { createGames } from './registry.mjs'
 import { NOBODY_MS, createRoom } from './room.mjs'
 import { HOW_TO_MS } from './how-to.mjs'
 import { changeSettings, defaultSettings } from './settings.mjs'
+import { cameraQr, createCameraFile, createHouseCamera } from './house-camera.mjs'
 import { ALL_AWAY_CLOSE_MS, createRoomHub } from './stream.mjs'
 import { RECONNECT_MS, createTvLink } from './tv-link.mjs'
 
@@ -115,6 +116,7 @@ export function configFromEnv(env = process.env) {
     photosUid: env.HAFA_GAMES_PHOTOS_UID,
     photosGid: env.HAFA_GAMES_PHOTOS_GID,
     cameraDir: env.HAFA_GAMES_CAMERA,
+    stateDir: env.HAFA_GAMES_STATE,
     samples: env.HAFA_GAMES_SAMPLES === '1',
     guestPort: GUEST_DEFAULT_PORT,
     partyPort: PARTY_DEFAULT_PORT,
@@ -222,11 +224,13 @@ export async function startGames(config, {
   const resolvedGuestAssets = guestAssets ?? checkStartup('missing-guest-assets', () =>
     loadGuestAssets({ publicDir, art: content.art, modules }))
   // Pier Run and the camera test share these files. Without a good model the rest of the games still start.
+  let hasCamera = resolvedGuestAssets.has('/camera')
   if (config.cameraDir) {
     try {
       const { loadCameraAssets } = await import('./camera/assets.mjs')
       if (!isAbsolute(config.cameraDir)) throw new Error('not an absolute path')
       for (const [route, asset] of loadCameraAssets(config.cameraDir)) resolvedGuestAssets.set(route, asset)
+      hasCamera = true
       report('gamesCameraOn')
     } catch {
       report('gamesCameraFilesWrong')
@@ -300,6 +304,8 @@ export async function startGames(config, {
     autoTimer,
     allAwayCloseMs: isTv ? null : ALL_AWAY_CLOSE_MS,
     keepsMirror: isTv,
+    houseCamera: isTv && hasCamera ? createHouseCamera({ now, file: createCameraFile(config.stateDir, report) }) : null,
+    cameraQr: code => cameraQr(origin.origin, code),
     sseHeaders: GAME_SECURITY_HEADERS,
     onSettingsChanged: next => {
       if (isTv) settings = next // Party mode always starts at the defaults.

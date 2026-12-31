@@ -55,7 +55,11 @@
 // panel gets it with ctx.photo(photoId, photoStep). A phone's view must never have the photoId, nor a name or
 // year that's still to be guessed. How far the round is, `photoStep`, is no secret.
 //
-// A game with `"body"` is played in front of a camera. games/body/body.mjs makes everything it exports, `body` too.
+// A game with `"body"` is played in front of a camera. games/body/body.mjs makes everything it exports, `body` too. Such a
+// game, and Pier Run, get `house` in every call: the house's one camera (house-camera.mjs) as { id, name, doing, away,
+// isNew? }, or null when there's none. It's nobody's seat and never in `seats`. What its page asks for comes to `act` with
+// `house` as the `player`, and `seat` hears when it goes away, comes back or is removed. `start` gets `first` too: the
+// first screen has to stay for whoever never saw it.
 //
 // A live game (kind "live") also exports world, step, frame, scene and over, and may export note, or tell and told: games/modules/README.md. When a
 // round's world is over, `advance` is called with its `outcome` as well, and a new stage always begins.
@@ -86,6 +90,7 @@
 //   - Anything outside these rules throws, so a test sees it. In the real server the game ends with the
 //     scores so far instead.
 
+import { HOUSE } from './house-camera.mjs'
 import { cleanText } from './packs.mjs'
 import { computeStandings } from './scoring.mjs'
 import { endGameToResults, newStage } from './stages.mjs'
@@ -186,6 +191,12 @@ export function moduleGame({ manifest, rules, data = {}, year = yearNow }) {
   // What everybody can set for their own thumb, on their own phone: steering, sliding or nothing.
   const thumb = manifest.kind !== 'live' || manifest.thumb === 'none' ? null : manifest.thumb ?? 'steer'
 
+  // Only for a game in front of a camera, and only where the server has the camera's page.
+  const hasCamera = Boolean(manifest.body) || id === 'pier'
+  const houseSeat = camera => (camera
+    ? Object.freeze({ id: HOUSE, name: camera.name, doing: camera.doing, away: camera.doing === 'asleep', ...(camera.isNew ? { isNew: true } : {}), colorSlot: null, little: false })
+    : null)
+  const houseFor = state => (hasCamera ? { house: houseSeat(state.house) } : {})
   const seatOf = (player, hostId) => Object.freeze({
     id: player.id,
     ...(rules.namedResults ? { name: player.name } : {}),
@@ -205,9 +216,9 @@ export function moduleGame({ manifest, rules, data = {}, year = yearNow }) {
     if (taken) throw new TypeError(`${id}: ${who} can't use the name ${taken}`)
     return atMost(view, MAX_VIEW_BYTES, `${id}: the ${who} view`)
   }
-  const tvPanel = (state, now) => panel(rules.tv(state.game.state, { seats: seatsOf(state), now }), 'tv')
+  const tvPanel = (state, now) => panel(rules.tv(state.game.state, { seats: seatsOf(state), now, ...houseFor(state) }), 'tv')
   function phonePanel(state, player, now) {
-    const view = rules.phone(state.game.state, { seats: seatsOf(state), player: seatOf(player, state.hostId), now })
+    const view = rules.phone(state.game.state, { seats: seatsOf(state), player: player.id === HOUSE ? player : seatOf(player, state.hostId), now, ...houseFor(state) })
     return view === null ? null : panel(view, 'phone')
   }
 
@@ -265,7 +276,7 @@ export function moduleGame({ manifest, rules, data = {}, year = yearNow }) {
 
   // How the game itself says it ended, or null.
   function ending(state, early) {
-    const over = rules.finished(state.game.state, { seats: seatsOf(state), early })
+    const over = rules.finished(state.game.state, { seats: seatsOf(state), early, ...houseFor(state) })
     if (over !== null && !isObject(over)) throw new TypeError(`${id}: finished must return null or { moment, standings }`)
     return over
   }
@@ -335,6 +346,7 @@ export function moduleGame({ manifest, rules, data = {}, year = yearNow }) {
       change,
       now,
       random,
+      ...houseFor(state),
     }), now, events)
     if (next.status !== 'playing') return next
     const shortSince = present(next) < min ? next.game.shortSince ?? now : null
@@ -373,6 +385,7 @@ export function moduleGame({ manifest, rules, data = {}, year = yearNow }) {
       const game = { kind: id, stage: 'playing', state: null, lastActs: {}, shortSince: null, hold: null }
       const result = rules.start({
         seats: seatsOf(state), options, data, used: usedBefore(state, now), kept: state.kept[id] ?? null, now, random, ...photosFor(state),
+        ...houseFor(state), ...(hasCamera ? { first: readMs > 0 } : {}),
       })
       const next = apply({ ...state, game }, result, now, events, { fresh: true })
       if (manifest.kind !== 'live' || next.status !== 'playing' || next.game.state.step !== 'ready') return next
@@ -400,7 +413,7 @@ export function moduleGame({ manifest, rules, data = {}, year = yearNow }) {
       }
       const due = withHold(state.game)
       if (due === null || now < due) return state
-      return apply(state, rules.advance(state.game.state, { seats: seatsOf(state), now, random, ...photosFor(state) }), now, events)
+      return apply(state, rules.advance(state.game.state, { seats: seatsOf(state), now, random, ...photosFor(state), ...houseFor(state) }), now, events)
     },
 
     // The list of family photos changed.
@@ -415,14 +428,14 @@ export function moduleGame({ manifest, rules, data = {}, year = yearNow }) {
       ...Object.fromEntries(LIVE_FUNCTIONS.map(name => [name, rules[name]])),
       note: rules.note ?? null,
       tell: rules.tell ?? null,
-      world: (state, random) => rules.world(state.game.state, { seats: seatsOf(state), random }),
+      world: (state, random) => rules.world(state.game.state, { seats: seatsOf(state), random, ...houseFor(state) }),
     }),
     worldOver: (state, outcome, now, random, events) => apply(state,
-      rules.advance(state.game.state, { seats: seatsOf(state), now, random, outcome: plain(outcome, `${id}: outcome`) }),
+      rules.advance(state.game.state, { seats: seatsOf(state), now, random, outcome: plain(outcome, `${id}: outcome`), ...houseFor(state) }),
       now, events, { fresh: true }),
     // In the middle of a round, which goes on: its stage stays.
     worldTold: (state, told, now, random, events) => apply(state,
-      rules.told(state.game.state, { seats: seatsOf(state), now, random, told }), now, events),
+      rules.told(state.game.state, { seats: seatsOf(state), now, random, told, ...houseFor(state) }), now, events),
 
     act(state, player, { stage, action: name, fields: given = {} }, now, random, events) {
       const refuse = (status, code) => ({ ok: false, status, code })
@@ -442,10 +455,11 @@ export function moduleGame({ manifest, rules, data = {}, year = yearNow }) {
 
       const result = rules.act(state.game.state, {
         seats: seatsOf(state),
-        player: seatOf(player, state.hostId),
+        player: player.id === HOUSE ? player : seatOf(player, state.hostId),
         action: Object.freeze({ type: name, ...fields }),
         now,
         random,
+        ...houseFor(state),
       })
       if (isObject(result) && Object.hasOwn(result, 'refuse')) {
         if (!REFUSALS.includes(result.refuse)) throw new TypeError(`${id}: unknown refusal "${result.refuse}"`)
@@ -458,11 +472,28 @@ export function moduleGame({ manifest, rules, data = {}, year = yearNow }) {
       return { ok: true, reply, state: { ...next, game: { ...next.game, lastActs } } }
     },
 
+    // The house's camera went to sleep, woke up, or is another one. The hub never makes one another in a single step.
+    ...(hasCamera ? {
+      house(state, before, now, random, events) {
+        const [was, is] = [houseSeat(before), houseSeat(state.house)]
+        const change = was && !is ? 'removed' : was && is && was.away !== is.away ? (is.away ? 'away' : 'back') : null
+        if (!change) return state
+        const next = apply(state, rules.seat(state.game.state, { seats: seatsOf(state), player: is ?? was, change, now, random, ...houseFor(state) }), now, events)
+        if (is || next.status !== 'playing') return next
+        const { [HOUSE]: _, ...lastActs } = next.game.lastActs // Nothing said by this one is an answer to the next.
+        return { ...next, game: { ...next.game, lastActs } }
+      },
+      houseAct(state, command, now, random, events) {
+        return this.act(state, houseSeat(state.house), command, now, random, events)
+      },
+      housePhone: (state, now) => ({ game: id, title, panel: phonePanel(state, houseSeat(state.house), now) }),
+    } : {}),
+
     // Asking costs nothing: the rules are pure.
     canSkip: (state, now, by = 'crown') => !Object.hasOwn(
-      rules.skip(state.game.state, { seats: seatsOf(state), by, now, random: () => 0 }), 'refuse'),
+      rules.skip(state.game.state, { seats: seatsOf(state), by, now, random: () => 0, ...houseFor(state) }), 'refuse'),
     skip: (state, now, random, by, events) => {
-      const result = rules.skip(state.game.state, { seats: seatsOf(state), by, now, random })
+      const result = rules.skip(state.game.state, { seats: seatsOf(state), by, now, random, ...houseFor(state) })
       return apply(state, result, now, events, { fresh: result.window !== false, points: false })
     },
 
