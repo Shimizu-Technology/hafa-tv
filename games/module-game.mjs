@@ -516,6 +516,7 @@ export function moduleGame({ manifest, rules, data = {}, year = yearNow }) {
         timeLeftMs: timeLeft(state, now),
         ...(this.isReadyScreen(state.game) ? { ready: true } : {}),
         doing: doingNow(manifest, view),
+        ...(manifest.look ? { look: true } : {}), // So the TV knows it before it has the game's files.
         panel: view,
       }
     },

@@ -1350,6 +1350,7 @@ export function viewFor(state, viewer, now = state.lastNow) {
         endMessage: state.lastResult.endMessage,
         ...(state.lastResult.choosing ? { choosing: true } : {}),
         ...againstComputer(state),
+        ...(state.games.get(state.lastResult.game)?.manifest?.look ? { look: true } : {}),
         standings: currentResultsStandings(state),
         ...resultsMoment(state),
       }

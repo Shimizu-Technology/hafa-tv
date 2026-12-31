@@ -1395,6 +1395,8 @@
     }
 
     var loadingPanels = {}
+    var readyPanels = {} // With their style sheet.
+    var lostPanels = {} // Their files didn't come, and "This game had a problem" is there.
     function loadPanel(id) {
       if (!SAFE_KEY_RE.test(id)) return Promise.reject(new Error('bad game id'))
       if (!loadingPanels[id]) {
@@ -1408,6 +1410,8 @@
             if (failed) return
             failed = true
             loadingPanels[id] = null
+            lostPanels[id] = true
+            dress()
             document.head.removeChild(css)
             document.head.removeChild(script)
             reject(new Error(why))
@@ -1415,8 +1419,9 @@
           function loaded() {
             if (--waiting > 0 || failed) return
             if (gamePanels[id]) {
+              readyPanels[id] = gamePanels[id]
+              dress() // In front of its first picture, which comes right after this.
               resolve(gamePanels[id].draw ? livePanel(gamePanels[id]) : gamePanels[id])
-              setTimeout(dress, 0) // Only now it's known how it wants to be shown.
             }
             else fail('screen.js did not add ' + id)
           }
@@ -1440,8 +1445,11 @@
     var ending = null // What's painted behind the results: { id, el, panel }.
     var endingBroke = null
     function dress() {
-      var panel = currentView && gamePanels[currentView.game]
+      var panel = currentView && readyPanels[currentView.game]
       var isWhole = false
+      // Until its files are here, not a word of it in the page's own look either.
+      if ((currentScreen === 'panel' || (currentScreen === 'results' && !resultsChoosing)) && currentView.look && !panel && !lostPanels[currentView.game]) stageEl.setAttribute('data-look-comes', '')
+      else stageEl.removeAttribute('data-look-comes')
       if (panel && currentScreen === 'panel') isWhole = Boolean(panel.isWhole && panel.isWhole(currentView.panel))
       if (panel && currentScreen === 'results') isWhole = Boolean(panel.results && !resultsChoosing && endingBroke !== currentView.stageNumber)
       if (isWhole) stageEl.setAttribute('data-look', '')
