@@ -17,7 +17,7 @@ import { GAMES_DIR, isPlainDrawing, markOf, readGameIcons } from './game-icons.m
 import { createFakeGameServer, fakeFar, fakeGames, largestState, player, sendJson } from './games.fixture.mjs'
 import {
   createGamesClient, GAME_REFUSALS, MAX_RESPONSE_BYTES, SHELF_MS,
-  messengerOrigin, parseFar, parseGameRefusal, parseGameState
+  messengerOrigin, parseCamera, parseFar, parseGameRefusal, parseGameState
 } from './games.mjs'
 import { startControl, StartupError } from './server.mjs'
 import { TV_APPS } from './tv.mjs'
@@ -970,6 +970,14 @@ test('only a drawing with something in it and the very mark the shelf names is u
   assert.deepEqual([(await f.addresses()).reef, f.games.picture('reef'), f.games.picture('kites')], ['/game-icons/reef.svg', null, null])
 })
 
+test('whatever a page asks for first, the games’ facts are asked for at once', { timeout: 20_000 }, async t => {
+  const f = await shelfClient(t, { kites: DRAWING })
+  f.srv.setHandler(({ path }, res) => path === '/camera' && (sendJson(res, 200, { off: true }), true))
+  await Promise.all([f.games.readCamera(), f.games.readState()])
+  assert.equal(f.asked('/shelf'), 1)
+  await f.until('the shelf', async () => (await f.games.readState()).state.games[0].uses === 'phones')
+})
+
 test('a shelf of 64 games with the longest names is read', { timeout: 20_000 }, async t => {
   const f = await shelfClient(t, Object.fromEntries(Array.from({ length: 64 }, (_, n) => ['g'.repeat(18) + String(n).padStart(2, '0'), DRAWING])))
   assert.ok(Buffer.byteLength(JSON.stringify({ games: f.shelf })) > MAX_RESPONSE_BYTES)
@@ -1520,4 +1528,85 @@ test('off island: a link leads to the messenger of this server\'s own settings, 
   }
   assert.equal(none.srv.calls.filter(({ path }) => path.startsWith('/far')).length, 0)
   assert.equal((await look(member)).data.phase, 'open')
+})
+
+// ---- The house's camera
+
+// The part of the game server's answers that's about the camera (games/control-link.mjs).
+function fakeCamera(srv) {
+  const at = { off: false, rev: null, name: null, doing: null, wanted: false }
+  const code = 'aB3_-' + 'x'.repeat(7)
+  srv.setHandler(({ method, path }, res) => {
+    if (!path.startsWith('/camera')) return false
+    if (path === '/camera/remove') Object.assign(at, { rev: null, name: null, doing: null })
+    if (path !== '/camera/code' && method !== (path === '/camera' ? 'GET' : 'POST')) return false
+    sendJson(res, 200, path === '/camera/code' ? { code } : at)
+    return true
+  })
+  return { at, code }
+}
+
+test('the camera: whoever may run games sees, adds and removes it, and nobody else reaches the game server', async t => {
+  const { srv, f, control, config, owner, member, other, lines } = await farHouse(t)
+  const { at, code } = fakeCamera(srv)
+  const look = who => delay(5).then(() => f.http('/api/games/camera', { cookie: who.browser }))
+  const post = (command, body, who, headers) => f.post('/api/games/camera/' + command, body, who.browser, headers)
+  const { url: page, ...nobody } = (await look(member)).data
+  assert.deepEqual(nobody, { off: false, rev: null, name: null, doing: null, wanted: false })
+  const { url } = (await post('code', { of: null }, member)).data
+  assert.match(url, /^https:\/\/[^/]+\/camera#/)
+  assert.equal(url, page + '#' + code)
+  Object.assign(at, { rev: 'iPad-1_a', name: 'iPad', doing: 'ready' })
+  assert.deepEqual((await look(owner)).data, { off: false, rev: 'iPad-1_a', name: 'iPad', doing: 'ready', wanted: false, url: page })
+
+  const posted = () => srv.calls.filter(({ method, path }) => method === 'POST' && path.startsWith('/camera')).length
+  const before = posted()
+  for (const who of [other, { browser: undefined }]) {
+    assert.equal((await look(who)).status, 403)
+    for (const command of ['code', 'remove']) assert.equal((await post(command, { of: null }, who)).status, 403, command)
+  }
+  for (const command of ['code', 'remove']) {
+    for (const body of [{}, { of: 'x' }, { of: null, extra: 1 }]) assert.equal((await post(command, body, member)).status, 400, command)
+    assert.equal((await post(command, { of: null }, member, { Origin: 'https://evil.test' })).status, 403, command)
+  }
+  assert.equal(posted(), before)
+
+  // Which one they mean goes along, and why not comes back.
+  for (const error of ['changed', 'not-saved']) {
+    srv.setHandler(({ path }, res) => path.startsWith('/camera') && (sendJson(res, 409, { error }), true))
+    for (const command of ['code', 'remove']) {
+      const { status, data } = await post(command, { of: 'iPad-1_a' }, member)
+      assert.deepEqual([status, data.error], [409, error], command)
+      assert.deepEqual(srv.calls.findLast(({ method }) => method === 'POST').body, { of: 'iPad-1_a' })
+    }
+  }
+  fakeCamera(srv)
+  assert.deepEqual((await post('remove', { of: 'iPad-1_a' }, member)).data, { ...nobody, url: page })
+  // Who removed it is in the log. The code is nowhere.
+  await control.close()
+  const kept = readFileSync(join(config.state, 'control.sqlite')).toString('latin1') + lines.join('\n')
+  assert.ok(!kept.includes(code))
+  const db = new DatabaseSync(join(config.state, 'control.sqlite'), { readOnly: true })
+  t.after(() => db.close())
+  assert.deepEqual(db.prepare("SELECT action FROM events WHERE action LIKE 'games-camera%'").all().map(row => row.action), Array(3).fill('games-camera-remove'))
+})
+
+test('the camera: an older game server has none, a house without games neither, and a wrong answer never gets through', async t => {
+  const { srv, f, member } = await farHouse(t)
+  const look = () => delay(5).then(() => f.http('/api/games/camera', { cookie: member.browser }))
+  srv.setHandler(({ path }, res) => path.startsWith('/camera') && (sendJson(res, 400, { error: 'bad-request' }), true))
+  assert.deepEqual([(await look()).status, (await look()).data], [200, { off: true }])
+  const none = createGamesClient({})
+  t.after(() => none.close())
+  assert.deepEqual(await none.readCamera(), { off: true })
+
+  const good = { off: false, rev: 'iPad-1_a', name: 'iPad', doing: 'on', wanted: true }
+  assert.deepEqual([parseCamera(good), parseCamera({ off: true })], [good, { off: true }])
+  for (const bad of [null, {}, { ...good, name: 'Somebody\u2019s iPad' }, { ...good, doing: 'x' }, { ...good, name: null }, { ...good, rev: null }, { ...good, rev: 'no' }, { ...good, doing: null }, { ...good, digest: 'x' }, { ...good, off: 0 }, { ...good, wanted: 1 }]) {
+    assert.throws(() => parseCamera(bad), undefined, JSON.stringify(bad))
+  }
+  for (const code of [7, '', 'short', '"><script>12', 'a'.repeat(13)]) {
+    srv.setHandler(({ path }, res) => path === '/camera/code' && (sendJson(res, 200, { code }), true))
+    assert.equal((await f.post('/api/games/camera/code', { of: null }, member.browser)).status, 503, String(code))
+  }
 })

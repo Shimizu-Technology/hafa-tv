@@ -41,3 +41,25 @@ export function modelAssets(t, model) {
   }
   return loadCameraAssets(dir, sums)
 }
+
+// For a page in a headless Chrome, before anything else runs in it. Whether its made-up camera needs a Yes is another
+// thing on each system, so here it always does: once in a browser that remembers, and with each page in one of Apple's.
+// `allowed`: somebody said Yes for good in the settings. `strict`: it refuses until somebody taps.
+// `asked` counts how often the camera is opened.
+export const cameraBrowser = ({ apple = false, allowed = false, strict = false } = {}) => `(() => {
+  if (!navigator.mediaDevices) return
+  if (navigator.wakeLock) navigator.wakeLock.request = async () => Object.assign(new EventTarget(), { release: async () => {} }) // Not in a Chrome without a window.
+  window.asked = 0
+  const get = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices)
+  const saidYes = 'made-up-yes'
+  navigator.mediaDevices.getUserMedia = async how => {
+    asked++
+    if (${strict} && !window.tapped) throw new DOMException('no tap', 'NotAllowedError')
+    const media = await get(how)
+    if (!${apple}) localStorage.setItem(saidYes, 'yes')
+    return media
+  }
+  addEventListener('click', () => { window.tapped = true }, true)
+  navigator.permissions.query = async () => ({ state: ${allowed} || localStorage.getItem(saidYes) ? 'granted' : 'prompt' })
+  Object.defineProperty(navigator, 'vendor', { value: ${apple} ? 'Apple Computer, Inc.' : 'Google Inc.' })
+})()`

@@ -1207,8 +1207,14 @@
     return panels.get(id)
   }
 
+  // The house's camera (house-camera.js). The pages that only borrow from this file don't have it.
+  const houseCamera = root.HafaHouseCamera ? root.HafaHouseCamera.create({
+    el, openSheet, post: postJson, view: () => state.view, connection: () => state.connectionId,
+  }) : null
+
   function makePanelCtx(id, getView) {
     return {
+      camera: houseCamera, // For a game in front of a camera: body/phone.js and Pier Run.
       // act('vote') when the button is made, and what it returns when it's pressed: send({ entry: 1 }).
       // The stage number is taken now, so a late press can't land on the next question.
       act(action) {
@@ -1601,6 +1607,7 @@
   function applyView(nextView) {
     const before = state.view && state.view.you
     state.view = nextView
+    if (houseCamera) houseCamera.heard(nextView)
     if (!nextView) return render()
     if (nextView.open === false || nextView.status === 'closed') {
       enterTerminal('closed')
@@ -1854,16 +1861,20 @@
     state.sessionEstablished = true
     const data = res.data
     if (data.open === false || data.status === 'closed') {
+      if (houseCamera && await houseCamera.goBack()) return
       enterTerminal('closed')
       return
     }
     if (data.status === 'removed') {
+      if (houseCamera && await houseCamera.goBack()) return
       enterTerminal('removed')
       return
     }
     if (state.pass) return joinWithPass()
     if (data.status === 'unjoined') {
+      if (!state.code && houseCamera && await houseCamera.goBack()) return
       state.view = data
+      if (houseCamera) houseCamera.heard(data)
       if (state.brokenPass) state.banner = { text: MESSAGES.brokenPass, isError: true }
       state.brokenPass = false
       if (data.full) {
@@ -2735,6 +2746,7 @@
     const setup = readSetup(view)
     const chosenGame = setup.chosen
     if (setup.games.length === 0) return // A game is on.
+    if (houseCamera) houseCamera.row(wall.wrap)
 
     const players = view.players || []
     const here = playersHere(view)
@@ -3086,6 +3098,8 @@
       checkRoom(input.value)
     })
     card.appendChild(form)
+    const toCamera = houseCamera && houseCamera.link()
+    if (toCamera) card.appendChild(toCamera)
     rootEl.appendChild(card)
   }
 

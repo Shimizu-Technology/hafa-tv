@@ -43,7 +43,6 @@
 .games-setup { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s4); align-content: start; }
 .games-next { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s2) var(--s3); }
 .games-next-settings { max-width: 100%; }
-.games-camera:empty { display: none; }
 /* One row, whatever the size of the letters. What doesn't fit goes on to the edge of the page, and scrolls. */
 .games-filters {
   display: flex; gap: var(--s2); margin: -6px calc(-1 * var(--gutter)); padding: 6px var(--gutter); overflow-x: auto;
@@ -133,6 +132,22 @@
 .is-lowest .games-start-hint.games-calm { display: none; } /* There the games need the room. */
 .games-start-hint.games-calm { color: var(--dim); font-size: var(--small); text-align: center; }
 :is(.games-start, .games-start-others, .games-skip, .games-end, .games-remove, .games-asking button)[aria-disabled="true"] { cursor: not-allowed; opacity: .55; }
+
+/* --- The house's camera (camera-row.js): the row above the games, and its sheet --- */
+
+.games-camera .list-row-words strong { font-size: var(--body); overflow-wrap: anywhere; }
+.games-camera [data-doing="ready"] .list-row-picture, .games-camera [data-doing="on"] .list-row-picture { color: var(--accent); }
+.games-camera [data-doing="on"] .list-row-picture .icon { border-radius: 6px; background: var(--accent-soft); }
+.games-camera :is([data-doing="tap"], [data-doing="stuck"], [data-doing="asleep"]) .details { color: var(--warn); }
+.camera-sheet { gap: var(--s4); }
+.camera-code { justify-self: center; width: min(100%, 200px); aspect-ratio: 1; overflow: hidden; border-radius: var(--r-control); background: #fff; }
+.camera-code svg { display: block; width: 100%; height: 100%; }
+.camera-sheet .details:empty { display: none; }
+@media (max-height: 28.75em) and (min-width: 34em) {
+  .camera-sheet { display: grid; grid-template-columns: 200px 1fr; align-content: center; column-gap: var(--s6); }
+  .camera-sheet > * { grid-column: 2; }
+  .camera-sheet > .camera-code { grid-area: 1 / 1 / span 5; align-self: center; }
+}
 
 /* --- Family off island (far-evening.js): the row above the games, and its sheet --- */
 

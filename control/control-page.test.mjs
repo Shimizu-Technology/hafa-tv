@@ -21,7 +21,7 @@ const pageStyle = name => readFileSync(new URL('./public/' + name + '.css', impo
 const albumsScript = pageFile('albums')
 const reviewScript = pageFile('rights') + pageFile('dates') + pageFile('review')
 const script = [
-  'rights', 'dates', 'people', 'parts', 'live', 'screen-height', 'screen-settings', 'settings-page', 'tv-now', 'photos-page', 'people-page', 'entry', 'sign-back', 'tap-guard', 'tv-shared', 'albums', 'albums-look', 'far-evening', 'games-page', 'game-photos', 'photo-date', 'photo-changes', 'photo-select', 'photo-grid', 'photo-icons', 'photo-list', 'photo-viewer', 'check-page', 'qr', 'review', 'remote', 'show-now', 'played-page', 'tv-page', 'upload-pictures', 'dropped-photos', 'upload-page', 'away', 'updates', 'control'
+  'rights', 'dates', 'people', 'parts', 'live', 'screen-height', 'screen-settings', 'settings-page', 'tv-now', 'photos-page', 'people-page', 'entry', 'sign-back', 'tap-guard', 'tv-shared', 'albums', 'albums-look', 'far-evening', 'camera-row', 'games-page', 'game-photos', 'photo-date', 'photo-changes', 'photo-select', 'photo-grid', 'photo-icons', 'photo-list', 'photo-viewer', 'check-page', 'qr', 'review', 'remote', 'show-now', 'played-page', 'tv-page', 'upload-pictures', 'dropped-photos', 'upload-page', 'away', 'updates', 'control'
 ].map(pageFile).join('\n')
 const owner = { id: 'owner', name: 'Test owner', role: 'owner', state: 'active' }
 const tablet = { id: 'tablet', name: 'Test tablet', role: 'member', rights: ['tv-apps'], lastSeen: 0 }
@@ -36,6 +36,8 @@ function page(path, respond, storage = new Map(), env = {}) {
   const location = new URL(path, 'https://example.test')
   const reloads = []
   location.reload = () => reloads.push(elapsed)
+  const visits = []
+  location.assign = url => visits.push(String(url))
   let scrollY = 0
   let elapsed = 0
   const timers = new Map()
@@ -316,9 +318,11 @@ function page(path, respond, storage = new Map(), env = {}) {
       if (lost.has(number)) throw lost.get(number)
       // A house that isn't set up for family off island, unless a test is about that.
       const isFar = path.startsWith('/api/games/far')
-      if (!isFar || env.far) calls.push({ path, data })
+      // One without the camera's page, unless a test is about that.
+      const isCamera = path.startsWith('/api/games/camera')
+      if (!(isFar && !env.far) && !(isCamera && !env.camera)) calls.push({ path, data })
       let result
-      try { result = isFar ? await (env.far?.(path, data) ?? { phase: 'off', msLeft: null }) : await respond(path, data, number) } catch (error) {
+      try { result = isCamera ? await (env.camera?.(path, data) ?? { off: true }) : isFar ? await (env.far?.(path, data) ?? { phase: 'off', msLeft: null }) : await respond(path, data, number) } catch (error) {
         if (number && !env.repeats) lost.set(number, error)
         throw error
       }
@@ -340,7 +344,7 @@ function page(path, respond, storage = new Map(), env = {}) {
   // One at a time is easier to follow. Tests about sending two at once ask for it.
   runInNewContext(env.twoAtOnce ? script : script.replace('MOST_LANES = 2', 'MOST_LANES = 1'), world)
   return {
-    reloads,
+    reloads, visits,
     world, // The page's own functions, for a part another screen will use.
     document, main, nav, dialog, notice,
     get strip() { return body.children.find(item => item.className === 'strip') },
@@ -11169,7 +11173,7 @@ function gamesPage({ role = 'owner', rights = ['games'], place, configured = tru
     }
   }
   const ask = what => ({ ticket: { id: what + '-' + ++tickets, what, question: !live(), on: tv.reading.on, app: tv.reading.app, left: 15_000 } })
-  screen = page('/games', (path, data, number) => {
+  screen = page('/games' + (env?.hash ?? ''), (path, data, number) => {
     const custom = on?.(path, data, f, number)
     if (custom !== undefined) return custom
     if (f.down) throw Error('offline')
@@ -22755,4 +22759,113 @@ test('Photos has no line for what just played when the server doesn’t know it'
     await f.settle()
     assert.equal(f.p.main.querySelectorAll('.photo-played')[0].hidden, !played)
   }
+})
+
+// ---- The house's camera on Play. Each answer is the control server's (control/games.mjs).
+function cameraPage(at, more = {}) {
+  const asked = []
+  const f = gamesPage({ rights: ['games'], ...more, env: { ...more.env, camera(path, data) {
+    asked.push([path.slice('/api/games/camera'.length), data])
+    return at.answer?.(path, data) ?? (path.endsWith('/code') ? { url: 'https://games.example.test:8756/camera#' + 'c'.repeat(12) } : { off: false, wanted: false, url: 'https://games.example.test:8756/camera', ...at.camera })
+  } } })
+  return Object.assign(f, { asked, row: () => f.screen.main.querySelector('.games-camera').textContent })
+}
+const NO_CAMERA = { rev: null, name: null, doing: null }
+const IPAD_CAMERA = { rev: 'ipad-one', name: 'iPad', doing: 'ready' }
+
+test('the camera’s row: a first look that fails is asked again soon, and a house without one seldom', async () => {
+  const at = { camera: NO_CAMERA, answer: () => ({ error: 'games-unavailable', status: 503 }) }
+  const f = cameraPage(at)
+  await settle()
+  assert.equal(f.row(), '')
+  at.answer = null
+  await f.screen.pass(3_100)
+  assert.match(f.row(), /Add a camera/)
+  const none = cameraPage({ answer: () => ({ off: true }) })
+  await settle()
+  await none.screen.pass(60_000)
+  assert.equal(none.asked.length, 1)
+})
+
+test('the camera’s sheet: once it’s closed, a code that comes late leads nowhere and no more are asked for', async () => {
+  let give
+  const at = { camera: NO_CAMERA }
+  const f = cameraPage(at)
+  await settle()
+  await f.tap(f.get('games-camera'))
+  at.answer = path => path.endsWith('/code') ? new Promise(done => { give = done }) : undefined
+  await f.tap(f.inDialog('camera-use'))
+  f.screen.dialog.fire('cancel')
+  await settle()
+  give({ url: 'https://games.example.test:8756/camera#late' })
+  await settle()
+  assert.deepEqual(f.screen.visits, [])
+  at.answer = null
+  const before = f.asked.filter(([path]) => path === '/code').length
+  await f.screen.pass(130_000)
+  assert.equal(f.asked.filter(([path]) => path === '/code').length, before)
+})
+
+test('the camera’s sheet is about the one it showed: another iPad closes it, and only that one is ever removed', async () => {
+  const at = { camera: IPAD_CAMERA }
+  const f = cameraPage(at)
+  await settle()
+  await f.tap(f.get('games-camera'))
+  assert.deepEqual(f.asked.at(-1), ['/code', { of: 'ipad-one' }])
+  await f.tap(f.inDialog('camera-remove'))
+  // Before this page heard of it, somebody else changed the camera to another iPad.
+  at.camera = { ...IPAD_CAMERA, rev: 'ipad-two' }
+  at.answer = path => path.endsWith('/remove') ? { error: 'changed', status: 409 } : undefined
+  f.inDialog('camera-remove').click()
+  await settle()
+  assert.deepEqual(f.asked.find(([path]) => path === '/remove'), ['/remove', { of: 'ipad-one' }])
+  await f.screen.pass(100)
+  assert.equal(f.screen.dialog.open, false)
+  // What can't be saved is said, and the sheet stays.
+  at.answer = path => path.endsWith('/remove') ? { error: 'not-saved', status: 409 } : undefined
+  await f.tap(f.get('games-camera'))
+  await f.tap(f.inDialog('camera-remove'))
+  f.inDialog('camera-remove').click()
+  await settle()
+  assert.match(f.screen.dialog.textContent, /couldn’t save that, so nothing changed/)
+  assert.match(f.row(), /iPad is the camera/)
+})
+
+test('the answer to "Remove" takes nothing back that this page already knows better', async () => {
+  const at = { camera: IPAD_CAMERA }
+  const f = cameraPage(at)
+  await settle()
+  await f.tap(f.get('games-camera'))
+  await f.tap(f.inDialog('camera-remove'))
+  let give
+  at.answer = path => path.endsWith('/remove') ? new Promise(done => { give = done }) : undefined
+  f.inDialog('camera-remove').click()
+  await settle()
+  // Removed, and somebody added a phone at once. This page hears of it before the answer to its own tap comes.
+  at.camera = { rev: 'phone-01', name: 'iPhone', doing: 'ready' }
+  await f.screen.pass(3_100)
+  assert.match(f.row(), /iPhone is the camera/)
+  give({ ...NO_CAMERA, off: false, wanted: false, url: 'https://games.example.test:8756/camera' })
+  await settle()
+  assert.match(f.row(), /iPhone is the camera/)
+})
+
+test('"This phone is the camera" only holds for as long as the server has the same one', async () => {
+  // The first answer is from before this phone was the camera, and the second from before it left the camera's page.
+  const at = { camera: NO_CAMERA }
+  const f = cameraPage(at, { env: { hash: '#camera=my-phone' } })
+  await settle()
+  assert.match(f.row(), /Add a camera/)
+  for (const doing of ['ready', 'asleep']) {
+    at.camera = { rev: 'my-phone', name: 'iPhone', doing }
+    await f.screen.pass(3_100)
+  }
+  assert.match(f.row(), /This phone is the camera/)
+  // Another iPhone by now, and asleep too. Its game starts.
+  at.camera = { rev: 'other-01', name: 'iPhone', doing: 'asleep' }
+  await f.screen.pass(3_100)
+  assert.doesNotMatch(f.row(), /This phone/)
+  at.camera = { ...at.camera, wanted: true }
+  await f.screen.pass(3_100)
+  assert.deepEqual(f.screen.visits, [])
 })

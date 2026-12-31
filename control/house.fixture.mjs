@@ -7,6 +7,7 @@
 //   house.tv.state                                    what the TV service says is on. Change it to try other TVs
 //   house.tv.asks, house.tv.refusals                  what phones asked it, as its log would have it
 //   house.folders                                     what's published, and where the TV writes what it shows
+//   await house.restartGames()                        the game server, closed and started again at the same address
 //   await house.close()
 
 import { randomBytes } from 'node:crypto'
@@ -206,18 +207,35 @@ export async function startHouse({ people, photos = 0, showTv = async () => {}, 
     }, {
       createGames: (...all) => {
         const client = createGamesClient(...all)
-        return { ...client, readState: async (...asked) => ({ ...await client.readState(...asked), guestUrl: gamesUrl }) }
+        const here = async (answer, path) => {
+          const said = await answer
+          return said.url ? { ...said, url: gamesUrl + path + new URL(said.url).hash } : said
+        }
+        return {
+          ...client,
+          readState: async (...asked) => ({ ...await client.readState(...asked), guestUrl: gamesUrl }),
+          readCamera: (...asked) => here(client.readCamera(...asked), 'camera'),
+          cameraCode: (...asked) => here(client.cameraCode(...asked), 'camera'),
+          removeCamera: (...asked) => here(client.removeCamera(...asked), 'camera')
+        }
       },
       ...controlOptions
     })
-    games = await startGames({
+    const startIt = ports => startGames({
       screen: 'tv', name, interface: loopback, tlsDirectory, tlsUid, tlsGid, socketPath: join(linkDir, 'games.sock'), controlDir,
-      guestPort: 0, screenPort: 0, ...gamesConfig
+      guestPort: 0, screenPort: 0, ...gamesConfig, ...ports
     }, { allowedPeer: peer => peer === LOOPBACK, socketReconnectMs: 25, watchIntervalMs: 0, ...gamesOptions })
+    const restartGames = async () => {
+      const [guestPort, screenPort] = [games.origin, games.screenOrigin].map(origin => Number(new URL(origin).port))
+      await games.close()
+      games = await startIt({ guestPort, screenPort })
+      return games
+    }
+    games = await startIt()
     gamesUrl = games.origin + '/'
     tv.screenUrl = games.screenOrigin + '/'
     if (!await until(() => games.tvLink.isConnected(), 10_000, () => false)) throw new Error('The game server never found the TV service')
-    return { control, games, gamesUrl, tv, folders, close }
+    return { control, get games() { return games }, gamesUrl, tv, folders, restartGames, close }
   } catch (error) {
     await close()
     throw error

@@ -184,7 +184,7 @@ export function createCamera({ video, change, frame, stopped, poses = 1, light =
     } catch (error) {
       if (camera !== mine) return
       finish(error.name === 'NotAllowedError' ? 'This page may not use the camera. Allow it in the browser’s settings for this address.'
-        : error.name === 'NotFoundError' ? 'No camera was found.' : 'The camera could not be opened.', { again: true, permission: error.name === 'NotAllowedError' })
+        : error.name === 'NotFoundError' ? 'No camera was found.' : 'The camera could not be opened.', { again: true, permission: error.name === 'NotAllowedError', error: error.name })
     }
   }
 

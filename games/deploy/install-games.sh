@@ -63,6 +63,7 @@ TLS=$SHARED/games-tls             # The keeper writes identity.pem here.
 LINK=$SHARED/games-tv             # The TV service makes games.sock here.
 CONTROL_LINK=$SHARED/games-control # The game server makes control.sock here.
 PHOTOS=$SHARED/games-photos       # The control server writes the photos for the games here.
+STATE=$ROOT/private/var/db/hafa-games-state # Which device is the house camera. Only with the camera page, and only the game account can open it.
 LOG=$ROOT/private/var/log/hafa-games.log
 NODE=$ROOT/opt/homebrew/bin/node
 JOB=com.shimizu.hafa-games
@@ -430,6 +431,12 @@ step_verify() {
   for path in "$TLS" "$TLS/identity.pem" "$LINK" "$LINK/games.sock"; do closed "$OTHER_USER" "$TV_USER" "$path"; done
   for path in "$CONTROL_LINK" "$CONTROL_LINK/control.sock"; do closed "$OTHER_USER" "$GAMES_USER" "$path"; done
   closed "$OTHER_USER" "$GAMES_USER" "$LOG"
+  # Which device is the house camera is for the game account alone.
+  if grep -q '<key>HAFA_GAMES_STATE<' "$PLIST" 2>/dev/null; then
+    expect_folder "$STATE" "$GAMES_UID" 0 700 "Run 'start'."
+    can "$GAMES_USER" -w "$STATE"
+    for path in "$OTHER_USER" "$CONTROL_USER" "$TV_USER"; do closed "$path" "$GAMES_USER" "$STATE"; done
+  fi
   [ -z "$GAMES_PHOTOS" ] || verify_photos
   [ -z "$FAR" ] || verify_far
 }
@@ -761,6 +768,7 @@ answers() {
 
 make_plist() { # VERSION. Fills JOB_FILE with its launchd file, without writing it anywhere.
   local leave_out=()
+  KEEPS_CAMERA=
   if ! knows "$1" HAFA_GAMES_CONTROL; then
     echo "This version of the game server doesn't know HAFA_GAMES_CONTROL yet, so it's left out of the job."
     leave_out+=(-e '/<key>HAFA_GAMES_CONTROL<\/key>/d')
@@ -776,7 +784,12 @@ make_plist() { # VERSION. Fills JOB_FILE with its launchd file, without writing 
   elif ! knows "$1" HAFA_GAMES_CAMERA || [ ! -d "$1/$CAMERA_FILES" ]; then
     echo "This version of the game server was installed without the camera page, so it's left out of the job. 'code' and then 'start' add it."
     leave_out+=(-e '/<key>HAFA_GAMES_CAMERA<\/key>/d')
+  elif ! knows "$1" HAFA_GAMES_STATE; then
+    echo "This version of the game server doesn't know the house camera yet, so HAFA_GAMES_STATE is left out of the job."
+  else
+    KEEPS_CAMERA=1
   fi
+  [ -n "$KEEPS_CAMERA" ] || leave_out+=(-e '/<key>HAFA_GAMES_STATE<\/key>/d')
   FAR_JOB_FILE=
   if [ -z "$FAR" ]; then
     leave_out+=(-e '/<key>HAFA_GAMES_FAR</d')
@@ -793,7 +806,7 @@ make_plist() { # VERSION. Fills JOB_FILE with its launchd file, without writing 
     -e "s|@NODE@|$NODE|" -e "s|@CODE@|$CODE|g" -e "s|@NAME@|$GAMES_HOST|" -e "s|@INTERFACE@|$GAMES_INTERFACE|" \
     -e "s|@TLS@|$TLS|" -e "s|@LINK@|$LINK|" -e "s|@CONTROL@|$CONTROL_LINK|" \
     -e "s|@PHOTOS@|$PHOTOS|" -e "s|@CONTROL_UID@|$CONTROL_UID|" -e "s|@GAMES_CONTROL_GID@|$GAMES_CONTROL_GID|" \
-    -e "s|@TV_UID@|$TV_UID|" -e "s|@GAMES_GID@|$GAMES_GID|" -e "s|@LOG@|$LOG|" -e "s|@FAR@|$FAR_LINK|" \
+    -e "s|@STATE@|$STATE|" -e "s|@TV_UID@|$TV_UID|" -e "s|@GAMES_GID@|$GAMES_GID|" -e "s|@LOG@|$LOG|" -e "s|@FAR@|$FAR_LINK|" \
     "$1/games/deploy/$JOB.plist.tmpl")
   filled_in "$JOB_FILE"
 }
@@ -872,6 +885,7 @@ step_start() {
 }
 
 restart() {
+  [ -z "$KEEPS_CAMERA" ] || folder "$STATE" "$GAMES_UID" 0 700
   run write_plist "$PLIST" "$JOB_FILE" # Whatever can go wrong with it does so while the old server still runs.
   far_off
   [ -n "$DRY" ] || GAMES_STOPPED=1

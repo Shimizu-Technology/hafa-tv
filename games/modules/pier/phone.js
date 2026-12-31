@@ -34,12 +34,12 @@ function button(text, className, tap) {
 }
 
 // A tap that's sent. `act` notes the stage, so it's asked for here and not in the tap.
-function sender(text, className, action) {
+function sender(text, className, action, fields = {}) {
   const send = ctx.act(action)
   return button(text, className, async node => {
     node.disabled = true
     ctx.buzz(18)
-    const { ok, code } = await send()
+    const { ok, code } = await send(fields)
     if (ok || !node.isConnected) return
     node.disabled = false
     if (code === 'already') Object.assign(parts.words, { textContent: 'Somebody was quicker!', hidden: false })
@@ -68,12 +68,12 @@ function paint(canvas, how, { high = 0, x = 0 } = {}) {
 
 // ---------------------------------------------------------------- the pages
 
-function page(name, { title, words = '', face = {}, buttons = [] }) {
+function page(name, { title, words = '', face = {}, buttons = [], extra = null }) {
   const box = ctx.el('section', `pier-page is-${name}`)
   const me = picture(190)
   const line = ctx.el('p', 'pier-text', words)
   line.setAttribute('aria-live', 'polite')
-  box.append(me, ctx.el('h1', 'pier-head', title), line)
+  box.append(...(extra ? [] : [me]), ctx.el('h1', 'pier-head', title), line, ...(extra ? [extra] : []))
   const row = ctx.el('div', 'pier-buttons')
   row.append(...buttons)
   if (buttons.length > 0) box.append(row)
@@ -90,6 +90,10 @@ function choose() {
   if (cameraId !== null && role !== 'camera') {
     return page('watch', { title: 'Look at the TV!', words: `${nameOf(cameraId)} is getting the camera ready` })
   }
+  const byThumb = [sender('No camera, my thumb', 'btn-secondary pier-small', 'thumb')]
+  // The house's one camera comes by itself, or this says what it needs.
+  const house = ctx.camera?.waits(view, { another, thumb: byThumb, redraw(to) { another = to; refresh() } })
+  if (house) return page(another ? 'another' : 'choose', house)
   if (hasCamera === null) return page('choose', { title: 'One moment' })
   if (!hasCamera) {
     return page('choose', { title: 'Run on the pier!', words: 'Jump, duck and steer with your thumb.', buttons: [sender('Play with my thumb', 'btn-primary pier-big', 'thumb')] })
@@ -99,24 +103,24 @@ function choose() {
   const line = ctx.el('p', 'pier-text', off ? 'The camera is off.' : '')
   line.setAttribute('aria-live', 'polite')
   line.hidden = !off
-  const here = toCamera('')
+  const here = button('', 'btn-primary pier-big', node => (ctx.camera ? void ctx.camera.use(node) : location.assign(CAMERA_NOW)))
   here.classList.add('pier-this')
   here.append(device(), ctx.el('span', '', isIPad() ? 'This iPad' : 'This phone'))
   const other = button('', 'btn-secondary pier-other', () => { another = true; refresh() })
-  other.append(ctx.el('span', '', 'Another phone or iPad'), ctx.el('small', '', 'Scan the code on the TV'))
+  other.append(ctx.el('span', '', 'Another phone or iPad'), ctx.el('small', '', 'It scans a code'))
   const row = ctx.el('div', 'pier-buttons')
-  row.append(here, other, sender('No camera, my thumb', 'btn-secondary pier-small', 'thumb'))
+  row.append(here, other, ...byThumb)
   box.append(ctx.el('h1', 'pier-head', 'Which device is the camera?'), line, ctx.el('p', 'pier-safe', 'Clear the floor. Mind the ceiling fan. No socks.'), row)
   root.replaceChildren(box)
   parts = { box, words: line, buttons: [] }
 }
 
-// The code is on the TV as long as nobody is the camera, and there it's the same question again.
+// The same code is on the TV as long as the game has no camera.
 function howAnother() {
-  page('another', { title: 'Another phone or iPad', words: '', buttons: [button('Back', 'btn-secondary pier-small', () => { another = false; refresh() })] })
-  const steps = ctx.el('ol', 'pier-steps')
-  steps.append(ctx.el('li', '', 'Take it to the TV.'), ctx.el('li', '', 'Scan the code there, or type the four letters.'), ctx.el('li', '', 'Tap “This phone” or “This iPad” on it.'))
-  parts.words.replaceWith(steps)
+  page('another', {
+    title: 'Another phone or iPad', words: 'Scan this with it, here or on the TV. Then stand it under the TV.', extra: ctx.camera?.codeBox(),
+    buttons: [button('Back', 'btn-secondary pier-small', () => { another = false; refresh() })],
+  })
 }
 
 // An iPad can say it's a Mac. A Mac doesn't have a touch screen.
@@ -133,24 +137,30 @@ function watch() {
     return page('watch', { title: 'Your camera is closed', words: 'Open it, and lay this phone on its side under the TV again.', buttons: [toCamera('Open the camera again')] })
   }
   const title = view.step === 'run' && view.actorId ? `${nameOf(view.actorId)} is running!` : 'Look at the TV!'
-  return page('watch', { title, words: view.step === 'run' ? 'Clap, shout, help!' : 'Soon somebody runs.', face: { right: 0.95 } })
+  // The camera under the TV is on by itself, and somebody has only a thumb for it today.
+  const byThumb = view.step === 'meet' && view.house && view.cameraId === null ? [sender('No camera, my thumb', 'btn-secondary pier-small', 'thumb')] : []
+  return page('watch', { title, words: view.step === 'run' ? 'Clap, shout, help!' : 'Soon somebody runs.', face: { right: 0.95 }, buttons: byThumb })
 }
 
 function rest() {
-  const { role, cleared, line, last, camera, cameraId, actorId } = view
+  const { role, cleared, line, last, camera, cameraId, lost, actorId } = view
   const mine = role === 'thumb'
+  const byCamera = camera || cameraId !== null // The house's own has no player.
   const buttons = []
-  if (!last && (cameraId !== null || mine)) buttons.push(sender('Run again', 'btn-primary pier-big', 'again'))
-  if (!last && cameraId === null && !mine) buttons.push(sender('My turn!', 'btn-primary pier-big', 'thumb'))
+  if (!last && !lost && (byCamera || mine)) buttons.push(sender('Run again', 'btn-primary pier-big', 'again'))
+  if (!last && (!byCamera || lost) && !mine) buttons.push(sender('My turn!', 'btn-primary pier-big', 'thumb'))
+  const again = lost && !last ? [sender('Choose the camera again', 'btn-secondary pier-small', 'camera', { on: 'no' })] : []
   const who = mine ? 'You' : actorId ? nameOf(actorId) : null
   page('rest', {
     title: cleared === null ? 'Ready for a run?' : `${cleared} cleared!`,
     words: last ? 'That was the last run.' : line ?? '',
     face: { left: 0.95, right: 0.95 },
-    buttons,
+    buttons: [...buttons, ...again],
   })
+  parts.buttons = buttons // These wait for the breath.
   if (who && cleared !== null && !mine) parts.words.textContent = `${who}: ${line}`
-  if (camera && !last) parts.box.append(ctx.el('p', 'pier-more', 'Or both arms up, in front of the TV'))
+  if (lost && !last) parts.box.append(ctx.el('p', 'pier-more', 'The camera is away. Is its screen still on?'))
+  else if (camera && !last) parts.box.append(ctx.el('p', 'pier-more', 'Or both arms up, in front of the TV'))
 }
 
 // Nobody can go on before they've had their breath. The server has the last word.
@@ -280,7 +290,7 @@ function refresh() {
   if (view.step !== 'camera') another = false
   // Only what this page is about makes it new: somebody who comes or goes changes nothing under a thumb.
   if (view.role === 'camera' && !(view.step === 'rest' && view.last)) void closeCamera()
-  const next = JSON.stringify([view.stageNumber, view.step, view.role, view.cameraId, view.off, view.last, view.cleared, slot, view.step === 'camera' ? hasCamera : null, another])
+  const next = JSON.stringify([view.stageNumber, view.step, view.role, view.cameraId, view.off, view.last, view.lost, view.cleared, slot, view.you.isHost, ['camera', 'meet'].includes(view.step) ? view.house : null, view.step === 'camera' ? hasCamera : null, another])
   if (next !== key) {
     key = next
     build()

@@ -5,7 +5,7 @@ import { EventEmitter } from 'node:events'
 import test from 'node:test'
 import { loadContent } from '../content.mjs'
 import { hashToken } from '../http.mjs'
-import { MODULES_DIR, SAMPLES_DIR, loadModule } from '../modules.mjs'
+import { MODULES_DIR, SAMPLES_DIR, loadModule, loadModules } from '../modules.mjs'
 import { createRoom } from '../room.mjs'
 import { createRoomHub } from '../stream.mjs'
 import { mulberry32 } from '../test-helpers.mjs'
@@ -117,6 +117,35 @@ test('30 steps and 30 frames a second, each at most 1 KiB, numbers only, with a 
     last = data.t
     assert.ok(data.f.flat(3).every(Number.isFinite))
   }
+})
+
+// Only a game in front of a camera may hear of the house's own. In Eel Feast it would be one more eel, seen by nobody.
+test('a camera that waits under the TV is in no live world but the ones that use it', async () => {
+  const { modules } = await loadModules([MODULES_DIR, SAMPLES_DIR])
+  const live = modules.filter(({ manifest }) => manifest.kind === 'live')
+  assert.ok(live.length > 20)
+  const heard = []
+  for (const module of live) {
+    const { id, body } = module.manifest
+    const seen = new Set()
+    const p = party({
+      module, players: Math.max(2, module.manifest.players.min), start: false,
+      rules: { step(world, inputs, ...more) { for (const who of Object.keys(inputs)) seen.add(who); return module.rules.step(world, inputs, ...more) } },
+    })
+    assert.ok(p.hub.dispatch({ type: 'house-camera', camera: { rev: 'house-01', name: 'iPad', doing: 'ready' } }).ok)
+    const isCamera = Boolean(body) || id === 'pier'
+    if (!p.startGame().ok) { // It wants family photos, and there are none here.
+      assert.ok(module.manifest.needs.includes('photos') && isCamera, id)
+      continue
+    }
+    if (isCamera) p.hub.dispatch({ type: 'operator-skip', stage: p.stage() })
+    if (isCamera) assert.ok(p.hub.dispatch({ type: 'house-act', stage: p.stage(), action: 'camera', fields: { on: 'yes' } }).ok, id)
+    for (let i = 0; i < 60 && seen.size === 0; i++) p.pass(500)
+    assert.ok(seen.has('p1'), `${id} plays`)
+    assert.equal(seen.has('house'), isCamera, id)
+    if (isCamera) heard.push(id)
+  }
+  assert.ok(heard.includes('pier') && heard.includes('bubbles') && heard.includes('reach'))
 })
 
 test('an input with an old number, round, connection or tab changes nothing', () => {

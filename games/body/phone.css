@@ -120,18 +120,6 @@
   opacity: 0.85;
 }
 
-.game-body .body-steps {
-  margin: 0;
-  padding: 0 0 0 1.4em;
-  font-size: 20px;
-  line-height: 1.35;
-  text-align: left;
-}
-
-.game-body .body-steps li {
-  margin-bottom: 8px;
-}
-
 /* For a thumb, in a game that has one. */
 .game-body .body-pad {
   position: relative;
@@ -264,10 +252,6 @@
 
   .game-body .is-which .body-buttons > * {
     min-height: 104px;
-  }
-
-  .game-body .body-steps {
-    font-size: 17px;
   }
 
   .game-body .body-more {

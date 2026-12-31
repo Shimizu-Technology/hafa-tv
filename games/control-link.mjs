@@ -310,6 +310,21 @@ export function farAnswer(far, path, body) {
   return result.ok ? { status: 200, body: farState(far) } : refuse(result.code)
 }
 
+// The house's camera (house-camera.mjs), for a page that may run games: the control server is who makes sure of that.
+// Not in ROUTES: no room has to be open for it. `off` is a server without the camera's page, `wanted` a camera game
+// that waits for one. The code is in the one answer to whoever asked for it, and in no other. `of` is the `rev` of the
+// camera that somebody changes or removes, and null when there was none.
+const CAMERA_FIELDS = { of: value => value === null || isText(value) }
+const CAMERA_ROUTES = new Map([
+  ['/camera/code', { fields: CAMERA_FIELDS, act: (camera, { of }) => camera.giveCode(of), reply: (_camera, { code }) => ({ code }) }],
+  ['/camera/remove', { fields: CAMERA_FIELDS, act: (camera, { of }) => camera.remove(of), reply: cameraState }],
+])
+function cameraState(camera) {
+  if (!camera) return { off: true }
+  const who = camera.who()
+  return { off: false, rev: who?.rev ?? null, name: who?.name ?? null, doing: who?.doing ?? null, wanted: camera.isWanted() }
+}
+
 const fits = ({ fields }, body) =>
   hasExactKeys(body, Object.keys(fields)) && Object.entries(fields).every(([key, isRight]) => isRight(body[key]))
 
@@ -450,7 +465,13 @@ export async function startControlLink({
       return
     }
 
-    const route = req.method !== 'POST' ? undefined : path === '/pass' ? PASS_ROUTE : ROUTES.get(path) ?? FAR_ROUTES.get(path)
+    if (path === '/camera' && req.method === 'GET' && !hasIncomingBody(req)) {
+      hub.tick()
+      sendJson(req, res, 200, cameraState(hub.camera))
+      return
+    }
+
+    const route = req.method !== 'POST' ? undefined : path === '/pass' ? PASS_ROUTE : ROUTES.get(path) ?? FAR_ROUTES.get(path) ?? CAMERA_ROUTES.get(path)
     if (!route) {
       sendJson(req, res, 400, { error: 'bad-request' }, true)
       return
@@ -484,6 +505,12 @@ export async function startControlLink({
       return
     }
     hub.tick()
+    if (CAMERA_ROUTES.has(path)) {
+      const result = hub.camera ? route.act(hub.camera, body) : { ok: false, code: 'not-now' }
+      if (result.ok) sendJson(req, res, 200, route.reply(hub.camera, result))
+      else sendJson(req, res, 409, { error: result.code })
+      return
+    }
     if (route === PASS_ROUTE) {
       const given = hub.givePass(body.room, body.holder, body.home, body.runs)
       if (given.ok) sendJson(req, res, 200, { pass: given.pass })

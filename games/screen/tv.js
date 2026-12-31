@@ -568,6 +568,14 @@
       }
     })
 
+    // The code that adds the house's camera, while a game waits for one.
+    es.addEventListener('camera-code', function (ev) {
+      if (stream !== es || ended || closing) return
+      heard()
+      var data = safeParseJson(ev.data)
+      if (data) renderer.setCameraCode(data.qr)
+    })
+
     es.addEventListener('beat', function () {
       if (stream !== es || ended || closing) return
       heard()

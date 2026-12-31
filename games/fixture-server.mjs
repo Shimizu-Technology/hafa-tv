@@ -6,6 +6,8 @@ import crypto from 'node:crypto'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { HOW_TO_MS } from './how-to.mjs'
+import { encodeQR as encodeAny } from '../control/public/qr.js'
+import { cameraQr, createHouseCamera } from './house-camera.mjs'
 import { createRoom } from './room.mjs'
 import { loadContent } from './content.mjs'
 import { MODULES_DIR, SAMPLES_DIR, loadModules } from './modules.mjs'
@@ -34,6 +36,8 @@ export async function startFixtureServer({
   moduleDirs,
   photos,
   howToMs = 0,
+  sharedPeer = null, // The address phones over Tailscale have. Not known: nobody is at home for the camera.
+  cameraFile, // Where the house's camera stays: createCameraFile(). Without, it's forgotten with the server.
   cameraAssets = [], // What camera/assets.mjs loads. Without: no camera page, as on a server without the body model.
 } = {}) {
   const content = loadContent()
@@ -74,6 +78,8 @@ export async function startFixtureServer({
     autoTimer: !manualClock,
     sseHeaders: GAME_SECURITY_HEADERS,
     report: event => console.error(event),
+    houseCamera: guestAssets.has('/camera') ? createHouseCamera({ now: nowMs, ...(cameraFile && { file: cameraFile }) }) : null,
+    cameraQr: code => cameraQr(encodeAny, guestUrl, code),
     onRoomClosed: () => {
       if (closed || restartDelayMs === null || restartDelayMs < 0) return
       if (restartTimer) clearTimeout(restartTimer)
@@ -103,6 +109,8 @@ export async function startFixtureServer({
     allowedPeer: peer => peer === PARTY_BIND_HOST,
     assets: guestAssets,
     cookieName: 'hafagame',
+    cameraCookieName: 'hafacamera',
+    sharedPeer,
     cookieSecure: false,
     allowMissingOrigin: true,
   })

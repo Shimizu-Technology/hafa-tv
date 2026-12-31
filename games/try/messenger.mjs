@@ -59,7 +59,11 @@ function takeOver(req, socket, { most, onText, onEnd }) {
 // lane        lane(deliver) gives what's called in the place of deliver: how games/try/far.mjs makes a line slow
 // visitorOf   who a page's line counts as
 export async function startMessenger({ houseKey, site = new Map(), port = 0, lane = deliver => deliver, visitorOf = req => req.socket.remoteAddress, ...options }) {
-  const messenger = createMessenger(options)
+  const messenger = createMessenger({
+    // It goes on looking for minutes after the last line is gone. That alone never keeps a closed practice running.
+    every(run, ms) { const id = setInterval(run, ms).unref(); return () => clearInterval(id) },
+    ...options,
+  })
   const open = new Set()
   let closed = false
   let origin = null

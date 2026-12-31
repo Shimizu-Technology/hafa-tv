@@ -16,6 +16,7 @@ import { LEFT_FOOT, LEFT_HAND, LEFT_HIP, LEFT_KNEE, LEFT_SHOULDER, MIDDLE, NOBOD
 
 const folder = new URL('../samples/reach/', import.meta.url)
 const { stand, up, jump, wave, gone } = PEOPLE
+const HOUSE = Object.freeze({ id: 'house', name: 'iPad', doing: 'ready', away: false })
 const table = (options = {}, players = 2) => startTable({ folder, players, options })
 const meet = (t, how = {}) => playBodyRound(t, { a: stand, ...how })
 const two = { people: 'two' }
@@ -609,4 +610,21 @@ test('the smallest game in the guide works just as it stands there', async t => 
   const { NODE_TEST_CONTEXT, ...env } = process.env // A test in a test says nothing with it.
   const said = execFileSync(process.execPath, ['--test', join(dir, 'rules.test.mjs')], { encoding: 'utf8', timeout: 60_000, env })
   assert.match(said, /pass 1\n/)
+})
+
+test("the house's camera is asleep: a round ends at once with what they have, and a player's own waits as ever", async () => {
+  const { seat, act } = (await import(new URL('rules.mjs', folder))) // One for all of them.
+  const playing = { step: 'play', camera: 'house', closed: false, round: 1, results: [], options: {} }
+  for (const change of ['away', 'removed']) {
+    assert.equal(seat(playing, { player: HOUSE, change, now: 0 }).state.closed, true, change)
+    const { state, window } = seat({ ...playing, step: 'meet' }, { player: HOUSE, change, now: 0 })
+    assert.deepEqual([state.step, state.off, window], ['camera', true, true], change)
+  }
+  const player = { id: 'p1', colorSlot: 0 }
+  assert.equal(seat({ ...playing, camera: 'p1' }, { player, change: 'away', now: 0 }).state.closed, false)
+  assert.equal(seat({ ...playing, step: 'meet', camera: 'p1' }, { player, change: 'away', now: 0 }).state.step, 'meet')
+  // One that was added while a player's camera is on doesn't take the game from it, and that one may still turn.
+  const turn = who => act({ ...playing, camera: 'p1', turning: false }, { seats: [player], player: who, action: { type: 'camera', on: 'soon' }, now: 0, house: HOUSE })
+  assert.equal(turn(player).state.turning, true)
+  assert.equal(turn(HOUSE).refuse, 'already')
 })

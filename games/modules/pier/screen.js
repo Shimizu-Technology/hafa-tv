@@ -2000,6 +2000,9 @@
       write('To the middle', 306, 420, 50, '#ffd23f')
     } else if (head[2] > 0) {
       write(view.last ? 'What a pier party!' : 'Catch your breath', 262, 424, 44, '#ffffff')
+    } else if (view.lost) {
+      write('The camera is away', 262, 412, 44, '#ffffff')
+      write('Look at your phones', 262, 470, 40, '#5ff0c5')
     } else if (view.camera) {
       bubble(function (c) {
         var up = still ? 1 : clamp(1.3 * Math.sin(at / 420) + 0.5, 0, 1)
@@ -2317,13 +2320,26 @@
   ]
 
   var reel // Where the picture is drawn while the camera is getting ready.
+  function showHouse(picture) {
+    var key = ctx.house.keyOf(view, picture)
+    if (coverKey !== key) {
+      coverKey = key
+      while (cover.firstChild) cover.removeChild(cover.firstChild)
+      cover.className = 'pier-cover'
+      reel = ctx.house.fill(cover, view, picture, { el: ctx.el, drawn: drawn })
+    }
+    if (picture) drawPicture(reel, picture, 0, 0, reel.canvas.width, reel.canvas.height)
+  }
+
   function showSetUp() {
-    // Another phone or iPad gets in with this. Once somebody is the camera, there's nothing to scan any more.
-    var code = !view.soon && ctx.joinCode ? ctx.joinCode() : null
     // Who is setting it up sees at once what the camera sees, also while it's still getting ready.
     var picture = view.soon ? pictureNow() : null
+    // The house has its camera, and everybody knows how it stands there.
+    if (ctx.house && ctx.house.waits(view)) return showHouse(picture)
+    // A phone or iPad becomes the camera with this. Once there is one, there's nothing to scan any more.
+    var code = view.soon || view.house ? null : (ctx.cameraCode && ctx.cameraCode()) || (ctx.joinCode && ctx.joinCode())
     var lying = picture && picture.width > picture.height
-    var key = [slot, view.soon, view.off, view.moves, code && code.letters, Boolean(picture), lying].join()
+    var key = [slot, view.soon, view.off, view.moves, code && (code.key || code.letters), Boolean(picture), lying].join()
     if (coverKey === key) {
       if (picture) drawPicture(reel, picture, 0, 0, reel.canvas.width, reel.canvas.height)
       return
@@ -2362,11 +2378,11 @@
     }
     if (code) {
       var join = ctx.el('div', 'pier-card pier-code')
-      join.appendChild(ctx.el('div', 'pier-ask', 'Another phone or iPad?'))
+      join.appendChild(ctx.el('div', 'pier-ask', code.key ? 'With that phone or iPad' : 'Another phone or iPad?'))
       join.appendChild(ctx.el('div', 'pier-scan', 'Scan this'))
       join.appendChild(code.picture)
-      var letters = ctx.el('div', 'pier-ask', 'or type ')
-      letters.appendChild(ctx.el('span', 'pier-letters', code.letters))
+      var letters = ctx.el('div', 'pier-ask', code.key ? 'Hafa TV remembers it' : 'or type ')
+      if (!code.key) letters.appendChild(ctx.el('span', 'pier-letters', code.letters))
       join.appendChild(letters)
       row.appendChild(join)
     }

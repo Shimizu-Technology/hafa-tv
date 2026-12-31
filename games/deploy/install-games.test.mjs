@@ -108,8 +108,8 @@ describe('the installer, end to end', base, () => {
     assert.equal(lstatSync(mac.plist).mode & 0o777, 0o644)
     const { configFromEnv } = await import(pathToFileURL(join(mac.gamesCode, 'games/server.mjs')))
     const missing = Object.entries(configFromEnv(env)).filter(([, value]) => value === undefined).map(([name]) => name)
-    const off = ['photosDir', 'photosUid', 'photosGid', 'farDir', 'cameraDir']
-    assert.deepEqual(missing.sort(), off.sort(), 'every setting is given, but the photos, players far away and the camera page, which are off')
+    const off = ['photosDir', 'photosUid', 'photosGid', 'farDir', 'cameraDir', 'stateDir']
+    assert.deepEqual(missing.sort(), off.sort(), 'every setting is given, but the photos, players far away and the camera, which are off')
     assert.doesNotMatch(plist, /HAFA_GAMES_FAR</, 'and without their settings players far away stay off')
     assert.deepEqual([mac.jobs[farJob].loaded, existsSync(mac.farPlist), existsSync(mac.farLink), mac.records['/Users/_hafafar']], [false, false, false, undefined])
   })
@@ -227,6 +227,44 @@ describe('the camera page', base, () => {
     await refuses(/extra\.js doesn't belong there/)
     unlinkSync(join(mac.source, folder, 'extra.js'))
     await works(mac, 'code')
+  })
+
+  test('which device is the house camera is kept in a folder of the game account alone, through an install and a way back', async t => {
+    const mac = await withCamera(t)
+    const state = mac.path('private/var/db/hafa-games-state')
+    const kept = () => mac.jobs[gamesJob].env.HAFA_GAMES_STATE
+    mac.release('old', { house: false })
+    mac.model()
+    await does(mac, 'code')
+    assert.match((await works(mac, 'start')).text, /doesn't know the house camera yet, so HAFA_GAMES_STATE is left out/)
+    await works(mac, 'verify')
+    assert.deepEqual([kept(), existsSync(state)], [undefined, false])
+
+    // An ordinary update: code and start. Nobody has to think of the folder.
+    mac.release('new')
+    mac.model()
+    await does(mac, 'code', 'start', 'verify')
+    assert.equal(kept(), state)
+    const { configFromEnv } = await import(pathToFileURL(join(mac.gamesCode, 'games/server.mjs')) + '?house')
+    assert.equal(configFromEnv(mac.jobs[gamesJob].env).stateDir, state)
+    assert.equal(lstatSync(state).mode & 0o777, 0o700)
+    assert.deepEqual(mac.owners.get(mac.key(state)), { uid: 370, gid: 0 })
+    mac.put(join(state, 'house-camera.json'), 370, 0, 0o600, 'the house camera')
+
+    // Another install, back to the one that doesn't know it, and forward again: it's still there.
+    await works(mac, 'rollback')
+    assert.equal(kept(), undefined)
+    mac.release('newer')
+    mac.model()
+    await does(mac, 'code', 'start', 'verify')
+    assert.equal(kept(), state)
+    assert.equal(readFileSync(join(state, 'house-camera.json'), 'utf8'), 'the house camera')
+
+    // Somebody else could look in: verify says so, and start puts it right.
+    chmodSync(state, 0o755)
+    await fails(mac, 'verify', /hafa-games-state is '370 0 755/)
+    await works(mac, 'start')
+    await works(mac, 'verify')
   })
 
   test('is left out by a version installed without it, and refuses any other word than on', async t => {

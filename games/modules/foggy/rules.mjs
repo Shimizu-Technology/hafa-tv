@@ -439,7 +439,7 @@ export function start(args) {
 }
 
 export function advance(state, args) {
-  const { outcome, seats, random } = args
+  const { outcome, seats, house, random } = args
   if (state.step !== 'play') return goOn(state, game.advance(state, args), random)
   const { foggy } = state
   const { judged = false, going = false, sizes = null, part = null, spent = foggy.spent } = outcome
@@ -449,7 +449,7 @@ export function advance(state, args) {
   const row = judged && foggy.photo ? [...foggy.row, { serial: foggy.serial, id: foggy.photo.id, kind: foggy.photo.kind, name: foggy.photo.name, label: foggy.photo.label, known: tally.known > foggy.tally.known }] : foggy.row
   const next = { ...foggy, photo: null, gone: false, row, tally, sizes, spent, going: foggy.going || going, part: foggy.part + (judged ? 1 : 0) }
   // A line that's down just now is no reason to stop: the next photo waits for them as this one would have.
-  const goesOn = ['done', 'time'].includes(outcome.why) && !state.closed && seats.some(({ id }) => id === state.camera)
+  const goesOn = ['done', 'time'].includes(outcome.why) && !state.closed && [...seats, house].some(one => one?.id === state.camera)
   if (goesOn && !isRow) {
     const dealt = next.part < PHOTOS && spent * STEP_MS + PART_MS <= MOST_MS ? deal(next, random) : null
     if (dealt) return { state: { ...state, foggy: dealt }, window: true, ...usedNow(dealt) }

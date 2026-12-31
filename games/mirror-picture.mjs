@@ -1,13 +1,14 @@
 // The picture of whoever stands in front of the camera, on its way from the camera page to the TV. It shows a
 // family in their living room, so there's only ever one of it, the newest, and only here in memory:
 //
-//   the camera page -> POST /api/mirror (http.mjs) -> hub.mirror() (stream.mjs) -> createMirror() here
+//   the camera page -> POST /api/camera/mirror, or /api/mirror from a player's seat (http.mjs) -> hub.mirror() (stream.mjs) -> createMirror() here
 //   the TV's stream says `mirror` with its number and its address -> GET /mirror/... (screen.mjs)
 //
 // It's never in the room's state, a view, a frame, a report or an error, and never on disk.
 
 import { randomBytes } from 'node:crypto'
 import { isFar } from './far/seat.mjs'
+import { HOUSE } from './house-camera.mjs'
 
 export const MIRROR_MAX_BYTES = 32 * 1024
 export const LARGE_PICTURE_MAX_BYTES = 96 * 1024
@@ -17,12 +18,12 @@ export const MIRROR_QUIET_MS = 2_000
 const TV_READ_MS = 400
 
 // `n` counts up on each connection, also when a picture failed, so a late one never comes back over a newer one.
-const SEND_ADDRESS = /^\/api\/mirror\?connection=([\w-]{1,64})&round=([1-9]\d{0,8})&n=([1-9]\d{0,8})$/
+const SEND_ADDRESS = /^\/api\/(camera\/)?mirror\?connection=([\w-]{1,64})&round=([1-9]\d{0,8})&n=([1-9]\d{0,8})$/
 const TV_ADDRESS = /^\/mirror\/([0-9a-f]{32})\/([1-9]\d{0,14})$/
 
 export function readSendAddress(path) {
-  const [, connection, round, n] = SEND_ADDRESS.exec(path) ?? []
-  return connection === undefined ? null : { connection, round: Number(round), n: Number(n) }
+  const [, house, connection, round, n] = SEND_ADDRESS.exec(path) ?? []
+  return connection === undefined ? null : { connection, round: Number(round), n: Number(n), ...(house ? { house: true } : {}) }
 }
 
 export function readTvAddress(path) {
@@ -109,7 +110,8 @@ export const cameraSeat = state => (state?.status === 'playing' && state.game &&
 
 // here()          is this TV's page there? Without it no picture is taken
 // changed(gone)   there's news for the TV's page
-export function createMirror({ now, here, changed, autoTimer = true, newName = () => randomBytes(16).toString('hex') }) {
+// house()         the house's camera as a player would be: { id, connected, connectionId }, or null
+export function createMirror({ now, here, changed, house = () => null, autoTimer = true, newName = () => randomBytes(16).toString('hex') }) {
   let picture = null // { bytes, seat, connection, round, at }
   let number = 0 // Of the newest one. It only goes up, so 0 is free to mean "none".
   let name = null // New after every time there was none, so an address from before is worth nothing.
@@ -128,7 +130,7 @@ export function createMirror({ now, here, changed, autoTimer = true, newName = (
 
   function isStillRight(state) {
     const { seat, connection, round, pose } = picture
-    const player = state?.players.find(({ id }) => id === seat)
+    const player = seat === HOUSE ? house() : state?.players.find(({ id }) => id === seat)
     return cameraSeat(state) === seat && (!pose || canShowLarge(state)) && state.stageNumber === round && player?.connected === true && player.connectionId === connection
   }
 

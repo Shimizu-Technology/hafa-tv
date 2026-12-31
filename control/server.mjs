@@ -554,6 +554,8 @@ export async function startControl(config, {
         loggedStep('games-' + command, value => games.prepare(command, value))(data, identity),
       prepareFar: (command, data, identity) =>
         loggedStep('games-far-' + command, value => games.prepareFar(command, value))(data, identity),
+      prepareCameraRemove: loggedStep('games-camera-remove', value => games.prepareCamera(value)),
+      prepareCameraCode: data => games.prepareCamera(data), // Read again and again while it's shown.
       prepareFarLink: data => games.prepareFar('link', data), // Read again and again while it's open.
       prepareGamesPass: data => games.prepare('pass', data) // Not kept in the log: a guest's code asks for a new one all evening.
     })
