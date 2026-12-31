@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs'
 import { createServer } from 'node:https'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { MIRROR_MAX_BYTES, MIRROR_PER_SEC_LIMIT, MIRROR_READ_MS, cleanPicture, readSendAddress } from './mirror-picture.mjs'
+import { LARGE_PICTURE_MAX_BYTES, MIRROR_MAX_BYTES, MIRROR_PER_SEC_LIMIT, MIRROR_READ_MS, cleanPicture, readPicturePose, readSendAddress } from './mirror-picture.mjs'
 import { createRoomHub } from './stream.mjs'
 
 export const COOKIE_NAME = '__Host-hafagame'
@@ -453,19 +453,25 @@ export function createGuestHandler({
   async function takeMirror(req, res, tokenHash, ask, { peer, expect }) {
     const { 'content-length': length, 'content-type': type, 'content-encoding': packed } = req.headers
     if (length === undefined) throw new HttpError(411, 'length-required')
-    if (!(Number(length) <= MIRROR_MAX_BYTES)) throw new HttpError(413, 'body-too-large')
+    if (!(Number(length) <= LARGE_PICTURE_MAX_BYTES)) throw new HttpError(413, 'body-too-large')
     // Phones that come over Tailscale share this computer's address. Where nobody knows which one that is, nobody is at home.
     if (sharedPeer === null || peer === sharedPeer) throw new HttpError(403, 'home-only')
     if (Number(length) === 0) return hub.mirrorOff(tokenHash, ask)
     const first = hub.mirror(tokenHash, ask)
     if (!first.ok) return first
+    const ceiling = first.large ? LARGE_PICTURE_MAX_BYTES : MIRROR_MAX_BYTES
+    if (Number(length) > ceiling) throw new HttpError(413, 'body-too-large')
+    const pose = first.large ? readPicturePose(req.headers['x-hafa-pose']) : null
+    if (first.large && !pose) throw new HttpError(400, 'invalid-picture')
     if (type !== 'image/jpeg' || packed) throw new HttpError(415, 'jpeg-required')
     secondLimits.check(`mirror:${tokenHash}`, MIRROR_PER_SEC_LIMIT)
     secondLimits.take(`mirror:${tokenHash}`)
     if (expect) res.writeContinue?.()
-    const picture = cleanPicture(await readBytes(req, { maxBytes: MIRROR_MAX_BYTES, timeoutMs: Math.min(bodyTimeout, MIRROR_READ_MS) }))
+    const readAt = performance.now()
+    const picture = cleanPicture(await readBytes(req, { maxBytes: ceiling, timeoutMs: Math.min(bodyTimeout, MIRROR_READ_MS) }), first.large)
     if (!picture) throw new HttpError(400, 'invalid-picture')
-    return hub.mirror(tokenHash, ask, picture)
+    if (pose) pose.age += Math.max(0, Math.round(performance.now() - readAt))
+    return hub.mirror(tokenHash, ask, picture, pose)
   }
 
   async function handle(req, res, { peer = req.socket?.remoteAddress, expect = false } = {}) {

@@ -2,7 +2,7 @@
 
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { createPictures, pictureGap } from './picture.mjs'
+import { createPicturePair, createPictures, pictureGap } from './picture.mjs'
 
 function sender({ status = () => 200, takes = () => 0, take = null } = {}) {
   let time = 0
@@ -174,4 +174,23 @@ test('no seat, no picture, and Stop stops', async () => {
 
 test('fewer in a run, and fewer again where the model is slow', () => {
   assert.deepEqual([{}, { running: true }, { model: 60 }, { running: true, model: 60 }].map(pictureGap), [100, 166, 200, 332])
+})
+
+
+test('a large capture is requested once, never queued, and a result from before stop is ignored', async () => {
+  const pair = createPicturePair()
+  assert.equal(pair.request(), 0)
+  const one = pair.take()
+  const first = pair.request()
+  assert.ok(first > 0)
+  assert.equal(pair.request(), 0)
+  pair.letGo()
+  assert.equal(await one, null)
+  const two = pair.take()
+  const next = pair.request()
+  assert.ok(next > first)
+  pair.heard(first, 'old draw')
+  pair.heard(next, 'current draw')
+  assert.equal(await two, 'current draw')
+  assert.ok(1000 / pictureGap({ large: true, running: true }) <= 12)
 })

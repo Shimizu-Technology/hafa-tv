@@ -2,7 +2,7 @@
 import { createCamera, isIPad } from '/camera/capture.mjs'
 import { createRestGesture, SIGN } from '/camera/moves.mjs'
 import { createCameraInput } from '/camera/input.mjs'
-import { createPictures, createShrinker, pictureGap } from '/camera/picture.mjs'
+import { createPicturePair, createPictures, createShrinker, pictureGap } from '/camera/picture.mjs'
 import { createLine, createOutline, createReport, HOME_ONLY, WORDS } from '/camera/mirror.mjs'
 
 const $ = id => document.getElementById(id)
@@ -90,14 +90,19 @@ const input = createCameraInput({
   },
 })
 
-// The TV at home sees whoever plays as soon as the camera does, so also while the body model is still coming.
+// Small pictures can show during setup. A large one waits for play and for the outline of its own capture.
+const smallPicture = createShrinker($('video'), () => attempt?.turn ?? 0)
+const pairedPicture = createPicturePair()
+const largePicture = () => shared()?.picture === 'large'
 const pictures = createPictures({
-  now, ...createShrinker($('video'), () => attempt?.turn ?? 0),
+  now,
+  take: () => largePicture() ? pairedPicture.take() : smallPicture.take(),
+  letGo() { pairedPicture.letGo(); smallPicture.letGo() },
   seat: () => connection && isCamera() ? target() : null,
-  aim: () => attempt?.preview && synced && connection && awayAt === null && !document.hidden && isCamera() ? target() : null,
+  aim: () => attempt?.preview && synced && connection && awayAt === null && !document.hidden && isCamera() && (!largePicture() || stepOf() === 'play') ? target() : null,
   reply: () => input.reply() ?? hereLine.reply() ?? 0,
   hasRoom: () => input.waiting() <= 2,
-  gap: () => pictureGap({ running: running(), model: attempt?.model }),
+  gap: () => pictureGap({ running: running(), model: attempt?.model, large: largePicture() }),
   changed() {
     report.pictureRefused(pictures.refusal())
     render()
@@ -106,8 +111,14 @@ const pictures = createPictures({
     let status = 0
     let error
     try {
+      const headers = jpeg ? { 'Content-Type': 'image/jpeg' } : {}
+      if (jpeg?.pose) {
+        const old = age(jpeg.at)
+        if (old > 750) return { status }
+        headers['X-Hafa-Pose'] = [jpeg.wide, old, ...jpeg.pose].join(',')
+      }
       const answer = await fetch(`/api/mirror?connection=${connection}&round=${round}&n=${n}`, {
-        method: 'POST', body: jpeg, headers: jpeg ? { 'Content-Type': 'image/jpeg' } : {}, credentials: 'same-origin', cache: 'no-store', signal,
+        method: 'POST', body: jpeg?.blob ?? jpeg, headers, credentials: 'same-origin', cache: 'no-store', signal,
       })
       status = answer.status
       if (status === 403) error = (await answer.json().catch(() => null))?.error
@@ -280,6 +291,7 @@ function take(next) {
   const nextStep = (next.panel?.body ?? next.panel)?.step
   if (next.stageNumber !== view?.stageNumber || nextStep !== stepOf()) {
     stageAt = now()
+    if (largePicture()) pictures.stop()
     const newRound = next.stageNumber !== view?.stageNumber
     if (attempt) {
       if (newRound) pauseInput(attempt)
@@ -488,6 +500,7 @@ const capture = createCamera({
     rest: stepOf() === 'rest',
     meet: stepOf() === 'meet',
     rotation: attempt?.rotation,
+    ...(largePicture() && stepOf() === 'play' ? { pictureId: pairedPicture.request() } : {}),
   }),
   stopped(message, options, media) {
     report.capture(media)
@@ -532,7 +545,7 @@ const capture = createCamera({
     }
     if (attempt?.step === 'get' || current) render()
   },
-  frame(current, data, at, measuring) {
+  frame(current, { pictureId, jpeg, ...data }, at, measuring) {
     const mine = attempt
     if (!mine) return
     if ((shared() && data.peopleMode !== shared().people) || (!shared() && data.body)) return
@@ -543,6 +556,10 @@ const capture = createCamera({
       reportSize()
     }
     const wide = Math.round(100 * data.width)
+    if (pictureId) {
+      const pose = [0, 1].flatMap(i => data.body?.[i]?.outline ?? NO_JOINTS)
+      pairedPicture.heard(pictureId, jpeg && !measuring ? { blob: jpeg, pose, wide, at: data.at } : null)
+    }
     const oldSign = mine.pose?.sign
     const primary = data.pose ?? data.body.find(player => player.sign !== SIGN.nobody) ?? data.body[0]
     const next = { ...primary, at: data.at, wide }
@@ -772,6 +789,7 @@ async function flip(next) {
   pauseInput(mine)
   report.expect(now(), false) // Nothing is meant to come while the other lens starts.
   // The round can stay the same, so keep the jump count and reset only the picture.
+  if (largePicture()) pictures.stop()
   clearTimeout(mine.readyTimer)
   report.endLook(now())
   outline.clear()

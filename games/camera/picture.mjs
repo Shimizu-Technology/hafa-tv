@@ -2,7 +2,11 @@
 // half. Only the newest one is worth anything. So there's one request at a time, and one that failed isn't sent again.
 // Whether this phone may send one at all is asked first, without a picture: one that's away never lets one go.
 
+import { drawPicture } from './rotation.mjs'
+
 const STANDING_MS = 100
+const LARGE_MS = 84 // 12 requests per second at most, even with a free connection.
+const LARGE_BYTES = 96 * 1024
 const RUN_MS = 166
 const SLOW_LINE_MS = 150 // The moves need the line more than the picture does.
 const FINE_AGAIN_MS = 110
@@ -14,7 +18,7 @@ const NO_JPEGS = 3 // So many in a row, and this browser can't make any.
 // The server says these for as long as this connection lasts: the phone isn't at home, or it isn't a picture.
 const NEVER = new Set([400, 401, 403, 410, 411, 413, 415])
 
-export const pictureGap = ({ running, model }) => (running ? RUN_MS : STANDING_MS) * (model > SLOW_MODEL_MS ? 2 : 1)
+export const pictureGap = ({ running, model, large }) => (large ? LARGE_MS : running ? RUN_MS : STANDING_MS) * (model > SLOW_MODEL_MS ? 2 : 1)
 
 // aim()                    this seat's connection and round, or null while the TV may not have a picture
 // seat()                   the same for as long as this device is the camera, also between two pictures
@@ -182,4 +186,49 @@ export function createShrinker(video, rotation = () => 0) {
   }
 
   return { take, letGo }
+}
+
+
+// One request for a JPEG from the next model look, after the connection has been allowed to send. Nothing is queued.
+export function createPicturePair() {
+  let next = 0
+  let waiting = null
+  function finish(value) {
+    if (!waiting) return
+    const { resolve, timer } = waiting
+    waiting = null
+    clearTimeout(timer)
+    resolve(value)
+  }
+  return {
+    take() {
+      finish(null)
+      return new Promise(resolve => {
+        waiting = { resolve, id: ++next, asked: false, timer: setTimeout(() => finish(null), 800) }
+      })
+    },
+    request() {
+      if (!waiting || waiting.asked) return 0
+      waiting.asked = true
+      return waiting.id
+    },
+    heard(id, value) { if (waiting?.id === id) finish(value) },
+    letGo() { finish(null) },
+  }
+}
+
+export async function encodeLargePicture(picture, turn) {
+  try {
+    const tall = turn ? picture.width >= picture.height : picture.height >= picture.width
+    const [width, height] = tall ? [480, 640] : [640, 480]
+    const canvas = new OffscreenCanvas(width, height)
+    drawPicture(canvas.getContext('2d', { alpha: false }), picture, width, height, turn)
+    for (const quality of [0.55, 0.32, 0.17]) {
+      const jpeg = await canvas.convertToBlob({ type: 'image/jpeg', quality })
+      if (jpeg.type === 'image/jpeg' && jpeg.size <= LARGE_BYTES) return jpeg
+    }
+  } catch {
+    // The drawings can keep going on their own.
+  }
+  return null
 }

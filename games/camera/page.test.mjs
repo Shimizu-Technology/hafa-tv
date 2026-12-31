@@ -7,7 +7,7 @@ import { createSlots } from '../live/world.mjs'
 import { SIGN } from './moves.mjs'
 import { createCameraInput } from './input.mjs'
 import { namedLenses } from './capture.mjs'
-import { createPictures, pictureGap } from './picture.mjs'
+import { createPicturePair, createPictures, pictureGap } from './picture.mjs'
 import { createLine, createReport, HOME_ONLY, WORDS } from './mirror.mjs'
 
 const source = readFileSync(process.env.HAFA_CAMERA_PAGE_BEFORE || new URL('./page.js', import.meta.url), 'utf8')
@@ -226,6 +226,7 @@ async function cameraPage({ noTv = false, inTrouble = false, step = 'camera', ro
       }
     },
     createCameraInput: options => createCameraInput({ ...options, setTimer: time.setTimeout, clearTimer: time.clearTimeout }),
+    createPicturePair,
     createPictures: options => createPictures({ ...options, setTimer: time.setTimeout, clearTimer: time.clearTimeout }),
     createShrinker: () => ({ take: async () => 'a small picture', letGo() {} }), pictureGap,
     isIPad: () => false, createLine, createReport, HOME_ONLY, WORDS, createOutline: () => ({ draw() {}, clear() {} }),
