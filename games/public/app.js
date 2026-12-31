@@ -1866,6 +1866,7 @@
       return
     }
     if (data.status === 'removed') {
+      if (houseCamera && await houseCamera.goBack()) return
       enterTerminal('removed')
       return
     }

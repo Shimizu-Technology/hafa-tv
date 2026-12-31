@@ -290,7 +290,7 @@ function refresh() {
   if (view.step !== 'camera') another = false
   // Only what this page is about makes it new: somebody who comes or goes changes nothing under a thumb.
   if (view.role === 'camera' && !(view.step === 'rest' && view.last)) void closeCamera()
-  const next = JSON.stringify([view.stageNumber, view.step, view.role, view.cameraId, view.off, view.last, view.cleared, slot, view.you.isHost, ['camera', 'meet'].includes(view.step) ? view.house : null, view.step === 'camera' ? hasCamera : null, another])
+  const next = JSON.stringify([view.stageNumber, view.step, view.role, view.cameraId, view.off, view.last, view.lost, view.cleared, slot, view.you.isHost, ['camera', 'meet'].includes(view.step) ? view.house : null, view.step === 'camera' ? hasCamera : null, another])
   if (next !== key) {
     key = next
     build()

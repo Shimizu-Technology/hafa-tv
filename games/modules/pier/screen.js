@@ -2000,6 +2000,9 @@
       write('To the middle', 306, 420, 50, '#ffd23f')
     } else if (head[2] > 0) {
       write(view.last ? 'What a pier party!' : 'Catch your breath', 262, 424, 44, '#ffffff')
+    } else if (view.lost) {
+      write('The camera is away', 262, 412, 44, '#ffffff')
+      write('Look at your phones', 262, 470, 40, '#5ff0c5')
     } else if (view.camera) {
       bubble(function (c) {
         var up = still ? 1 : clamp(1.3 * Math.sin(at / 420) + 0.5, 0, 1)

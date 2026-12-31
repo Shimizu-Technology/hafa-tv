@@ -219,7 +219,11 @@ test('one phone alone in the house: it chooses, is the camera, and stays the pla
   for (const game of ['Reach', 'Bubble']) {
     await tap('Pick a game')
     await phone.until(`location.pathname === '/' && document.querySelector('.player-bar') !== null`, 'the games')
-    if (game === 'Bubble') await tap('Another game')
+    if (game === 'Bubble') {
+      // The next game with the same number may be in another room, so this one is forgotten.
+      await phone.until(`sessionStorage.getItem('hafa-camera-went') === null`)
+      await tap('Another game')
+    }
     await phone.until(says('This phone is the camera'))
     await fits(all, phone, 'phone-row-mine')
     const id = game === 'Reach' ? 'reach' : 'bubbles'
@@ -264,4 +268,108 @@ test('the page of a real TV shows the code that adds the camera, also after it l
     assert.equal(await tv.run(`document.querySelector('[aria-label="Code to join on your phone"]')`), null)
     hub.dispatch({ type: 'operator-stop', game, stage: state().stageNumber })
   }
+})
+
+test('a phone that was the camera until somebody changed it: the server’s word counts, not what it remembers', { timeout: 60_000 }, async t => {
+  const all = await open(t)
+  if (!all) return
+  const { server, tv, phone, ipad, room, code, step, camera, start, end } = all
+  const tap = text => phone.until(press(text), text)
+  await tap('Add a camera')
+  await tap('Use this phone')
+  await tap('Allow the camera')
+  await tap('Pick a game')
+  await phone.until(`location.pathname === '/' && ${says('This phone is the camera')}`, 'the games')
+  // While this page shows the games, an iPad takes its place.
+  const device = await ipad(code())
+  await device.until(press('Allow the camera'))
+  await phone.until(says('Ready under the TV'))
+  await tap('Change')
+  await phone.until(`document.querySelector('.house-code svg')`)
+  assert.deepEqual([await phone.run(says('Open the camera')), await phone.run(says('Use this phone'))], [false, true])
+  await tap('Close')
+  await device.go('about:blank')
+  await phone.until(says('Asleep'), 'asleep', 15_000)
+  assert.equal(await phone.run(says('This phone is the camera')), false)
+  start('reach')
+  server.hub.dispatch({ type: 'operator-skip', stage: room().stageNumber })
+  await phone.until(says('Open Hafa TV on the iPad'))
+  assert.equal(await phone.run('location.pathname'), '/')
+  // And opened anew by somebody who isn't in the game, it shows the games' own page.
+  await device.go(`${server.guestUrl}/camera`)
+  await until(() => step() === 'meet' && camera() === 'house', 'on')
+  await end()
+  server.hub.dispatch({ type: 'operator-remove', targetPlayerId: room().players[0].id })
+  await phone.go(`${server.guestUrl}/`)
+  await phone.until(`document.body.innerText.length > 20 && localStorage.getItem('hafa-house-camera') === null`)
+  assert.deepEqual([await phone.run('location.pathname'), await phone.run(says('Open the camera'))], ['/', false])
+  for (const page of [tv, phone]) assert.deepEqual(await page.run('wrong'), [])
+})
+
+test('what the phones offer beside a camera: a thumb for the house’s, not for another player’s, and also when it’s asleep', { timeout: 60_000 }, async t => {
+  const all = await open(t)
+  if (!all) return
+  const { server, phone, ipad, room, code, step, camera, start, shot } = all
+  const skip = () => server.hub.dispatch({ type: 'operator-skip', stage: room().stageNumber })
+  const other = { tokenHash: 'two', connectionId: 'two' }
+  assert.ok(server.hub.dispatch({ type: 'join', code: server.getCode(), avatar: 'avatar-02', ...other }).ok)
+  for (const game of ['reach', 'pier']) {
+    start(game)
+    // Somebody's own phone is the camera, and meanwhile the house gets one.
+    const { stageNumber: stage } = room()
+    assert.ok(server.hub.dispatch({ type: 'act', tokenHash: 'two', stage, action: 'camera', fields: { on: 'yes' } }).ok)
+    const device = await ipad(code())
+    await phone.until(says('Look at the TV!'))
+    await until(() => server.hub.camera.who(), 'the house’s one')
+    await phone.until(`document.querySelector('.is-watch')`)
+    assert.equal(await phone.run(says('No camera, my thumb')), false, game)
+    assert.deepEqual([step(), camera() === 'house'], ['meet', false])
+    // Lost, it's the house's from then on.
+    server.hub.dispatch({ type: 'act', tokenHash: 'two', stage: room().stageNumber, action: 'camera', fields: { on: 'no' } })
+    await device.until(press('Allow the camera'))
+    await until(() => step() === 'meet' && camera() === 'house', 'the house’s one is on')
+    await phone.until(says('No camera, my thumb'))
+    skip()
+    skip()
+    assert.equal(step(), 'rest')
+    void device.send('Page.crash').catch(() => {}) // Without a goodbye.
+    await phone.until(says('The camera is away.'), 'away', 15_000)
+    assert.deepEqual([await phone.run(says('My turn!')), await phone.run(says('Choose the camera again')), await phone.run(says('Or both arms up'))], [true, true, false])
+    await fits(all, phone, `phone-away-${game}`)
+    await phone.until(press('Choose the camera again'))
+    await until(() => step() === 'camera')
+    server.hub.camera.remove(server.hub.camera.who().rev)
+    server.hub.dispatch({ type: 'stop-game', game, stage: room().stageNumber, tokenHash: room().players[0].tokenHash })
+  }
+  assert.deepEqual(await phone.run('wrong'), [])
+  await shot(phone, 'phone-end')
+})
+
+test('a camera that can’t turn on: every screen says which device to look at, and it goes on once it can', { timeout: 60_000 }, async t => {
+  const all = await open(t)
+  if (!all) return
+  const { tv, phone, ipad, code, step, camera, start, shot, server, room } = all
+  const device = await ipad(code())
+  await device.until(says('Allow the camera'))
+  await device.run(`(() => {
+    const { mediaDevices } = navigator
+    const get = mediaDevices.getUserMedia
+    mediaDevices.getUserMedia = how => window.isFree ? get(how) : Promise.reject(new DOMException('in use', 'NotReadableError'))
+  })()`)
+  await device.run(press('Allow the camera'))
+  await phone.until(says('Can’t turn on. Look at it'))
+  await tv.until(says('Can’t turn on'))
+  await fits(all, phone, 'phone-row-stuck')
+  await fits(all, device, 'camera-stuck', [1024, 768])
+  start('reach')
+  server.hub.dispatch({ type: 'operator-skip', stage: room().stageNumber })
+  await phone.until(says('Look at the iPad'))
+  await phone.until(says('No camera, my thumb'))
+  await tv.until(says('Look at the iPad'))
+  await shot(tv, 'tv-stuck')
+  await fits(all, phone, 'phone-stuck')
+  await device.run('window.isFree = true')
+  await device.until(press('Try again'))
+  await until(() => step() === 'meet' && camera() === 'house', 'on')
+  for (const page of [tv, phone, device]) assert.deepEqual(await page.run('wrong'), [])
 })
