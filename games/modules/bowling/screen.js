@@ -609,6 +609,32 @@
     g.globalAlpha = 1
   }
 
+  // Only for a strike: paper shot up from both sides of the lane, turning over and over on its way down.
+  function paper(g, age) {
+    if (kit.still || age < 60 || age > 3400) return
+    var many = kit.light() >= 2 ? 18 : 36
+    for (var i = 0; i < many; i++) {
+      var p = art.flecks[(i * 5 + 3) % 47]
+      var t = (age - 60 - p[4] * 140) / 1000
+      if (t <= 0) continue
+      var way = i % 2 ? -1 : 1
+      // Up fast, and from its highest place slowly down.
+      var top = 0.42 + p[3] * 0.2
+      var y = t < top ? mix(500, 50 + p[0] * 250, out(t / top)) : 50 + p[0] * 250 + (t - top) * (95 + p[1] * 75) + (t - top) * (t - top) * 22
+      var x = (way > 0 ? 560 : 1130) + way * out(t / 0.9) * (40 + p[1] * 420) + Math.sin(t * 2.6 + i) * 22
+      g.save()
+      g.globalAlpha = clamp((3.34 - t) / 0.7, 0, 1)
+      g.translate(x, y)
+      g.rotate(Math.sin(t * 2.1 + i * 1.7) * 0.9 + i)
+      g.scale(1, Math.max(0.16, Math.abs(Math.cos(t * (4 + p[2] * 3) + i))))
+      g.fillStyle = PAPER[i % PAPER.length]
+      g.fillRect(-9 - p[2] * 4, -6.5, 18 + p[2] * 8, 13)
+      g.restore()
+    }
+    g.globalAlpha = 1
+  }
+  var PAPER = ['#f2705f', C.gold, C.mint, C.cream, '#f7a3b4', '#5bb0c9']
+
   // --- The game as it goes ---
 
   var play // What this page remembers between two pictures. The numbers of the game are in every frame.
@@ -890,7 +916,7 @@
       if (!play.savedAt) play.savedAt = at
       splash(g, d[8], at)
     }
-    if (strikeAge >= 0) burst(g, strikeAge, 830, 430, 330, 47)
+    if (strikeAge >= 0) { burst(g, strikeAge, 830, 430, 330, 47); paper(g, strikeAge) }
     else if (phase === REACT && cue === SPARE) burst(g, at - play.saidAt, 830, 430, 250, 30)
 
     front(g, at, 70 * close)
@@ -1064,7 +1090,7 @@
   }
 
   // For one to six of them: where they stand (from four on the first one, and how far apart), how large, and their drums.
-  var ROOMS = [null, [800], [694, 898], [586, 758, 930], [180, 236], [158, 207], [154, 192]]
+  var ROOMS = [null, [800], [694, 898], [574, 746, 916], [180, 236], [158, 207], [154, 192]]
   var SIZES = [0, 1.12, 0.97, 0.78, 0.76, 0.66, 0.64]
   var WIDTHS = [0, 250, 196, 162, 216, 192, 180]
 
