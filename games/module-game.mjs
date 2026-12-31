@@ -188,6 +188,7 @@ export function moduleGame({ manifest, rules, data = {}, year = yearNow }) {
 
   const seatOf = (player, hostId) => Object.freeze({
     id: player.id,
+    ...(rules.namedResults ? { name: player.name } : {}),
     colorSlot: player.colorSlot,
     connected: player.connected,
     away: player.away,
@@ -248,7 +249,7 @@ export function moduleGame({ manifest, rules, data = {}, year = yearNow }) {
       title,
       standings,
       moment: moment && {
-        text: shortText(moment.text),
+        text: shortText(moment.text, rules.namedResults ? 160 : MAX_NOTE_LETTERS),
         ...(moment.title === undefined ? {} : { title: shortText(moment.title, MAX_TITLE_LETTERS) }),
         ids: moment.ids ?? standings.filter(entry => entry.place === 1).map(entry => entry.id),
       },
@@ -456,9 +457,10 @@ export function moduleGame({ manifest, rules, data = {}, year = yearNow }) {
     // Asking costs nothing: the rules are pure.
     canSkip: (state, now, by = 'crown') => !Object.hasOwn(
       rules.skip(state.game.state, { seats: seatsOf(state), by, now, random: () => 0 }), 'refuse'),
-    skip: (state, now, random, by, events) => apply(
-      state, rules.skip(state.game.state, { seats: seatsOf(state), by, now, random }), now, events,
-      { fresh: true, points: false }),
+    skip: (state, now, random, by, events) => {
+      const result = rules.skip(state.game.state, { seats: seatsOf(state), by, now, random })
+      return apply(state, result, now, events, { fresh: result.window !== false, points: false })
+    },
 
     end,
 

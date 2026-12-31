@@ -45,6 +45,12 @@
     keeperSmack: [['air', 1280, 315, 0, 145, 0.32], ['triangle', 203, 82, 0, 125, 0.36]],
     keeperCrowd: [['triangle', 260, 331, 0, 240, 0.14], ['triangle', 311, 391, 35, 260, 0.10],
       ['sine', 394, 493, 100, 340, 0.15], ['air', 615, 890, 62, 360, 0.10]],
+    // Plug the Leaks: water through a hole, a hand on it, a crab's hammer, a saw, and an octopus that pulls.
+    squirt: [['air', 2600, 1900, 0, 440, 0.07]],
+    smack: [['air', 1500, 420, 0, 90, 0.24], ['sine', 260, 130, 0, 90, 0.24]],
+    knock: [['triangle', 420, 240, 0, 70, 0.2], ['air', 1700, 900, 0, 35, 0.12]],
+    saw: [['sawtooth', 150, 210, 0, 200, 0.06], ['sawtooth', 210, 150, 240, 200, 0.06], ['sawtooth', 150, 210, 480, 200, 0.06], ['air', 2400, 1500, 0, 680, 0.06]],
+    tug: [['sine', 240, 420, 0, 260, 0.2], ['sine', 250, 460, 330, 260, 0.2], ['sine', 260, 520, 660, 300, 0.2]],
     drawGo: [['triangle', 920, 1020, 0, 115, 0.30], ['sine', 540, 630, 0, 150, 0.20]],
     drawFake: [['triangle', 370, 190, 0, 180, 0.24]],
     drawWind: [['air', 600, 1100, 0, 590, 0.13]],
