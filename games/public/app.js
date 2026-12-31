@@ -3036,6 +3036,8 @@
       checkRoom(input.value)
     })
     card.appendChild(form)
+    const toCamera = houseCamera && houseCamera.link()
+    if (toCamera) card.appendChild(toCamera)
     rootEl.appendChild(card)
   }
 

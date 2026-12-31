@@ -14,7 +14,8 @@ import { DANCER, modelAssets } from './test-model.mjs'
 const CAMERA = ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', '--autoplay-policy=no-user-gesture-required']
 const IPAD = 'Mozilla/5.0 (iPad; CPU OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1'
 const IPHONE = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1'
-// `asked` counts how often the browser's camera is opened. `apple`: a browser that forgets its Yes, as Safari does.
+// `asked` counts how often the browser's camera is opened. `apple`: a browser that forgets its Yes, as Safari does, and
+// with 'strict' one that then refuses until somebody taps.
 const spy = apple => `(() => {
   window.wrong = []
   addEventListener('error', ev => wrong.push(ev.message))
@@ -23,8 +24,9 @@ const spy = apple => `(() => {
   navigator.wakeLock.request = async () => Object.assign(new EventTarget(), { release: async () => {} }) // Not in a Chrome without a window.
   window.asked = 0
   const get = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices)
-  navigator.mediaDevices.getUserMedia = how => { asked++; return get(how) }
-  if (!${apple}) return
+  navigator.mediaDevices.getUserMedia = async how => { asked++; if ('${apple}' === 'strict' && !window.tapped) throw new DOMException('no tap', 'NotAllowedError'); return get(how) }
+  addEventListener('click', () => { window.tapped = true }, true)
+  if ('${apple}' === 'false') return
   Object.defineProperty(navigator, 'vendor', { value: 'Apple Computer, Inc.' })
   navigator.permissions.query = async () => ({ state: 'prompt' })
 })()`
@@ -65,7 +67,7 @@ async function open(t) {
     start: game => run({ type: 'start-game', tokenHash: room().players[0].tokenHash, game }),
     // To the end of the game, as the remote does it.
     async end() {
-      for (let i = 0; i < 40 && room().status === 'playing'; i++) {
+      for (let i = 0; i < 200 && room().status === 'playing'; i++) {
         server.hub.dispatch({ type: 'operator-skip', stage: room().stageNumber })
         await new Promise(resolve => setTimeout(resolve, 40))
       }
@@ -163,4 +165,73 @@ test('added once, then three games in a row without a tap on it, asleep and back
   await device.until(says('Not the camera any more'))
   await shot(device, 'camera-removed')
   for (const page of [tv, phone, device]) assert.deepEqual(await page.run('wrong'), [])
+})
+
+test('the first camera game with none: the TV shows how, with a code that adds it. Then another device takes over', { timeout: 120_000 }, async t => {
+  const all = await open(t)
+  if (!all) return
+  const { server, tv, phone, ipad, page, room, shot, step, camera, start, end } = all
+  const scanned = () => `${server.guestUrl}/camera#${server.hub.camera.giveCode().code}`
+  const shown = () => tv.run(`document.querySelectorAll('.house-code path, [data-qr] path').length`)
+  assert.equal(await shown(), 0)
+  start('reach')
+  server.hub.dispatch({ type: 'operator-skip', stage: room().stageNumber }) // The how-to.
+  await tv.until(says('Scan this'))
+  await shot(tv, 'tv-set-up')
+
+  // The one that scans it turns on, and the game goes on by itself.
+  const first = await ipad(null, { url: scanned(), apple: true })
+  await until(() => step() === 'meet' && camera() === 'house', 'on')
+
+  // In the middle of it somebody makes a phone the camera. The iPad's picture is gone at once, and so is its say.
+  const second = await page({ width: 390, height: 844, mobile: true, agent: IPHONE, apple: 'strict', url: scanned() })
+  await first.until(says('Not the camera any more'))
+  assert.equal(await first.run(`document.querySelector('video').srcObject`), null)
+  await second.until(`!document.querySelector('#action').hidden && !document.querySelector('#action').disabled`, 'its button')
+  await second.run(`document.querySelector('#action').click()`)
+  await until(() => server.hub.camera.who().doing === 'on' && server.hub.camera.who().name === 'iPhone', 'the other one is on')
+  await end()
+
+  // It loaded again, and its browser asks once more. The device, the TV and the phones all say so before and in the game.
+  await second.go(`${server.guestUrl}/camera`)
+  await second.until(says('Tap once'))
+  await fits(all, second, 'camera-tap')
+  start('pier')
+  await tv.until(says('Tap the iPhone'))
+  await shot(tv, 'tv-tap')
+  await phone.until(says('Tap the iPhone'))
+  await fits(all, phone, 'phone-tap')
+  await second.run(`document.querySelector('#action').click()`)
+  await until(() => step() === 'meet' && camera() === 'house', 'on again')
+  for (const page of [tv, phone, first, second]) assert.deepEqual(await page.run('wrong'), [])
+})
+
+test('one phone alone in the house: it chooses, is the camera, and stays the player', { timeout: 120_000 }, async t => {
+  const all = await open(t)
+  if (!all) return
+  const { server, tv, phone, room, step, camera, end } = all
+  const me = () => room().players[0]
+  const tap = text => phone.until(press(text), text)
+  await phone.until(says('No camera yet'))
+  await tap('Add a camera')
+  await tap('Use this phone')
+  await tap('Allow the camera')
+  await phone.until(says('Leave me under the TV'))
+  await fits(all, phone, 'camera-and-player')
+  for (const game of ['Reach', 'Bubble']) {
+    await tap('Pick a game')
+    await phone.until(`location.pathname === '/' && document.querySelector('.player-bar') !== null`, 'the games')
+    if (game === 'Bubble') await tap('Another game')
+    await phone.until(says('This phone is the camera'))
+    await fits(all, phone, 'phone-row-mine')
+    const id = game === 'Reach' ? 'reach' : 'bubbles'
+    server.hub.dispatch({ type: 'start-game', tokenHash: me().tokenHash, stage: room().stageNumber, game: id })
+    server.hub.dispatch({ type: 'operator-skip', stage: room().stageNumber })
+    await phone.until(`location.pathname === '/camera'`, 'the camera by itself')
+    await until(() => step() === 'meet' && camera() === 'house', 'on')
+    assert.deepEqual([room().players.length, me().connected], [1, true], 'still the one player')
+    await end()
+    await phone.until(says('Leave me under the TV'))
+  }
+  for (const page of [tv, phone]) assert.deepEqual(await page.run('wrong'), [])
 })

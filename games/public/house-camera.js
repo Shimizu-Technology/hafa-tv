@@ -14,10 +14,11 @@
   const read = (storage, key) => { try { return root[storage].getItem(key) } catch { return null } }
   const isIPad = () => /iPad/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1)
   const thisOne = () => isIPad() ? 'this iPad' : 'this phone'
+  const mineIs = () => `T${thisOne().slice(1)} is the camera`
 
   // What a waiting game says, on every phone.
   function waitingWords({ name, doing }, mine) {
-    if (mine) return { title: `${thisOne()[0].toUpperCase()}${thisOne().slice(1)} is the camera`, words: 'Open its page, then stand it under the TV.' }
+    if (mine) return { title: mineIs(), words: 'Open its page, then stand it under the TV.' }
     if (doing === 'asleep') return { title: `Open Hafa TV on the ${name}`, words: 'Its camera is asleep.' }
     if (doing === 'tap') return { title: `Tap the ${name}`, words: 'It asks for its camera once.' }
     return { title: `The ${name} is turning on`, words: 'Look at the TV!' }
@@ -127,7 +128,8 @@
       // For whoever chooses: the first thing over the games. A server without the camera's page says nothing of it.
       row(host) {
         const { house } = view()
-        const key = JSON.stringify([house, isMine()])
+        const mine = Boolean(house) && isMine() && house.doing === 'asleep'
+        const key = JSON.stringify([house, mine])
         if (house === undefined) {
           row?.remove()
           return
@@ -136,11 +138,11 @@
         if (key !== rowKey) {
           rowKey = key
           const words = el('div', 'house-words')
-          words.append(el('b', '', house ? `${house.name} is the camera` : 'No camera yet'),
-            el('small', '', house ? STATES[house.doing] : 'For the games you play with your body'))
+          words.append(el('b', '', mine ? mineIs() : house ? `${house.name} is the camera` : 'No camera yet'),
+            el('small', '', mine ? 'It turns on when a camera game starts' : house ? STATES[house.doing] : 'For the games you play with your body'))
           const mark = el('span', 'house-mark')
           mark.setAttribute('aria-hidden', 'true')
-          row.dataset.doing = house ? house.doing : 'none'
+          row.dataset.doing = mine ? 'ready' : house ? house.doing : 'none'
           row.replaceChildren(mark, words, button(house ? 'Change' : 'Add a camera', 'btn btn-secondary house-change', openChange))
         }
         if (host.firstChild !== row) host.prepend(row)
@@ -175,6 +177,7 @@
         root.location.replace('/camera')
         return true
       },
+      // Where nobody is in the game: the way back, for whoever left it by hand.
       link: () => (isMine() ? button('Open the camera', 'btn btn-secondary', open) : null),
     }
   }
