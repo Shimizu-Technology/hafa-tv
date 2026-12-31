@@ -34,18 +34,20 @@ With less motion: [a lean](still-two-lean.png), [the answer](still-two-answer.pn
 
 | | leans | leans a little | steps | points to the side | points down to the name | points, arm bent |
 | --- | --- | --- | --- | --- | --- | --- |
-| Adult | 100/100/100/100 | 100/100/100/100 | 100/100/100/100 | 100/100/100/100 | 96/96/100/100 | 100/100/100/100 |
-| Small, wild child | 100/100/100/100 | 100/100/100/100 | 100/100/100/100 | 96/96/100/96 | 92/96/92/92 | 96/96/96/96 |
-| Slow senior | 100/100/100/100 | 100/100/100/100 | 100/100/100/100 | 100/100/100/100 | 100/96/96/96 | 100/100/100/96 |
-| On a chair | 100/100/100/100 | 100/100/100/100 | | 100/100/100/100 | 100/100/100/96 | 100/100/100/100 |
-| On a sofa, no hips seen | 96/92/96/96 | 100/100/100/100 | | 100/96/96/96 | 96/96/96/96 | 100/100/100/100 |
-| One arm in a sling | 100/100/100/100 | 100/100/100/100 | 100/100/100/100 | 96/96/100/96 | 96/92/92/92 | 100/100/100/96 |
-| One arm never seen | 100/100/100/100 | 100/100/100/100 | 100/100/100/100 | 100/100/100/92 | 92/92/96/88 | 100/100/100/96 |
-| Very near the phone | 100/100/100/100 | 100/100/100/100 | 100/100/100/100 | 100/100/96/100 | 100/100/100/100 | 100/100/100/100 |
+| Adult | 100/100/100/100 | 100/100/100/100 | 100/100/100/100 | 100/100/100/100 | 100/100/100/100 | 100/100/100/100 |
+| Small, wild child | 100/100/100/100 | 100/100/100/100 | 100/100/100/100 | 96/96/96/96 | 96/96/96/88 | 96/96/96/92 |
+| Slow senior | 100/100/100/100 | 100/100/100/100 | 100/100/100/100 | 96/96/96/100 | 96/96/100/100 | 96/96/96/100 |
+| On a chair | 100/100/100/100 | 100/100/100/100 | | 100/100/100/100 | 100/100/100/100 | 100/100/100/100 |
+| On a sofa, no hips seen | 92/92/92/92 | 100/100/100/100 | | 100/100/100/96 | 96/96/96/96 | 100/100/100/96 |
+| One arm in a sling | 100/100/100/100 | 100/100/100/96 | 100/100/100/100 | 100/100/100/100 | 96/92/92/92 | 100/100/100/100 |
+| One arm never seen | 100/100/100/100 | 100/100/100/100 | 100/100/100/100 | 100/100/100/100 | 96/92/92/92 | 100/100/100/100 |
+| Very near the phone | 100/100/100/100 | 100/100/100/100 | 100/100/100/100 | 100/100/100/100 | 100/100/100/100 | 100/100/100/100 |
 
-Leaning with both hands on the thighs: 100 %, and with an arm on an armrest 96 to 100 %. With a phone that stands upright the pointing hand is out of the picture: 96 to 100 %.
+Leaning with both hands on the thighs, or with an arm on an armrest: 100 %. With a phone that stands upright the pointing hand is out of the picture: 96 to 100 %. On another set of seeds (`77,1234,555`) the wild child who points down to the name got 88 %, the only one of these under 90 %.
 
-What must not answer: wiping on while the names hang there 0 of 384, clapping at the belly 0 of 288. A senior who wipes slowly with one hand only still answers by mistake in 6 to 10 of 48 photos, down from 34. A pointing hand has to be still first, so it takes about half a second longer than a lean.
+What must not answer: wiping on with both hands while the names hang there 0 of 384. Wiping with one hand, at each one's own pace and a fifth slower, on two sets of seeds that were never tuned on: 8 of 1,152 (2 of 576 at their own pace). A senior at their own pace: 0 of 96, where it was 6 to 10 of 48 before. Nearly all that's left is somebody deep in a sofa whose hips nobody sees. Clapping at the belly: 0 of 288 on most seeds, 2 of 288 on one.
+
+A hand that points further out than it ever wiped counts at full speed. Any other one has to be really still for the last 0.9 s, and fills more slowly the slower that hand wiped before.
 
 ## Can they win?
 
@@ -53,10 +55,10 @@ Six photos each, 12 rounds, 15 pictures a second. "Needs" is from the names to t
 
 | | needs | known of 6 | stars of 30 | with a TV 300 ms late |
 | --- | --- | --- | --- | --- |
-| Child of six | 0.7 to 0.9 s | 5.8 | 17.8 | 5.9 and 16.8 |
-| Senior | 0.9 to 1.2 s | 5.9 | 24.8 | 5.9 and 24.1 |
-| Chair | 0.9 to 1.2 s | 5.8 | 22.4 | 5.8 and 21.4 |
-| Adult | 0.4 to 0.6 s | 6.0 | 23.6 | 5.9 and 22.0 |
+| Child of six | 0.7 to 0.9 s | 5.9 | 18.0 | 6.0 and 17.2 |
+| Senior | 0.9 to 1.2 s | 5.9 | 24.8 | 5.9 and 24.0 |
+| Chair | 0.9 to 1.2 s | 5.8 | 22.8 | 5.8 and 21.4 |
+| Adult | 0.4 to 0.6 s | 6.0 | 23.7 | 6.0 and 22.3 |
 
 The child has fewer stars because they wipe more before the names come. That's how the game is meant: less wiped, more stars.
 
@@ -68,7 +70,9 @@ Somebody who plays gets 24 stars. Never moving, arms up, always leaning, always 
 
 | | |
 | --- | --- |
-| Drawing calls in the worst mix of a frame | 437 for one, 584 for two, 678 on a TV opened in the middle |
+| Drawing calls in the worst mix of a frame | 436 for one, 583 for two, 683 on a TV opened in the middle |
+| Drawing calls before the first frame | 1,278 when the page is made (it was 3,136), 1,031 for the first view, 941 for the second figure one frame later |
+| Longest wait between two frames while the first photo is made ready, Chromium at a sixth of its speed, four photo shapes, one and two people | 49 ms, under the 3, 2, 1. The first frame of the 3, 2, 1 itself, before any photo has come: 59 to 67 ms |
 | Largest frame | 528 bytes |
 | Round of somebody who knows them | about 52 s |
 | Round where nobody answers | about 90 s |
