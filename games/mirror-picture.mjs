@@ -14,6 +14,7 @@ export const LARGE_PICTURE_MAX_BYTES = 96 * 1024
 export const MIRROR_PER_SEC_LIMIT = 12
 export const MIRROR_READ_MS = 1_000 // One that takes longer to arrive is too old to be a mirror.
 export const MIRROR_QUIET_MS = 2_000
+const TV_READ_MS = 400
 
 // `n` counts up on each connection, also when a picture failed, so a late one never comes back over a newer one.
 const SEND_ADDRESS = /^\/api\/mirror\?connection=([\w-]{1,64})&round=([1-9]\d{0,8})&n=([1-9]\d{0,8})$/
@@ -141,6 +142,7 @@ export function createMirror({ now, here, changed, autoTimer = true, newName = (
       if (ask.round !== state.stageNumber || (takesLargePicture(state) && !canShowLarge(state))) return 'old-round'
       return isLate(ask) ? 'old-number' : null
     },
+    waiting: () => Boolean(picture?.pose && !picture.read && now() - picture.at < TV_READ_MS),
     keep(player, { connection, round, n }, bytes, pose = null) {
       last = { connection, n }
       picture = { bytes, seat: player.id, connection, round, at: now(), pose }
@@ -182,6 +184,10 @@ export function createMirror({ now, here, changed, autoTimer = true, newName = (
       return pose ? { n, src, round, wide: pose.wide, age: pose.age + Math.max(0, Math.round(now() - at)), joints: pose.joints } : { n, src }
     },
     // Small pictures can substitute the newest. Large pictures must match the exact outline sent with their URL.
-    find: ask => (picture && ask.name === name && (picture.pose ? ask.number === number : ask.number <= number) ? picture.bytes : null),
+    find(ask) {
+      if (!picture || ask.name !== name || (picture.pose ? ask.number !== number : ask.number > number)) return null
+      picture.read = true
+      return picture.bytes
+    },
   }
 }

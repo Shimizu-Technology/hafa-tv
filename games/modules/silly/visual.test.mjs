@@ -95,17 +95,27 @@ function demoPage() {
       ellipse(g, x, y - 4, 12, 12, '#cc9269')
     })
 
+    if (upright) {
+      source.width = 480
+      source.height = 640
+      g.setTransform(-480 / W, 0, 0, 640 / H, 480, 0)
+      // The same background in the narrower field of view.
+      g.fillStyle = wall
+      g.fillRect(0, 0, W, H)
+      g.fillStyle = '#85778d'
+      g.fillRect(0, 402, W, 78)
+    }
     const coordinates = []
     for (let i = 0; i < count; i++) {
       const x = (count === 1 ? 320 : 186 + 268 * i) + motion
-      const y = 150 + i * 16
+      const y = 132 + i * 38
       const skin = i ? '#c27b5b' : '#e7ae82'
       const shirt = i ? '#b44473' : '#326c79'
       const hair = i ? '#2e2436' : '#683f4d'
       const lean = fx === 2 || fx === 4 ? Math.round(Math.sin(ms / 420) * 23) : 0
       const head = [Math.round((x + lean) / W * 100) * W / 100, Math.round(y / H * 100) * H / 100]
       pictureX = head[0]
-      const shoulders = [[x - 38, y + 50], [x + 38, y + 50]]
+      const shoulders = [[x - 38, y + 58], [x + 38, y + 58]]
       const hips = [[x - 27, y + 147], [x + 27, y + 147]]
       const legs = [[x - 32, y + 205], [x + 32, y + 205]]
       const feet = [[x - 34, y + 269], [x + 34, y + 269]]
@@ -117,6 +127,11 @@ function demoPage() {
       if (fx === 6) hands = [[x - 93, y + 11], [x + 86, y + 31]]
       if (fx === 7) hands[i] = [x + (i ? 98 : -98), y + 96]
       const elbows = hands.map((p, j) => [x + (j ? 66 : -66), fx === 7 ? y + 104 : (shoulders[j][1] + p[1]) / 2 + 23])
+      const aspect = upright ? 1.78 : 1
+      g.save()
+      g.translate(x, 0)
+      g.scale(aspect, 1)
+      g.translate(-x, 0)
       path(g, [hips[0], legs[0], feet[0]], '#494356', 32)
       path(g, [hips[1], legs[1], feet[1]], '#494356', 32)
       for (const [fx, fy] of feet) ellipse(g, fx, fy + 2, 22, 10, '#334454')
@@ -127,27 +142,30 @@ function demoPage() {
       ellipse(g, x, y + 92, 49, 62, shirt)
       for (const offset of [77, 99, 121]) path(g, [[x - 37, y + offset], [x + 37, y + offset]], i ? '#d27886' : '#70a2a1', 7)
       ellipse(g, x + lean * 0.5, y + 37, 15, 19, skin)
-      ellipse(g, head[0], head[1] - 11, 43, 46, hair)
-      ellipse(g, head[0], head[1] - 4, 34, 39, skin)
+      ellipse(g, head[0], head[1] - 9, 25 + i * 6, 24 + i * 8, hair)
+      ellipse(g, head[0], head[1] - 4, 22 + i * 4, 23 + i * 8, skin)
       for (const side of [-1, 1]) {
-        ellipse(g, head[0] + 33 * side, head[1] + 4, 8, 11, skin)
+        ellipse(g, head[0] + (23 + 3 * i) * side, head[1] + 4, 8, 11, skin)
         ellipse(g, head[0] + 13 * side, head[1] - 8, 3.5, 4, '#302638')
         ellipse(g, head[0] + 21 * side, head[1] + 6, 6, 4, '#d2857e')
       }
       path(g, [[head[0] - 10, head[1] + 13], [head[0], head[1] + 19], [head[0] + 11, head[1] + 12]], '#783e53', 3)
-      ellipse(g, head[0] - 16, head[1] - 34, 22, 10, hair)
+      ellipse(g, head[0] - 8, head[1] - 25 - 5 * i, 16, 7, hair)
+      g.restore()
       coordinates.push([head, ...shoulders, ...elbows, ...hands, ...hips, ...legs, ...feet]
-        .flatMap(([px, py]) => [100 - Math.round(px / W * 100), Math.round(py / H * 100)]))
+        .flatMap(([px, py]) => [100 - Math.round((x + (px - x) * aspect) / W * 100), Math.round(py / H * 100)]))
     }
     while (coordinates.length < 2) coordinates.push(Array(26).fill(-1))
     return { source, coordinates }
   }
 
   let stage = 101
+  let upright = false
   let count = 1
   let tick = 0
   window.launch = () => window.panel.mount(body, ctx)
-  window.enter = n => {
+  window.enter = (n, tall = false) => {
+    upright = tall
     count = n
     window.panel.update({ stageNumber: ++stage, step: 'play', slots: [0, 3], people: count, sit: true, camera: true })
     window.panel.scene({})
@@ -165,7 +183,7 @@ function demoPage() {
   }
   async function photo(picture, age = 0) {
     const before = pending.length
-    window.panel.mirror({ n: ++tick, src: picture.url || picture.source.toDataURL('image/jpeg', 0.55), age, round: stage, wide: 133, joints: picture.coordinates.flat() })
+    window.panel.mirror({ n: ++tick, src: picture.url || picture.source.toDataURL('image/jpeg', 0.55), age, round: stage, wide: upright ? 75 : 133, joints: picture.coordinates.flat() })
     if (pending.length > before) {
       const image = pending.at(-1)
       await new Promise(resolve => { image.addEventListener('load', resolve, { once: true }); image.addEventListener('error', resolve, { once: true }) })
@@ -281,6 +299,10 @@ test('real canvas draws all eight synthetic tricks, pairs the hat to its own cap
       await page.run(`enter(${count}); evidence(${fx})`)
       if (folder) await page.shot(join(folder, `${count}-${label}.png`))
     }
+  }
+  for (const count of [1, 2]) for (const [fx, label] of labels.entries()) {
+    await page.run(`enter(${count}, true); evidence(${fx})`)
+    if (folder) await page.shot(join(folder, `upright-${count}-${label}.png`))
   }
   for (const fx of [0, 4, 7]) {
     await page.run(`enter(2); evidence(${fx}, true)`)

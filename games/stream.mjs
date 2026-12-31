@@ -863,10 +863,12 @@ export function createRoomHub({
     const code = mirror.refuse(state, check.player, ask)
     if (code) return { ok: false, status: 409, code }
     const large = takesLargePicture(state)
-    if (bytes) {
-      if (large !== Boolean(pose)) return { ok: false, status: 409, code: 'old-round' }
-      mirror.keep(check.player, ask, bytes, pose)
+    if (bytes && large !== Boolean(pose)) return { ok: false, status: 409, code: 'old-round' }
+    if (large) {
+      mirror.check(state)
+      if (mirror.waiting()) return { ok: false, status: 429, code: 'picture-wait' }
     }
+    if (bytes) mirror.keep(check.player, ask, bytes, pose)
     return { ok: true, status: 200, large }
   }
 

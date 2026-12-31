@@ -38,6 +38,13 @@ export class PoseLandmarker {
 }`
 
 function cameraFixture() {
+  window.moves = 0
+  const fetch = window.fetch.bind(window)
+  window.fetch = async (url, options) => {
+    const result = await fetch(url, options)
+    if (url === '/api/input' && result.ok) window.moves++
+    return result
+  }
   navigator.mediaDevices.getUserMedia = async () => {
     const canvas = document.createElement('canvas')
     canvas.width = 640
@@ -170,6 +177,18 @@ test('real camera worker and signed TV use a single capture, with Outline only o
     assert.ok(w >= 44 && h >= 44, `${width}×${height}: Outline only is ${w}×${h}`)
     if (folder) await phone.shot(join(folder, `phone-${width}x${height}.png`))
   }
+  await phone.send('Network.enable')
+  await phone.send('Network.emulateNetworkConditions', { offline: false, latency: 80,
+    downloadThroughput: 375_000, uploadThroughput: 375_000 })
+  const framesBefore = await tv.run('checks.length')
+  const sentBefore = await phone.run('[window.moves, performance.now()]')
+  await tv.until(`checks.length >= ${framesBefore + 8}`, 'moving pictures on a 3 Mbit/s line', 12_000)
+  const sentAfter = await phone.run('[window.moves, performance.now()]')
+  const timed = (sentAfter[0] - sentBefore[0]) * 1000 / (sentAfter[1] - sentBefore[1])
+  t.diagnostic(`At 80 ms and 3 Mbit/s, eight more pictures arrived with ${timed.toFixed(1)} pose replies/s.`)
+  assert.ok(timed >= 12, `pose replies/s: ${timed.toFixed(1)}`)
+  await phone.send('Network.emulateNetworkConditions', { offline: false, latency: 0,
+    downloadThroughput: -1, uploadThroughput: -1 })
   const stopped = await tv.run('outlineOnly')
   await phone.run("document.getElementById('outline-only').click()")
   await tv.until(`outlineOnly > ${stopped}`, 'the TV forgets the image', 4000)

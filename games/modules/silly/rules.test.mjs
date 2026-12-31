@@ -4,11 +4,12 @@ import { loadModule } from '../../modules.mjs'
 import { startTable } from '../../table.mjs'
 import { helloThen, newCamera, openCamera, PEOPLE, playBodyRound, pretendBodyTv } from '../../test-body.mjs'
 import { fileURLToPath } from 'node:url'
+import { tremble } from '../crab/bench.test.mjs'
 import { person } from './bot.test.mjs'
 import { TRICKS, TRICK_MS } from './rules.mjs'
 
 const folder = new URL('.', import.meta.url)
-async function play({ count = 1, age = 60, seed = 1, torso = 21, change, paints = false, fresh = false } = {}) {
+async function play({ count = 1, age = 60, seed = 1, torso = 21, change, paints = false, fresh = false, trembles = 0, noisyAngles = false, observe = () => {} } = {}) {
   const table = await startTable({ folder, players: count, options: { people: count === 2 ? 'two' : 'one' } })
   openCamera(table)
   const people = Array.from({ length: count }, (_, i) => helloThen(change?.(i) ?? person(i, count)))
@@ -16,11 +17,23 @@ async function play({ count = 1, age = 60, seed = 1, torso = 21, change, paints 
   const page = paints ? await pretendBodyTv(folder) : null
   let maxBytes = 0, maxDraws = 0
   const tricks = new Map()
+  const sample = newCamera({ count, age, torso })
+  let picture = 0
   const round = playBodyRound(table, {
-    a: people[0], b: people[1], seed, camera: newCamera({ count, age, torso }),
+    a: people[0], b: people[1], seed, camera(...players) {
+      const more = sample(...players)
+      if (trembles) tremble(more, { picture: picture++, times: trembles, torso })
+      if (noisyAngles) for (const arm of [0, 1]) {
+        const shoulder = 12 + 2 * arm, wrist = 20 + 2 * arm
+        more[7 + arm] = Math.round(50 + Math.atan2(more[shoulder + 1] - more[wrist + 1],
+          Math.abs(more[shoulder] - more[wrist]) * 1.33) * 100 / Math.PI)
+      }
+      return more
+    },
     onStep(f, tick) {
       maxBytes = Math.max(maxBytes, Buffer.byteLength(JSON.stringify({ r: 100, t: tick, f })))
       if (f[0] !== 2 || f[1][0] < 1) return
+      observe(f[4])
       const [index, fx] = f[4]
       if (!tricks.has(index)) {
         tricks.set(index, fx)
@@ -68,9 +81,41 @@ test('seated small player, one arm, late looks, jitter and a second player leavi
 
 test('joining in earns more giggles than idle, arms up or waving through all eight', async t => {
   const count = 1
-  const score = async dull => (await play({ seed: 42, change: () => person(0, count, { dull }) })).result.score
-  const [playing, idle, up, wave] = [await score(null), await score('idle'), await score('up'), await score('wave')]
-  t.diagnostic(JSON.stringify({ playing, idle, up, wave }))
-  assert.ok(playing > Math.max(idle, up, wave))
+  const score = async (dull, waveRate) => (await play({ seed: 42, change: () => person(0, count, { dull, waveRate }) })).result.score
+  const [playing, idle, up] = [await score(null), await score('idle'), await score('up')]
+  const waves = {}
+  for (const rate of [3, 6, 12, 30]) waves[rate] = await score('wave', rate)
+  t.diagnostic(JSON.stringify({ playing, idle, up, waves }))
+  assert.ok(Math.max(...Object.values(waves)) <= playing * 0.6 && up <= playing * 0.1)
   assert.equal(idle, 0)
+})
+
+test('recorded camera tremble cannot change hats, flush a perched bird, or drive the tricks', async t => {
+  for (const times of [1, 1.5]) for (const torso of [12, 21]) for (const noisyAngles of [false, true]) {
+    let hats = 0, landings = 0, departures = 0, last = 0, distortion = 0
+    const a = await play({ torso, trembles: times, noisyAngles, change: () => () => ({}), observe([, trick, , [[hat, charge, parrot]]]) {
+      if (trick === 0 && hat !== last) hats++
+      if (trick === 7 && parrot !== last) {
+        if (parrot) landings++
+        if (last) departures++
+      }
+      last = trick === 0 ? hat : trick === 7 ? parrot : 0
+      distortion = Math.max(charge, distortion)
+    } })
+    t.diagnostic(JSON.stringify({ times, torso, noisyAngles, hats, landings, departures, distortion, giggles: a.result.score }))
+    assert.ok(hats === 0 && landings === 1 && departures === 0)
+    assert.ok(a.result.score <= 8)
+    assert.ok(distortion <= 10)
+  }
+})
+
+
+test('a real reach sends the bird up once, then it perches again', async () => {
+  const arm = t => t > 4.1 && t < 5.6 ? [410, 118] : [342, 220]
+  const said = []
+  await play({ trembles: 1.5, change: () => ({ clock }) => ({ left: arm(clock % 300 / 30) }),
+    observe([, trick, , [[, , bird]]]) { if (trick === 7 && said.at(-1) !== bird) said.push(bird) } })
+  assert.ok(said.includes(0) && said.includes(1))
+  assert.ok(said.slice(2).includes(0) && said.at(-1) > 0, JSON.stringify(said))
+  assert.ok(said.length <= 6, JSON.stringify(said))
 })

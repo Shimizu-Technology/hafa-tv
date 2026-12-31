@@ -456,6 +456,12 @@ export function createGuestHandler({
     if (!(Number(length) <= LARGE_PICTURE_MAX_BYTES)) throw new HttpError(413, 'body-too-large')
     // Phones that come over Tailscale share this computer's address. Where nobody knows which one that is, nobody is at home.
     if (sharedPeer === null || peer === sharedPeer) throw new HttpError(403, 'home-only')
+    // Fetch cannot wait for 100 Continue. The large sender checks with an empty request before it captures a JPEG.
+    if (req.headers['x-hafa-picture-check'] === '1') {
+      if (Number(length) !== 0) throw new HttpError(400, 'invalid-picture')
+      const ready = hub.mirror(tokenHash, ask)
+      return ready.ok && !ready.large ? { ok: false, status: 409, code: 'old-round' } : ready
+    }
     if (Number(length) === 0) return hub.mirrorOff(tokenHash, ask)
     const first = hub.mirror(tokenHash, ask)
     if (!first.ok) return first

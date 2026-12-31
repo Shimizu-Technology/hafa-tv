@@ -89,7 +89,7 @@ async function look({ picture, at, playing, running }) {
     })
     if (running && playing?.pictureId) {
       model = performance.now() - began
-      jpeg = encodeLargePicture(picture, trial)
+      jpeg = encodeLargePicture(picture, trial, playing.pictureConstrained)
     }
   } finally {
     picture.close()

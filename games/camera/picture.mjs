@@ -28,7 +28,7 @@ export const pictureGap = ({ running, model, large }) => (large ? LARGE_MS : run
 // reply(), gap()           how long the line takes, and how far apart the pictures are now
 // hasRoom()                a browser has six places for one address, and the moves come first
 export function createPictures({
-  now, aim, seat = aim, take, letGo = () => {}, send, reply, gap, hasRoom = () => true, changed = () => {},
+  now, aim, seat = aim, large = () => false, take, letGo = () => {}, send, reply, gap, hasRoom = () => true, changed = () => {},
   setTimer = setTimeout, clearTimer = clearTimeout,
 }) {
   let connection = null
@@ -72,9 +72,9 @@ export function createPictures({
     }, Math.max(0, ms))
   }
 
-  async function post(mine, to, jpeg) {
+  async function post(mine, to, jpeg, check = false) {
     const late = setTimer(() => mine.stop.abort(), GIVE_UP_MS)
-    const answer = await send({ ...to, n: ++n }, jpeg, mine.stop.signal)
+    const answer = await send({ ...to, n: ++n }, jpeg, mine.stop.signal, check)
     clearTimer(late)
     return answer
   }
@@ -89,15 +89,19 @@ export function createPictures({
     if (!hasRoom()) return plan(BUSY_MS)
     const began = now()
     const mine = job = { stop: new AbortController() }
-    if (!mayCome) {
-      const { status, error } = await post(mine, to, null)
+    const big = large()
+    if (big || !mayCome) {
+      const { status, error } = await post(mine, to, null, big)
       if (job !== mine) return
-      job = null
-      if (to.connection !== connection) return plan(0) // That one said nothing about this one.
-      if (NEVER.has(status)) return refuse(error === 'home-only' ? 'home-only' : 'unavailable')
-      mayCome = status === 200
+      const still = known(aim())
+      mayCome = status === 200 && still?.connection === to.connection && still.round === to.round
       if (mayCome) refuse(null)
-      return plan(mayCome ? 0 : LOOK_AGAIN_MS)
+      if (!big || !mayCome || !hasRoom() || reply() > SLOW_LINE_MS) {
+        job = null
+        if (still?.connection !== to.connection) return plan(0)
+        if (NEVER.has(status)) return refuse(error === 'home-only' ? 'home-only' : 'unavailable')
+        return plan(status === 429 ? LARGE_MS : mayCome ? (big ? BUSY_MS : 0) : LOOK_AGAIN_MS)
+      }
     }
     const jpeg = await take()
     if (job !== mine) return
@@ -112,7 +116,7 @@ export function createPictures({
       job = null
       return plan(0)
     }
-    if (!jpeg || !at || !mayCome) {
+    if (!jpeg || !at || !mayCome || (big && (!hasRoom() || reply() > SLOW_LINE_MS))) {
       job = null
       return plan(LOOK_AGAIN_MS)
     }
@@ -217,15 +221,16 @@ export function createPicturePair() {
   }
 }
 
-export async function encodeLargePicture(picture, turn) {
+export async function encodeLargePicture(picture, turn, constrained = false) {
   try {
     const tall = turn ? picture.width >= picture.height : picture.height >= picture.width
     const [width, height] = tall ? [480, 640] : [640, 480]
     const canvas = new OffscreenCanvas(width, height)
     drawPicture(canvas.getContext('2d', { alpha: false }), picture, width, height, turn)
-    for (const quality of [0.55, 0.32, 0.17]) {
+    const budget = constrained ? 48 * 1024 : LARGE_BYTES
+    for (const quality of constrained ? [0.44, 0.22, 0.10] : [0.55, 0.32, 0.17]) {
       const jpeg = await canvas.convertToBlob({ type: 'image/jpeg', quality })
-      if (jpeg.type === 'image/jpeg' && jpeg.size <= LARGE_BYTES) return jpeg
+      if (jpeg.type === 'image/jpeg' && jpeg.size <= budget) return jpeg
     }
   } catch {
     // The drawings can keep going on their own.

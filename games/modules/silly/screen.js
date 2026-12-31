@@ -8,7 +8,7 @@
   var ASKS = [['Clap or wave', 'one hand works'], ['Raise a hand'], ['Sway a little'], ['Sweep your hands'],
     ['Wave and watch'], ['Lift a hand'], ['Strike a pose'], ['Hold one arm still']]
   var kit, art, wall, drawn, double, props, bird, surface, view
-  var trick, active, heard, score, trails, poses, ghostAt, cameraWasMissing
+  var trick, active, heard, score, trails, poses, birds, ghostAt, missingAt
   var latest, waiting, queued, history, expiry, retry, hasPixels
 
   function clock() { return performance.now() }
@@ -55,6 +55,7 @@
 
   // The large feed keeps a single decoded Image, except for the echo trick. An address names exactly one pose and JPEG.
   var KEEP_MS = 2000
+  var LOST_LOOK_MS = 600
   var MOST_ECHOES = 24
   function close(entry) {
     if (!entry || !entry.image) return
@@ -83,6 +84,7 @@
     clearFilm()
     trails = [[], [], [], []]
     poses = []
+    birds = []
     ghostAt = -Infinity
   }
 
@@ -146,7 +148,7 @@
       clearFilm()
       return
     }
-    if (document.hidden || !view || !view.camera || view.turning || view.step !== 'play' || !active || cameraWasMissing || data.round !== view.stageNumber) return
+    if (document.hidden || !view || !view.camera || view.turning || view.step !== 'play' || !active || clock() - missingAt >= LOST_LOOK_MS || data.round !== view.stageNumber) return
     var at = clock() - data.age
     if (at + KEEP_MS <= clock()) return
     queued = { src: data.src, at: at, until: at + KEEP_MS, wide: data.wide, joints: data.joints }
@@ -359,15 +361,16 @@
 
   function all(g, src) { blit(g, src, 0, 0, W, H, 0, 0, W, H) }
 
-  function costume(g, people, lanes) {
+  function costume(g, people, lanes, aspect) {
     people.forEach(function (one, i) {
       var p = one.points, nose = p[0], a = p[1], b = p[2]
       if (!nose || (!a && !b)) return
       var mid = ((a || b)[1] + (b || a)[1]) / 2
-      var size = limit((mid - nose[1]) * 1.45, 30, 85) / 65
+      var size = limit((mid - nose[1]) * 0.75, 14, 85) / 65
       g.save()
       g.translate(nose[0], nose[1] - 3)
-      if (a && b) g.rotate(limit(Math.atan2(a[1] - b[1], Math.abs(a[0] - b[0])), -0.4, 0.4))
+      g.scale(aspect, 1)
+      if (a && b) g.rotate(limit(Math.atan2(a[1] - b[1], Math.abs(a[0] - b[0]) / aspect), -0.4, 0.4))
       g.scale(size, size)
       g.drawImage(props[lanes[i] ? lanes[i][0] : i], -120, -139)
       g.restore()
@@ -384,8 +387,7 @@
       var width = edge - left
       var head = p[1] && p[2] ? limit((p[1][1] + p[2][1]) / 2 - 12, 105, 300) : 180
       var hip = p[7] && p[8] ? limit((p[7][1] + p[8][1]) / 2 + 18, head + 50, 399) : 340
-      var high = p[0] && (p[5] || p[6]) ? limit((head + 90 - Math.min(p[5] ? p[5][1] : H, p[6] ? p[6][1] : H)) / 150, 0, 1)
-        : (lanes[i] ? lanes[i][1] / 100 : 0)
+      var high = lanes[i] ? lanes[i][1] / 100 : 0
       var grow = 30 + 58 * high
       var short = 33 + 27 * high
       var n = limit(p[0] ? p[0][0] : left + width / 2, left + width * 0.22, edge - width * 0.22)
@@ -412,7 +414,7 @@
     }
   }
 
-  function paintLight(g, people, at) {
+  function paintLight(g, people, lanes, at) {
     var colours = [GOLD, PINK, MINT, '#a4baff']
     g.fillStyle = 'rgba(29,24,62,0.36)'
     g.fillRect(0, 0, W, H)
@@ -423,7 +425,7 @@
         if (!path) continue
         while (path.length && at - path[0][2] > 850) path.shift()
         var last = path[path.length - 1]
-        if (next && (!last || (at - last[2] >= 32 && Math.abs(next[0] - last[0]) + Math.abs(next[1] - last[1]) > 4))) {
+        if (next && (!last || (lanes[i] && lanes[i][1] >= 10 && at - last[2] >= 32 && Math.abs(next[0] - last[0]) + Math.abs(next[1] - last[1]) > 6))) {
           if (path.length >= 18) path.shift()
           path.push([next[0], next[1], at])
         }
@@ -476,7 +478,7 @@
     g.fillRect(0, 0, W, H)
     var wiggle = Math.max(lanes[0] ? lanes[0][1] : 0, lanes[1] ? lanes[1][1] : 0) / 100
     for (var i = 0; i < 4; i++) {
-      var x = ((t * (0.035 + wiggle * 0.045) + 174 * i) % (W + 110)) - 55
+      var x = ((t * 0.045 + 174 * i + Math.sin(t / 600) * wiggle * 18) % (W + 110)) - 55
       var y = i % 2 ? H - 65 + Math.sin(t / 850 + i) * 26 : 65 + Math.sin(t / 775 + i) * 28
       var near = people.some(function (one) {
         var face = one.points[0]
@@ -486,7 +488,7 @@
     }
     for (i = 0; i < 13; i++) {
       var bx = 18 + (i * 101) % 600
-      var by = H - (i * 45 + t * (0.035 + wiggle * 0.04)) % H
+      var by = H - (i * 45 + t * 0.045 + Math.sin(t / 720) * wiggle * 14) % H
       if (people.some(function (one) {
         var face = one.points[0]
         return face && Math.abs(face[0] - bx) < 44 && Math.abs(face[1] - by) < 49
@@ -509,21 +511,38 @@
     star(g, W / 2, H / 2, 16, PAPER)
   }
 
-  function perch(g, people, lanes, t) {
+  function perch(g, people, lanes, t, aspect) {
     people.forEach(function (one, i) {
       var lane = lanes[i], p = one.points
       var hand = lane && lane[2], wrist = hand && p[4 + hand], elbow = hand && p[2 + hand]
       var side = i ? W - 61 : 61
       var onArm = wrist && (!p[0] || wrist[1] > p[0][1] + 12)
+      var last = birds[i]
       var x = onArm ? wrist[0] * 0.72 + (elbow || wrist)[0] * 0.28 : side
       var y = onArm ? wrist[1] * 0.72 + (elbow || wrist)[1] * 0.28 - 2 : 416
-      if (!onArm) {
-        line(g, [side - 44, y + 1, side + 37, y + 1], '#976354', 13)
+      if (hand && !onArm && last && last.hand === hand) {
+        x = last.x
+        y = last.y
+      }
+      if (!hand) {
+        line(g, [side - 44, 417, side + 37, 417], '#976354', 13)
         y += Math.sin(t / 450) * 3
       }
+      if (!last) last = birds[i] = { x: x, y: y, hand: hand, fromX: x, fromY: y, moved: t - 380 }
+      if (last.hand !== hand) {
+        last.fromX = last.x
+        last.fromY = last.y
+        last.moved = t
+        last.hand = hand
+      }
+      var flight = kit.still ? 1 : limit((t - last.moved) / 380, 0, 1)
+      last.x = last.fromX + (x - last.fromX) * flight
+      last.y = last.fromY + (y - last.fromY) * flight - Math.sin(flight * Math.PI) * 37
       g.save()
-      g.translate(x, y)
-      g.scale(i ? -0.79 : 0.79, 0.79)
+      g.translate(last.x, last.y)
+      // Leave room for the beak and tail when both hands are near the frame of an upright phone.
+      var size = limit((Math.min(last.x, W - last.x) - 4) / (88 * aspect), 0.36, 0.79)
+      g.scale((i ? -size : size) * aspect, size)
       g.drawImage(bird, -73, -153)
       g.restore()
     })
@@ -546,16 +565,17 @@
     g.clip()
     g.translate(x, y)
     g.scale(w / W, h / H)
+    var aspect = (h / H) / (w / W)
     if (fx === 1) stretch(g, src, lanes)
     else if (fx === 2) waves(g, src, lanes, t)
     else if (fx === 4) echo(g, src, older)
     else if (fx === 6) twins(g, src)
     else {
       all(g, src)
-      if (fx === 0) costume(g, src.people, lanes)
-      if (fx === 3) paintLight(g, src.people, at)
+      if (fx === 0) costume(g, src.people, lanes, aspect)
+      if (fx === 3) paintLight(g, src.people, lanes, at)
       if (fx === 5) sea(g, src.people, t, lanes)
-      if (fx === 7) perch(g, src.people, lanes, t)
+      if (fx === 7) perch(g, src.people, lanes, t, aspect)
     }
     g.restore()
     for (var i = 0; i < 8; i++) {
@@ -598,13 +618,14 @@
       trick = info[1]
       g.drawImage(wall, 0, 0)
     }
-    if (!running || !now.people.some(function (one) { return one.here })) {
-      if (!cameraWasMissing) {
+    if (now.people.some(function (one) { return one.here })) missingAt = Infinity
+    else {
+      if (missingAt === Infinity) missingAt = now.at
+      if ((latest || waiting || queued) && now.at - missingAt >= LOST_LOOK_MS) {
         forgetTrick()
         g.drawImage(wall, 0, 0)
       }
-      cameraWasMissing = true
-    } else cameraWasMissing = false
+    }
     if (!running) return // The shared countdown and pause have the booth to themselves.
     expire(now.at)
     var fresh = outline(now.people)
@@ -643,7 +664,8 @@
     mount: mount, unmount: unmount, back: back, draw: draw, demo: demo,
     begin: function () {
       trick = -1
-      active = cameraWasMissing = false
+      active = false
+      missingAt = Infinity
       heard = -1
       score = 0
       forgetTrick()

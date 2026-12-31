@@ -4,41 +4,142 @@ import { shuffle } from '../../packs.mjs'
 export const TRICK_MS = 10_000
 export const TRICKS = Object.freeze(['costume', 'stretch', 'waves', 'light', 'echo', 'sea', 'twins', 'parrot'])
 const [COSTUME, STRETCH, WAVES, LIGHT, ECHO, SEA, TWINS, PARROT] = TRICKS.map((_, i) => i)
-const GIGGLES = [3, 2, 1, 1, 1, 1, 1, 3]
-const handTrack = () => ({ base: null, recent: [], calm: null, anchor: null, held: 0, moved: false })
-const fresh = () => ({ seen: -Infinity, movedAt: -Infinity, changedAt: -Infinity, clapAt: -Infinity, high: false, clap: false,
-  raised: false, charge: 0, costume: 0, parrot: 0, hands: [handTrack(), handTrack()], active: false })
+const handTrack = () => ({ base: null, calm: null, anchor: null, held: 0, seen: -Infinity, first: null, angle: 0, angleBase: 0, angleAnchor: 0, drift: 0, rawAnchor: null, settle: 0,
+  recent: [], excursion: 0, armed: true })
+const fresh = () => ({ seen: -Infinity, changedAt: -Infinity, clap: false, wiggle: 0, motionMs: 0, paid: 0,
+  charge: 0, costume: 0, parrot: 0, birdAt: -Infinity, hands: [handTrack(), handTrack()], centre: handTrack(), shape: null, noise: 0, value: 0 })
 
 const distance = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1])
 
-function followHand(hand, wrist, shoulder, torso, at, dt) {
-  if (!wrist || !shoulder) {
-    Object.assign(hand, handTrack())
-    return { lift: 0, sweep: false, held: 0 }
+function follow(hand, point, torso, at, dt, angle = 0) {
+  if (!point) return null
+  if (at - hand.seen > 600) Object.assign(hand, handTrack())
+  hand.seen = at
+  hand.base ??= point
+  const blend = dt / (dt + 180)
+  hand.calm = hand.calm ? point.map((n, i) => hand.calm[i] + (n - hand.calm[i]) * blend) : point
+  hand.angle = hand.first === null ? angle : hand.angle + (angle - hand.angle) * blend
+  hand.first ??= at
+  if (at - hand.first <= 400) {
+    hand.base = hand.calm
+    hand.angleBase = hand.angle
   }
-  const local = [wrist[0] - shoulder[0], wrist[1] - shoulder[1]]
-  hand.base ??= local
-  const use = Math.max(2.1, torso * 0.15)
-  const lift = Math.max(0, hand.base[1] - local[1])
-  while (hand.recent.length && at - hand.recent[0].at > 420) hand.recent.shift()
-  const sweep = hand.recent.some(sample => distance(local, sample.local) >= use)
-  hand.recent.push({ at, local })
-  // A new wrist position stays for a beat. A little tremble doesn't disturb a perched bird.
-  const blend = Math.min(1, dt / 115)
-  hand.calm = hand.calm ? local.map((n, i) => hand.calm[i] + (n - hand.calm[i]) * blend) : local
-  if (!hand.anchor || distance(hand.calm, hand.anchor) > Math.max(2.8, torso * 0.13)) {
+  const turn = hand.angle - hand.angleBase
+  const travel = distance(hand.calm, hand.base) / torso
+  const lift = (hand.base[1] - hand.calm[1]) / torso
+  const moving = travel >= 0.23 && Math.abs(turn) >= 4
+  if (travel <= 0.19 && Math.abs(turn) < 5) hand.armed = true
+  hand.excursion = moving ? hand.excursion + dt : 0
+
+  // Measure travel between filtered positions. A burst of noisy readings cannot earn a sweep.
+  while (hand.recent.length && at - hand.recent[0].at > 950) hand.recent.shift()
+  const sweep = hand.recent.some(sample => at - sample.at >= 140 &&
+    Math.abs(hand.angle - sample.angle) >= 7 && distance(hand.calm, sample.point) >= torso * 0.16)
+  hand.recent.push({ at, point: hand.calm, angle: hand.angle })
+  if (!hand.anchor) {
     hand.anchor = hand.calm
-    hand.held = 0
+    hand.angleAnchor = hand.angle
+  }
+  const shifted = (hand.angle >= 18 || hand.angleAnchor >= 18) && (distance(hand.calm, hand.anchor) > torso * 0.46 ||
+    (Math.abs(hand.angle - hand.angleAnchor) >= 11 && distance(hand.calm, hand.anchor) > torso * 0.24))
+  hand.drift = shifted ? hand.drift + dt : 0
+  if (hand.drift >= 160) {
+    hand.anchor = hand.calm
+    hand.angleAnchor = hand.angle
+    hand.held = hand.drift = 0
   } else hand.held += dt
-  hand.moved ||= distance(hand.calm, hand.base) >= use
-  // The first resting height is personal. Only follow it down so a slow lift doesn't have to race a baseline.
-  if (local[1] > hand.base[1] + 1.5) hand.base = local
-  return { lift, sweep, held: hand.held }
+  if (!hand.rawAnchor || distance(point, hand.rawAnchor) > torso * 0.34) {
+    hand.rawAnchor = point
+    hand.settle = 0
+  } else hand.settle += dt
+  return { travel, lift, turn, angle: hand.angle, sweep, still: hand.held >= 300, settled: hand.settle >= 320 }
 }
 
 function begin({ people, random }) {
   return { order: shuffle(TRICKS.map((_, i) => i), random), people, step: 0, track: Array.from({ length: people }, fresh),
     each: [0, 0], payAt: 500 }
+}
+
+function gesture(one, place, trick, dt) {
+  const [head, a, b, , , left, right, hipA, hipB] = place.joints
+  const torso = a && b && hipA && hipB ? Math.max(11, (distance(a, hipA) + distance(b, hipB)) / 2) : 16
+  const at = place.seenAt
+  if (a && b && head) {
+    // Distances in the upper body change little while it moves as a unit. Their fast changes
+    // tell us when the camera's wrists are likely to be wandering too.
+    const shape = [Math.abs(a[0] - b[0]) * 1.25, a[1] - b[1],
+      (head[0] - (a[0] + b[0]) / 2) * 1.25, head[1] - (a[1] + b[1]) / 2]
+    one.shape ??= shape
+    const jump = Math.max(...shape.map((n, i) => Math.abs(n - one.shape[i]))) / torso
+    one.noise = Math.max(jump, one.noise * Math.exp(-dt / 1550))
+    one.shape = shape.map((n, i) => one.shape[i] + (n - one.shape[i]) * dt / (dt + 760))
+  }
+  const noise = Math.max(0, one.noise - 0.09) * 4
+  const arms = [left, right]
+  const shoulders = [a, b]
+  const angles = [place.left, place.right]
+  const hands = shoulders.map((s, i) => {
+    const w = arms[i]
+    return follow(one.hands[i], w && s && [(w[0] - s[0]) * 1.25, w[1] - s[1]], torso, at, dt, angles[i])
+  })
+  const middle = a && b && [(a[0] + b[0]) * 0.65, (a[1] + b[1]) / 2]
+  const sway = follow(one.centre, middle, torso, at, dt, place.lean + place.side)
+  const hand = predicate => hands.some(move => move && move.angle >= 18 && predicate(move))
+  const angleFloor = one.noise > 0.12 ? 18 : 14
+  const lifting = move => move && move.lift >= 0.15 + noise && move.turn >= 3 && move.angle >= angleFloor
+  const bending = move => move && (move.angle >= 18 || (move.angle >= angleFloor && move.lift >= 0.19))
+  const sweep = hand(move => move.sweep && move.travel >= 0.16 + noise)
+  const lift = Math.max(0, ...hands.map(move => lifting(move) ? move.lift - noise : 0))
+  const lifted = hands.some(move => lifting(move) && move.settled)
+  const higher = hand(move => lifting(move) && move.settled)
+  const posed = hand(move => move.travel >= 0.2 + noise && Math.abs(move.turn) >= 7 && move.settled)
+  if (trick === COSTUME) {
+    const close = left && right && distance(left, right) < Math.max(7, torso * 0.56)
+    const clap = Boolean(close && hand(move => move.travel >= 0.24 + noise && move.turn >= 8))
+    const wave = hands.some((move, i) => bending(move) && move.travel >= 0.23 + noise && one.hands[i].armed && one.hands[i].excursion >= 160 && move.settled)
+    if ((wave || clap && !one.clap) && at - one.changedAt >= 700) {
+      one.costume = (one.costume + 1) % 6
+      one.changedAt = at
+      one.hands.forEach(track => { track.armed = false })
+    }
+    one.clap = clap
+  }
+
+  if (trick === PARROT) {
+    const ready = i => arms[i] && (!head || arms[i][1] > head[1] + 3) && hands[i]?.still
+    const perched = one.parrot - 1
+    if (perched >= 0 && (hands[perched] ? !hands[perched].still : at - one.hands[perched].seen >= 600)) {
+      one.parrot = 0
+      one.birdAt = at
+    }
+    if (!one.parrot && at - one.birdAt >= 440) {
+      // Prefer a held-out arm, and stay with it until that wrist moves.
+      const arm = arms.findIndex((_, i) => ready(i) && hands[i].travel >= 0.3)
+      const resting = arms.findIndex((_, i) => ready(i))
+      one.parrot = 1 + (arm >= 0 ? arm : resting)
+    }
+  }
+  const perchedOut = one.parrot > 0 && hand(move => move.travel >= 0.2 + noise && Math.abs(move.turn) >= 7 && move.settled)
+  const swaying = sway?.sweep && sway.travel >= 0.16 + noise
+  const moving = trick === STRETCH ? (higher || lifted && one.noise < 0.10) : swaying || sweep
+  one.motionMs = moving ? one.motionMs + dt : 0
+  const target = one.motionMs < 520 ? 0
+    : trick === STRETCH ? Math.max(0, Math.min(100, (lift - 0.17) * 180)) : 55
+  one.wiggle += (target - one.wiggle) * dt / (dt + 220)
+  const charge = Math.round(one.wiggle / 5) * 5
+  if (charge === 0 || Math.abs(charge - one.charge) >= 10) one.charge = charge
+
+  // The board rewards what each booth asks for. A sweep still gets a little credit in the other booths.
+  return [
+    at - one.changedAt < 720 ? 3 : 0,
+    higher ? 3 : lifted ? 1 : 0,
+    swaying ? 3 : sweep && one.paid < 2 ? 1 : 0,
+    sweep && one.paid < 10 ? 2 : 0,
+    sweep && one.paid < 10 ? 2 : 0,
+    higher ? 3 : lifted ? 1 : 0,
+    posed ? 3 : sweep && one.paid === 0 ? 1 : 0,
+    perchedOut ? 3 : 0,
+  ][trick]
 }
 
 function play(round, places, { at }) {
@@ -54,57 +155,21 @@ function play(round, places, { at }) {
   places.forEach((place, i) => {
     const one = round.track[i]
     if (!place.here || !place.joints || place.seenAt < index * TRICK_MS) {
-      one.active = false
-      one.parrot = 0
-      one.hands = [handTrack(), handTrack()]
+      one.value = 0
+      if (at - one.seen >= 600) one.parrot = 0
       return
     }
     if (place.seenAt > one.seen) {
       const dt = Math.min(200, place.seenAt - one.seen)
       one.seen = place.seenAt
-      const [head, a, b, leftElbow, rightElbow, left, right, hipA, hipB] = place.joints
-      const torso = a && b && hipA && hipB ? (distance(a, hipA) + distance(b, hipB)) / 2 : 16
-      const arms = [left, right]
-      const bend = [leftElbow, rightElbow]
-      const hands = [a, b].map((shoulder, n) => followHand(one.hands[n], arms[n], shoulder, torso, place.seenAt, dt))
-      const lift = Math.max(hands[0].lift, hands[1].lift)
-      const sweep = hands.some(hand => hand.sweep)
-      const rise = Math.max(place.left, place.right)
-      const raised = lift >= Math.max(2.5, torso * 0.16) || rise > 58
-      const close = left && right && distance(left, right) < Math.max(8, torso * 0.5)
-      // A gentle clap at chest height works too. With one arm, a lift or a small sweep changes the hat.
-      const clap = Boolean(close && ((head && left[1] < head[1] && right[1] < head[1]) || sweep))
-      const handMoves = hands.filter(hand => hand.sweep || hand.lift >= Math.max(2.5, torso * 0.16))
-      const high = handMoves.length === 1
-      const newClap = clap && !one.clap && place.seenAt - one.clapAt >= 335
-      const newWave = high && !one.high && place.seenAt - one.changedAt >= 500
-      if (trick === COSTUME && (newClap || newWave)) {
-        one.costume = (one.costume + 1) % 6
-        one.changedAt = place.seenAt
-        if (newClap) one.clapAt = place.seenAt
-      }
-      one.clap = clap
-      one.high = high
-      if (raised !== one.raised) one.movedAt = place.seenAt
-      one.raised = raised
-      one.charge = trick === STRETCH ? Math.round(Math.max(rise, Math.min(100, lift * 6)) / 5) * 5
-        : Math.max(place.moved, sweep ? 25 : 0)
-      one.parrot = 0
-      if (trick === PARROT) {
-        arms.forEach((wrist, n) => {
-          if (!wrist || head && wrist[1] < head[1] + 3 || hands[n].held < 280) return
-          if (bend[n] && distance(wrist, bend[n]) < 2) return
-          if (!one.parrot || one.hands[n].moved) one.parrot = n + 1
-        })
-      }
-      const wave = place.moved >= 7 || sweep
-      const rising = raised && place.seenAt - one.movedAt < 720
-      one.active = [
-        place.seenAt - one.changedAt < 650, rising, place.moved >= 9 || sweep, wave, wave,
-        rising || wave, wave, one.parrot > 0 && one.hands[one.parrot - 1].moved,
-      ][trick]
+      one.value = gesture(one, place, trick, dt)
     }
-    if (pay && one.active) round.each[i] += GIGGLES[trick]
+    if (pay) {
+      // Limit repeated motion so the rest of the tricks still matter to the shared meter.
+      const reward = Math.min(one.value, 16 - one.paid)
+      round.each[i] += reward
+      one.paid += reward
+    }
   })
 }
 

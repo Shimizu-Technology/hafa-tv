@@ -1,7 +1,7 @@
 import { CENTRES } from '../../body/body.mjs'
 import { helloThen, newCamera, PEOPLE } from '../../test-body.mjs'
 
-export function person(place, count, { sits = false, oneArm = false, dull = null } = {}) {
+export function person(place, count, { sits = false, oneArm = false, dull = null, waveRate = 30 } = {}) {
   const x = CENTRES[count][place]
   const away = place === 1 ? 1 : -1
   return ({ clock, show }) => {
@@ -23,12 +23,15 @@ export function person(place, count, { sits = false, oneArm = false, dull = null
     } else if (mode === 'sway') {
       lean = sway * 0.7
       left = hand(-92 + 37 * sway, 200)
-    } else if (mode === 'paint' || mode === 'echo' || mode === 'pose' || mode === 'wave') {
-      const fast = mode === 'wave' ? 30 : 4
+    } else if (mode === 'paint' || mode === 'echo' || mode === 'wave') {
+      const fast = mode === 'wave' ? waveRate : 4
       const wave = Math.sin(ms / 1000 * fast)
       left = hand(-95 + 47 * wave, 206 + 67 * Math.cos(ms / 1000 * fast))
       right = hand(91 - 36 * wave, 202 - 71 * Math.cos(ms / 1000 * fast))
-    } else if (mode === 'perch') {
+    } else if (mode === 'pose' && t > 0.8) {
+      left = hand(-82, 122)
+      right = hand(87, 178)
+    } else if (mode === 'perch' && t > 0.8) {
       const h = hand(away * 110, 231)
       if (away === -1 || oneArm) left = hand(-110, 231)
       else right = h

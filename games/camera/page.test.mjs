@@ -86,6 +86,7 @@ async function cameraPage({ noTv = false, inTrouble = false, step = 'camera', ro
   const lenses = []
   const replaced = []
   const small = []
+  let pairedDrops = 0
   const saved = new Map(Object.entries(kept))
   const game = sharedBody ? 'bubbles' : 'pier'
   const gamePanel = sharedBody ? { body: { step, role, ...sharedBody } } : { step, role, moves: 'jump' }
@@ -141,7 +142,7 @@ async function cameraPage({ noTv = false, inTrouble = false, step = 'camera', ro
   const fetchResponse = async (path, options) => {
     if (path.startsWith('/api/mirror?')) {
       const { connection, round, n } = Object.fromEntries(new URL(path, 'https://games.example.test').searchParams)
-      small.push({ connection, round: Number(round), n: Number(n), jpeg: options.body, at: time.now() })
+      small.push({ connection, round: Number(round), n: Number(n), jpeg: options.body, check: options.headers['X-Hafa-Picture-Check'] === '1', at: time.now() })
       return answer(mirrorStatus, { error: mirrorError })
     }
     const body = JSON.parse(options.body)
@@ -226,7 +227,10 @@ async function cameraPage({ noTv = false, inTrouble = false, step = 'camera', ro
       }
     },
     createCameraInput: options => createCameraInput({ ...options, setTimer: time.setTimeout, clearTimer: time.clearTimeout }),
-    createPicturePair,
+    createPicturePair() {
+      const pair = createPicturePair()
+      return { ...pair, letGo() { pairedDrops++; pair.letGo() } }
+    },
     createPictures: options => createPictures({ ...options, setTimer: time.setTimeout, clearTimer: time.clearTimeout }),
     createShrinker: () => ({ take: async () => 'a small picture', letGo() {} }), pictureGap,
     isIPad: () => false, createLine, createReport, HOME_ONLY, WORDS, createOutline: () => ({ draw() {}, clear() {} }),
@@ -246,7 +250,7 @@ async function cameraPage({ noTv = false, inTrouble = false, step = 'camera', ro
     await time.advance(0)
   }
   return {
-    ...time, start, look, requests, small,
+    ...time, start, look, requests, small, pairedDrops: () => pairedDrops,
     privacy: () => element('privacy').textContent, tap: id => element(id).emit('click'), isHidden: id => element(id).hidden, text: id => element(id).textContent,
     streams, visits, stage, tab, replaced, lenses, saved, devices,
     title: () => doc.title, playing: () => cameraCallbacks.playing(),
@@ -1055,4 +1059,36 @@ test('a front ultra-wide camera is never offered as Wide', () => {
   const back = { kind: 'videoinput', deviceId: 'rear-wide', label: 'Back Ultra Wide Camera' }
   assert.equal(namedLenses([front]).wide, undefined)
   assert.equal(namedLenses([front, back]).wide, 'rear-wide')
+})
+
+
+test('large camera requests start only in play and a stale paired capture never uploads', async () => {
+  const page = await cameraPage({ sharedBody: { people: 1, sit: true, picture: 'large' } })
+  await page.start()
+  await page.advance(250)
+  assert.equal(page.small.length, 0, 'setup must not even probe for a large upload')
+  page.stage('play', 'camera')
+  await page.advance(250)
+  assert.deepEqual(page.small.map(({ check, jpeg }) => [check, jpeg]), [[true, null]])
+  const { pictureId } = page.playing()
+  assert.ok(pictureId > 0)
+  page.look(cleanPose(), { pictureId, jpeg: 'stale fixture', at: page.now() - 800 })
+  await page.advance(0)
+  assert.equal(page.small.length, 1, 'the old JPEG was discarded before Fetch')
+})
+
+test('a large capture is cancelled by a step change at the same stage and by changing lenses', async () => {
+  const page = await cameraPage({ sharedBody: { people: 1, sit: true, picture: 'large' } })
+  await page.start()
+  page.stage('play', 'camera', 2)
+  await page.advance(250)
+  const before = page.pairedDrops()
+  page.stage('rest', 'camera', 2)
+  assert.equal(page.pairedDrops(), before + 1)
+  page.stage('play', 'camera', 2)
+  await page.advance(250)
+  const turning = page.pairedDrops()
+  page.flip()
+  await page.advance(0)
+  assert.equal(page.pairedDrops(), turning + 1)
 })

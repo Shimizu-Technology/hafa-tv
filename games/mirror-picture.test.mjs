@@ -377,6 +377,10 @@ test('large pictures stay with the signed TV, on the exact pose and the current 
   assert.deepEqual(await codeOf(camera.picture(first)), [400, 'invalid-picture'])
   assert.deepEqual(await codeOf(camera.picture(Buffer.alloc(LARGE_PICTURE_MAX_BYTES + 1), { headers: largeHeaders })), [413, 'body-too-large'])
 
+  const localCamera = state().players.find(player => player.id === camera.id)
+  assert.deepEqual(games.hub.mirror(localCamera.tokenHash, { connection: camera.connection, round: state().stageNumber, n: 1000 }, first),
+    { ok: false, status: 409, code: 'old-round' }, 'the hub must not commit large bytes without their matching capture')
+
   const show = async (jpeg, pose = largeHeaders) => {
     const heard = tv.heard.length
     assert.equal((await camera.picture(jpeg, { headers: pose })).status, 200)
@@ -396,6 +400,11 @@ test('large pictures stay with the signed TV, on the exact pose and the current 
 
   const revised = largePose.with(2, 37)
   const two = await show(sized(140), { 'X-Hafa-Pose': revised.join(',') })
+  const probe = phone => phone.picture(Buffer.alloc(0), { headers: { 'X-Hafa-Picture-Check': '1' } })
+  assert.deepEqual(await codeOf(probe(other)), [409, 'not-camera'])
+  assert.deepEqual(await codeOf(probe(camera)), [429, 'picture-wait'])
+  assert.deepEqual(await codeOf(camera.picture(sized(190), { headers: largeHeaders })), [429, 'picture-wait'])
+
   await house.isGone(one.src, 'a new JPEG must never be paired with the previous outline')
   assert.deepEqual(two.joints, revised.slice(2))
   const nonce = two.src.split('/')[2]
@@ -405,6 +414,15 @@ test('large pictures stay with the signed TV, on the exact pose and the current 
     assert.ok(!text.includes(nonce))
   }
 
+  assert.equal((await house.get(two.src)).status, 200)
+  assert.deepEqual(await codeOf(probe(camera)), [200, undefined])
+  assert.equal((await house.get(two.src)).status, 200, 'a readiness check does not clear the picture')
+  for (const ms of [50, 150, 300]) {
+    const shot = sized(ms % 127)
+    const waiting = await show(shot)
+    await delay(ms)
+    assert.deepEqual((await house.get(waiting.src)).bytes, shot, `the signed TV gets the picture after ${ms} ms`)
+  }
   assert.equal((await camera.picture(Buffer.alloc(0))).status, 200, 'Outline only')
   await house.isGone(two.src, 'the newest went away')
   await until(() => tv.heard.at(-1).n === 0, 'outline only on the TV')
@@ -725,6 +743,39 @@ test('a player from far away is never the one who sends it, whatever the game sa
   assert.equal(mirror.off(large, { ...PLAYER, far: true }, ASK), 'not-camera')
   assert.equal(mirror.refuse({ ...STATE, game: { ...STATE.game, kind: 'dots' } }, PLAYER, ASK), 'not-camera')
   assert.equal(mirror.refuse({ ...STATE, status: 'results' }, PLAYER, ASK), 'not-camera')
+})
+
+test('large pictures wait for their exact TV fetch, or 400 ms if the TV misses them', () => {
+  const pose = readPicturePose(largeHeaders['X-Hafa-Pose'])
+  const game = { kind: 'silly', state: { camera: PLAYER.id, on: true, step: 'play' } }
+  const state = { ...STATE, game, games: new Map([['silly', { body: { mirror: 'large' } }]]) }
+  let at = 0
+  const mirror = createMirror({ now: () => at, here: () => true, changed() {}, autoTimer: false, newName: () => 'a' })
+  for (const wait of [50, 150, 300, 400]) {
+    for (let i = 1; i <= 4; i++) {
+      const jpeg = makePicture({ width: 640, height: 480, shade: i * 41 })
+      mirror.keep(PLAYER, { ...ASK, n: i }, jpeg, pose)
+      const { n } = mirror.news()
+      assert.ok(mirror.waiting())
+      assert.equal(mirror.find({ name: 'wrong', number: n }), null)
+      assert.equal(mirror.find({ name: 'a', number: n - 1 }), null)
+      at += wait - 1
+      assert.ok(mirror.waiting())
+      at++
+      if (wait < 400) assert.deepEqual(mirror.find({ name: 'a', number: n }), jpeg)
+      assert.equal(mirror.waiting(), false)
+    }
+    for (const field of ['closed', 'turning']) {
+      const changed = { ...state, game: { ...game, state: { ...game.state, [field]: true } } }
+      mirror.keep(PLAYER, ASK, makePicture(), pose)
+      assert.equal(mirror.refuse(changed, PLAYER, { ...ASK, n: 9 }), 'old-round')
+      mirror.check(changed)
+      assert.equal(mirror.has(), false, field)
+    }
+    mirror.keep(PLAYER, ASK, makePicture(), pose)
+    mirror.check({ ...state, players: [{ ...PLAYER, connectionId: 'replacement' }] })
+    assert.equal(mirror.has(), false, 'a replacement connection clears the JPEG')
+  }
 })
 
 test('every look at the room drops a picture that isn’t the camera’s any more, and after 2 s it goes by itself', t => {

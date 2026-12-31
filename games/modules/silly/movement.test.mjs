@@ -18,10 +18,10 @@ const people = [
 const clamp = (n, a, b) => Math.max(a, Math.min(b, n))
 const ease = x => { const p = clamp(x, 0, 1); return p * p * (3 - 2 * p) }
 
-function pose(person, trick, ms, rng, i) {
+function pose(person, trick, ms, rng, i, still = false, times = 1) {
   const { upper, wide, reach, depth, slow, one, seat } = person
   const t = (ms - person.react - 300) / slow // They see the TV 300 ms late.
-  const pulse = ease(t / 540) * (1 - ease((t - 1600) / 480))
+  const pulse = still ? 0 : ease(t / 540) * (1 - ease((t - 1600) / 480))
   const swing = Math.sin(Math.max(0, t) / 420) * pulse
   const sway = trick === 2 ? 0.135 * reach * swing : 0
   const p = (x, y, z = 0) => [x + sway, y, z]
@@ -40,6 +40,7 @@ function pose(person, trick, ms, rng, i) {
       z -= 0.13 * pulse
     } else if (trick === 0 || trick === 1 || trick === 5) {
       y -= 0.14 * reach * pulse
+      x += 0.045 * reach * pulse
       z -= 0.08 * pulse
     } else if (trick === 7) {
       x += 0.16 * reach * pulse
@@ -59,14 +60,18 @@ function pose(person, trick, ms, rng, i) {
     const [nx, ny] = noise[(i + j * 5) % noise.length]
     const tremble = Math.sin(ms / 83 + j * 0.9)
     return [
-      clamp(Math.round(50 - 77 * x / (depth + z) + nx / 10 + tremble * 0.8 + (rng() - 0.5) * 0.7), 0, 100),
-      clamp(Math.round(34 + 116 * y / (depth + z) + ny / 10 + tremble * 0.8 + (rng() - 0.5) * 0.7), 0, 100),
+      clamp(Math.round(50 - 77 * x / (depth + z) + times * (nx / 10 + tremble * 0.8 + (rng() - 0.5) * 0.7)), 0, 100),
+      clamp(Math.round(34 + 116 * y / (depth + z) + times * (ny / 10 + tremble * 0.8 + (rng() - 0.5) * 0.7)), 0, 100),
     ]
   }
-  return [2, 260 + i % 5 * 13, 133, 0, 0, 0, 0, 0, 0, 0, ...joints.flatMap(project), 4, 0, 0, 0, 0, 0, 0, ...Array(26).fill(-1)]
+  const raised = [0, 1].map(i => {
+    const wrist = joints[5 + i], shoulder = joints[1 + i]
+    return wrist ? Math.round(50 + 100 * Math.atan2(shoulder[1] - wrist[1], Math.abs(shoulder[0] - wrist[0])) / Math.PI) : 0
+  })
+  return [2, 260 + i % 5 * 13, 133, 0, Math.round(sway * 215), 0, 0, ...raised, 0, ...joints.flatMap(project), 4, 0, 0, 0, 0, 0, 0, ...Array(26).fill(-1)]
 }
 
-function tryOne(person, fx, rate, seed) {
+function tryOne(person, fx, rate, seed, still = false, times = 1) {
   const player = { id: 'p1', connected: true, away: false, colorSlot: 0, little: false }
   const args = { seats: [player], random: mulberry32(seed), options: { people: 'one' }, now: 0 }
   const { state } = rules.start(args)
@@ -75,17 +80,17 @@ function tryOne(person, fx, rate, seed) {
   ;[world.round.order[0], world.round.order[index]] = [world.round.order[index], world.round.order[0]]
   const span = 1000 / rate
   let next = 0, n = 0, more, moreMs
-  for (let ticks = 0; ticks < 240; ticks++) {
+  for (let ticks = 0; ticks < (still ? 380 : 240); ticks++) {
     const time = ticks * 1000 / 30
     if (time >= next) {
-      more = pose(person, fx, world.clock * 1000 / 30, args.random, n++)
+      more = pose(person, fx, world.clock * 1000 / 30, args.random, n++, still, times)
       next = n * span
       moreMs = 0
     } else moreMs += 1000 / 30
     rules.step(world, { p1: { more, moreMs, pressed: false } }, args.random)
 
   }
-  return world.round.each[0] > 0
+  return world.round.each[0]
 }
 
 test('brief, natural movements register with a slow display at 6, 12 and 30 looks/s', t => {
@@ -101,6 +106,16 @@ test('brief, natural movements register with a slow display at 6, 12 and 30 look
       }
     }
     t.diagnostic(`${fps} looks/s: ${tries - failed.length}/${tries} moves earned a giggle`)
+    if (failed.length) t.diagnostic(failed.join(', '))
     assert.ok(failed.length <= tries * (fps === 6 ? 0.2 : 0.1), failed.join('\n'))
+  }
+})
+
+
+test('standing or sitting in the 3D fixtures scores nothing at 1.5× tracking jitter', () => {
+  for (const who of people) for (const fps of [6, 12, 30]) {
+    for (const [fx, trick] of rules.TRICKS.entries()) {
+      assert.equal(tryOne(who, fx, fps, 773, true, 1.5), 0, `${who.name}, ${fps} looks/s, ${trick}`)
+    }
   }
 })

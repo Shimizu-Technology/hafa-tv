@@ -95,7 +95,7 @@ const smallPicture = createShrinker($('video'), () => attempt?.turn ?? 0)
 const pairedPicture = createPicturePair()
 const largePicture = () => shared()?.picture === 'large'
 const pictures = createPictures({
-  now,
+  now, large: largePicture,
   take: () => largePicture() ? pairedPicture.take() : smallPicture.take(),
   letGo() { pairedPicture.letGo(); smallPicture.letGo() },
   seat: () => connection && isCamera() ? target() : null,
@@ -107,11 +107,12 @@ const pictures = createPictures({
     report.pictureRefused(pictures.refusal())
     render()
   },
-  async send({ connection, round, n }, jpeg, signal) {
+  async send({ connection, round, n }, jpeg, signal, check) {
     let status = 0
     let error
     try {
       const headers = jpeg ? { 'Content-Type': 'image/jpeg' } : {}
+      if (check) headers['X-Hafa-Picture-Check'] = '1'
       if (jpeg?.pose) {
         const old = age(jpeg.at)
         if (old > 750) return { status }
@@ -500,7 +501,10 @@ const capture = createCamera({
     rest: stepOf() === 'rest',
     meet: stepOf() === 'meet',
     rotation: attempt?.rotation,
-    ...(largePicture() && stepOf() === 'play' ? { pictureId: pairedPicture.request() } : {}),
+    ...(largePicture() && stepOf() === 'play' ? {
+      pictureId: pairedPicture.request(),
+      pictureConstrained: (input.reply() ?? hereLine.reply() ?? 0) >= 60,
+    } : {}),
   }),
   stopped(message, options, media) {
     report.capture(media)

@@ -5,6 +5,9 @@ import { pretendBodyTv } from '../../test-body.mjs'
 async function booth() {
   const page = await pretendBodyTv(new URL('.', import.meta.url))
   const { panel, window } = page
+  const canvas = page.root.children[0].children[0].getContext()
+  let clears = 0
+  canvas.clearRect = () => { clears++ }
   const img = []
   const created = window.document.createElement
   window.document.createElement = tag => {
@@ -20,8 +23,8 @@ async function booth() {
   const joints = [25, 26, 19, 36, 31, 36, 17, 46, 34, 46, 12, 55, 38, 55, 22, 60, 29, 60, 20, 71, 30, 71, 20, 91, 30, 91]
   const pair = [joints, joints.map((p, i) => i % 2 ? p : p + 50)]
   const active = () => img.filter(one => one.src)
-  const move = fx => {
-    const frame = [2, [24, 0, 2400, 0], [[1, 0, 0, 0, 0, 9, 5, 25, 44], [1, 0, 0, 0, 0, 9, 5, 75, 44]], [133, ...pair],
+  const move = (fx, here = 1) => {
+    const frame = [2, [24, 0, 2400, 0], [[here, here ? 0 : 4, 0, 0, 0, 9, 5, 25, 44], [here, here ? 0 : 4, 0, 0, 0, 9, 5, 75, 44]], [133, ...pair],
       [0, fx, 0, [[1, 50, 1], [3, 50, 2]]]]
     page.draws = 0
     panel.frame(frame)
@@ -42,7 +45,7 @@ async function booth() {
     return img.find(picture => picture.src === src)
   }
   panel.update(props)
-  return { panel, props, at, send, move, active, img }
+  return { panel, props, at, send, move, active, img, clears: () => clears }
 }
 
 test('echo holds two seconds at most, with a bounded number of images', async () => {
@@ -67,7 +70,7 @@ test('echo holds two seconds at most, with a bounded number of images', async ()
 })
 
 test('regular tricks keep only one decoded image; late decodes cannot put it back after leaving', async () => {
-  const { panel, send, move, active, props } = await booth()
+  const { panel, send, move, active, props, clears } = await booth()
   move(0)
   const old = send()
   old.onload()
@@ -80,7 +83,10 @@ test('regular tricks keep only one decoded image; late decodes cannot put it bac
   arrives()
   assert.equal(active().length, 0)
   send().onload()
+  move(3)
+  const before = clears()
   panel.mirror({ n: 0 })
+  assert.equal(clears(), before + 1, 'clear the already-painted JPEG before the next animation frame')
   assert.equal(active().length, 0, 'Outline only')
   send().onload()
   panel.update({ ...props, camera: false })
@@ -98,4 +104,50 @@ test('regular tricks keep only one decoded image; late decodes cannot put it bac
   send(7).onload()
   panel.unmount()
   assert.equal(active().length, 0, 'leaving the game')
+})
+
+test('a dropped look keeps the echo and a lens or step change clears it immediately', async () => {
+  const { panel, props, at, send, move, active } = await booth()
+  at(100)
+  move(4)
+  send().onload()
+  at(300)
+  move(4, 0)
+  assert.equal(active().length, 1)
+  at(460)
+  move(4)
+  send().onload()
+  assert.equal(active().length, 2, 'the single missing look did not erase the echo')
+  panel.update({ ...props, turning: true })
+  assert.equal(active().length, 0, 'the lens is changing')
+  move(4)
+  assert.equal(send(), undefined, 'a picture cannot start loading during a turn')
+  panel.update(props)
+  move(4)
+  send().onload()
+  panel.update({ ...props, step: 'rest' })
+  assert.equal(active().length, 0, 'a step change clears the film with the same stage number')
+  move(4)
+  assert.equal(send(), undefined, 'rest cannot open a picture even if it sees a play frame')
+  panel.update(props)
+  move(4)
+  send().onload()
+  move(4, 0)
+  at(1061)
+  move(4, 0)
+  assert.equal(active().length, 0, 'a lost camera expires the film after the grace period')
+  panel.unmount()
+})
+
+
+test('an expired notice cannot displace an eligible image queued behind a decode', async () => {
+  const { panel, move, send, img } = await booth()
+  move(0)
+  const decoding = send()
+  assert.ok(decoding)
+  send()
+  send(4, 2000)
+  decoding.onload()
+  assert.equal(img.at(-1).src, '/mirror/synthetic/2')
+  panel.unmount()
 })
