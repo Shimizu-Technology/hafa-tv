@@ -129,7 +129,7 @@
 .camera-code { justify-self: center; width: min(100%, 200px); aspect-ratio: 1; overflow: hidden; border-radius: var(--r-control); background: #fff; }
 .camera-code svg { display: block; width: 100%; height: 100%; }
 .camera-sheet .details:empty { display: none; }
-@media (orientation: landscape) and (max-height: 500px) {
+@media (max-height: 28.75em) and (min-width: 34em) {
   .camera-sheet { display: grid; grid-template-columns: 200px 1fr; align-content: center; column-gap: var(--s6); }
   .camera-sheet > * { grid-column: 2; }
   .camera-sheet > .camera-code { grid-area: 1 / 1 / span 5; align-self: center; }
