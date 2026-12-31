@@ -1,0 +1,35 @@
+@font-face {
+  font-family: Fraunces;
+  src: url(assets/fraunces.woff2) format("woff2");
+  font-weight: 900;
+}
+@font-face {
+  font-family: Fraunces;
+  src: url(assets/fraunces-italic.woff2) format("woff2");
+  font-style: italic;
+  font-weight: 800;
+}
+@font-face {
+  font-family: "DM Sans";
+  src: url(assets/dm-sans.woff2) format("woff2");
+  font-weight: 700;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: #252337; color: #fff2d1; }
+main { margin: auto; }
+#stage { display: block; width: 100%; height: auto; }
+#controls { padding: 12px 5%; }
+button {
+  min-width: 96px;
+  min-height: 44px;
+  margin: 0 6px 8px 0;
+  padding: 8px 13px;
+  border: 1px solid #d2b58d;
+  border-radius: 3px;
+  background: #453746;
+  color: #fff2d1;
+  font: 700 16px "DM Sans", sans-serif;
+  cursor: pointer;
+}
+button:focus-visible { outline: 3px solid #ffde9a; outline-offset: 2px; }
+button[aria-pressed="true"] { background: #ffe1a4; color: #392939; }

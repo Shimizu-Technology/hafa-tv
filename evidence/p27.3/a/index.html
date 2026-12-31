@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; media-src 'self'">
+  <title>Coconut Bowling — Storybook trial</title>
+  <link rel="stylesheet" href="preview.css">
+  <script defer src="brush.js"></script>
+  <script defer src="cove.js"></script>
+  <script defer src="rig.js"></script>
+  <script defer src="scene.js"></script>
+  <script defer src="preview.js"></script>
+</head>
+<body>
+  <main>
+    <canvas id="stage" width="1280" height="720" role="img"
+      aria-label="Coconut Bowling. Pip bowls a strike at sunset and wins with 124 points. Wren scores 86.">
+      Coconut Bowling. Pip bowls a strike at sunset and wins with 124 points. Wren scores 86.
+    </canvas>
+    <div id="controls" aria-label="Trial controls">
+      <button id="play" type="button">Play</button>
+      <button id="replay" type="button">Replay</button>
+      <button id="previous" type="button">Previous scene</button>
+      <button id="next" type="button">Next scene</button>
+      <button id="sound" type="button" aria-pressed="false">Sound</button>
+      <button id="poses" type="button" aria-pressed="false">Five poses</button>
+    </div>
+    <audio id="music" preload="none" src="assets/sunset.mp3"></audio>
+  </main>
+</body>
+</html>
