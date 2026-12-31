@@ -429,7 +429,8 @@ export function createGamesClient(config = {}, {
 
   const isOwn = (id, mark) => icons.has(id) && markOf(icons.get(id)) === mark
 
-  // Nobody waits for this: until it's here the page has what the state says, and this server's own pictures.
+  // Nobody waits for this: until it's here the page has what the state says, and this server's own pictures. The first
+  // time it only has a place while nothing else is on its way, so whichever look comes first begins with it.
   async function learnShelf() {
     if (learning || closed || clock() < askShelfAt) return
     learning = true
@@ -500,6 +501,7 @@ export function createGamesClient(config = {}, {
   const evening = sharedState({
     async read() {
       if (clock() < askFarAt) return farOff
+      void learnShelf()
       try {
         return await callSocket('GET', '/far', undefined, { parse: parseFar })
       } catch (error) {
@@ -516,6 +518,7 @@ export function createGamesClient(config = {}, {
   const camera = sharedState({
     async read() {
       if (clock() < askCameraAt) return cameraOff
+      void learnShelf()
       try {
         return await callSocket('GET', '/camera', undefined, { parse: parseCamera })
       } catch (error) {

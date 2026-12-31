@@ -132,7 +132,7 @@ test('a camera that waits under the TV is in no live world but the ones that use
       module, players: Math.max(2, module.manifest.players.min), start: false,
       rules: { step(world, inputs, ...more) { for (const who of Object.keys(inputs)) seen.add(who); return module.rules.step(world, inputs, ...more) } },
     })
-    assert.ok(p.hub.dispatch({ type: 'house-camera', camera: { name: 'iPad', doing: 'ready' } }).ok)
+    assert.ok(p.hub.dispatch({ type: 'house-camera', camera: { rev: 'house-01', name: 'iPad', doing: 'ready' } }).ok)
     const isCamera = Boolean(body) || id === 'pier'
     if (!p.startGame().ok) { // It wants family photos, and there are none here.
       assert.ok(module.manifest.needs.includes('photos') && isCamera, id)

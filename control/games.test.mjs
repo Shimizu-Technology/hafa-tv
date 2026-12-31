@@ -970,6 +970,14 @@ test('only a drawing with something in it and the very mark the shelf names is u
   assert.deepEqual([(await f.addresses()).reef, f.games.picture('reef'), f.games.picture('kites')], ['/game-icons/reef.svg', null, null])
 })
 
+test('whatever a page asks for first, the games’ facts are asked for at once', { timeout: 20_000 }, async t => {
+  const f = await shelfClient(t, { kites: DRAWING })
+  f.srv.setHandler(({ path }, res) => path === '/camera' && (sendJson(res, 200, { off: true }), true))
+  await Promise.all([f.games.readCamera(), f.games.readState()])
+  assert.equal(f.asked('/shelf'), 1)
+  await f.until('the shelf', async () => (await f.games.readState()).state.games[0].uses === 'phones')
+})
+
 test('a shelf of 64 games with the longest names is read', { timeout: 20_000 }, async t => {
   const f = await shelfClient(t, Object.fromEntries(Array.from({ length: 64 }, (_, n) => ['g'.repeat(18) + String(n).padStart(2, '0'), DRAWING])))
   assert.ok(Buffer.byteLength(JSON.stringify({ games: f.shelf })) > MAX_RESPONSE_BYTES)
