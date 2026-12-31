@@ -302,6 +302,7 @@ test('every address across every kind of person: signed out, waiting, removed, e
     '/api/games/remove': { method: 'POST', body: { room: 'r1', playerId: 'p1' }, who: 'games', status: [503] },
     '/api/games/end': { method: 'POST', body: { room: 'r1' }, who: 'games', status: [503] },
     '/api/games/room': { method: 'GET', who: 'member', status: [200] },
+    '/api/games/picture/:id': { method: 'GET', id: 'canoe', who: 'member', status: [404] },
     '/api/games/pass': { method: 'POST', body: { room: 'r1', guest: false }, who: 'member', status: [503] },
     '/api/games/far': { method: 'GET', who: 'games', status: [200] },
     '/api/games/far/open': { method: 'POST', body: { names: false }, who: 'owner', status: [409] },

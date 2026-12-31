@@ -11,10 +11,12 @@ import { DatabaseSync } from 'node:sqlite'
 import { setTimeout as delay } from 'node:timers/promises'
 import { after, before, test } from 'node:test'
 import { hash, token } from './devices.mjs'
-import { GAMES_DIR, isPlainDrawing, readGameIcons } from './game-icons.mjs'
+import { loadModules, MODULES_DIR } from '../games/modules.mjs'
+import { createGames } from '../games/registry.mjs'
+import { GAMES_DIR, isPlainDrawing, markOf, readGameIcons } from './game-icons.mjs'
 import { createFakeGameServer, fakeFar, fakeGames, largestState, player, sendJson } from './games.fixture.mjs'
 import {
-  createGamesClient, GAME_REFUSALS, MAX_RESPONSE_BYTES,
+  createGamesClient, GAME_REFUSALS, MAX_RESPONSE_BYTES, SHELF_MS,
   messengerOrigin, parseFar, parseGameRefusal, parseGameState
 } from './games.mjs'
 import { startControl, StartupError } from './server.mjs'
@@ -809,6 +811,68 @@ test('with a game server from before the passes everything else works, and it is
   const refused = await f.post('/api/games/pass', { room, guest: false }, owner.browser)
   assert.deepEqual([refused.status, refused.data], [503, { error: 'games-unavailable' }])
   assert.equal((await f.post('/api/games/choose', { game: 'draw' }, owner.browser)).data.chosen, 'draw')
+})
+
+test('what each game is played with, by how many and its picture come from the game server, and are asked for apart from the state', async t => {
+  const drawing = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"><path d="M0 0"/></svg>'
+  const icons = readGameIcons()
+  const about = (id, picture, more) => ({ id, uses: 'phones', count: '1 to 8', plays: '1 to 8 players', alone: true, picture: picture && markOf(Buffer.from(picture)), ...more })
+  const phones = { min: 1, max: 8, options: [] }
+  const srvOptions = {
+    chosen: 'kites',
+    catalog: ['coconut', 'match', 'sumo', 'kites', 'broken'].map(id => [id, 'Game ' + id, 'everyone', phones.min, phones.max, phones.options]),
+    // The same picture as here, an older game without one there, another picture, a new game, and one that isn't a plain drawing.
+    shelf: [
+      about('coconut', icons.get('coconut')), about('match', null, { alone: false, later: 'more to say' }), about('sumo', drawing),
+      about('kites', drawing, { uses: 'camera', count: '1 or 2', plays: '1 or 2 at a time' }), about('broken', drawing + '<script/>')
+    ],
+    pictures: { sumo: drawing, kites: drawing, broken: drawing + '<script/>' }
+  }
+  const config = gamesConfiguration()
+  const [owner, stranger] = [actor(), { browser: '0'.repeat(64) }]
+  await seed(config, { owner })
+  const srv = await createFakeGameServer(config.gamesDir, srvOptions)
+  t.after(() => srv.close())
+  let wait = 0
+  const control = await startControl(config, { gamesOptions: { pollMs: 1, now: () => performance.now() + wait } })
+  t.after(() => control.close())
+  const f = client(control)
+  const look = async () => {
+    await delay(5)
+    return Object.fromEntries((await f.http('/api/games', { cookie: owner.browser })).data.state.games.map(game => [game.id, game]))
+  }
+  const asked = path => srv.calls.filter(call => call.path === path).length
+
+  const first = await look()
+  assert.deepEqual(first.coconut, { id: 'coconut', title: 'Game coconut', group: 'everyone', min: 1, max: 8, ok: false, why: 'players', uses: 'phones', plays: '1 to 8 players', alone: true, picture: '/game-icons/coconut.svg' })
+  assert.deepEqual([first.match.picture, first.match.alone, first.kites.uses, first.kites.plays], ['/game-icons/match.svg', false, 'camera', '1 or 2 at a time'])
+
+  // The new pictures are on their way. A drawing that isn't plain never gets to a page.
+  let games = first
+  while (!games.kites.picture || !asked('/picture/broken')) games = await look()
+  const path = '/api/games/picture/kites?v=' + markOf(Buffer.from(drawing))
+  assert.deepEqual([games.kites.picture, games.sumo.picture, games.broken.picture], [path, path.replace('kites', 'sumo'), null])
+  const reply = await f.http(path, { cookie: owner.browser })
+  assert.deepEqual([reply.status, reply.headers['content-type'], reply.text], [200, 'image/svg+xml; charset=utf-8', drawing])
+  assert.equal((await f.http(path, { cookie: stranger.browser })).status, 403)
+  for (const id of ['coconut', 'broken', 'chess']) assert.equal((await f.http('/api/games/picture/' + id, { cookie: owner.browser })).status, 404, id)
+  assert.equal((await f.post('/api/games/choose', { game: 'sumo' }, owner.browser)).data.games.find(game => game.id === 'kites').picture, path, 'an answer to a tap says the same')
+
+  await look()
+  assert.deepEqual(['/shelf', '/picture/kites', '/picture/broken', '/picture/coconut'].map(asked), [1, 1, 1, 0])
+  wait = SHELF_MS
+  srvOptions.shelf[3].plays = '1 to 6, take turns'
+  await look()
+  assert.equal((await look()).kites.plays, '1 to 6, take turns')
+  assert.deepEqual(['/shelf', '/picture/kites'].map(asked), [2, 1])
+})
+
+test('a game in the list always has a picture on the family page', async () => {
+  const { modules } = await loadModules([MODULES_DIR])
+  const icons = readGameIcons()
+  const ids = [...createGames({ modules }).keys()]
+  assert.ok(ids.length > 30)
+  assert.deepEqual(ids.filter(id => !icons.has(id)), [])
 })
 
 test('device removed mid-request (before socket connect and before reply) is refused', async t => {
