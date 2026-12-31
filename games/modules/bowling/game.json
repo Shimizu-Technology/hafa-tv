@@ -60,6 +60,6 @@
   "needs": [],
   "kind": "live",
   "phone": ["phone.js", "phone.css"],
-  "tv": ["screen.js", "screen.css"],
+  "tv": ["screen.js", "screen.css", "tune.mp3", "sounds.mp3"],
   "server": ["swing.mjs", "lane.mjs", "scorecard.mjs"]
 }

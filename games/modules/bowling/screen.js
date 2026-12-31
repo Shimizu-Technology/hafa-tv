@@ -1204,7 +1204,15 @@
   story.add('bowling', {
     title: 'Coconut Bowling',
     tune: { file: 'tune.mp3', from: 1, long: 38.4 },
-    sounds: { file: 'sounds.mp3', clips: {} },
+    // Where each begins and how long it lasts, as games/try/tune.mjs says it, how loud, and the TV's own for when it can't be.
+    sounds: {
+      file: 'sounds.mp3',
+      clips: {
+        turn: [0.19, 1.21, 0.5, 'go'], aim: [1.65, 0.65, 0.35, 'tick'], throw: [2.55, 1.85, 0.8, 'dash'], pin: [4.65, 0.26, 0.5, 'knock'],
+        crash: [5.16, 1.21, 0.9, 'bonk'], strike: [6.62, 2.11, 0.9, 'win'], spare: [8.98, 1.95, 0.8, 'gold'],
+        gutter: [11.18, 0.75, 0.7, 'oops'], splash: [12.18, 0.47, 0.8, 'splash']
+      }
+    },
     mount: function (tools) {
       kit = tools
       build()

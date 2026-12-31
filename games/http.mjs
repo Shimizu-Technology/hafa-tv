@@ -118,9 +118,9 @@ const LIVE_FILES = Object.freeze({
   tv: [['/screen/live.js', liveFile('tv.js', 'javascript')], ['/screen/sound.js', liveFile('sound.js', 'javascript')]],
 })
 
-// The letters of the storybook look, for every game that has it. Their licences are beside them.
-const FONT_FILES = ['dm-sans-700.woff2', 'fraunces-900.woff2', 'fraunces-italic-800.woff2'].map(file =>
-  [`/screen/storybook/${file}`, Object.freeze({ type: 'font/woff2', bytes: readFileSync(join(MODULE_DIR, 'storybook', 'fonts', file)) })])
+// The letters of the storybook look, for every game that has it, and their licences.
+const FONT_FILES = ['dm-sans-700.woff2', 'fraunces-900.woff2', 'fraunces-italic-800.woff2', 'OFL-DM-Sans.txt', 'OFL-Fraunces.txt'].map(file =>
+  [`/screen/storybook/${file}`, Object.freeze({ type: file.endsWith('.txt') ? 'text/plain; charset=utf-8' : 'font/woff2', bytes: readFileSync(join(MODULE_DIR, 'storybook', 'fonts', file)) })])
 
 // What a page may ask for by exact address. A game's own files are here only when game.json lists them for
 // that page, so its rules, data and tests are simply not there.
