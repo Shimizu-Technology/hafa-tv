@@ -1457,18 +1457,25 @@ test('control socket: /far tells everything but the link, which has a request of
 test('control socket: /camera tells which device it is and what it does, and the code only to whoever asks for one', async t => {
   const none = await openLink(t)
   assert.deepEqual((await none.call('/camera')).data, { off: true })
-  for (const path of ['/camera/code', '/camera/remove']) assert.equal((await none.call(path, {})).status, 409, path)
+  for (const path of ['/camera/code', '/camera/remove']) assert.equal((await none.call(path, { of: null })).status, 409, path)
 
   const houseCamera = createHouseCamera({ now: () => 0, newCode: () => 'c'.repeat(12) })
   const { call } = await openLink(t, { hubOptions: { houseCamera } })
-  const nobody = { off: false, name: null, doing: null, wanted: false }
+  const nobody = { off: false, rev: null, name: null, doing: null, wanted: false }
   assert.deepEqual((await call('/camera')).data, nobody)
-  assert.deepEqual((await call('/camera/code', {})).data, { code: 'c'.repeat(12) })
+  assert.deepEqual((await call('/camera/code', { of: null })).data, { code: 'c'.repeat(12) })
   assert.deepEqual((await call('/camera')).data, nobody, 'the code is no part of the state')
   assert.equal(houseCamera.add('a'.repeat(64), 'c'.repeat(12), 'iPad'), null)
-  assert.deepEqual((await call('/camera')).data, { off: false, name: 'iPad', doing: 'asleep', wanted: false })
-  for (const path of ['/camera/code', '/camera/remove']) assert.equal((await call(path, { extra: 1 })).status, 400, path)
-  assert.deepEqual((await call('/camera/remove', {})).data, nobody)
+  const { rev, ...ipad } = (await call('/camera')).data
+  assert.deepEqual(ipad, { off: false, name: 'iPad', doing: 'asleep', wanted: false })
+  for (const path of ['/camera/code', '/camera/remove']) {
+    for (const body of [{}, { of: 1 }, { of: rev, extra: 1 }]) assert.equal((await call(path, body)).status, 400, path)
+    // Somebody's page still shows none, or the one before.
+    for (const of of [null, 'x'.repeat(8)]) assert.deepEqual((await call(path, { of })), { ...(await call(path, { of })), status: 409, data: { error: 'changed' } }, path)
+  }
+  assert.equal(houseCamera.who().name, 'iPad')
+  assert.deepEqual((await call('/camera/code', { of: rev })).data, { code: 'c'.repeat(12) })
+  assert.deepEqual((await call('/camera/remove', { of: rev })).data, nobody)
   assert.equal(houseCamera.who(), null)
 })
 

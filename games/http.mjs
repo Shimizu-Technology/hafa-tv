@@ -381,6 +381,7 @@ const ROOM_KEYS = new Set(['code'])
 const JOIN_KEYS = new Set(['code', 'avatar', 'little'])
 const PASS_KEYS = new Set(['pass', 'avatar', 'name', 'little'])
 const HERE_KEYS = new Set(['connection'])
+const CAMERA_OF_KEYS = new Set(['connection', 'of'])
 const ADD_KEYS = new Set(['code', 'name'])
 const CAMERA_HERE_KEYS = new Set(['connection', 'doing'])
 const CAMERA_DO_KEYS = new Set(['type', 'connection', 'stage', 'action', 'fields'])
@@ -530,11 +531,11 @@ export function createGuestHandler({
       return answer({ ok: true, reply: { mine: camera.isMine(hashToken(raw)), name: camera.who()?.name ?? null } })
     }
     if (name === 'code' || name === 'remove') {
-      assertOnlyKeys(data, HERE_KEYS)
+      assertOnlyKeys(data, CAMERA_OF_KEYS)
       if (!seat.hash) throw new HttpError(401, 'cookie-required')
       secondLimits.check(`cmd:${seat.hash}`, COMMAND_PER_SEC_LIMIT)
       secondLimits.take(`cmd:${seat.hash}`)
-      return answer(camera[name === 'code' ? 'code' : 'removeFrom'](seat.hash, readConnection(data)))
+      return answer(camera[name === 'code' ? 'code' : 'removeFrom'](seat.hash, readConnection(data), data.of ?? null))
     }
     if (!device.hash) throw new HttpError(401, 'cookie-required')
     if (name === 'add') {

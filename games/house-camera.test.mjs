@@ -2,7 +2,7 @@
 // The requests are the ones its page sends, to the real handler, with a clock that only the test moves.
 
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -14,11 +14,16 @@ import { until } from './live/tv-server.mjs'
 import { MODULES_DIR, SAMPLES_DIR } from './modules.mjs'
 import { modelAssets } from './test-model.mjs'
 
+// As the family's page asks for one: for the camera there is, or for none.
+const give = ({ hub: { camera } }) => camera.giveCode(camera.who()?.rev ?? null)
 const NEVER = 'x'.repeat(12)
 
 function folder(t) {
   const dir = mkdtempSync(join(tmpdir(), 'hafa-state-'))
-  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  t.after(() => {
+    chmodSync(dir, 0o700)
+    rmSync(dir, { recursive: true, force: true })
+  })
   return dir
 }
 
@@ -94,7 +99,7 @@ async function open(t, options = {}) {
   // As the family's page does it.
   const added = async (name = 'iPad') => {
     const one = device()
-    assert.equal((await add(one, server.hub.camera.giveCode().code, name)).status, 200)
+    assert.equal((await add(one, give(server).code, name)).status, 200)
     return one.wait()
   }
   const start = game => {
@@ -116,13 +121,13 @@ test('a code is for one device, once, and not for long', async t => {
   const { server, device, add, who } = await open(t)
   const [ipad, other] = [device(), device()]
   assert.deepEqual([(await add(ipad, NEVER)).error, who()], ['wrong-code', null])
-  const { code } = server.hub.camera.giveCode()
+  const { code } = give(server)
   assert.equal((await add(ipad, code, 'the kitchen one')).error, 'bad-name')
   assert.equal((await add(ipad, code)).status, 200)
   assert.equal((await add(ipad, code)).status, 200, 'its answer got lost, and it asks again')
   assert.equal((await add(other, code)).error, 'wrong-code', 'a code that was used')
   assert.deepEqual([(await ipad.ask('/api/camera/session')).mine, (await other.ask('/api/camera/session')).mine], [true, false])
-  const { code: late } = server.hub.camera.giveCode()
+  const { code: late } = give(server)
   server.advanceTime(CODE_MS)
   assert.equal((await add(other, late)).error, 'wrong-code', 'a code that is too old')
   assert.equal(who().name, 'iPad')
@@ -139,7 +144,9 @@ test('trying codes is slow', async t => {
 test('who may ask for a code: whoever chooses, and the others at home only while a game waits for a camera', async t => {
   const { server, room, device, added, start, state } = await open(t)
   const [crown, other, stranger] = [await device().sit('avatar-01'), await device().sit('avatar-02'), device()]
-  const code = one => one.ask('/api/camera/code', { connection: one.seat() })
+  const house = () => server.hub.camera.who()?.rev ?? null
+  const code = (one, of = house()) => one.ask('/api/camera/code', { connection: one.seat(), of })
+  const remove = (one, of = house()) => one.ask('/api/camera/remove', { connection: one.seat(), of })
   assert.equal((await code(crown)).status, 200)
   assert.equal((await code(other)).error, 'not-host')
   await stranger.ask('/api/session')
@@ -149,13 +156,13 @@ test('who may ask for a code: whoever chooses, and the others at home only while
   const ipad = await added()
   assert.equal((await code(other)).error, 'not-host', 'there is one now')
   assert.equal((await code(crown)).qr[0].length, 29)
-  assert.equal((await other.ask('/api/camera/remove', { connection: other.seat() })).error, 'not-host')
+  assert.equal((await remove(other)).error, 'not-host')
   // And no seat can take it over in the game, by old pages either.
   const act = on => crown.ask('/api/do', { type: 'act', connection: crown.seat(), stage: room().stageNumber, action: 'camera', fields: { on } })
   assert.equal((await act('soon')).error, 'already')
   assert.equal((await ipad.turn('soon')).status, 200)
   assert.equal(state().camera, HOUSE)
-  assert.equal((await crown.ask('/api/camera/remove', { connection: crown.seat() })).status, 200)
+  assert.equal((await remove(crown)).status, 200)
   assert.equal(server.hub.camera.who(), null)
   assert.equal((await act('soon')).status, 200, 'without one a seat may still be the camera')
 })
@@ -177,7 +184,7 @@ test('the code on the TV is there while a game waits without a camera, and no lo
   server.hub.dispatch({ type: 'operator-skip', stage: room().stageNumber })
   const ipad = device()
   await ipad.ask('/api/camera/session')
-  const { code } = server.hub.camera.giveCode()
+  const { code } = give(server)
   assert.equal((await add(ipad, code)).status, 200)
   assert.equal(codes().at(-1), null, 'there is a camera now')
 })
@@ -203,7 +210,7 @@ test('what it says is what everybody hears: ready, a tap, asleep, and back', asy
   assert.equal(seen(), null)
   const ipad = await added()
   await until(() => seen()?.doing === 'ready', 'the phone that chooses hears it')
-  assert.deepEqual(seen(), { name: 'iPad', doing: 'ready', isNew: true })
+  assert.deepEqual(seen(), { rev: who().rev, name: 'iPad', doing: 'ready', isNew: true })
   await ipad.says('tap')
   assert.equal(who().doing, 'tap')
   await ipad.says('asleep')
@@ -310,7 +317,7 @@ test('removed in the middle of a round: it can send nothing from that moment on'
   const { connection } = ipad.camera.heard.connection
   const input = n => ipad.ask('/api/camera/input', { connection, round: room().stageNumber, n, x: null, y: null, button: 0, more: Array(69).fill(0) })
   assert.equal((await input(1)).status, 200)
-  server.hub.camera.remove()
+  server.hub.camera.remove(server.hub.camera.who().rev)
   assert.ok(ipad.camera)
   await until(() => ipad.camera.over && ipad.camera.heard.removed, 'its page hears it')
   assert.equal((await input(2)).error, 'not-camera')
@@ -359,7 +366,7 @@ test('changed: the old one stays until the new one is in, and then it is out', a
   const [old, next] = [await added('iPhone'), device()]
   start('reach')
   await old.turn('soon')
-  const { code } = server.hub.camera.giveCode()
+  const { code } = give(server)
   assert.equal((await old.says('ready')).status, 200)
   assert.equal((await add(next, code)).status, 200)
   assert.equal(who().name, 'iPad')
@@ -370,10 +377,48 @@ test('changed: the old one stays until the new one is in, and then it is out', a
   assert.equal(state().camera, HOUSE)
 })
 
+test('a sheet that was open while somebody else added or changed the camera takes nobody’s place', async t => {
+  const { server, device, add, added, who } = await open(t)
+  const crown = await device().sit('avatar-01')
+  const ask = (what, of) => crown.ask(`/api/camera/${what}`, { connection: crown.seat(), of })
+  const { code: old } = await ask('code', null) // "Add a camera"
+  const first = await added()
+  const { rev } = who()
+  assert.equal((await add(device(), old)).error, 'wrong-code')
+  assert.equal((await ask('code', null)).error, 'changed')
+  assert.equal(server.hub.camera.giveCode(null).code, 'changed', 'the family’s page too')
+  // "Change", and "Remove the iPad", while there's another iPad by now.
+  const { code } = await ask('code', rev)
+  const next = device()
+  assert.equal((await add(next, code)).status, 200)
+  assert.notEqual(who().rev, rev)
+  for (const what of ['code', 'remove']) assert.equal((await ask(what, rev)).error, 'changed', what)
+  assert.equal(server.hub.camera.remove(rev).code, 'changed')
+  assert.deepEqual([(await next.ask('/api/camera/session')).mine, (await first.ask('/api/camera/session')).mine], [true, false])
+})
+
+test('a code is good for as long as whoever got it was told, also when the TV shows a newer one by then', () => {
+  let time = 0
+  let made = 0
+  const camera = createHouseCamera({ now: () => time, newCode: () => String(++made).padStart(12, '0') })
+  const shown = camera.giveCode(true)
+  time = shown.msLeft - 1_000
+  const later = camera.giveCode(false)
+  assert.notEqual(later.code, shown.code)
+  assert.ok(later.msLeft > 60_000)
+  camera.gameHasCamera()
+  assert.equal(camera.code(), shown.code, 'the one somebody asked for')
+  assert.equal(camera.add('a'.repeat(64), later.code, 'iPad'), 'wrong-code')
+  assert.equal(camera.add('a'.repeat(64), shown.code, 'iPad'), null)
+  const { code } = camera.giveCode(true)
+  time += CODE_MS
+  assert.equal(camera.add('b'.repeat(64), code, 'iPad'), 'wrong-code')
+})
+
 test('two devices with the same code at once: one is the camera', async t => {
   const { server, device, add } = await open(t)
   const pair = [device(), device()]
-  const { code } = server.hub.camera.giveCode()
+  const { code } = give(server)
   for (const one of pair) await one.ask('/api/camera/session')
   const said = await Promise.all(pair.map(one => add(one, code)))
   assert.deepEqual(said.map(({ status }) => status).sort(), [200, 404])
@@ -387,6 +432,18 @@ test('its page open twice: the newest one is it', async t => {
   await until(() => first.over && first.heard.replaced, 'the first one hears it')
   assert.equal((await ipad.ask('/api/camera/here', { connection: first.heard.connection.connection, doing: 'ready' })).error, 'replaced')
   assert.equal((await ipad.says('ready')).status, 200)
+})
+
+test('its page turns it on and off, and goes on after a rest. It chooses nothing else', async t => {
+  const { server, room, device, added, start, state } = await open(t)
+  await device().sit('avatar-01')
+  const ipad = await added()
+  start('pier')
+  const act = action => ipad.ask('/api/camera/do', { type: 'act', connection: ipad.camera.heard.connection.connection, stage: room().stageNumber, action, fields: {} })
+  assert.deepEqual([(await act('thumb')).error, state().step], ['not-you', 'ready'])
+  assert.equal((await act('again')).error, 'not-now')
+  assert.equal((await ipad.turn('soon')).status, 200)
+  assert.equal(server.hub.camera.who().doing, 'ready')
 })
 
 test('a thumb takes the game from the waiting camera, which waits on', async t => {
@@ -408,7 +465,7 @@ test('a thumb takes the game from the waiting camera, which waits on', async t =
 test('a phone can be the camera and a player, and neither knows the other', async t => {
   const { server, room, device, add, start, state } = await open(t)
   const phone = await device().sit('avatar-01')
-  assert.equal((await add(phone, server.hub.camera.giveCode().code, 'iPhone')).status, 200)
+  assert.equal((await add(phone, give(server).code, 'iPhone')).status, 200)
   await phone.wait()
   start('reach') // One phone alone in the house.
   await phone.turn('soon')
@@ -420,7 +477,7 @@ test('a phone can be the camera and a player, and neither knows the other', asyn
 test('nobody over Tailscale can add, be or take away the camera', async t => {
   const { server } = await open(t)
   const { hub } = server
-  const { code } = hub.camera.giveCode()
+  const { code } = give({ hub })
   const handler = createGuestHandler({ hub, getOrigin: () => ({ host: 'a.test', origin: 'https://a.test' }), sharedPeer: '192.0.2.7', cookieSecure: false })
   for (const [path, body] of [['add', { code, name: 'iPad' }], ['session', {}], ['code', { connection: 'x' }], ['stream', null], ['input', {}]]) {
     const said = {}
@@ -463,9 +520,46 @@ test('only a digest and a plain name are kept, for this account alone, and they 
   assert.equal(statSync(path).mode & 0o777, 0o600)
   const second = createHouseCamera({ now: () => 0, file: createCameraFile(dir) })
   assert.ok(second.isMine(digest))
-  assert.deepEqual(second.who(), { name: 'iPad', doing: 'asleep' })
+  assert.deepEqual(second.who(), { rev: first.who().rev, name: 'iPad', doing: 'asleep' })
   second.remove()
   assert.equal(createHouseCamera({ now: () => 0, file: createCameraFile(dir) }).who(), null)
+})
+
+test('removed or changed for good, or not at all: a restart never brings back one that was taken away', { skip: process.geteuid() === 0 && 'root may write anywhere' }, async t => {
+  const dir = folder(t)
+  const said = []
+  const make = () => createHouseCamera({ now: () => 0, file: createCameraFile(dir, event => said.push(event)) })
+  const [one, two] = ['ab'.repeat(32), 'cd'.repeat(32)]
+  const camera = make()
+  assert.deepEqual([camera.add(one, camera.giveCode(true).code, 'iPad'), camera.isKept(), said.length], [null, true, 0])
+  chmodSync(dir, 0o500)
+  assert.equal(camera.remove(), 'not-saved')
+  assert.equal(camera.add(two, camera.giveCode(true).code, 'phone'), 'not-saved')
+  assert.ok(camera.isMine(one) && make().isMine(one), 'here and after a restart it is the same one')
+  assert.deepEqual(said, ['gamesCameraFileFailed', 'gamesCameraFileFailed', 'gamesStateFolderWrong'])
+  chmodSync(dir, 0o700)
+  assert.equal(camera.add(two, camera.giveCode(true).code, 'phone'), null)
+  assert.ok(make().isMine(two))
+  assert.equal(camera.remove(), null)
+  assert.equal(make().who(), null)
+})
+
+test('the ones who add and remove hear when it can’t be kept', { skip: process.geteuid() === 0 && 'root may write anywhere' }, async t => {
+  const dir = folder(t)
+  const { server, device, added, add, who } = await open(t, { cameraFile: createCameraFile(dir) })
+  const crown = await device().sit('avatar-01')
+  const ipad = await added()
+  chmodSync(dir, 0o500)
+  assert.equal((await crown.ask('/api/camera/remove', { connection: crown.seat(), of: who().rev })).error, 'not-saved')
+  assert.equal((await ipad.ask('/api/camera/stop')).error, 'not-saved')
+  assert.equal((await add(device(), give(server).code)).error, 'not-saved')
+  assert.equal((await ipad.says('ready')).status, 200, 'it is still the camera, and its page is still open')
+  // Nothing to bring back: it may be the camera until the restart, and is told so.
+  chmodSync(dir, 0o700)
+  assert.equal((await ipad.ask('/api/camera/stop')).status, 200)
+  chmodSync(dir, 0o500)
+  const next = await add(device(), give(server).code)
+  assert.deepEqual([next.status, next.mine, next.kept], [200, true, false])
 })
 
 test('a file or folder that is wrong never stops anything', t => {
@@ -483,9 +577,11 @@ test('a file or folder that is wrong never stops anything', t => {
   writeFileSync(join(dir, 'real.json'), JSON.stringify({ v: 1, digest: 'ab'.repeat(32), name: 'iPad' }))
   symlinkSync(join(dir, 'real.json'), path)
   assert.equal(read(), null, 'a link')
-  const nowhere = createHouseCamera({ now: () => 0, file: createCameraFile(join(dir, 'missing')) })
+  said.length = 0
+  const nowhere = createHouseCamera({ now: () => 0, file: createCameraFile(join(dir, 'missing'), event => said.push(event)) })
+  assert.deepEqual(said, ['gamesStateFolderWrong'], 'the log has it before anybody adds one')
   assert.equal(nowhere.add('ab'.repeat(32), nowhere.giveCode(true).code, 'iPad'), null)
-  assert.equal(nowhere.who().name, 'iPad')
+  assert.deepEqual([nowhere.who().name, nowhere.isKept(), said.at(-1)], ['iPad', false, 'gamesCameraFileFailed'])
   mkdirSync(join(dir, 'missing'))
 })
 

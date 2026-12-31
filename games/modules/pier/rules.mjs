@@ -305,7 +305,7 @@ function common(state, seats, house) {
     last: isLast(state),
     off: state.off,
     lost: isLost(state, { seats, house }),
-    house: house && { name: house.name, doing: house.doing, ...(house.isNew ? { isNew: true } : {}) },
+    house: house && { rev: house.rev, name: house.name, doing: house.doing, ...(house.isNew ? { isNew: true } : {}) },
     pill: ['run', 'rest'].includes(state.step) ? `Run ${state.run} of ${RUNS}` : '',
   }
 }

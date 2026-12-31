@@ -33,6 +33,7 @@ const spy = apple => `(() => {
   Object.defineProperty(navigator, 'vendor', { value: 'Apple Computer, Inc.' })
   navigator.permissions.query = async () => ({ state: 'prompt' })
 })()`
+const scan = ({ hub: { camera } }) => camera.giveCode(camera.who()?.rev ?? null).code // The one on the screen now, as whoever scans it.
 const says = text => `document.body.innerText.includes(${JSON.stringify(text)})`
 const press = text => `(() => { const node = [...document.querySelectorAll('button, a')].find(node => !node.disabled && node.offsetParent && node.innerText.includes(${JSON.stringify(text)})); node?.click(); return Boolean(node) })()`
 const SIZES = [[320, 568], [390, 844], [844, 390]]
@@ -64,7 +65,7 @@ async function open(t) {
   return {
     server, tv, phone, page, room, shot,
     ipad: (code, more) => page({ width: 1024, height: 768, mobile: true, agent: IPAD, url: `${server.guestUrl}/camera${code ? `#${code}` : ''}`, ...more }),
-    code: () => server.hub.camera.giveCode().code, // The same one again, as whoever scans it.
+    code: () => scan(server),
     step: () => room().game?.state?.step ?? null,
     camera: () => room().game?.state?.camera ?? null,
     start: game => run({ type: 'start-game', tokenHash: room().players[0].tokenHash, game }),
@@ -174,7 +175,7 @@ test('the first camera game with none: the TV shows how, with a code that adds i
   const all = await open(t)
   if (!all) return
   const { server, tv, phone, ipad, page, room, shot, step, camera, start, end } = all
-  const scanned = () => `${server.guestUrl}/camera#${server.hub.camera.giveCode().code}`
+  const scanned = () => `${server.guestUrl}/camera#${scan(server)}`
   const shown = () => tv.run(`document.querySelectorAll('.house-code path, [data-qr] path').length`)
   assert.equal(await shown(), 0)
   start('reach')

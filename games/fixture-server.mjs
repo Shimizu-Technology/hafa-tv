@@ -37,6 +37,7 @@ export async function startFixtureServer({
   photos,
   howToMs = 0,
   sharedPeer = null, // The address phones over Tailscale have. Not known: nobody is at home for the camera.
+  cameraFile, // Where the house's camera stays: createCameraFile(). Without, it's forgotten with the server.
   cameraAssets = [], // What camera/assets.mjs loads. Without: no camera page, as on a server without the body model.
 } = {}) {
   const content = loadContent()
@@ -77,7 +78,7 @@ export async function startFixtureServer({
     autoTimer: !manualClock,
     sseHeaders: GAME_SECURITY_HEADERS,
     report: event => console.error(event),
-    houseCamera: guestAssets.has('/camera') ? createHouseCamera({ now: nowMs }) : null,
+    houseCamera: guestAssets.has('/camera') ? createHouseCamera({ now: nowMs, ...(cameraFile && { file: cameraFile }) }) : null,
     cameraQr: code => cameraQr(encodeAny, guestUrl, code),
     onRoomClosed: () => {
       if (closed || restartDelayMs === null || restartDelayMs < 0) return

@@ -15,14 +15,16 @@ const CAMERA_OFF_MS = 5 * 60_000
 const CAMERA_CODE_MS = 60_000 // One is good for two minutes at least.
 const CAMERA_SURE_MS = 4_000
 // This very phone is the camera, and "Pick a game" on the camera's page led here with #camera. So it goes back there by
-// itself when a camera game waits, and says so until then. Only this tab knows, and only until the camera is on elsewhere.
+// itself when a camera game waits, and says so until then. Only this tab knows, and only as long as the server still has
+// the same camera, and it isn't on elsewhere.
 const CAMERA_HERE = 'hafa-camera-here'
 const CAMERA_STATES = { ready: 'Ready under the TV', on: 'On now', tap: 'Tap it once', asleep: 'Asleep. Open Hafa TV on it' }
 
 export function cameraRow({ api, awake, viewer, openModal, closeModal, onAccessLost, onChange }) {
   const place = node('div', '', 'games-camera')
   place.hidden = true
-  let camera = null // { off } or { off, name, doing, wanted, url }
+  let camera = null // { off } or { off, rev, name, doing, wanted, url }. `rev` says which one it is.
+  let failed = false // Nobody could tell yet, so the next look is soon.
   let drawnKey = ''
   let timer = null
   let looking = false
@@ -30,28 +32,28 @@ export function cameraRow({ api, awake, viewer, openModal, closeModal, onAccessL
   let turn = 0 // An answer from before a change says nothing any more.
   let sheet = null
 
-  if (location.hash === '#camera') {
-    keepHere(true)
-    history.replaceState(null, '', location.pathname)
-  }
+  let arrived = location.hash === '#camera'
+  if (arrived) history.replaceState(null, '', location.pathname)
   function isHere() {
-    try { return sessionStorage.getItem(CAMERA_HERE) === 'yes' } catch { return false }
+    try { return Boolean(camera?.rev) && sessionStorage.getItem(CAMERA_HERE) === camera.rev } catch { return false }
   }
-  function keepHere(on) {
-    try { on ? sessionStorage.setItem(CAMERA_HERE, 'yes') : sessionStorage.removeItem(CAMERA_HERE) } catch {}
+  function keepHere(rev) {
+    try { rev ? sessionStorage.setItem(CAMERA_HERE, rev) : sessionStorage.removeItem(CAMERA_HERE) } catch {}
   }
 
   function hear(answer) {
     const before = camera
     camera = answer
-    if ((before?.name && !answer.name) || (before?.doing === 'asleep' && answer.doing !== 'asleep')) keepHere(false)
+    failed = false
+    if (arrived) keepHere(answer.rev)
+    else if (before?.doing === 'asleep' && answer.doing !== 'asleep') keepHere(null)
+    arrived = false
     // Not in a game that waited already: whoever left the camera's page in the middle of one means it.
-    if (isHere() && answer.name && before?.wanted === false && answer.wanted) location.assign(answer.url)
+    if (isHere() && before?.wanted === false && answer.wanted) location.assign(answer.url)
     draw()
     // Added, changed or removed while the sheet is open: done.
-    if (sheet && sheet.name !== nameKey()) closeSheet()
+    if (sheet && (sheet.of !== (answer.rev ?? null) || answer.off)) closeSheet()
   }
-  const nameKey = () => String(camera?.name) + Boolean(camera?.off)
 
   async function look() {
     clearTimeout(timer)
@@ -64,19 +66,22 @@ export function cameraRow({ api, awake, viewer, openModal, closeModal, onAccessL
         if (!stopped && mine === turn) hear(answer)
       } catch (error) {
         if (!stopped && error.message === 'access-denied') await onAccessLost()
-        else if (!stopped && mine === turn && !camera) hear({ off: true }) // The next look asks again.
+        else if (!stopped && mine === turn && !camera) {
+          hear({ off: true }) // The page needn't wait for it.
+          failed = true
+        }
       } finally {
         looking = false
       }
       if (stopped) return
     }
     clearTimeout(timer)
-    timer = setTimeout(look, camera?.off ? CAMERA_OFF_MS : CAMERA_POLL_MS)
+    timer = setTimeout(look, camera?.off && !failed ? CAMERA_OFF_MS : CAMERA_POLL_MS)
   }
 
   function draw() {
     place.hidden = !camera || camera.off
-    const here = isHere() && Boolean(camera?.name)
+    const here = isHere()
     const key = JSON.stringify([camera?.off, camera?.name, camera?.doing, here])
     if (key === drawnKey) return
     drawnKey = key
@@ -103,7 +108,7 @@ export function cameraRow({ api, awake, viewer, openModal, closeModal, onAccessL
   const thisOne = () => /iPad/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1) ? 'this iPad' : 'this phone'
 
   function openSheet(opener) {
-    const { name, url: page } = camera
+    const { rev, name, url: page } = camera
     const title = node('h2', name ? 'Change the camera' : 'Add a camera')
     title.id = 'dialog-title'
     title.tabIndex = -1
@@ -115,13 +120,13 @@ export function cameraRow({ api, awake, viewer, openModal, closeModal, onAccessL
     use.dataset.control = 'camera-use'
     const content = box(title, node('p', 'Scan this with the phone or iPad that will stand under the TV. Hafa TV remembers it.'), code, says, use)
     content.classList.add('camera-sheet')
-    const mine = sheet = { name: nameKey(), content, codeTimer: null, sureTimer: null, url: null }
+    const mine = sheet = { of: rev, content, codeTimer: null, sureTimer: null, url: null }
     const isOpen = () => sheet === mine && !stopped && content.isConnected
 
     async function getCode() {
       clearTimeout(mine.codeTimer)
       try {
-        const { url } = await api('/api/games/camera/code', {})
+        const { url } = await api('/api/games/camera/code', { of: mine.of })
         if (!isOpen()) return null
         if (url !== mine.url) code.replaceChildren(qrSvg(url, { label: 'QR code that adds the camera' }))
         mine.url = url
@@ -132,6 +137,7 @@ export function cameraRow({ api, awake, viewer, openModal, closeModal, onAccessL
       } catch (error) {
         if (!isOpen()) return null
         if (error.message === 'access-denied') return void await onAccessLost()
+        if (error.message === 'changed') void look() // Then this sheet closes.
         code.hidden = true
         says.textContent = whyNot(error)
         mine.codeTimer = setTimeout(getCode, 3 * CAMERA_POLL_MS)
@@ -146,7 +152,7 @@ export function cameraRow({ api, awake, viewer, openModal, closeModal, onAccessL
       use.disabled = false
     }
     if (name) content.append(removeButton(name, mine, says))
-    openModal(opener, content, { needs: 'games', focus: () => title.focus({ preventScroll: true }) })
+    openModal(opener, content, { needs: 'games', discard: forgetSheet, focus: () => title.focus({ preventScroll: true }) })
     void getCode()
   }
 
@@ -163,12 +169,13 @@ export function cameraRow({ api, awake, viewer, openModal, closeModal, onAccessL
       remove.disabled = true
       turn += 1
       try {
-        const answer = await api('/api/games/camera/remove', {})
+        const answer = await api('/api/games/camera/remove', { of: mine.of })
         turn += 1
         if (!stopped) hear(answer)
       } catch (error) {
         if (stopped) return
         if (error.message === 'access-denied') return void await onAccessLost()
+        if (error.message === 'changed') void look()
         says.textContent = whyNot(error)
       }
       remove.disabled = false
@@ -181,16 +188,22 @@ export function cameraRow({ api, awake, viewer, openModal, closeModal, onAccessL
   function whyNot(error) {
     if (error.status === undefined) return 'Can’t reach Hafa TV. Trying again.'
     if (error.message === 'home-only') return 'Adding a camera works on the home Wi-Fi.'
+    if (error.message === 'changed') return 'Somebody else just changed the camera.'
+    if (error.message === 'not-saved') return 'Hafa TV couldn’t save that, so nothing changed. Try again in a moment.'
     if (error.message === 'slow-down') return 'Wait a minute and try again.'
     return 'The games service isn’t answering. Try again in a moment.'
   }
 
+  // Nothing that was asked for it counts any more, however it was closed.
+  function forgetSheet() {
+    clearTimeout(sheet?.codeTimer)
+    clearTimeout(sheet?.sureTimer)
+    sheet = null
+  }
   function closeSheet() {
     if (!sheet) return
-    const { content, codeTimer, sureTimer } = sheet
-    clearTimeout(codeTimer)
-    clearTimeout(sureTimer)
-    sheet = null
+    const { content } = sheet
+    forgetSheet()
     closeModal(content)
   }
 

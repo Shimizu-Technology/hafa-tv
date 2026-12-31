@@ -312,16 +312,17 @@ export function farAnswer(far, path, body) {
 
 // The house's camera (house-camera.mjs), for a page that may run games: the control server is who makes sure of that.
 // Not in ROUTES: no room has to be open for it. `off` is a server without the camera's page, `wanted` a camera game
-// that waits for one. The code is in the one
-// answer to whoever asked for it, and in no other.
+// that waits for one. The code is in the one answer to whoever asked for it, and in no other. `of` is the `rev` of the
+// camera that somebody changes or removes, and null when there was none.
+const CAMERA_FIELDS = { of: value => value === null || isText(value) }
 const CAMERA_ROUTES = new Map([
-  ['/camera/code', { fields: {}, run: camera => ({ code: camera.giveCode().code }) }],
-  ['/camera/remove', { fields: {}, run: camera => { camera.remove(); return cameraState(camera) } }],
+  ['/camera/code', { fields: CAMERA_FIELDS, act: (camera, { of }) => camera.giveCode(of), reply: (_camera, { code }) => ({ code }) }],
+  ['/camera/remove', { fields: CAMERA_FIELDS, act: (camera, { of }) => camera.remove(of), reply: cameraState }],
 ])
 function cameraState(camera) {
   if (!camera) return { off: true }
   const who = camera.who()
-  return { off: false, name: who?.name ?? null, doing: who?.doing ?? null, wanted: camera.isWanted() }
+  return { off: false, rev: who?.rev ?? null, name: who?.name ?? null, doing: who?.doing ?? null, wanted: camera.isWanted() }
 }
 
 const fits = ({ fields }, body) =>
@@ -505,8 +506,9 @@ export async function startControlLink({
     }
     hub.tick()
     if (CAMERA_ROUTES.has(path)) {
-      if (hub.camera) sendJson(req, res, 200, route.run(hub.camera))
-      else sendJson(req, res, 409, { error: 'not-now' })
+      const result = hub.camera ? route.act(hub.camera, body) : { ok: false, code: 'not-now' }
+      if (result.ok) sendJson(req, res, 200, route.reply(hub.camera, result))
+      else sendJson(req, res, 409, { error: result.code })
       return
     }
     if (route === PASS_ROUTE) {

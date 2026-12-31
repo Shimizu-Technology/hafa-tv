@@ -25,6 +25,8 @@ import { person } from './photo-library.fixture.mjs'
 const CAMERA = ['--ignore-certificate-errors', '--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream']
 const IPAD = 'Mozilla/5.0 (iPad; CPU OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1'
 const IPHONE = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1'
+// The code that's on the screen now, as whoever scans it.
+const scan = camera => camera.giveCode(camera.who()?.rev ?? null).code
 const says = text => `document.body.innerText.includes(${JSON.stringify(text)})`
 const row = `document.querySelector('[data-control="games-camera"]')`
 const reads = (doing, text) => `${row}?.dataset.doing === '${doing}' && ${row}.innerText.includes(${JSON.stringify(text)})`
@@ -119,7 +121,7 @@ test('added, ready, still there after the games service starts again, asleep, an
   await fits(phone, 'add')
 
   // Whoever scans it opens this address.
-  const ipad = await page({ width: 1024, height: 768, agent: IPAD, url: `${house.gamesUrl}camera#${house.games.hub.camera.giveCode().code}` })
+  const ipad = await page({ width: 1024, height: 768, agent: IPAD, url: `${house.gamesUrl}camera#${scan(house.games.hub.camera)}` })
   await phone.until(`!document.querySelector('dialog[open]')`, 'the sheet closes by itself')
   await phone.until(reads('tap', 'Tap it once'))
   await allow(ipad)
@@ -184,7 +186,7 @@ test('in WebKit: ready by itself where Safari may always use the camera, one tap
   const tv = await open({ width: 1280, height: 720 })
   const house = await family(t, someone, url => tv.goto(url ?? 'about:blank').catch(() => {}))
   const { camera } = house.games.hub
-  const scanned = () => `${house.gamesUrl}camera#${camera.giveCode().code}`
+  const scanned = () => `${house.gamesUrl}camera#${scan(camera)}`
   const isCamera = (name, doing) => until(() => camera.who()?.name === name && camera.who().doing === doing, `${name} ${doing}`)
   const text = (page, words) => page.getByText(words).first().waitFor({ timeout: 15_000 })
 

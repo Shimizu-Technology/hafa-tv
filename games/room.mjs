@@ -66,7 +66,7 @@
 //   Only server.mjs sends this one, when the list of family photos changed:
 //   - { type: 'photos', photos }
 //   Only stream.mjs sends these two, about the house's camera (house-camera.mjs). It has no seat:
-//   - { type: 'house-camera', camera }              (null, or { name, doing, isNew? }, whenever that changes)
+//   - { type: 'house-camera', camera }              (null, or { rev, name, doing, isNew? }, whenever that changes)
 //   - { type: 'house-act', stage, action, fields }  (what its own page asks for: `camera` and `again`)
 //   Only games/far/ sends this one, and a `join` with `far: true`: somebody plays from far away:
 //   - { type: 'far', open }
@@ -649,7 +649,7 @@ export function createRoomState({ now, random, packs: rawPacks, avatars = DEFAUL
     howToMs,
     nobodyMs,
     leavingAt: null,
-    house: undefined, // The house's camera: { name, doing }, null for none, or undefined where the server has no camera page.
+    house: undefined, // The house's camera: { rev, name, doing }, null for none, or undefined where the server has no camera page.
     photos, // Names and years to be guessed: in no view, no answer and no event.
     used, // What each game has used up (module-game.mjs). Still here once closed, for the next room. In no view and no answer.
     kept: {}, // What each game keeps for its next start in this room only (module-game.mjs). In no view and no answer.

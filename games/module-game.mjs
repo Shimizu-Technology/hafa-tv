@@ -196,7 +196,7 @@ export function moduleGame({ manifest, rules, data = {}, year = yearNow }) {
   // Only for a game in front of a camera, and only where the server has the camera's page.
   const hasCamera = Boolean(manifest.body) || id === 'pier'
   const houseSeat = camera => (camera
-    ? Object.freeze({ id: HOUSE, name: camera.name, doing: camera.doing, away: camera.doing === 'asleep', ...(camera.isNew ? { isNew: true } : {}), colorSlot: null, little: false })
+    ? Object.freeze({ id: HOUSE, rev: camera.rev, name: camera.name, doing: camera.doing, away: camera.doing === 'asleep', ...(camera.isNew ? { isNew: true } : {}), colorSlot: null, little: false })
     : null)
   const houseFor = state => (hasCamera ? { house: houseSeat(state.house) } : {})
   const seatOf = (player, hostId) => Object.freeze({
@@ -489,7 +489,9 @@ export function moduleGame({ manifest, rules, data = {}, year = yearNow }) {
         const { [HOUSE]: _, ...lastActs } = next.game.lastActs // Nothing said by this one is an answer to the next.
         return { ...next, game: { ...next.game, lastActs } }
       },
+      // Its page turns it on and off, and both arms up in front of it go on. Nothing else is for it to choose.
       houseAct(state, command, now, random, events) {
+        if (!['camera', 'again'].includes(command.action)) return { ok: false, status: 403, code: 'not-you' }
         return this.act(state, houseSeat(state.house), command, now, random, events)
       },
       housePhone: (state, now) => ({ game: id, title, panel: phonePanel(state, houseSeat(state.house), now) }),

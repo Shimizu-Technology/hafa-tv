@@ -267,7 +267,7 @@ export function bodyGame({ sit, seconds, unit, thumb = false, begin, play, show,
       last: isLast(state),
       off: state.off,
       lost: isLost(state, { seats, house }),
-      house: house && { name: house.name, doing: house.doing, ...(house.isNew ? { isNew: true } : {}) },
+      house: house && { rev: house.rev, name: house.name, doing: house.doing, ...(house.isNew ? { isNew: true } : {}) },
       unit,
       pill: ['play', 'rest'].includes(state.step) ? `Round ${state.round} of ${ROUNDS}` : '',
     }

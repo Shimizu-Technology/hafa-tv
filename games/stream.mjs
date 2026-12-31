@@ -989,11 +989,16 @@ export function createRoomHub({
     endStreamSafely(stream, false)
   }
 
+  const refusedChange = code => ({ ok: false, status: 409, code })
+
+  // First for good, and only then anybody hears of it.
   function removeCamera() {
+    const why = houseCamera.remove()
+    if (why) return refusedChange(why)
     dropCamera('removed')
     live.letGo(HOUSE)
-    houseCamera.remove()
     houseChanged()
+    return { ok: true, status: 200 }
   }
 
   // Takes the place of whichever there was. The room hears of each of them by itself.
@@ -1001,6 +1006,7 @@ export function createRoomHub({
     const isSame = houseCamera.isMine(digest)
     const had = houseCamera.who() !== null
     const why = houseCamera.add(digest, code, name)
+    if (why === 'not-saved') return refusedChange(why)
     if (why) return { ok: false, status: why === 'bad-name' ? 400 : 404, code: why }
     if (had && !isSame) {
       dropCamera('removed')
@@ -1008,29 +1014,30 @@ export function createRoomHub({
       if (room && room.getState().status !== 'closed') dispatch({ type: 'house-camera', camera: null })
     }
     houseChanged()
-    return { ok: true, status: 200, reply: { mine: true, name } }
+    return { ok: true, status: 200, reply: { mine: true, name, kept: houseCamera.isKept() } }
   }
 
-  // From a player's phone: whoever chooses the games, or anybody at home while a game waits and there's no camera.
-  function cameraCode(tokenHash, connection) {
+  // From a player's phone: whoever chooses the games, or anybody at home while a game waits and there's no camera. `of` is
+  // the camera the new one is for, or null for none: what somebody's page still shows takes no other's place.
+  function cameraCode(tokenHash, connection, of) {
     if (!room) return { ok: false, status: 410, code: 'room-closed' }
     const check = checkPlayerConnection(tokenHash, connection)
     if (!check.ok) return check
     const mayRun = check.player.id === room.getState().hostId
     if (isFar(check.player) || (!mayRun && (houseCamera.who() || !waitsForCamera()))) return { ok: false, status: 403, code: 'not-host' }
+    if (!houseCamera.isIt(of)) return refusedChange('changed')
     const { code, msLeft } = houseCamera.giveCode(mayRun)
     tellCode()
     schedule()
     return { ok: true, status: 200, reply: { code, msLeft, qr: cameraQr(code) } }
   }
 
-  function removeCameraFrom(tokenHash, connection) {
+  function removeCameraFrom(tokenHash, connection, of) {
     if (!room) return { ok: false, status: 410, code: 'room-closed' }
     const check = checkPlayerConnection(tokenHash, connection)
     if (!check.ok) return check
     if (isFar(check.player) || check.player.id !== room.getState().hostId) return { ok: false, status: 403, code: 'not-host' }
-    removeCamera()
-    return { ok: true, status: 200 }
+    return houseCamera.isIt(of) ? removeCamera() : refusedChange('changed')
   }
 
   function openCameraStream(digest, req, res, { onOpen = null } = {}) {
@@ -1094,17 +1101,17 @@ export function createRoomHub({
     },
     stop(digest) {
       if (!houseCamera.isMine(digest)) return { ok: false, status: 403, code: 'not-camera' }
-      removeCamera()
-      return { ok: true, status: 200 }
+      return removeCamera()
     },
     // For the family's page, which knows by itself who may ask (control-link.mjs).
-    giveCode() {
+    giveCode(of) {
+      if (!houseCamera.isIt(of)) return refusedChange('changed')
       const given = houseCamera.giveCode(true)
       tellCode()
       schedule()
-      return given
+      return { ok: true, ...given }
     },
-    remove: removeCamera,
+    remove: of => (houseCamera.isIt(of) ? removeCamera() : refusedChange('changed')),
   }
 
   // Whose picture it is: the seat's, or the house's camera.

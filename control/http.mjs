@@ -582,11 +582,11 @@ export const controlRoutes = new Map(Object.entries({
       return prepared
     }),
     secret: true,
-    act: ({ games, recheck }, signal) => games.cameraCode({ signal, recheck })
+    act: ({ prepared, games, recheck }, signal) => games.cameraCode(prepared, { signal, recheck })
   },
   '/api/games/camera/remove': {
     ...write('games', ({ data, identity, store }) => store.prepareCameraRemove(data, identity)),
-    act: ({ games, recheck }, signal) => games.removeCamera({ signal, recheck })
+    act: ({ prepared, games, recheck }, signal) => games.removeCamera(prepared, { signal, recheck })
   },
   // Whoever may start games hears that an evening is open and until when. The rest never leaves here for them.
   '/api/games/far': {
