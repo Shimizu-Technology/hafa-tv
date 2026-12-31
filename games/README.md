@@ -56,8 +56,8 @@ More, apart from the state, so a control server from before them never meets a f
 | `GET /far` | How an evening with players far away stands, without its link: `phase`, `msLeft`, `names`, `hasLink`, `linkNo`, `noLinkMs`, `doorIsFull`, `knocks`, `guests`, `ended`. Only `{ phase: 'off' }` without `HAFA_GAMES_FAR` |
 | `POST /far/open`: `names`, `/far/close`, `/far/new-link`, `/far/names`: `show`, `/far/let-in`: `id`, `/far/remove`: `id` | The same, afterwards. 409 with `not-set-up`, `already`, `no-line`, `unknown`, `full` or `not-now`. Only the control server knows who may do it |
 | `POST /far/link` | `{ link }`, for whoever shares it. No other answer holds it |
-| `GET /camera` | The house's camera: `{ off: false, name, doing, wanted }`. `name` and `doing` are `null` without one, and `wanted` says that a camera game waits. `{ off: true }` on a server without the camera's page |
-| `POST /camera/code`, `/camera/remove` | `{ code }`, for one device and good for five minutes. No other answer holds it. And the same as `/camera`, afterwards |
+| `GET /camera` | The house's camera: `{ off: false, rev, name, doing, wanted }`. `rev` says which one it is, and all three are `null` without one, and `wanted` says that a camera game waits. `{ off: true }` on a server without the camera's page |
+| `POST /camera/code`, `/camera/remove`: `of` | `of` is the `rev` the page shows, or `null` for none: 409 `changed` when it's another one by now, and `not-saved` when the file can't be changed. `{ code }`, for one device and good for five minutes. No other answer holds it. And the same as `/camera`, afterwards |
 | `GET /seats` | `{ room, seats: { holder: playerId } }`: who the phones with a pass are in the room |
 
 A phone sends its pass to `/api/join` as `{ pass, avatar?, name?, little? }` in place of the letters, under the same limits. It gets the animal it had last time if that's free, or another one.
@@ -95,10 +95,10 @@ The camera's page has requests of its own under `/api/camera/`, with a cookie of
 |---|---|
 | `session`, `add`: `code`, `name` | Whose camera is it, and make this device the camera |
 | `stream` | What the page needs of the game that's on. `removed` and `replaced` end it |
-| `here`: `connection`, `doing` | Every 3 s, and with every change: `ready`, `tap`, `on` or `asleep` |
-| `do`, `input`, `mirror` | As a player's camera does it with `/api/do`, `/api/input` and `/api/mirror` |
+| `here`: `connection`, `doing` | Every 3 s, and with every change: `ready`, `tap`, `stuck`, `on` or `asleep` |
+| `do`, `input`, `mirror` | Only `camera` and `again`, and then as a player's camera does it with `/api/do`, `/api/input` and `/api/mirror` |
 | `stop` | It doesn't want to be the camera any more |
-| `code`, `remove` | From a player's phone, with its seat: whoever chooses the games. While a camera game waits and there's no camera, everybody at home may ask for a code |
+| `code`, `remove`: `of` | From a player's phone, with its seat: whoever chooses the games. While a camera game waits and there's no camera, everybody at home may ask for a code |
 
 In the rules of a game the camera is `house`, no player: see `module-game.mjs`. The older way, a player's seat that is the camera for one game, still works as long as there's no house camera, for pages from before it.
 

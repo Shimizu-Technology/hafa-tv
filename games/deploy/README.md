@@ -36,7 +36,7 @@ The shared folder is open for anyone to pass through (`root:wheel`, 0755). Each 
 
 Every account on the Mac can see the names, owners, modes and dates of the folders in `HafaTVShared`, as it could before, but nothing inside them. Three names are added, one more with the photos and one more with players far away.
 
-With the camera page there's one folder of the game account alone, `/private/var/db/hafa-games-state` (`_hafagames:wheel`, 0700). It holds one small file: a digest of the key of the phone or iPad that is the house camera, and a plain name for it, such as "iPad". `start` makes the folder.
+With the camera page there's one folder of the game account alone, `/private/var/db/hafa-games-state` (`_hafagames:wheel`, 0700). It holds one small file: a digest of the key of the phone or iPad that is the house camera, and a plain name for it, such as "iPad". `start` makes the folder. `gamesStateFolderWrong` in the log says that the server can't use it, and `gamesCameraFileFailed` that the file can't be read or written.
 
 ## Prepare a release
 

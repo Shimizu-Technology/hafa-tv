@@ -532,13 +532,14 @@ and an older game server, are `phase: 'off'`, and then the page shows nothing of
 **The camera** is one phone or iPad under the TV, for the games people play with
 their body ("The house camera" in `games/README.md`). Whoever has **Start games**
 sees it, adds it, changes it and removes it, in the row above the games.
-`GET /api/games/camera` says how it stands: `{ off, name, doing, wanted, url }`, and
-`{ off: true }` in a house without the camera's page and with an older game server.
+`GET /api/games/camera` says how it stands: `{ off, rev, name, doing, wanted, url }`,
+where `rev` says which one it is, and `{ off: true }` in a house without the camera's page and with an older game server.
 Then the page shows nothing of it. `POST /api/games/camera/code` gives the address
 with a code that makes one device the camera. It's for devices at home, so away from
 there the answer is 409 `home-only`, and nothing keeps it or writes it down.
 `POST /api/games/camera/remove` takes the camera away at once, and the log says who
-did. "Use this phone" opens the same address on this phone, with the way back.
+did. Both say which camera they mean (`of`: its `rev`, or `null`), and the answer is
+409 `changed` when somebody else was quicker, and `not-saved` when it can't be kept. "Use this phone" opens the same address on this phone, with the way back.
 
 The page offers every game the server lists, in two parts: with the camera and
 with phones. Opening them needs the TV service to list `game` in `actions`.
