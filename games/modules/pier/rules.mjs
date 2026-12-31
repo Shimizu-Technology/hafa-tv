@@ -202,7 +202,8 @@ export function act(state, { seats, player, action, now, house = null }) {
   if (action.type === 'camera') {
     const mine = state.camera === player.id
     if (action.on === 'no') {
-      if (!mine && !lost) return { state }
+      // Refused and not just ignored: what's taken once, the room answers from memory, also when it would work later.
+      if (!mine && !lost) return state.step === 'rest' ? { refuse: 'not-now' } : { state }
       if (state.step === 'rest' && isLast(state)) return { state: withoutCamera(state, now), window: true }
       if (state.step === 'run' && player.id === HOUSE) return { state: { ...state, closed: true } } // Only the world knows what they have.
       // The run it cuts off doesn't count as one of the six.

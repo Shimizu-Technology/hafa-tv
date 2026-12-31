@@ -400,6 +400,28 @@ test('a sheet that was open while somebody else added or changed the camera take
   assert.deepEqual([(await next.ask('/api/camera/session')).mine, (await first.ask('/api/camera/session')).mine], [true, false])
 })
 
+test('a server that stood still waits for its next word once, and one that is always late still hears silence', () => {
+  let time = 0
+  const camera = createHouseCamera({ now: () => time })
+  camera.add('a'.repeat(64), camera.giveCode(true).code, 'iPad')
+  camera.opened('one')
+  camera.says('one', 'ready')
+  for (let i = 0; i < 3; i++) { // The whole computer was asleep.
+    time += 60_000
+    camera.waitLonger(4_000)
+    assert.equal(camera.check(), null)
+    time += 3_000
+    camera.says('one', 'ready')
+  }
+  const spoke = time
+  while (camera.check() === null) {
+    time += 500
+    camera.waitLonger(4_000)
+    assert.ok(time - spoke < 12_000, 'nobody ever hears that it went')
+  }
+  assert.equal(camera.who().doing, 'asleep')
+})
+
 test('a code is good for as long as whoever got it was told, also when the TV shows a newer one by then', () => {
   let time = 0
   let made = 0
@@ -557,6 +579,8 @@ test('the ones who add and remove hear when it can’t be kept', { skip: process
   assert.equal((await ipad.ask('/api/camera/stop')).error, 'not-saved')
   assert.equal((await add(device(), give(server).code)).error, 'not-saved')
   assert.equal((await ipad.says('ready')).status, 200, 'it is still the camera, and its page is still open')
+  const { device: another, add: join, server: forgets } = await open(t)
+  assert.equal((await join(another(), give(forgets).code)).kept, false, 'a server without a folder says it too')
   // Nothing to bring back: it may be the camera until the restart, and is told so.
   chmodSync(dir, 0o700)
   assert.equal((await ipad.ask('/api/camera/stop')).status, 200)

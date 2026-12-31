@@ -28,7 +28,7 @@ export const cameraQr = (encode, origin, code) => encode(`${origin}/camera#${cod
 // One small file, or only memory without a folder. What's wrong with it never keeps the server from starting, but the
 // log says so at once and not when a camera is forgotten.
 export function createCameraFile(dir, report = () => {}) {
-  if (dir === undefined || dir === null) return { read: () => null, write: () => 'kept' }
+  if (dir === undefined || dir === null) return { read: () => null, write: device => (device ? 'lost' : 'kept') }
   if (typeof dir !== 'string' || !isAbsolute(dir)) {
     report('gamesStateFolderWrong')
     return { read: () => null, write: () => 'lost' }
@@ -76,7 +76,7 @@ export function createHouseCamera({ now, file = createCameraFile(null), newCode 
   let isNew = false // It has never been on, so whoever has it still needs the pictures for setting up.
   let codes = [] // { raw, until, asked }, the newest last
   let isKept = true // A restart finds it again.
-  let line = null // { id, heardAt, doing }: its open page
+  let line = null // { id, heardAt, waited }: its open page
   let goneAt = null // The line closed without a word. For a moment nobody hears of it.
   let doing = 'asleep'
 
@@ -155,13 +155,18 @@ export function createHouseCamera({ now, file = createCameraFile(null), newCode 
     // Its own last word. True when that's news.
     says(id, next) {
       if (line?.id !== id) return false
-      line.heardAt = now()
+      Object.assign(line, { heardAt: now(), waited: false })
       if (next === undefined || next === doing) return false
       doing = next
       if (doing === 'on') isNew = false
       return true
     },
-    waitLonger(ms) { if (line) line.heardAt = Math.max(line.heardAt, now() - SILENT_MS + ms) },
+    // The server stood still, so its page gets time to speak. Once: a server that's always a little late still hears silence.
+    waitLonger(ms) {
+      const heardAt = now() - SILENT_MS + ms
+      if (!line || line.waited || line.heardAt >= heardAt) return
+      Object.assign(line, { heardAt, waited: true })
+    },
 
     nextAt() {
       const times = [goneAt === null ? Infinity : goneAt + GONE_MS, line ? line.heardAt + SILENT_MS : Infinity, ...codes.map(({ until }) => until)]

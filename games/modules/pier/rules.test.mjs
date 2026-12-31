@@ -1145,6 +1145,19 @@ test('after a "soon" that was let go, the same phone can say "soon" again in the
   }
 })
 
+test('a camera that is there is ended by nobody else, and "Choose the camera again" works once it is away', async () => {
+  const t = await startTable({ folder, players: 2 })
+  assert.ok(t.act('p1', 'camera', { on: 'soon' }).ok)
+  assert.ok(t.act('p1', 'camera', { on: 'yes' }).ok)
+  t.skip()
+  t.skip()
+  assert.deepEqual([t.state().step, t.act('p2', 'camera', { on: 'no' }).code], ['rest', 'not-now'])
+  t.lock('p1')
+  t.wait(11_000)
+  assert.ok(t.act('p2', 'camera', { on: 'no' }).ok)
+  assert.deepEqual([t.state().step, t.state().camera], ['camera', null])
+})
+
 test('after the last run a camera is turned off or lost: the rest goes on without it, and nothing runs a seventh time', () => {
   const runs = Array.from({ length: RUNS }, () => ({ by: 'p1', camera: true, cleared: 4, of: 9, kinds: [[2, 3], [1, 3], [1, 3]] }))
   const last = running({ step: 'rest', run: RUNS, runs, shown: true, breathAt: 20_000 })
