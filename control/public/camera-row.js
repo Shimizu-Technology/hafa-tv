@@ -30,6 +30,7 @@ export function cameraRow({ api, awake, viewer, openModal, closeModal, onAccessL
   let looking = false
   let stopped = false
   let turn = 0 // An answer from before a change says nothing any more.
+  let heard = 0 // How many answers there were.
   let sheet = null
 
   const arrived = /^#camera=([\w-]{8})$/.exec(location.hash)
@@ -47,6 +48,7 @@ export function cameraRow({ api, awake, viewer, openModal, closeModal, onAccessL
   function hear(answer) {
     const before = camera
     camera = answer
+    heard += 1
     failed = false
     if (before?.rev === answer.rev && before?.doing === 'asleep' && answer.doing !== 'asleep') keepHere(null)
     // Not in a game that waited already: whoever left the camera's page in the middle of one means it.
@@ -169,10 +171,14 @@ export function cameraRow({ api, awake, viewer, openModal, closeModal, onAccessL
       mine.sureTimer = null
       remove.disabled = true
       turn += 1
+      const before = heard
       try {
         const answer = await api('/api/games/camera/remove', { of: mine.of })
         turn += 1
-        if (!stopped) hear(answer)
+        if (stopped) return
+        // A look that came in the meantime may know more: somebody already added another one.
+        if (heard === before) hear(answer)
+        else void look()
       } catch (error) {
         if (stopped) return
         if (error.message === 'access-denied') return void await onAccessLost()

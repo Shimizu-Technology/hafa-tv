@@ -1471,7 +1471,10 @@ test('control socket: /camera tells which device it is and what it does, and the
   for (const path of ['/camera/code', '/camera/remove']) {
     for (const body of [{}, { of: 1 }, { of: rev, extra: 1 }]) assert.equal((await call(path, body)).status, 400, path)
     // Somebody's page still shows none, or the one before.
-    for (const of of [null, 'x'.repeat(8)]) assert.deepEqual((await call(path, { of })), { ...(await call(path, { of })), status: 409, data: { error: 'changed' } }, path)
+    for (const of of [null, 'x'.repeat(8)]) {
+      const { status, data } = await call(path, { of })
+      assert.deepEqual([status, data], [409, { error: 'changed' }], path)
+    }
   }
   assert.equal(houseCamera.who().name, 'iPad')
   assert.deepEqual((await call('/camera/code', { of: rev })).data, { code: 'c'.repeat(12) })

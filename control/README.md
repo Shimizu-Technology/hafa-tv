@@ -474,7 +474,7 @@ the game server and the control server together.
 | `POST /api/games/end` | `{ room }` |
 | `GET /api/games/room` | |
 | `GET /api/games/camera` | |
-| `POST /api/games/camera/code`, `/api/games/camera/remove` | `{}` |
+| `POST /api/games/camera/code`, `/api/games/camera/remove` | `{ of }`: its `rev`, or `null` |
 | `POST /api/games/pass` | `{ room, guest }` |
 | `GET /api/games/tv` | |
 | `POST /api/games/tv/return` | `{}` |

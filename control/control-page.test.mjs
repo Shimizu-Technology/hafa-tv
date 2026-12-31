@@ -22831,6 +22831,25 @@ test('the camera’s sheet is about the one it showed: another iPad closes it, a
   assert.match(f.row(), /iPad is the camera/)
 })
 
+test('the answer to "Remove" takes nothing back that this page already knows better', async () => {
+  const at = { camera: IPAD_CAMERA }
+  const f = cameraPage(at)
+  await settle()
+  await f.tap(f.get('games-camera'))
+  await f.tap(f.inDialog('camera-remove'))
+  let give
+  at.answer = path => path.endsWith('/remove') ? new Promise(done => { give = done }) : undefined
+  f.inDialog('camera-remove').click()
+  await settle()
+  // Removed, and somebody added a phone at once. This page hears of it before the answer to its own tap comes.
+  at.camera = { rev: 'phone-01', name: 'iPhone', doing: 'ready' }
+  await f.screen.pass(3_100)
+  assert.match(f.row(), /iPhone is the camera/)
+  give({ ...NO_CAMERA, off: false, wanted: false, url: 'https://games.example.test:8756/camera' })
+  await settle()
+  assert.match(f.row(), /iPhone is the camera/)
+})
+
 test('"This phone is the camera" only holds for as long as the server has the same one', async () => {
   // The first answer is from before this phone was the camera, and the second from before it left the camera's page.
   const at = { camera: NO_CAMERA }
