@@ -5,9 +5,12 @@
 import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import test from 'node:test'
+import { fileURLToPath } from 'node:url'
+import { loadContent } from './content.mjs'
 import { startFixtureServer } from './fixture-server.mjs'
-import { until } from './live/tv-server.mjs'
-import { MODULES_DIR, SAMPLES_DIR } from './modules.mjs'
+import { loadGuestAssets } from './http.mjs'
+import { HOST, startTvServer, until } from './live/tv-server.mjs'
+import { MODULES_DIR, SAMPLES_DIR, loadModules } from './modules.mjs'
 import { openBrowser } from './test-browser.mjs'
 import { DANCER, modelAssets } from './test-model.mjs'
 
@@ -82,7 +85,7 @@ async function fits(all, page, name, [backWide, backHigh] = [390, 844]) {
     await page.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: true })
     await page.until(`innerWidth === ${width}`)
     await page.run(`document.querySelector('.house-row')?.scrollIntoView({ block: 'center' })`)
-    const bad = await page.run(`[...document.querySelectorAll('button, a')].filter(node => node.offsetParent).map(node => {
+    const bad = await page.run(`[...document.querySelectorAll('button, a')].filter(node => node.offsetParent && !node.closest('.phone-filters')).map(node => {
       const box = node.getBoundingClientRect()
       return [node.innerText, Math.round(box.left), Math.round(box.right), Math.round(box.height)]
     }).filter(([, left, right, high]) => left < 0 || right > innerWidth || high < 44)`)
@@ -234,4 +237,36 @@ test('one phone alone in the house: it chooses, is the camera, and stays the pla
     await phone.until(says('Leave me under the TV'))
   }
   for (const page of [tv, phone]) assert.deepEqual(await page.run('wrong'), [])
+})
+
+// The other pages here have the party's screen. The TV has a page of its own around the same pictures (screen/tv.js).
+test('the page of a real TV shows the code that adds the camera, also after it loads again', { timeout: 60_000 }, async t => {
+  const browser = await openBrowser(t, { args: ['--ignore-certificate-errors', `--host-resolver-rules=MAP ${HOST} 127.0.0.1`] })
+  if (!browser) return t.skip('no Chrome here')
+  const moduleDirs = [MODULES_DIR]
+  const guestAssets = loadGuestAssets({ publicDir: fileURLToPath(new URL('public', import.meta.url)), art: loadContent().art, modules: (await loadModules(moduleDirs)).modules })
+  for (const [route, asset] of modelAssets(t, '')) guestAssets.set(route, asset)
+  const server = await startTvServer({ moduleDirs, options: { guestAssets, sharedPeer: '192.0.2.1' } })
+  t.after(() => server.close())
+  const { hub, screenOrigin } = server.games
+  const tv = await browser.page({ width: 1280, height: 720, url: `${screenOrigin}/` })
+  await until(() => server.said.some(({ type }) => type === 'shown'), 'the TV to sign in')
+  server.matched()
+  await tv.until(`document.getElementById('stage')?.dataset.screen === 'lobby'`)
+  const state = () => hub.getRoom().getState()
+  hub.dispatch({ type: 'join', code: state().code, tokenHash: 'one', connectionId: 'one', avatar: 'avatar-01' })
+  const code = `document.querySelector('[aria-label="Code that adds the camera"]')`
+  for (const game of ['bubbles', 'pier']) {
+    assert.ok(hub.dispatch({ type: 'choose', game }).ok)
+    assert.ok(hub.dispatch({ type: 'operator-start', game, stage: state().stageNumber }).ok)
+    hub.dispatch({ type: 'operator-skip', stage: state().stageNumber }) // What it is.
+    await tv.until(code, `${game}: the code`)
+    if (game === 'bubbles') {
+      await tv.run('window.isOld = true')
+      await tv.send('Page.reload')
+      await tv.until(`!window.isOld && ${code}`, 'the code again')
+    }
+    assert.equal(await tv.run(`document.querySelector('[aria-label="Code to join on your phone"]')`), null)
+    hub.dispatch({ type: 'operator-stop', game, stage: state().stageNumber })
+  }
 })

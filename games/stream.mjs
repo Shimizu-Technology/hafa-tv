@@ -789,7 +789,7 @@ export function createRoomHub({
     res.once?.('error', onClose)
     req?.once?.('close', onClose)
     screenStream = stream
-    codeOnTv = null
+    codeOnTv = undefined // It may still have one from before its line broke, so it's told either way.
     ensureBeatSchedule(time)
 
     if (room && room.getState().status !== 'closed') {
