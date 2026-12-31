@@ -62,6 +62,22 @@ const seatsText = ({ plays, min, max }) => plays ?? (min === max ? players(min) 
 // null when there's none anywhere.
 const pictureOf = ({ id, picture }) => picture === undefined ? '/game-icons/' + id + '.svg' : picture
 
+// A game's picture, or its first letter. It's drawn again when its address changes: a new one may come a moment later.
+function drawPicture(node, picture, game) {
+  const address = pictureOf(game)
+  if (picture.dataset.address === String(address)) return
+  picture.dataset.address = address
+  const letter = (game.title ?? 'G').slice(0, 1)
+  if (!address) return void (picture.textContent = letter)
+  const image = node('img')
+  image.alt = ''
+  image.draggable = false
+  image.width = image.height = 96
+  image.addEventListener('error', () => { if (picture.dataset.address === String(address)) picture.textContent = letter })
+  image.src = address
+  picture.replaceChildren(image)
+}
+
 function shortReason(game) {
   if (game.why === 'players') return 'Needs ' + players(game.min)
   if (game.why === 'words') return 'Needs words'
@@ -857,7 +873,7 @@ export function gamesScreen({
   const filterButtons = new Map(GAMES_FILTERS.map(({ key, label }) => {
     const control = button(label, () => {
       filter = key
-      renderFilters(drawn)
+      renderFilters()
       control.scrollIntoView?.({ block: 'nearest', inline: 'center' }) // It may be half behind the edge.
     }, 'games-filter')
     control.dataset.control = 'games-filter:' + key
@@ -876,6 +892,7 @@ export function gamesScreen({
   const wall = node('div', '', 'games-wall')
   const cards = new Map()
   let sections = [] // { section, games }: one with the camera, one with phones
+  let wallGames = [] // What the wall shows, also while a look takes long.
   let wallKey = ''
   const optionsHeading = node('h2')
   const optionsList = node('div', '', 'games-options-list')
@@ -1035,19 +1052,6 @@ export function gamesScreen({
     if (button.getAttribute('aria-pressed') !== String(on)) button.setAttribute('aria-pressed', String(on))
   }
 
-  function drawPicture(picture, { title }, address) {
-    if (picture.dataset.address === String(address)) return
-    picture.dataset.address = address
-    if (!address) return void (picture.textContent = title.slice(0, 1))
-    const image = node('img')
-    image.alt = ''
-    image.draggable = false
-    image.width = image.height = 96
-    image.addEventListener('error', () => { picture.textContent = title.slice(0, 1) })
-    image.src = address
-    picture.replaceChildren(image)
-  }
-
   // Camera or phone, to see and to hear.
   function drawUses(mark, uses) {
     if (mark.dataset.uses === uses) return
@@ -1063,6 +1067,7 @@ export function gamesScreen({
     const details = node('span', '', 'games-card-details')
     const line = node('span', '', 'games-card-line')
     line.append(mark, details)
+    const missing = node('span', '', 'games-card-missing')
     const card = guardedButton('', 'games-choose:' + id, opener => {
       const game = gameById(drawn, id)
       if (!game) return
@@ -1077,8 +1082,8 @@ export function gamesScreen({
         missed = view.feedback
       }
     })
-    card.append(picture, node('span', title, 'games-card-title'), line, tick)
-    return { card, picture, mark, details }
+    card.append(picture, node('span', title, 'games-card-title'), line, missing, tick)
+    return { card, picture, mark, details, missing }
   }
 
   // What a game still needs, and for whoever may do something about it the way there.
@@ -1113,15 +1118,17 @@ export function gamesScreen({
   }
 
   // A filter without games isn't offered. The one chosen stays while the page is open.
-  function renderFilters(state) {
-    const some = GAMES_FILTERS.filter(({ has }) => state.games.some(has))
+  function renderFilters() {
+    const some = GAMES_FILTERS.filter(({ has }) => wallGames.some(has))
+    const focused = document.activeElement
     const { key: current, has } = some.find(({ key }) => key === filter) ?? some[0]
     for (const [key, control] of filterButtons) {
       control.hidden = !some.some(item => item.key === key)
       setPressed(control, key === current)
+      if (control.hidden && control === focused) filterButtons.get('all').focus({ preventScroll: true })
     }
     for (const { section, games } of sections) {
-      for (const { id } of games) cards.get(id).card.hidden = !has(gameById(state, id))
+      for (const game of games) cards.get(game.id).card.hidden = !has(game)
       section.hidden = games.every(({ id }) => cards.get(id).card.hidden)
     }
     guard.syncAll()
@@ -1166,18 +1173,20 @@ export function gamesScreen({
             return { section, games }
           })
         wall.replaceChildren(...sections.map(({ section }) => section))
-        renderFilters(state)
+        wallGames = state.games
+        renderFilters()
       })
     }
     const waiting = view.changes.findLast(item => item.command === 'choose')?.payload.game
     for (const game of state.games) {
-      const { card, picture, mark, details } = cards.get(game.id)
-      drawPicture(picture, game, pictureOf(game))
+      const { card, picture, mark, details, missing } = cards.get(game.id)
+      drawPicture(node, picture, game)
       if (game.uses) drawUses(mark, game.uses)
       // Before anybody is in, too few players says nothing about a game.
       const enough = !state.room?.players.length || (view.passes && countWithMe(state.room) >= game.min)
       const grey = !game.ok && !(game.why === 'players' && enough)
-      setTextIfChanged(details, grey ? shortReason(game) : seatsText(game))
+      setTextIfChanged(details, seatsText(game))
+      setTextIfChanged(missing, canChoose(game) ? '' : shortReason(game)) // Too few players: how many play, in grey, says it.
       setPressed(card, game.id === state.chosen)
       if (canChoose(game)) card.removeAttribute('aria-haspopup')
       else card.setAttribute('aria-haspopup', 'dialog')
@@ -1411,7 +1420,7 @@ export function gamesScreen({
     if (roomPanel.hidden) return
     const inLobby = !room || room.status === 'lobby'
     const game = gameById(state, inLobby ? state.chosen : room.game)
-    if (game) drawPicture(roomPicture, game, pictureOf(game))
+    if (game) drawPicture(node, roomPicture, game)
     setTextIfChanged(roomTitle, inLobby ? 'Who’s playing?' : gameTitle(state, room.game))
     setTextIfChanged(roomStatus, !room ? GAMES_OPENING_TEXT
       : inLobby ? view.seat ? 'You’re in. Others point their camera at the TV.' : canEnter() ? 'Tap Play. Others point their camera at the TV.' : 'Point your phone’s camera at the TV to join.' : room.status === 'results' ? 'Results' : 'Playing now')
@@ -1695,15 +1704,7 @@ export function joinScreen({ main, node, panel, button, api, enterScreen, viewer
       return
     }
     const away = viewer.place === 'away'
-    if (picture.dataset.game !== open.game) {
-      picture.dataset.game = open.game
-      const image = node('img')
-      image.alt = ''
-      image.width = image.height = 96
-      image.addEventListener('error', () => { picture.textContent = (open.title ?? 'G').slice(0, 1) })
-      image.src = pictureOf({ id: open.game, picture: open.picture })
-      picture.replaceChildren(image)
-    }
+    drawPicture(node, picture, { id: open.game, title: open.title, picture: open.picture })
     setTextIfChanged(title, open.status === 'lobby' ? 'Games are open on the TV' : open.title ?? 'A game is on the TV')
     setTextIfChanged(status, away ? GAMES_AT_HOME_TEXT
       : !known.passes ? 'You need the four letters from the TV.'

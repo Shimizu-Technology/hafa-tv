@@ -239,17 +239,20 @@ test('all games on the TV: two parts, one row of filters, and Party Mix one pres
 
   // One line, nothing cut, letters that can be read from the couch.
   const filters = await page.run(`(() => {
-    const row = document.querySelector('.tv-wall-filters').getBoundingClientRect()
+    const all = document.querySelector('.tv-wall-filter').getBoundingClientRect()
+    const row = document.querySelector('.tv-wall-filters')
     return [...document.querySelectorAll('.tv-wall-filter')].filter(node => !node.hidden).map(node => {
       const box = node.getBoundingClientRect()
-      return { text: node.textContent, fits: box.top === row.top && box.right <= row.right + 1 && node.scrollWidth <= node.clientWidth, size: parseFloat(getComputedStyle(node).fontSize) }
+      return { text: node.textContent, fits: box.top === all.top && row.scrollWidth <= row.clientWidth && node.scrollWidth <= node.clientWidth, size: parseFloat(getComputedStyle(node).fontSize) }
     })
   })()`)
   assert.deepEqual(filters, ['All', 'Camera', 'Phones', 'Just me', 'Little kids', 'Teens and adults'].map(text => ({ text, fits: true, size: 24 })))
   assert.deepEqual(await page.run(`[...document.querySelectorAll('.tv-wall-tile')].filter(tile => {
-    const line = tile.querySelector('.tv-wall-count:not([hidden]), .tv-wall-reason:not([hidden])')
-    return !tile.querySelector(':scope > svg') || !line.textContent || line.scrollWidth > line.clientWidth + 1 || parseFloat(getComputedStyle(line).fontSize) < 24
-  }).map(tile => tile.textContent)`), [], 'every tile has its mark, and how many play or what it needs')
+    const lines = [tile.querySelector('.tv-wall-count'), tile.querySelector('.tv-wall-reason:not([hidden])')].filter(Boolean)
+    return !tile.querySelector(':scope > svg') || lines.some(line => !line.offsetHeight || !line.textContent || line.scrollWidth > line.clientWidth + 1 || parseFloat(getComputedStyle(line).fontSize) < 24)
+  }).map(tile => tile.textContent)`), [], 'every tile has its mark and how many play')
+  const lines = id => page.run(`[...document.querySelectorAll('[data-game-id="${id}"] .tv-wall-count, [data-game-id="${id}"] .tv-wall-reason')].filter(node => node.offsetHeight).map(node => node.textContent)`)
+  assert.deepEqual([await lines('charades'), await lines('photo')], [['2 to 8'], ['1 to 8', 'Needs photos']], 'too few players is said by the count, and what else is missing below it')
   const spoken = id => page.run(`document.querySelector('[data-game-id="${id}"]').getAttribute('aria-label')`)
   assert.equal(await spoken('mix'), 'Party Mix, chosen, uses the camera, 1 or 2 at a time')
   assert.match(await spoken('coconut'), /^Coconut Catch, played on phones, 1 to 8 players/)
@@ -285,11 +288,58 @@ test('all games on the TV: two parts, one row of filters, and Party Mix one pres
     assert.equal(await press('Down'), 'game:' + games(has)[0], id)
   }
 
-  // It stays through new views, until somebody chooses a game that isn't there.
-  await page.run(`show(${JSON.stringify(view)})`)
-  assert.deepEqual(await ids(), games(game => game.group === 'grown'))
-  await page.run(`show(${JSON.stringify({ ...view, setup: { ...view.setup, chosen: 'golf' } })})`)
-  assert.deepEqual([(await ids()).length, await page.run('remote.getFocusKey()')], [games(() => true).length, 'game:golf'])
+  // It stays, whoever chooses what, and the ring where somebody left it. Play names what's chosen.
+  const grown = games(game => game.group === 'grown')
+  const choose = (chosen, more) => page.run(`show(${JSON.stringify({ ...view, ...more, setup: { ...view.setup, chosen } })})`)
+  const now = async () => [await ids(), await page.run(`document.querySelector('.tv-wall-filter[aria-pressed="true"]').textContent`), await page.run('remote.getFocusKey()')]
+  await press('Right')
+  await choose('golf')
+  assert.deepEqual(await now(), [grown, 'Teens and adults', 'game:' + grown[1]])
+  assert.ok(await page.run(`[...document.querySelectorAll('.tv-action-bar button')].some(node => node.textContent === 'Play Island Mini Golf')`))
+  // A game that is there takes the ring along, as before.
+  await choose(grown[2])
+  assert.equal(await page.run('remote.getFocusKey()'), 'game:' + grown[2])
+
+  // The same after a game, with the ring on the first one there is.
+  await choose('golf')
+  server.hub.dispatch({ type: 'choose', game: 'golf', ahead: true })
+  const start = server.hub.dispatch({ type: 'operator-start', game: 'golf', stage: server.getRoom().getState().stageNumber })
+  assert.equal(start.ok, true)
+  await page.run(`show(${JSON.stringify(server.getRoom().view({ role: 'tv' }))})`)
+  assert.equal(await page.run(`document.querySelector('.tv-wall-filter')`), null, 'a game is on')
+  await choose('golf')
+  assert.deepEqual(await now(), [grown, 'Teens and adults', 'game:' + grown[0]])
+  assert.equal(await page.run(`document.querySelector('.tv-action-title').textContent`), view.setup.games.find(game => game.id === grown[0]).title, 'the bar is about where the ring is')
+
+  // Letters twice as big: still one line with nothing cut, and the row goes along with the ring.
+  await page.run(`document.querySelectorAll('.tv-wall-filter').forEach(node => { node.style.fontSize = '48px' })`)
+  assert.equal(await page.run(`(row => row.scrollWidth > row.clientWidth)(document.querySelector('.tv-wall-filters'))`), true, 'more than fits')
+  await press('Up', ...Array(5).fill('Left'))
+  for (let n = 0; n < 6; n++) {
+    assert.deepEqual(await page.run(`(() => {
+      const row = document.querySelector('.tv-wall-filters')
+      const chips = [...row.children]
+      const [box, ring] = [row, row.querySelector('.is-focused')].map(node => node.getBoundingClientRect())
+      return {
+        lines: new Set(chips.map(node => node.getBoundingClientRect().top)).size,
+        cut: chips.filter(node => {
+          const words = document.createRange() // A button says nothing of words that stick out.
+          words.selectNodeContents(node)
+          const [inside, box] = [words, node].map(it => it.getBoundingClientRect())
+          return inside.left < box.left || inside.right > box.right || inside.top < box.top || inside.bottom > box.bottom
+        }).map(node => node.textContent),
+        seen: ring.left >= box.left + 4 && ring.right <= box.right - 4,
+      }
+    })()`), { lines: 1, cut: [], seen: true }, `filter ${n}`)
+    await press('Right')
+  }
+
+  // Only a filter that has no game any more gives way to all of them, and a ring on it goes to All.
+  assert.equal(await page.run('remote.getFocusKey()'), 'filter:grown')
+  await page.run(`document.querySelector('.tv-wall-filter.is-focused').focus()`)
+  await page.run(`show(${JSON.stringify({ ...view, setup: { ...view.setup, chosen: 'golf', games: view.setup.games.filter(game => game.group !== 'grown') } })})`)
+  assert.deepEqual(await now(), [games(game => game.group !== 'grown'), 'All', 'filter:all'])
+  assert.equal(await page.run(`document.activeElement.textContent`), 'All')
 })
 
 test('all games on a phone: filters in one line at every size, a spoken name for each card, and by keyboard', { timeout: 60_000 }, async t => {
@@ -306,6 +356,8 @@ test('all games on a phone: filters in one line at every size, a spoken name for
   const spoken = id => page.run(`document.querySelector('[data-game-id="${id}"]').getAttribute('aria-label')`)
   assert.equal(await spoken('mix'), 'Party Mix, chosen, uses the camera, 1 or 2 at a time')
   assert.equal(await spoken('charades'), 'Charades, played on phones, 2 to 8 players, 1 more person needed')
+  const lines = id => page.run(`[...document.querySelectorAll('[data-game-id="${id}"] .phone-wall-plays, [data-game-id="${id}"] .phone-wall-reason')].filter(node => node.offsetHeight).map(node => node.textContent)`)
+  assert.deepEqual([await lines('charades'), await lines('photo')], [['2 to 8 players'], ['1 to 8 players', 'Needs photos']], 'too few players is said by the count, and what else is missing below it')
 
   for (const [width, height, size] of [[320, 568, 100], [390, 844, 100], [844, 390, 100], [1280, 800, 100], [390, 844, 200]]) {
     await page.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: width < 1000 })

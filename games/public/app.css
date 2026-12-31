@@ -2103,7 +2103,8 @@ html:has(.start-dock) {
   max-width: 100%;
 }
 
-/* How many play, or what the game still needs. */
+/* How many play, and what the game still needs. */
+.phone-wall-plays,
 .phone-wall-reason {
   max-width: 100%;
   font-size: 0.8rem;
@@ -2111,6 +2112,10 @@ html:has(.start-dock) {
   line-height: 1.2;
   color: var(--ink-muted);
   overflow-wrap: break-word;
+}
+
+.phone-wall-reason[hidden] {
+  display: none;
 }
 
 .phone-wall-tile.is-unavailable .phone-wall-reason {

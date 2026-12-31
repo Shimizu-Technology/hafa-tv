@@ -87,9 +87,9 @@
 .games-card[aria-pressed="true"] .games-card-tick { display: grid; }
 .games-grey .games-picture { filter: grayscale(1); opacity: .5; }
 .games-grey .games-card-title { color: var(--dim); }
-.games-grey .games-card-details { color: var(--ink); font-weight: 500; }
 /* Something is missing, and a tap says what to do about it. */
-.games-missing .games-card-details { color: var(--accent); font-weight: 600; }
+.games-card-missing { margin: 2px var(--s1) 0; font-size: var(--small); color: var(--accent); font-weight: 600; overflow-wrap: anywhere; }
+.games-card-missing:empty { display: none; }
 .games-waiting { outline: 2px dashed var(--accent); outline-offset: -2px; }
 
 /* --- Settings: in a sheet on a phone, beside the games on a laptop --- */

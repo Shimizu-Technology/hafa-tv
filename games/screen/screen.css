@@ -2034,19 +2034,28 @@ body {
   flex-direction: column;
 }
 
-/* All of them in one line, whatever is in it. */
+/* One row, whatever the size of the letters. It goes along with the ring, which needs the room
+ * around it. */
 .tv-wall-filters {
+  position: relative;
   display: flex;
   flex-shrink: 0;
-  margin-bottom: 8px;
+  margin: -6px 0 2px -6px;
+  padding: 6px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+
+.tv-wall-filters::-webkit-scrollbar {
+  display: none;
 }
 
 .tv-wall-filter {
-  flex: 0 1 auto;
-  min-width: 0;
-  height: 44px;
+  flex: none;
+  min-height: 44px;
   margin-right: 6px;
-  padding: 0 11px;
+  padding: 5px 10px;
   border-radius: 22px;
   background: rgba(18, 43, 62, 0.94);
   border: 2px solid rgba(255, 255, 255, 0.16);
@@ -2054,7 +2063,7 @@ body {
   font: inherit;
   font-size: 24px;
   font-weight: 700;
-  line-height: 40px;
+  line-height: 1.2;
   white-space: nowrap;
   cursor: pointer;
 }
@@ -2209,7 +2218,7 @@ body {
   flex: 1 1 0;
   min-width: 0;
   max-width: none;
-  height: 140px;
+  min-height: 140px;
   margin-right: 6px;
   padding: 3px 4px 5px 4px;
   border-radius: 14px;
@@ -2422,12 +2431,7 @@ body {
   padding: 3px 2px 5px 2px;
 }
 
-/* The wall moves, so a line may be as tall as its longest title needs. */
-.tv-wall-groups.is-many .tv-wall-tile {
-  height: auto;
-  min-height: 140px;
-}
-
+/* The wall moves, so a title may take another line. */
 .tv-wall-groups.is-many .tv-wall-title {
   -webkit-line-clamp: 3;
 }

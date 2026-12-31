@@ -11260,7 +11260,7 @@ test('twelve picture cards in the order they come, the chosen one marked, its se
   assert.equal(f.get('games-choose:coconut').children[0].textContent, 'C')
 })
 
-test('a grey card says why in words, and too few players never stops someone choosing', async () => {
+test('a grey card says how many play and what it needs, and too few players never stops someone choosing', async () => {
   const f = await openGames()
   const card = id => f.get('games-choose:' + id)
   f.games.game('photo').missing = 'photos'
@@ -11272,13 +11272,13 @@ test('a grey card says why in words, and too few players never stops someone cho
 
   await inRoom(f, 1)
   assert.ok(card('sumo').classes.has('games-grey'))
-  assert.match(card('sumo').textContent, /Needs 2 players/)
-  assert.match(card('fake').textContent, /Needs 3 players/)
-  assert.match(card('photo').textContent, /Needs photos/)
+  assert.equal(card('sumo').textContent, 'Crab Sumo2 to 8 players')
+  assert.equal(card('fake').textContent, 'Fake Answer3 to 8 players')
+  assert.equal(card('photo').textContent, 'Photo Reveal1 to 8 playersNeeds photos')
   f.games.game('photo').short = { more: 3, what: 'photos of 3 more people' }
   await f.screen.pass(1_000)
-  assert.match(card('photo').textContent, /Needs photos of 3 more people/)
-  assert.match(card('charades').textContent, /Needs words/)
+  assert.equal(card('photo').querySelector('.games-card-missing').textContent, 'Needs photos of 3 more people')
+  assert.equal(card('charades').textContent, 'Charades2 to 8 playersNeeds words')
   assert.match(card('match').textContent, /1 to 8 players/)
 
   await f.tap(card('sumo'))
@@ -11496,14 +11496,45 @@ test('a filter shows one kind of game, stays while the page is open, and is not 
   assert.equal(seen().length, 4, 'a new look keeps it')
   assert.deepEqual([chosenCard(f), f.writes()], [['match'], []], 'what is chosen stays chosen')
 
-  // Without a game for them the filter goes, and all games are there instead of none.
+  // Without a game for them the filter goes, and all games are there instead of none. Whoever stood on it is on All.
+  f.get('games-filter:grown').focus()
   for (const game of f.games.list) if (game.group === 'grown') game.group = 'everyone'
   await f.screen.pass(1_000)
   assert.deepEqual(shownFilters(f), ['All', 'Camera', 'Phones', 'Just me', 'Little kids'])
   assert.deepEqual([seen().length, f.get('games-filter:all').getAttribute('aria-pressed')], [12, 'true'])
+  assert.equal(f.screen.document.activeElement, f.get('games-filter:all'))
 
   const old = await openGames()
   assert.deepEqual(shownFilters(old), ['All', 'Little kids', 'Teens and adults'], 'a game server from before says less')
+})
+
+test('a filter works while a look takes long', async () => {
+  let gate
+  const f = gamesPage({ on: path => path === '/api/games' ? gate?.promise : undefined })
+  withFacts(f)
+  await settle()
+  gate = Promise.withResolvers()
+  await f.screen.pass(7_000)
+  assert.ok(f.screen.main.querySelector('.games-content').classes.has('games-stale'))
+  f.get('games-filter:camera').click()
+  assert.deepEqual(f.games.list.map(({ id }) => id).filter(id => !f.get('games-choose:' + id).hidden), ['canoe', 'photo'])
+})
+
+test('the picture on the join page follows its address', async () => {
+  const room = { id: 'r1', status: 'lobby', game: 'canoe', title: 'Canoe Race' }
+  const f = await openGames({ role: 'member', rights: [], on: path => path === '/api/games/room' ? {
+    passes: true, room: { ...room }, seat: null, configured: true, available: true, guestUrl: 'https://games.example.test:8756/'
+  } : undefined })
+  const picture = () => f.screen.main.querySelector('.games-room-picture')
+  assert.equal(picture().querySelector('img').src, '/game-icons/canoe.svg')
+  for (const version of ['1', '2']) {
+    room.picture = '/api/games/picture/canoe?v=' + version
+    await f.screen.pass(5_000)
+    assert.equal(picture().querySelector('img').src, room.picture)
+  }
+  room.picture = null
+  await f.screen.pass(5_000)
+  assert.equal(picture().textContent, 'C')
 })
 
 test('a game server of another version asks for an update', async () => {
@@ -12313,7 +12344,8 @@ test('with passes, whoever reads the page counts as a player and nobody hears th
   assert.doesNotMatch(f.text(), /away|Needs 1 player|Play on this phone/i)
   assert.match(f.text(), /This phone/)
   assert.equal(f.get('games-start').textContent, 'Back to the game')
-  assert.match(shown(f.get('games-choose:sumo')), /Needs 2 players/)
+  assert.ok(f.get('games-choose:sumo').classes.has('games-grey'))
+  assert.match(shown(f.get('games-choose:sumo')), /2 to 8 players/)
   assert.match(shown(f.get('games-choose:canoe')), /1 to 8 players/)
   await f.tap(f.get('games-choose:fake'))
   assert.match(f.text(), /2 more people needed: they point their camera at the TV\./)

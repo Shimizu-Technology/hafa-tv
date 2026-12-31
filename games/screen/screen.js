@@ -1210,6 +1210,7 @@
         if (wall) wall.scrollTop = wallAt
       }
       if (moveDomFocus && foundEl) showTile(foundEl, false)
+      if (foundEl) showFilter(foundEl)
       return foundEl
     }
 
@@ -1309,6 +1310,16 @@
       if (top - 6 < to) to = top - 6
       to = Math.max(0, Math.min(to, wall.scrollHeight - wall.clientHeight))
       if (Math.abs(to - wall.scrollTop) > 1 || wallMoveId !== null) moveWall(to, atOnce)
+    }
+
+    // With big letters the filters are wider than the wall. The row goes along with the ring, and shows a bit of the next.
+    var FILTER_PEEK = 48
+    function showFilter(btn) {
+      var row = mountedLobby && mountedLobby.filterRow
+      if (!row || btn.parentNode !== row) return
+      var most = btn.offsetLeft - FILTER_PEEK
+      var least = btn.offsetLeft + btn.offsetWidth + FILTER_PEEK - row.clientWidth
+      row.scrollLeft = Math.min(most, Math.max(least, row.scrollLeft))
     }
 
     function moveFocus(dir) {
@@ -1887,7 +1898,8 @@
       }
     }
 
-    // What it shows stays while the page is open. It's this screen's own: the phones have theirs.
+    // What it shows stays while the page is open, whoever chooses a game and after one too. It's this screen's own:
+    // the phones have theirs.
     var gameFilter = 'all'
     function triggerFilterActivate(id) {
       if (!mountedLobby) return
@@ -2336,6 +2348,7 @@
         wallGroupsEl: wallGroupsEl,
         wallMore: wallMore,
         shownChosen: null,
+        filterRow: filterRow,
         filterBtns: filterBtns,
         tileNodes: {},
         lastGamesSig: '',
@@ -2440,6 +2453,9 @@
       var shell = mountedLobby
       var view = currentView
       var setup = normalizeTvSetup(view)
+      var filters = filtersOf(setup.games)
+      // Only a filter that has no game any more gives way to all of them.
+      var shown = filters.filter(function (one) { return one.id === gameFilter })[0] || GAME_FILTERS[0]
       if (lastConfirmedChosen !== null && setup.chosen !== lastConfirmedChosen) {
         var tvPicked = Boolean(
           (pendingChoose && pendingChoose.id === setup.chosen) ||
@@ -2447,8 +2463,10 @@
         )
         if (!tvPicked) {
           remotePickGuard = { id: setup.chosen, at: nowMono() }
-          // The ring goes where the phone is, but not off what somebody has just pressed here: that comes next.
-          if (!pendingChoose || nowMono() - pendingChoose.sentAt > PENDING_SIGNAL_TIMEOUT_MS) {
+          // The ring goes where the phone is, but not off what somebody has just pressed here: that comes next. And not
+          // when the filter here hides that game.
+          if (!shown.has(setup.chosenGame)) remoteUsed = false
+          else if (!pendingChoose || nowMono() - pendingChoose.sentAt > PENDING_SIGNAL_TIMEOUT_MS) {
             remoteUsed = false
             if (settingsOpen) settingsReturnKey = 'game:' + setup.chosen
             else focusKey = 'game:' + setup.chosen
@@ -2461,14 +2479,12 @@
       clearStalePending(setup)
       syncLobbyPlayers(shell, view)
 
-      var filters = filtersOf(setup.games)
-      function filterNow() {
-        return filters.filter(function (one) { return one.id === gameFilter })[0] || GAME_FILTERS[0]
-      }
-      // Somebody chose a game that's hidden here, so they all come back. The same after a game.
-      if (shell.shownChosen !== setup.chosen && setup.chosenGame && !filterNow().has(setup.chosenGame)) gameFilter = 'all'
-      var shown = filterNow()
       var groups = sectionsOf(setup.games.filter(shown.has))
+      // Where the ring goes when what it was on isn't here: to the chosen game, or the first one shown.
+      var homeId = setup.chosenGame && !shown.has(setup.chosenGame) && groups.length > 0 ? groups[0].games[0].id : setup.chosen
+      if (focusKey && focusKey.indexOf('game:') === 0 && setup.games.some(function (one) { return 'game:' + one.id === focusKey && !shown.has(one) })) {
+        focusKey = 'game:' + homeId
+      }
       var gamesSig = shown.id
       for (var gIdx = 0; gIdx < groups.length; gIdx++) {
         gamesSig += '|' + groups[gIdx].id + ':' + groups[gIdx].games.map(function (one) { return one.id }).join(',')
@@ -2529,7 +2545,7 @@
             var titleEl = el('span', 'tv-wall-title', game.title)
             textStack.appendChild(titleEl)
 
-            // How many play, or what's missing, sits below the title so the picture always stays clear.
+            // How many play, and what's missing, sits below the title so the picture always stays clear.
             var countLine = el('span', 'tv-wall-count', game.count)
             textStack.appendChild(countLine)
             var reasonPill = el('span', 'tv-wall-reason', '')
@@ -2563,13 +2579,16 @@
 
       // Update every game tile IN PLACE (preserving DOM identity & focus!)
       var filterItems = []
+      var hadFocus = document.activeElement
       for (var fb = 0; fb < GAME_FILTERS.length; fb++) {
         var filterId = GAME_FILTERS[fb].id
         var filterBtn = shell.filterBtns[filterId]
         filterBtn.hidden = filters.indexOf(GAME_FILTERS[fb]) < 0
         filterBtn.setAttribute('aria-pressed', shown.id === filterId ? 'true' : 'false')
         if (!filterBtn.hidden) filterItems.push({ key: 'filter:' + filterId, el: filterBtn })
+        else if (focusKey === 'filter:' + filterId) focusKey = 'filter:all'
       }
+      var filterWent = hadFocus && hadFocus.hidden && hadFocus.parentNode === shell.filterRow
       var wallFocusRows = [filterItems]
       for (var ug = 0; ug < groups.length; ug++) {
         var rItems = []
@@ -2590,9 +2609,10 @@
           ref.btn.setAttribute('aria-pressed', isChosen ? 'true' : 'false')
           ref.btn.setAttribute('aria-disabled', gm.ok ? 'false' : 'true')
           var reasonShort = whyNotText(gm, setup.connected)
-          ref.reasonPill.textContent = reasonShort
-          ref.reasonPill.hidden = gm.ok || !reasonShort
-          ref.countLine.hidden = !ref.reasonPill.hidden
+          // Too few players: the count in grey says it.
+          var pill = gm.why === 'photos' || gm.why === 'words' ? reasonShort : ''
+          ref.reasonPill.textContent = pill
+          ref.reasonPill.hidden = !pill
           ref.chosenBadge.hidden = !isChosen
           if (ref.titleEl.textContent !== gm.title) ref.titleEl.textContent = gm.title
           var ariaLabel = gm.title + (isChosen ? ', chosen' : '') + ', ' + groups[ug].spoken + ', ' + gm.plays + (reasonShort ? ', ' + reasonShort : '')
@@ -2628,7 +2648,7 @@
       // If another screen switched to a game with no settings while settings are open, close the empty box.
       if (settingsOpen && (!setup.options || setup.options.length === 0)) {
         settingsOpen = false
-        focusKey = 'game:' + setup.chosen
+        focusKey = 'game:' + homeId
       }
 
       // Settings overlay (at most 3 rows)
@@ -2709,7 +2729,7 @@
         ensureValidFocus('settings:done', false)
       } else {
         focusRows = wallFocusRows
-        ensureValidFocus('game:' + setup.chosen, false)
+        ensureValidFocus('game:' + homeId, filterWent)
       }
       refreshNoticeNodes()
     }

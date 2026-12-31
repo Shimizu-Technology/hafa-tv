@@ -2800,8 +2800,9 @@
           iconWrap.appendChild(badge)
           tile.appendChild(iconWrap)
           const titleEl = el('span', 'phone-wall-title', gm.title)
+          const playsEl = el('span', 'phone-wall-plays', '')
           const reasonEl = el('span', 'phone-wall-reason', '')
-          tile.append(titleEl, reasonEl, makeUsesSvg(gm.uses, 'uses-icon phone-wall-uses'))
+          tile.append(titleEl, playsEl, reasonEl, makeUsesSvg(gm.uses, 'uses-icon phone-wall-uses'))
 
           tile.addEventListener('click', () => {
             const game = readSetup(state.view).games.find(one => one.id === gm.id)
@@ -2810,7 +2811,7 @@
           })
 
           grid.appendChild(tile)
-          wall.tileNodes[gm.id] = { btn: tile, badge, titleEl, reasonEl }
+          wall.tileNodes[gm.id] = { btn: tile, badge, titleEl, playsEl, reasonEl }
         }
         sec.appendChild(grid)
         wall.wallGroups.appendChild(sec)
@@ -2819,9 +2820,11 @@
     }
 
     const { filters, current } = filtersOf(setup.games, state.gameFilter)
+    const focused = document.activeElement
     for (const { id } of GAME_FILTERS) {
       wall.filterBtns[id].hidden = !filters.some(filter => filter.id === id)
       wall.filterBtns[id].setAttribute('aria-pressed', id === current.id ? 'true' : 'false')
+      if (wall.filterBtns[id].hidden && wall.filterBtns[id] === focused) wall.filterBtns.all.focus()
     }
     for (const { sec, games } of wall.sectionNodes) sec.hidden = !games.some(current.has)
 
@@ -2840,9 +2843,11 @@
       ref.badge.hidden = !isChosen
       if (ref.titleEl.textContent !== gm.title) ref.titleEl.textContent = gm.title
       const reason = whyNotText(gm, here)
-      // How many play, or what it still needs. Whoever only hears it is told both.
-      const line = !gm.ok && reason ? reason : gm.plays
-      if (ref.reasonEl.textContent !== line) ref.reasonEl.textContent = line
+      if (ref.playsEl.textContent !== gm.plays) ref.playsEl.textContent = gm.plays
+      // Too few players: how many play, in grey, says it. Whoever only hears it is told both.
+      const missing = gm.why === 'photos' || gm.why === 'words' ? reason : ''
+      if (ref.reasonEl.textContent !== missing) ref.reasonEl.textContent = missing
+      ref.reasonEl.hidden = !missing
       ref.btn.setAttribute('aria-label', [gm.title, isChosen && 'chosen', GAME_USES[gm.uses].spoken, gm.plays, reason].filter(Boolean).join(', '))
     }
 

@@ -46,12 +46,12 @@ Run the Hafa TV game server on Node 22 or later in either **party mode** (Mac br
 | `POST /remove` | `room`, `playerId` |
 | `POST /end` | `room` |
 
-More, apart from the state, so a control server from before them never meets a field it doesn't know:
+More, apart from the state, so a control server from before them never meets a field it doesn't know. The shelf and the pictures come one at a time over a fifth connection, beside the four for the state and commands:
 
 | | |
 |---|---|
 | `POST /pass`: `room`, `holder`, `home`, `runs` | `{ pass }`: a way into this room for one phone, once and not for long (`passes.mjs`). `holder` is the control server's word for that phone, or `null` for a guest. `home` is where its way back goes. `runs`: it may run games, so it's the one that chooses |
-| `GET /shelf` | `{ games: [{ id, uses, count, plays, alone, picture }] }`: what the shelf says about each game, in the order of the shelf (`factsOf()` in `shelf.mjs`). `picture` is a mark of its `icon.svg` that changes when the picture does, `null` for the two older games |
+| `GET /shelf` | `{ games: [{ id, uses, count, plays, alone, picture }] }`: what the shelf says about each game, in the order of the shelf (`factsOf()` in `shelf.mjs`). `picture` is a mark of its `icon.svg` that changes when the picture does, `null` for the two older games. At most 16 KiB, enough for 64 games |
 | `GET /picture/<game id>` | `{ svg }`: that `icon.svg`, at most 128 KiB. 400 for a game without one |
 | `GET /far` | How an evening with players far away stands, without its link: `phase`, `msLeft`, `names`, `hasLink`, `linkNo`, `noLinkMs`, `doorIsFull`, `knocks`, `guests`, `ended`. Only `{ phase: 'off' }` without `HAFA_GAMES_FAR` |
 | `POST /far/open`: `names`, `/far/close`, `/far/new-link`, `/far/names`: `show`, `/far/let-in`: `id`, `/far/remove`: `id` | The same, afterwards. 409 with `not-set-up`, `already`, `no-line`, `unknown`, `full` or `not-now`. Only the control server knows who may do it |
@@ -112,7 +112,7 @@ The TV holds one large picture at a time, with up to two seconds of images durin
 
 Three screens can choose a game, change its settings and start it. They follow the same rules, the last one wins, and every page is sent the result.
 
-All three show the same list: "Move: uses the camera", then "Phones: no camera", each by who it's for and then by `order`. On every card is how many really play, from `game.json` (`factsOf()` in `shelf.mjs`). One row of filters shows less of it: All, Camera, Phones, Just me, Little kids, Teens and adults. A filter is each screen's own, stays while the page is open, and isn't there without a game. On the TV, Up leads to them, OK shows those games, and Down goes to the first one. When somebody chooses a game that's hidden on the TV, all of them come back.
+All three show the same list: "Move: uses the camera", then "Phones: no camera", each by who it's for and then by `order`. On every card is how many really play, from `game.json` (`factsOf()` in `shelf.mjs`). One row of filters shows less of it: All, Camera, Phones, Just me, Little kids, Teens and adults. A filter is each screen's own, stays while the page is open, and isn't there without a game. On the TV, Up leads to them, OK shows those games, and Down goes to the first one. It also stays when somebody chooses a game it hides, and after a game: Play names the chosen one, and the ring stays where it was, or goes to the first game shown. A card always says how many play. Photos or words that are missing stand below that; for too few players the card is only grey.
 
 Until somebody chooses, a house with the camera's files has the first game of the shelf chosen, Party Mix. One without has Picture Match-Up.
 
