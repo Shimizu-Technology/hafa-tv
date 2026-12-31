@@ -415,7 +415,7 @@
       good: COLOURS.mint, almost: COLOURS.gold, wrong: '#f39a80', dark: '#2b2234',
       corner: { upright: [780, 28, 132, 176], lying: [760, 28, 152, 114] }, // Inside what every TV shows.
       write: function (g, text, x, y, size, fill, align, grow, room) {
-        var how = { style: size >= 44 ? 'display' : 'label', colour: FILLS[fill] || fill || COLOURS.cream, align: align || 'center', room: room || (align === 'left' ? Math.max(200, 912 - x) : 0) }
+        var how = { style: size >= 44 ? 'display' : 'label', colour: FILLS[fill] || fill || COLOURS.cream, align: align || 'center', room: align === 'left' ? Math.min(room || 912, Math.max(200, 912 - x)) : room }
         g.save()
         g.translate(x, y)
         if (grow && grow !== 1) g.scale(grow, grow)
@@ -424,6 +424,8 @@
       },
       // Right before a game: beside whoever plays, where it's dark, and never over them.
       before: function (g, text, sign, number, t) {
+        // What was there before melts away first.
+        if (number === '3') g.globalAlpha = clamp(t * 3.5 - 0.9, 0, 1)
         words(g, text, 52, 190, 58, { colour: sign ? COLOURS.gold : COLOURS.cream, style: 'display', room: 330 })
         if (sign) return sign(150, 290)
         g.save()
@@ -432,6 +434,7 @@
         g.scale(by, by)
         words(g, number, 0, 74, 220, { colour: COLOURS.gold, style: 'italic', align: 'center' })
         g.restore()
+        g.globalAlpha = 1
       },
       veil: function (g) {
         g.fillStyle = 'rgba(47,36,56,0.8)'

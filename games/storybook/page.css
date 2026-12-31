@@ -21,8 +21,20 @@
   right: auto;
   bottom: 5vh;
   left: 5vw;
-  height: 5vh;
+  height: auto;
   padding: 0;
+}
+
+/* Two short lines, so that they end before the feet of whoever plays. */
+.stage[data-look] .topbar-right {
+  display: block;
+  width: 34vw;
+  text-align: left;
+}
+
+.stage[data-look] .topbar-right .join-line {
+  display: block;
+  margin: 0 0 1vh;
 }
 
 .stage[data-look] .brand,

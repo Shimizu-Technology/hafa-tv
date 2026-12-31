@@ -578,7 +578,7 @@
     g.scale(s, s)
     if (style !== 'plain') g.drawImage(art.twigs, -4, -176, 170, 46)
     kit.words(g, main, -4, 0, style === 'plain' ? 104 : 142, { style: style === 'plain' ? 'display' : 'italic', colour: style === 'plain' ? C.cream : C.gold, room: 478 })
-    if (sub) kit.words(g, sub, 4, 62, 40, { room: 520 })
+    if (sub) kit.words(g, sub, 4, style === 'plain' ? 68 : 78, 40, { room: 520 })
     g.restore()
   }
 
@@ -1163,7 +1163,7 @@
       story.figure(p.one.slot).draw(g, pose, { face: p.isFirst ? 'cheer' : 'smile', at: kit.still ? 0 : t + i * 400 })
       g.restore()
       if (p.isFirst && isDone && many > 1) {
-        var high = p.y - 62 - 338 * p.size - (kit.still ? 0 : Math.sin(t / 380) * 4)
+        var high = p.y - 62 - 352 * p.size - (kit.still ? 0 : Math.sin(t / 380) * 4)
         g.drawImage(art.medal, p.x - 38, Math.max(isWide ? 150 : 34, high), 76, 70)
       }
     })
