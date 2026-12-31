@@ -281,13 +281,37 @@ a.btn {
 }
 
 .wave-card {
+  max-height: 100%;
+  overflow-y: auto;
   display: flex;
   flex-direction: column;
   gap: 14px;
 }
 
+/* The words grow with this phone's text. Four beside each other, or two and two once there's no room for that. */
+.wave-card .far-waves {
+  grid-template-columns: repeat(auto-fit, minmax(max(21%, min(45%, (14rem - 100%) * 999)), 1fr));
+}
+
 .wave-card .far-wave {
-  font-size: min(0.875rem, 4.5vw);
+  font-size: 0.875rem;
+}
+
+/* Said once an evening, under the button. It looks like the line about the Wi-Fi, and lies over the page. */
+.wave-note {
+  position: absolute;
+  z-index: 6;
+  top: 0;
+  left: calc(env(safe-area-inset-left, 0px) + 12px);
+  right: calc(env(safe-area-inset-right, 0px) + 12px);
+  justify-content: center;
+  width: fit-content;
+  max-width: 420px;
+  transform: none;
+  border-radius: 20px;
+  border-color: var(--accent);
+  overflow-wrap: anywhere;
+  pointer-events: none;
 }
 
 /* The four, here and on the page of a guest from far away (far/page/page.js). */
@@ -364,6 +388,10 @@ a.btn {
   color: #ffffff;
   text-align: left;
   text-decoration: none;
+}
+
+.menu-item:disabled {
+  opacity: 0.45;
 }
 
 .menu-item.is-next {

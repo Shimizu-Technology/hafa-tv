@@ -48,7 +48,7 @@ export async function playEvening({ plan, folder, say, ...options }, closers) {
   const last = []
   const note = list => (name, pass, detail) => list.push({ name, pass: Boolean(pass), detail: pass ? '' : detail })
   const photograph = name => folder && party.photograph(join(folder, name))
-  await party.far?.welcome(party.tv, note(last), photograph)
+  await party.far?.welcome(note(last), (name, bytes) => folder && writeFileSync(join(folder, `${name}.png`), bytes))
   for (const [n, { game, trouble = null, set = {}, again = false }] of plan.entries()) {
     say(`\n${n + 1}. ${game}${again ? ', again' : ''}${trouble ? `, ${trouble}` : ''}`)
     // Somebody who closed the page is back for the next game.

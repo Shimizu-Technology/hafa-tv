@@ -1312,12 +1312,13 @@ test('everything the server sends to a screen is heard on both of its pages', ()
   const hears = name => found(name, /es\.addEventListener\('([\w-]+)'/g)
   const [tv, party] = [hears('screen/tv.js'), hears('screen/screen.js')]
   const sent = new Set([
-    ...found('stream.mjs', /(?:writeScreenEvent\(\w+|formatSSE\(), '([\w-]+)'/g), ...found('stream.mjs', /formatSSE\('([\w-]+)'/g),
+    ...found('stream.mjs', /writeScreenEvent\(\w+, '([\w-]+)'/g), ...found('stream.mjs', /formatSSE\('([\w-]+)'/g),
     ...found('far/evening.mjs', /\btoTv\('([\w-]+)'/g),
     ...found('live/world.mjs', /\bevent: '([\w-]+)'/g),
   ])
   // Whatever goes out without its name in that place would be missed above: only the line that sends evening.mjs' own.
   assert.equal([...read('stream.mjs').matchAll(/writeScreenEvent\(\w+, (?!')/g)].length, 1)
+  assert.equal([...read('far/evening.mjs').matchAll(/\btoTv\((?!')/g)].length, 0)
   for (const event of ['state', 'camera-code', 'drawing', 'scene', 'frame', 'mirror', 'replaced', 'guests', 'wave']) assert.ok(sent.has(event), `${event} is found`)
 
   // The only ones that one of the pages doesn't hear, and why that's right.
@@ -1333,6 +1334,13 @@ test('everything the server sends to a screen is heard on both of its pages', ()
   const deaf = [...sent].flatMap(event => Object.keys(pages).filter(page => !pages[page].has(event)).map(page => `${page} doesn't hear ${event}`))
   const right = Object.entries(ONE_PAGE).map(([event, page]) => `${page === 'tv' ? 'party' : 'tv'} doesn't hear ${event}`)
   assert.deepEqual(deaf.sort(), right.sort())
+  // It isn't only named there: each one is passed on, and what evening.mjs sends to far.js under its own name.
+  for (const [page, name] of [['tv', 'screen/tv.js'], ['party', 'screen/screen.js']]) {
+    const handlers = new Map([...read(name).matchAll(/es\.addEventListener\('([\w-]+)', function \(\w*\) \{\n([\s\S]*?)\n {4,6}\}\)/g)].map(([, event, body]) => [event, body]))
+    assert.deepEqual([...handlers.keys()].sort(), [...pages[page]].sort(), `every one in ${name} is a function of its own`)
+    for (const [event, body] of handlers) assert.match(body, /\w\(/, `${page}: ${event}`)
+    for (const event of ['guests', 'wave']) assert.ok(handlers.get(event).includes(`renderer.far('${event}', safeParseJson(ev.data))`), `${page}: ${event}`)
+  }
   // And neither waits for something that never comes.
   assert.deepEqual([...tv, ...party].filter(event => !sent.has(event)), [])
   assert.match(read('server.mjs'), /keepsMirror: isTv/)

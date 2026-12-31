@@ -6,6 +6,7 @@ import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { PHOTO_ADDRESS } from '../photo-names.mjs'
+import { frameLines } from './secrets.mjs'
 
 const HOME_COPY = join(homedir(), '.cache/hafa-tv-try')
 const HELP = `Playwright isn't on this computer. It stays outside the repo:
@@ -170,7 +171,8 @@ export function isBadAnswer(method, status, url) {
   return status >= 400 && pathname !== '/favicon.ico' && !(status === 404 && (PHOTO_ADDRESS.test(pathname) || pathname.startsWith('/mirror/')))
 }
 
-// One screen: its own cookies, its own relay, its own size. A guest from far away comes over no relay, from a zone of their own.
+// One screen: its own cookies, its own relay, its own size. A guest from far away comes over no relay, from a zone of their
+// own, and what their page really gets over its line is kept here instead.
 export async function openScreen(browser, { name, relay, url, width, height, phone = true, webkit = false, theme = 'dark', zone }) {
   const context = await browser.newContext({
     viewport: { width, height },
@@ -188,6 +190,7 @@ export async function openScreen(browser, { name, relay, url, width, height, pho
     name, relay: relay ?? { chunks: [], drops: 0, set() {} }, context, width, height, phone, webkit, theme, page: null, errors: [], answers: {}, bad: [], steeredAt: 0,
     async open(address = url) {
       const page = await context.newPage()
+      if (!relay) page.on('websocket', line => line.on('framereceived', ({ payload }) => screen.relay.chunks.push({ at: Date.now(), path: '/line', request: line, bytes: Buffer.from(frameLines(String(payload))) })))
       page.on('pageerror', error => screen.errors.push(whatAndWhere(error)))
       page.on('console', message => {
         // Failed requests are counted by their answers below. A cut line isn't the page's fault, and

@@ -1662,7 +1662,8 @@
 
     var far = null
     var farScript = null
-    var farSaid = {} // What came while it was on its way: the newest of each.
+    var farSaid = {} // What came while it was on its way: the newest of each, and when the wave did.
+    var FAR_WAVE_WAITS_MS = 2000
 
     // what: 'guests' or 'wave', as in games/far/evening.mjs. null: the line is gone, or nobody is there any more.
     function tellFar(what, data) {
@@ -1670,11 +1671,13 @@
         far[what](data)
         return
       }
+      if (what === 'guests' && !(data && data.waves)) delete farSaid.wave // It was for another moment.
       if (!data) {
         delete farSaid[what]
         return
       }
       farSaid[what] = data
+      if (what === 'wave') farSaid.wavedAt = Date.now()
       if (farScript) return
       farScript = document.createElement('script')
       farScript.src = '/screen/far.js'
@@ -1685,7 +1688,7 @@
           tiles: function () { return mountedLobby ? mountedLobby.playerNodes : {} }
         })
         if (farSaid.guests) far.guests(farSaid.guests)
-        if (farSaid.wave) far.wave(farSaid.wave)
+        if (farSaid.wave && Date.now() - farSaid.wavedAt < FAR_WAVE_WAITS_MS) far.wave(farSaid.wave)
         farSaid = {}
       }
       farScript.onerror = function () { // The next word asks again.
@@ -2564,7 +2567,7 @@
           delete shell.playerNodes[oldId]
         }
       }
-      if (far) far.writeTiles()
+      if (far) far.players()
     }
 
     function syncMountedWall() {

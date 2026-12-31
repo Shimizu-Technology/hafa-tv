@@ -31,6 +31,7 @@ export function pauseOf(tvView) {
   if (status === 'lobby') return HELLO
   if (status === 'results') return HELLO_LATER
   if (status !== 'playing') return NOTHING
+  if (!Object.hasOwn(PAUSES, game)) return NOTHING
   if (stage === 'how-to') return WAVES // It's there to be read, and not for long.
-  return (Object.hasOwn(PAUSES, game) && PAUSES[game][stepOf(tvView)]) || NOTHING
+  return PAUSES[game][stepOf(tvView)] ?? NOTHING
 }

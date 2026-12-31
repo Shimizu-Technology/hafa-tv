@@ -112,6 +112,14 @@ export const readBytes = text => text.split('\n').map(line => {
   try { return twoParts(JSON.parse(json)) } catch { return { own: line, rest: '' } }
 })
 
+// What a guest's page got over its line, as lines for readBytes. A view there doesn't say whose it is, and is one all the same.
+export function frameLines(text) {
+  let message
+  try { message = JSON.parse(text) } catch { return `${text}\n` }
+  return Object.entries(message ?? {}).map(([what, value]) =>
+    `data: ${JSON.stringify(what === 'screen' || what === 'me' ? { viewer: 'far', ...value } : { [what]: value })}\n`).join('')
+}
+
 // `sent` is what was sent while this was a secret, from readView or readBytes. `others` are all the secrets there
 // were: "a robot" isn't given away by "a robot learning to hula", which has its own turn to be looked for.
 export function findSecret(secret, sent, others = []) {
@@ -259,4 +267,5 @@ export function watchSecrets(secretsOf, mark) {
   }
 }
 
-export const mayKnow = (secret, who) => (who === 'tv' ? secret.tv === true : (secret.knows ?? []).includes(who))
+// A guest has a picture of the TV beside their own phone.
+export const mayKnow = (secret, who, isFar = false) => (who === 'tv' ? secret.tv === true : (secret.knows ?? []).includes(who) || (isFar && secret.tv === true))

@@ -60,6 +60,8 @@
   // What a guest from far away can send, and whoever plays at home can send back. A picture of each is in /far/.
   const WAVES = Object.freeze([['wave', 'Wave'], ['heart', 'Heart'], ['laugh', 'Laugh'], ['star', 'Star']])
   const WAVE_GAP_MS = 1100 // The server takes one a second from each.
+  const WAVE_NOTE_MS = 7000
+  const WAVE_NOTE_READ_MS = 2500 // Shorter than that nobody has read it.
   const OVER_MS = 1800 // how long a family phone says that the games are over
 
   const MESSAGES = Object.freeze({
@@ -1412,7 +1414,7 @@
 
   function closeStream() {
     fresh = false
-    canWave = false // The new line says so again.
+    canWave = null // The new line says so again.
     syncWave()
     state.connectionId = null
     if (silenceTimer) {
@@ -1597,7 +1599,10 @@
     es.addEventListener('waves', ev => {
       if (stream !== es) return
       heard()
-      try { canWave = JSON.parse(ev.data).on === true } catch {}
+      try {
+        const news = JSON.parse(ev.data)
+        canWave = news.on === true ? news : null
+      } catch {}
       syncWave()
     })
 
@@ -2008,7 +2013,7 @@
     card.setAttribute('aria-labelledby', titleEl.id)
     card.appendChild(titleEl)
     if (body) card.appendChild(el('p', 'menu-body', body))
-    const buttons = items.map(({ text, more, red, next, href, onTap }) => {
+    const buttons = items.map(({ text, more, red, next, href, onTap, onMade }) => {
       const item = el(href ? 'a' : 'button', 'menu-item' + (red ? ' is-red' : next ? ' is-next' : ''))
       if (href) item.href = href
       else {
@@ -2020,14 +2025,14 @@
       }
       item.appendChild(el('span', 'menu-item-text', text))
       if (more) item.appendChild(el('span', 'menu-item-more', more))
+      if (onMade) onMade(item)
       return item
     })
     const done = el('button', items.some(item => item.next) ? 'btn btn-secondary' : 'btn btn-primary', closeText)
     done.type = 'button'
     done.addEventListener('click', () => close())
     card.append(...buttons, done)
-    const all = [...buttons, done]
-    const close = openSheet(opener, card, { stops: () => all, still, focus: done })
+    const close = openSheet(opener, card, { stops: () => [...buttons, done].filter(item => !item.disabled), still, focus: done })
   }
 
   const tellTrouble = () => openMenu(moreBtn, { title: 'That didn’t work', body: 'Try it again.', closeText: 'OK' })
@@ -2041,6 +2046,7 @@
     const { isHost } = view.you
     const kind = thumbKind(view)
     const items = []
+    if (mayWave()) items.push({ text: 'Send a wave', more: 'Everybody sees it on the TV.', onMade: item => { waveItem = item }, onTap: () => openWaves(moreBtn) })
     if (kind) items.push({ text: 'Your thumb', more: 'How far it goes: ' + feel.of(kind).name, onTap: () => openThumbSheet(moreBtn) })
     items.push({ text: 'Leave', more: 'Only you stop.', onTap: askLeave })
     if (isHost && playing) items.push({ text: 'Stop this game', more: 'For everybody. Then you choose again.', red: true, onTap: askStop })
@@ -2059,25 +2065,34 @@
 
   // --- Waving back to a guest from far away ---
 
-  let canWave = false
+  let canWave = null // { guest, evening } while the server says so (games/far/evening.mjs).
   let waveBtn = null // Made with the first guest. { button, me }
+  let waveItem = null // The same in the "…".
+  let waveNote = null // { node, evening, at, timer }
+  let wavesTold = remembered('sessionStorage', 'hafa-waves') // The evening it was said in.
+  let covered = null // Their animal under the button: a screen reader hears one of the two.
   let wavedAt = -Infinity
+  const mayWave = () => Boolean(canWave && !state.terminal && state.view && state.view.you)
 
   // Exactly over their own animal at the top, wherever this screen has it.
   function syncWave() {
-    const mine = canWave && !state.terminal && state.view && state.view.you && rootEl.querySelector('.player-bar-avatar-ring, .play-me img')
+    const mine = mayWave() && rootEl.querySelector('.player-bar-avatar-ring, .play-me img')
     const at = mine && mine.getBoundingClientRect()
     const isThere = Boolean(at && at.width > 0)
-    if (sheet && sheet.isWave && !isThere) sheet.close()
+    if (sheet && sheet.isWave && !mayWave()) sheet.close()
+    if (waveItem) waveItem.disabled = !mayWave() // It stays where it is: nothing in that list moves under a thumb.
     if (waveBtn) waveBtn.button.hidden = !isThere
-    if (!isThere) return
+    if (covered) covered.removeAttribute('aria-hidden')
+    covered = isThere ? mine : null
+    if (!isThere) return endWaveNote()
+    covered.setAttribute('aria-hidden', 'true')
     if (!waveBtn) {
       waveBtn = { button: el('button', 'wave-btn'), me: el('img', 'wave-btn-me') }
       waveBtn.button.type = 'button'
-      waveBtn.button.setAttribute('aria-label', 'Send a wave')
+      waveBtn.button.setAttribute('aria-label', 'Send a wave, heart, laugh or star')
       waveBtn.button.setAttribute('aria-haspopup', 'dialog')
       waveBtn.button.append(waveBtn.me, wavePicture('wave', 'wave-btn-hand'))
-      waveBtn.button.addEventListener('click', openWaves)
+      waveBtn.button.addEventListener('click', () => openWaves(waveBtn.button))
       waveBtn.me.alt = ''
       moreBtn.before(waveBtn.button)
     }
@@ -2092,6 +2107,47 @@
       left: at.left - page.left + (at.width - size) / 2 + 'px',
       top: at.top - page.top + (at.height - size) / 2 + 'px',
     })
+    tellOfWaves()
+    if (waveNote) waveNote.node.style.top = at.bottom - page.top + 14 + 'px'
+  }
+
+  // Once an evening, for whoever wouldn't look for it. The name is there when it's in what this phone has anyway.
+  function tellOfWaves() {
+    if (waveNote || wavesTold === canWave.evening) return
+    const node = el('div', 'reconnect-bar wave-note')
+    node.setAttribute('role', 'status')
+    appEl.appendChild(node)
+    const { guest, evening } = canWave
+    setTimeout(() => { // A screen reader only says what changes in it.
+      const { players = [], standings = [] } = state.view || {}
+      const player = [...players, ...standings].find(({ id }) => id === guest)
+      node.textContent = (player && player.name ? player.name : 'Somebody from far away') + ' is here! Tap your animal to wave.'
+    }, 100)
+    waveNote = { node, evening, at: nowMono(), timer: setTimeout(() => endWaveNote(), WAVE_NOTE_MS) }
+  }
+
+  function endWaveNote(isKnown = false) {
+    if (!waveNote) return
+    const { node, evening, at, timer } = waveNote
+    waveNote = null
+    clearTimeout(timer)
+    node.remove()
+    if (!isKnown && nowMono() - at < WAVE_NOTE_READ_MS) return
+    wavesTold = evening
+    remember('sessionStorage', 'hafa-waves', evening)
+  }
+
+  // As soon as the server takes one: a second after the last, and with three on the TV once there's room.
+  async function sendWave(what) {
+    for (let tries = 0; tries < 4; tries++) {
+      const wait = wavedAt + WAVE_GAP_MS - nowMono()
+      wavedAt = Math.max(wavedAt + WAVE_GAP_MS, nowMono())
+      if (wait > 0) await pause(wait)
+      if (!mayWave()) return
+      const res = await sendDo({ type: 'wave', what })
+      if (res.ok) buzz()
+      if (errorCode(res) !== 'too-soon') return
+    }
   }
   window.addEventListener('resize', syncWave)
 
@@ -2103,7 +2159,9 @@
     return img
   }
 
-  function openWaves() {
+  function openWaves(opener) {
+    if (!mayWave()) return
+    endWaveNote(true)
     const card = el('div', 'dialog-card wave-card')
     const title = el('h2', 'dialog-title', 'Send it to the TV')
     title.id = 'wave-title'
@@ -2114,10 +2172,8 @@
       one.type = 'button'
       one.append(wavePicture(what), el('span', '', label))
       one.addEventListener('click', () => {
-        if (nowMono() - wavedAt < WAVE_GAP_MS) return
-        wavedAt = nowMono()
         close()
-        sendDo({ type: 'wave', what }).then(res => { if (res.ok) buzz() })
+        sendWave(what)
       })
       return one
     })
@@ -2127,8 +2183,8 @@
     done.addEventListener('click', () => close())
     card.append(title, row, done)
     const { status, stageNumber } = state.view // In a game it never stays open over something new.
-    const still = () => state.view.status === status && (status !== 'playing' || state.view.stageNumber === stageNumber)
-    const close = openSheet(waveBtn.button, card, { stops: () => [...buttons, done], still })
+    const still = () => Boolean(state.view) && state.view.status === status && (status !== 'playing' || state.view.stageNumber === stageNumber)
+    const close = openSheet(opener, card, { stops: () => [...buttons, done], still })
     sheet.isWave = true
   }
 

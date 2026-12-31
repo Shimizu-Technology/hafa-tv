@@ -3202,15 +3202,47 @@ body {
   flex-wrap: wrap;
   overflow: hidden;
   color: #9ff3dc;
-  font-size: 20px;
+  font-size: 24px;
   font-weight: 700;
   line-height: 1.15;
   white-space: nowrap;
 }
 
-/* From six players on it's one line each: the place gives way, the time never does. */
-.is-crowded .tv-roster-from {
+/* How far.js makes room where not every tile would be there whole, each with those before it. First one line for both:
+   the day is short then, the place gives way, and the time never does. */
+.far-fit-1 .tv-roster-from {
   flex-wrap: nowrap;
+  font-size: 20px;
+}
+
+.far-fit-2 .tv-chooser-banner {
+  display: none;
+}
+
+.far-fit-2 .tv-roster-chip.tv-roster-chip {
+  margin: 1px 0;
+  padding: 1px 8px;
+}
+
+.far-fit-3 .room-address {
+  display: none;
+}
+
+.far-fit-4 .tv-lobby-roster {
+  padding: 3px 10px;
+}
+
+.far-fit-4 .tv-roster-chip.tv-roster-chip {
+  margin: 0;
+  padding: 0 8px;
+}
+
+.far-fit-4 .tv-roster-from {
+  line-height: 1.05;
+}
+
+.far-fit-4 .tv-photos-btn {
+  padding: 6px 12px;
 }
 
 .tv-roster-place {
@@ -3248,6 +3280,7 @@ body {
   border-radius: 3vw;
   background: #102c3f;
   box-shadow: 0 2vh 6vh rgba(0, 0, 0, 0.55);
+  pointer-events: none;
   animation: far-hello-in 0.45s ease-out both;
 }
 
@@ -3260,6 +3293,12 @@ body {
 
 .far-hello-words {
   min-width: 0;
+}
+
+/* Over the buttons along the bottom, which stay to be seen and to be clicked. */
+.stage[data-screen="lobby"] .far-hello,
+.stage[data-screen="results"] .far-hello {
+  bottom: 17vh;
 }
 
 /* The longest name and place there are take five lines, and those fit. */
@@ -3325,10 +3364,10 @@ body {
 }
 
 @keyframes far-wave-up {
-  0% { opacity: 0; transform: translateY(6vh) scale(0.7); }
+  0% { opacity: 0; transform: translateY(2vh) scale(0.7); }
   12% { opacity: 1; transform: none; }
   75% { opacity: 1; }
-  100% { opacity: 0; transform: translateY(-26vh); }
+  100% { opacity: 0; transform: translateY(-18vh); }
 }
 
 @media (prefers-reduced-motion: reduce) {

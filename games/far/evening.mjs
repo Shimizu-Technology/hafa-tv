@@ -29,7 +29,9 @@
 // there without a guest, so without one everything is as in a house that never opens:
 //   TV:      guests  { waves, hello, guests: [{ id, place, time }] }   hello: whose name stands there big now, or null
 //            wave    { id, what }
-//   phones:  waves   { on }                                            whether the button for waving back is there
+//   phones:  waves   { on, guest, evening }                            whether the button for waving back is there. While it is,
+//                                                                      also who came last, for whoever has that name in their
+//                                                                      view, and another word every evening
 // When there's room for a wave or a hello is in pauses.mjs.
 //
 // What's in a view is decided in list.mjs. What a player from far away may do in the room, in seat.mjs.
@@ -94,11 +96,12 @@ export function createEvening({
   let lastScreen = null
   let waves = [] // When the newest ones went up on the TV.
   let onTv = null // What the TV page that's there now was last told about the guests, as JSON.
-  let phonesWave = false // Whether the phones at home have their button.
+  let phonesWave = null // What the phones at home were told while they have their button.
+  let evening = null // Only so that a phone knows a new one.
   let pause = { waves: false, hello: null } // pauses.mjs, for what's on the TV now.
   let step = { of: null, since: 0 }
   let hello = null // { guest, at } while it's on the TV.
-  const wereIn = new Map() // Who was in this evening, and until when. Whoever comes back soon isn't greeted again.
+  const wereIn = new Map() // Whom the TV greeted this evening, and when they left. Whoever comes back soon isn't greeted again.
   const guests = new Map() // KEY -> guest
   // The keys nobody wants to hear from again this evening. Only the owner's own yes or no brings one in here, so nobody
   // else can make it longer.
@@ -135,7 +138,7 @@ export function createEvening({
       onTv = null
       tellHome()
     }),
-    newPhone: say => { if (phonesWave) say('waves', { on: true }) },
+    newPhone: say => { if (phonesWave) say('waves', phonesWave) },
     wave: (id, what) => safely(() => wave(id, what)) ?? no('not-now'),
   })
 
@@ -229,9 +232,9 @@ export function createEvening({
   function tellHome(time = Math.max(now(), room()?.getState().lastNow ?? 0)) {
     const state = phase === 'open' ? room()?.getState() : null
     const seated = state ? listIn().filter(({ playerId }) => state.players.some(({ id }) => id === playerId)) : []
-    if (seated.length === 0 && onTv === null && !phonesWave) return
     const view = seated.length > 0 ? tvView(time) : { status: 'closed' }
-    pause = pauseOf(view)
+    pause = pauseOf(view) // Also after the last one has gone: then there's none.
+    if (seated.length === 0 && onTv === null && !phonesWave) return
     const of = [view.stageNumber, view.status, stepOf(view)].join()
     if (step.of !== of) step = { of, since: time }
     greet(seated, time)
@@ -246,21 +249,25 @@ export function createEvening({
       if (news !== onTv) toTv('guests', JSON.parse(news))
       onTv = seated.length > 0 ? news : null
     }
-    const on = pause.waves && seated.some(({ playerId }) => state.players.some(({ id, away }) => id === playerId && !away))
-    if (on === phonesWave) return
-    phonesWave = on
-    toPhones('waves', { on })
+    const here = pause.waves && seated.findLast(({ playerId }) => state.players.some(({ id, away }) => id === playerId && !away))
+    if (Boolean(here) === Boolean(phonesWave)) return
+    phonesWave = here ? { on: true, guest: here.playerId, evening } : null
+    toPhones('waves', phonesWave ?? { on: false })
+  }
+
+  function endHello(time) {
+    hello.guest.isGreeted = time - hello.at >= HELLO_LEAST_MS
+    hello = null
   }
 
   // One hello after the other, each once. Never one that would be gone again at once: then it's the next pause.
   function greet(seated, time) {
     const fits = pause.hello !== null && hasTv() && time - step.since >= pause.hello
     if (hello && (!fits || time - hello.at >= HELLO_MS || !seated.includes(hello.guest))) {
-      hello.guest.isGreeted = time - hello.at >= HELLO_LEAST_MS
-      hello = null
+      endHello(time)
     }
     if (hello || !fits) return
-    const due = room().getState().status === 'playing' ? room().nextDeadline() : null
+    const due = room().stepEndsAt()
     const guest = seated.find(({ isGreeted, line }) => line && !isGreeted)
     if (guest && (due === null || due - time >= HELLO_LEAST_MS)) hello = { guest, at: time }
   }
@@ -304,7 +311,8 @@ export function createEvening({
   function showOut(guest, { forGood = guest.isIn, why = true } = {}) {
     guests.delete(guest.key)
     if (forGood) done.add(guest.key)
-    if (guest.isIn) wereIn.set(guest.who, now())
+    if (hello?.guest === guest) endHello(now())
+    if (guest.isGreeted) wereIn.set(guest.who, now())
     tell(guest, { out: guest.isIn ? why : true })
     if (guest.isIn && why === 'removed') newLink() // They know the old one, whoever took them out and wherever.
   }
@@ -425,12 +433,12 @@ export function createEvening({
     sitDown(guest)
   }
 
-  // Somebody waves, from far away or at home. Not while thumbs are steering.
+  // Somebody waves, from far away or at home, and there only while their button is. Not while thumbs are steering.
   function wave(playerId, what) {
     const state = room()?.getState()
     const time = now()
     const player = state?.players.find(({ id }) => id === playerId)
-    if (phase !== 'open' || !player || !WAVES.includes(what) || isLive() || (!pause.waves && !isFar(player))) return no('not-now')
+    if (phase !== 'open' || !player || !WAVES.includes(what) || isLive() || (!phonesWave && !isFar(player))) return no('not-now')
     waves = waves.filter(({ at }) => time - at < WAVE_ON_TV_MS)
     if (waves.length >= MAX_WAVES_ON_TV || waves.some(({ id, at }) => id === playerId && time - at < WAVE_GAP_MS)) {
       return no('too-soon')
@@ -462,6 +470,7 @@ export function createEvening({
   function openNow() {
     if (room() && !hub.dispatch({ type: 'far', open: true }).ok) return
     phase = 'open'
+    evening = randomBytes(4).toString('hex')
     endsAt = now() + EVENING_MS
     noLinkAt = now()
     say({ open: { ms: EVENING_MS, names } })

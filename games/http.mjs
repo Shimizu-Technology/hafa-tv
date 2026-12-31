@@ -127,8 +127,9 @@ const LIVE_FILES = Object.freeze({
     ['/screen/house-camera.js', liveFile('../screen/house-camera.js', 'javascript')], ['/screen/house-camera.css', liveFile('../screen/house-camera.css', 'css')]],
 })
 
-// The four waves and who's greeted: only pages with a guest from far away in the room ask for these.
-const WAVE_FILES = [['wave', 'far/page/wave.svg'], ['heart', 'far/page/heart.svg'], ['laugh', 'far/page/laugh.svg'], ['star', 'art/star.svg']]
+// The four waves: only pages with a guest from far away in the room ask for these. Three are in a folder of their own, because
+// every phone gets all that's in art/ itself when it comes in.
+const WAVE_FILES = [['wave', 'waves/wave.svg'], ['heart', 'waves/heart.svg'], ['laugh', 'waves/laugh.svg'], ['star', 'art/star.svg']]
   .map(([what, file]) => [`/far/${what}.svg`, Object.freeze({ type: 'image/svg+xml; charset=utf-8', bytes: readFileSync(join(MODULE_DIR, file)) })])
 
 // The letters of the storybook look, for every game that has it, and their licences.

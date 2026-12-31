@@ -202,7 +202,7 @@ export async function openParty(options, closers, say = () => {}) {
   for (let i = 0; i < players; i++) await sitDown()
   let far = null
   if (options.far > 0) {
-    far = await openGuests({ server, modules, closers })
+    far = await openGuests({ server, tv, modules, closers })
     for (const [i, one] of GUESTS.slice(0, options.far).entries()) {
       const webkit = Boolean(browsers.webkit) && i === 0
       const guest = await far.come(webkit ? browsers.webkit : browsers.chromium, { ...one, webkit })
@@ -263,6 +263,7 @@ export async function openParty(options, closers, say = () => {}) {
     let over = null
 
     // --- The secrets, marked the moment the state changes and before anything about it is sent ---
+    const gotBefore = new Map(phones.map(phone => [phone, phone.relay.chunks.length]))
     const lengths = () => new Map(screens.map(screen => [screen.name, screen.relay.chunks.length]))
     const watch = watchSecrets(state => bot.secrets?.(state) ?? [], lengths)
 
@@ -476,7 +477,9 @@ export async function openParty(options, closers, say = () => {}) {
     const lives = here().map(play)
     const stock = Promise.all([takeStock(), isLive ? watchTv() : null])
     const context = {
-      room, server, tv, phones: here(), check, say, album, isOn, film, commands, stages, isLive,
+      room, server, tv, check, say, album,
+      phones: here().filter(({ isFar }) => !isFar), // Troubles are for phones at home: a guest has no relay to cut, and no EventSource.
+      isOn, film, commands, stages, isLive,
       hasPoints: module?.manifest.points !== false,
       // Grows as long as the game goes on. A live round is one long stage, so there the steps on the TV count too.
       progress: () => room.getState().stageNumber * 1e6 + (picture.stage === room.getState().stageNumber ? picture.step : 0),
@@ -537,7 +540,7 @@ export async function openParty(options, closers, say = () => {}) {
     const texts = watch.done.flatMap(({ secret }) => secret.text ?? [])
     for (const { secret, from, to } of watch.done) {
       for (const screen of screens) {
-        if (mayKnow(secret, screen === tv ? 'tv' : screen.id)) continue
+        if (mayKnow(secret, screen === tv ? 'tv' : screen.id, screen.isFar)) continue
         const chunks = sentBy.get(screen.name)
         const during = chunks.slice(from.get(screen.name) ?? 0, to.get(screen.name))
         const sent = readBytes(during.map(chunk => (rest.get(chunk) ?? chunk.bytes).toString('utf8')).join(''))
@@ -556,6 +559,9 @@ export async function openParty(options, closers, say = () => {}) {
       const { found, words } = findInFile(texts, path, bytes)
       if (found.length > 0) leaks.add(`${path}, which everybody gets, has "${found.slice(0, 3).join('", "')}" in it`)
       if (words.length > 0) wordsInFiles[path] = words
+    }
+    for (const guest of here().filter(({ isFar }) => isFar)) {
+      check(`what ${guest.name} got from far away was looked at`, guest.relay.chunks.length > gotBefore.get(guest), 'nothing was heard on that line')
     }
     if (bot.secrets) check('no secret was sent too early', leaks.size === 0, [...leaks].slice(0, 6).join('; '))
 

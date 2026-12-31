@@ -1544,6 +1544,7 @@ export function createRoom({ onProblem = null, ...options }) {
     getState: () => state,
     canSkip: () => look(() => playing(state)?.canSkip?.(state, state.lastNow, 'owner') ?? false, () => false),
     nextDeadline: () => (broken && inModule() ? state.lastNow : nextDeadline(state)),
+    stepEndsAt: () => (broken && inModule() ? state.lastNow : playing(state)?.deadline(state.game) ?? null), // Of the game alone.
     dispatch,
     tick: (now, random) => dispatch({ type: 'tick' }, now, random),
     view: (viewer, now = state.lastNow) =>
