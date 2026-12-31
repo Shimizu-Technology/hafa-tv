@@ -12,7 +12,8 @@
 //     duck: 0 to 1    jump: 0 to 1, how high       sits: true, without legs     lean: -1 to 1     sign: a camera's sign }
 // PEOPLE has ready ones: stand, wave, jump, duck, aside, up, and helloThen(person), who also finds the place and rests.
 //
-// A game's bot.test.mjs may have person(place, count), somebody who plays it: the bench and its pictures use that one.
+// A game's bot.test.mjs may have person(place, count), somebody who plays it: the bench and its pictures use that one. And
+// `pictures`: [name, ({ show, ms }) => whether it's to be taken now] for the moments that belong in its own pictures.
 //
 //   node games/test-body.mjs bubbles --two --out some/folder     plays it on real pages with made-up people, and makes a
 //                                                                picture of every step of one whole round. --watch 60: a server to look at
@@ -132,19 +133,37 @@ export async function pretendBodyTv(folder, { still = false } = {}) {
   Object.assign(page.ctx, { reducedMotion: still, sound: name => page.sounds.push(name) })
   page.window.HafaGames = { add(name, panel) { if (name === id) page.panel = panel } }
   runInNewContext(String(module.files.tv.get(`/games/${id}/screen.js`).bytes), page.window)
-  page.panel.mount(page.root, page.ctx)
+  // What it puts off until the next picture comes with the next picture.
+  let later = new Map()
+  let asked = 0
+  page.window.requestAnimationFrame = run => { later.set(++asked, run); return asked }
+  page.window.cancelAnimationFrame = id => later.delete(id)
+  // The most canvas calls of one go: of mount, of a new view, and of what was put off.
+  page.most = { mount: 0, view: 0, later: 0 }
+  const measured = (what, run) => {
+    page.draws = 0
+    run()
+    page.most[what] = Math.max(page.most[what], page.draws)
+  }
+  measured('mount', () => page.panel.mount(page.root, page.ctx))
   let shown = null
   let before = null
+  let last = ''
   // What the TV would show of this table now. Give it to `onStep` of a round: page.paint(t, numbers).
   page.paint = (t, numbers = null) => {
     const { panel, players, stageNumber } = t.view()
+    const next = JSON.stringify([panel, players, stageNumber])
+    if (last !== next) measured('view', () => page.panel.update({ ...panel, players, stageNumber }))
+    last = next
     if (shown !== stageNumber) {
-      page.panel.update({ ...panel, players, stageNumber })
       if (numbers) page.panel.scene({})
       before = null
       shown = stageNumber
     }
     page.now += 1000 / 30
+    const now = later
+    later = new Map()
+    measured('later', () => now.forEach(run => run(page.now)))
     page.texts.length = page.draws = 0
     if (!numbers) return
     page.panel.frame(numbers)
@@ -181,8 +200,25 @@ async function openPhone(url, code, avatar) {
   return phone
 }
 
-async function show({ id, two, out, watch }) {
+// For a game with photos: made-up ones, each with a picture.
+async function madeUpPhotos() {
+  const { samplePhotos, shapeOf } = await import('./try/photos.mjs')
+  const { list, drawings } = await samplePhotos([MODULES_DIR])
+  const pictures = {}
+  list.forEach(({ id }, n) => {
+    const [w, h] = shapeOf(n)
+    const [wide, high] = w > h ? [1600, Math.round(1600 * h / w)] : [Math.round(1600 * w / h), 1600]
+    const side = Math.min(wide, high) * 0.86
+    const drawing = (drawings.get(id) ?? '').replace(/<svg([^>]*?) width="\d+" height="\d+"/, `<svg$1 x="${(wide - side) / 2}" y="${(high - side) / 2}" width="${side}" height="${side}"`)
+    pictures[id] = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${wide} ${high}" width="${wide}" height="${high}">
+      <rect width="100%" height="100%" fill="hsl(${n * 47 % 360} 60% 72%)"/><ellipse cx="${wide * (n % 3) / 2}" cy="${high}" rx="${wide * 0.8}" ry="${high * 0.4}" fill="hsl(${(n * 83 + 90) % 360} 40% 42%)"/>${drawing}</svg>`
+  })
+  return { list, pictures }
+}
+
+async function show({ id, two, out, watch, still }) {
   const [{ startFixtureServer }, { openBrowser }, { existsSync }] = await Promise.all([import('./fixture-server.mjs'), import('./test-browser.mjs'), import('node:fs')])
+  const { list: photos, pictures } = await madeUpPhotos()
   const pause = ms => new Promise(done => setTimeout(done, ms))
   const after = []
   const every = (ms, run) => { const timer = setInterval(run, ms); after.push(() => clearInterval(timer)) }
@@ -191,7 +227,7 @@ async function show({ id, two, out, watch }) {
   const count = two ? 2 : 1
   const [a, b] = [0, 1].map(place => helloThen(bot.person?.(place, count) ?? PEOPLE.wave))
   const camera = newCamera({ count })
-  const server = await startFixtureServer({ moduleDirs: [MODULES_DIR, SAMPLES_DIR], restartDelayMs: null })
+  const server = await startFixtureServer({ moduleDirs: [MODULES_DIR, SAMPLES_DIR], restartDelayMs: null, photos })
   after.push(() => server.close())
   try {
     const phone = await openPhone(server.guestUrl, server.getCode(), DEFAULT_AVATARS[0])
@@ -231,10 +267,19 @@ async function show({ id, two, out, watch }) {
     await tv.send('Page.addScriptToEvaluateOnNewDocument', { source: `window.wrong = []; addEventListener('error', ev => wrong.push(ev.message));
       let games; Object.defineProperty(window, 'HafaGames', { get: () => games, set(all) { games = all; const { add } = all; all.add = (id, panel) => {
         const { frame } = panel; panel.frame = numbers => { window.newest = numbers; frame(numbers) }; add(id, panel) } } })` })
+    // The fixture server knows which photo is behind an address, but has no pictures.
+    browser.on(({ method, params }) => {
+      if (method !== 'Fetch.requestPaused') return
+      const body = pictures[server.hub.screenPhoto(params.request.url.split('/').at(-1))?.id]
+      void tv.send('Fetch.fulfillRequest', { requestId: params.requestId, responseCode: body ? 200 : 404, responseHeaders: [{ name: 'Content-Type', value: 'image/svg+xml' }], body: Buffer.from(body ?? '').toString('base64') })
+    })
+    await tv.send('Fetch.enable', { patterns: [{ urlPattern: '*/photos/*' }] })
+    if (still) await tv.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] })
     await tv.send('Page.navigate', { url: `${server.screenUrl}/` })
     await tv.until(`document.body.innerText.includes('Ben')`)
     every(33, () => tv.run('window.newest').then(numbers => { newest = numbers }, () => {}))
     const shot = name => tv.shot(join(out, `${two ? 'two' : 'one'}-${name}.png`))
+    const own = [...(bot.pictures ?? [])]
     const step = name => tv.until(`window.newest && window.newest[0] === ${name}`)
     const clock = ms => tv.until(`window.newest[0] === 2 && window.newest[1][0] >= ${Math.round(ms * 0.03)}`)
     await start()
@@ -251,7 +296,16 @@ async function show({ id, two, out, watch }) {
     sends = false
     await tv.until('window.newest[1][1] !== 0'); await pause(300); await shot('7-still')
     sends = true
-    await clock(20_000); await shot('8-play')
+    // What the game itself wants to be seen: `pictures` of its bot, one after the other.
+    while (own.length > 0) {
+      const [name, isNow] = own.shift()
+      for (const end = Date.now() + 60_000; !(newest?.[0] === 2 && isNow({ show: newest[4], ms: newest[1][0] * 100 / 3 }));) {
+        if (Date.now() > end) throw new Error(`Never came: ${name}`)
+        await pause(20)
+      }
+      await shot(name)
+    }
+    if (!bot.pictures) { await clock(20_000); await shot('8-play') }
     await tv.until('window.newest[0] === 3', 'the rest', 100_000); await pause(1_000); await shot('9-rest')
     console.log(`${two ? 'two' : 'one'}: wrong on the page: ${JSON.stringify(await tv.run('wrong'))}`)
   } finally {
@@ -263,8 +317,8 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const [id, ...args] = process.argv.slice(2)
   const value = name => (args.includes(name) ? args[args.indexOf(name) + 1] : null)
   // `node --test` runs this file too, because of its name: without a game it only says how to use it.
-  if (!id) console.log('node games/test-body.mjs <game> [--two] [--out folder] [--watch seconds]')
+  if (!id) console.log('node games/test-body.mjs <game> [--two] [--still] [--out folder] [--watch seconds]')
   // Not awaited here: a game's bot may import this file, and would wait for it for ever.
-  else show({ id, two: args.includes('--two'), out: resolve(value('--out') ?? '.'), watch: Number(value('--watch') ?? 0) })
+  else show({ id, two: args.includes('--two'), out: resolve(value('--out') ?? '.'), watch: Number(value('--watch') ?? 0), still: args.includes('--still') })
     .catch(error => { console.error(error); process.exitCode = 1 })
 }

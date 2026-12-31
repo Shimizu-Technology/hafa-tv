@@ -40,6 +40,11 @@
     laugh: [['triangle', 330, 250, 0, 110, 0.26], ['triangle', 350, 262, 150, 110, 0.26], ['triangle', 330, 240, 300, 110, 0.26], ['triangle', 290, 170, 450, 260, 0.26]],
     win: [['triangle', 523, 523, 0, 150, 0.2], ['triangle', 659, 659, 130, 150, 0.2], ['triangle', 784, 784, 260, 150, 0.2],
       ['triangle', 1047, 1047, 390, 520, 0.22]],
+    // Foggy Photo: a cloth on wet glass, up and down, a finger that draws, and a wiper.
+    squeak: [['sine', 1250, 1850, 0, 110, 0.07], ['air', 2600, 3400, 0, 130, 0.07]],
+    squeal: [['sine', 1650, 1050, 0, 130, 0.06], ['air', 3200, 2300, 0, 140, 0.07]],
+    finger: [['sine', 820, 1040, 0, 150, 0.05], ['sine', 1040, 880, 190, 170, 0.05]],
+    wiper: [['air', 900, 3200, 0, 420, 0.2], ['sine', 700, 1500, 60, 380, 0.07]],
     // Goalkeeper: boot on sand, glove on ball, and the beach crowd.
     keeperKick: [['sine', 168, 68, 0, 130, 0.26], ['air', 620, 250, 0, 105, 0.18]],
     keeperSmack: [['air', 1280, 315, 0, 145, 0.32], ['triangle', 203, 82, 0, 125, 0.36]],

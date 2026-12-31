@@ -61,6 +61,8 @@
 //   - { type: 'close', reason }        (first cause wins; later closes do nothing)
 //   Only games/live/ sends this one, when a live round's world is over or broke:
 //   - { type: 'world', stage, outcome } or { type: 'world', stage, error }
+//   and in the middle of a round, when its game has something the room must know:
+//   - { type: 'world', stage, told }
 //   Only server.mjs sends this one, when the list of family photos changed:
 //   - { type: 'photos', photos }
 //   Only games/far/ sends this one, and a `join` with `far: true`: somebody plays from far away:
@@ -176,7 +178,7 @@ export const COMMAND_KEYS = {
   'close': new Set(['type', 'reason']),
   'choose': new Set(['type', 'game', 'ahead']),
   'set-up': new Set(['type', 'game', 'key', 'value']),
-  'world': new Set(['type', 'stage', 'outcome', 'error']),
+  'world': new Set(['type', 'stage', 'outcome', 'error', 'told']),
   'photos': new Set(['type', 'photos']),
   'far': new Set(['type', 'open']),
   'operator-start': new Set(['type', 'game', 'stage']),
@@ -764,6 +766,7 @@ export function stepRoom(state, command, now, random) {
     const game = playing(cur)
     if (!game?.live) return { ok: false, status: 409, code: 'not-now', state: cur, events }
     if (command.error) throw command.error
+    if (command.told !== undefined) return { ok: true, status: 200, state: game.worldTold(cur, command.told, now, random, events), events }
     const next = game.worldOver(cur, command.outcome, now, random, events)
     return { ok: true, status: 200, state: { ...next, lastActivityAt: now }, events }
   }

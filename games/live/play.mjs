@@ -21,6 +21,7 @@ export function playLiveRound(t, steer, { seed = 1, onStep = () => {} } = {}) {
   const buttons = new Map()
   let shown = 0
   let outcome = null
+  let told = null
   round.scene()
   while (outcome === null) {
     const { players } = room.getState()
@@ -41,6 +42,11 @@ export function playLiveRound(t, steer, { seed = 1, onStep = () => {} } = {}) {
     for (const { id } of players) round.note(id)
     onStep(round.tick, round)
     if (room.getState().status !== 'playing' || room.getState().stageNumber !== round.stage) return null
+    const news = outcome === null ? round.tell() : null
+    if (news === null || news === told) continue
+    told = news
+    const heard = room.dispatch({ type: 'world', stage: round.stage, told }, room.getState().lastNow)
+    if (!heard.ok) throw new Error(heard.code)
   }
   round.scene()
   const now = room.getState().lastNow

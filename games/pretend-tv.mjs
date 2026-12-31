@@ -5,11 +5,13 @@ import { readFileSync } from 'node:fs'
 import { runInNewContext } from 'node:vm'
 
 export function pretendPage() {
-  const page = { now: 0, texts: [], draws: 0, pictures: [] }
+  const page = { now: 0, texts: [], draws: 0, pictures: [], canvases: [] }
   class Element {
     constructor(tag, className = '', text = '') {
       Object.assign(this, { tag, className, own: text, children: [], attributes: {}, offsetWidth: 0, scrollWidth: 0, clientWidth: 0 })
       this.style = { setProperty() {} }
+      this.marks = new Set() // What can be seen on a canvas: every word on it, and the marks of every picture painted on it.
+      if (tag === 'canvas') page.canvases.push(this)
       const names = () => this.className.split(' ').filter(Boolean)
       this.classList = {
         contains: name => names().includes(name),
@@ -20,6 +22,9 @@ export function pretendPage() {
     }
     get textContent() { return [this.own, ...this.children.map(child => child.textContent)].join(' ').replace(/ +/g, ' ').trim() }
     set textContent(text) { this.children = []; this.own = String(text) }
+    // As on a real page, a canvas that gets a size is empty.
+    get width() { return this.wide }
+    set width(wide) { this.wide = wide; this.marks.clear() }
     get firstChild() { return this.children[0] ?? null }
     appendChild(child) { child.parentNode = this; this.children.push(child); return child }
     append(...all) { all.forEach(child => this.appendChild(child)) }
@@ -41,7 +46,9 @@ export function pretendPage() {
       return this.context ??= new Proxy({ canvas: this }, {
         get: (own, name) => own[name] ?? ((...args) => {
           page.draws += 1
-          if (name === 'fillText') page.texts.push(args[0])
+          if (name === 'fillText') { page.texts.push(args[0]); this.marks.add(String(args[0])) }
+          if (name === 'drawImage') args[0].marks?.forEach(mark => this.marks.add(mark))
+          if (name === 'clearRect') this.marks.clear()
           return name === 'measureText' ? { width: 10 } : name.startsWith('create') ? { addColorStop() {} } : undefined
         }),
       })

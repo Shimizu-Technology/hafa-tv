@@ -230,6 +230,7 @@ export const GAMES = Object.freeze({
 
   // Family photos.
   photo: AT_HOME,
+  foggy: AT_HOME, // And a camera too.
   year: AT_HOME,
 })
 

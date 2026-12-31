@@ -834,3 +834,53 @@ test('a phone whose stream breaks while it gets its note ends nothing for the ot
   assert.deepEqual(p.notes(1).map(({ n }) => n), [[2]])
   assert.equal(p.state().status, 'playing')
 })
+
+// --- What a round tells the room ---
+
+// Dots, whose TV view has what the round told so far.
+const telling = (tell, more = {}) => party({ ...more, rules: {
+  tell,
+  told: (state, { told, seats, now }) => ({ state: { ...state, heard: [...(state.heard ?? []), told], ok: seats.length > 0 && now > 0 } }),
+  tv: state => ({ ...dots.rules.tv(state), heard: state.heard ?? [] }),
+} })
+
+test('what a round tells the room is heard once each time it changes, the TV has it with the frame of that step, and the round goes on', () => {
+  const p = telling(world => (world.step < 10 ? null : world.step < 40 ? 1 : 2))
+  const stage = p.stage()
+  const heard = () => p.tv.of('state').at(-1).data.panel?.heard
+  assert.deepEqual(heard(), [])
+  p.pass(320)
+  assert.deepEqual(heard(), [])
+  const views = p.tv.of('state').length
+  p.pass(300)
+  assert.deepEqual(heard(), [1])
+  assert.equal(p.tv.of('state').length, views + 1)
+  assert.equal(p.tv.of('frame', 'state').findIndex(({ event, data }) => event === 'state' && data.panel?.heard?.length === 1),
+    p.tv.of('frame', 'state').findIndex(({ event, data }) => event === 'frame' && data.t === 10) + 1)
+  p.pass(1_500)
+  assert.deepEqual([heard(), p.stage(), p.state().status], [[1, 2], stage, 'playing'])
+  assert.equal(p.tv.of('scene').length, 1, 'no new round')
+  assert.equal(p.state().game.state.ok, true)
+})
+
+test('the same thing in the next round is news again', () => {
+  const start = args => { const { state } = dots.rules.start(args); return { state: { ...state, rounds: 2 } } }
+  const over = world => (world.step >= 20 ? { points: {} } : null)
+  const p = telling(() => 1, { module: { ...dots, rules: { ...dots.rules, start, over } } })
+  p.pass(800)
+  assert.deepEqual(p.state().game.state.heard, [1])
+  p.jump(3_000)
+  p.pass(300)
+  assert.deepEqual(p.state().game.state.heard, [1, 1])
+})
+
+test('a round that tells anything but a whole number ends the game, and in a test it throws', () => {
+  for (const tell of [() => 'words', () => 0.5, () => undefined, () => ({ n: 1 }), () => { throw new Error('oops') }]) {
+    const p = telling(tell, { onProblem: () => {} })
+    p.pass(300)
+    assert.notEqual(p.state().status, 'playing', String(tell))
+    assert.throws(() => playLiveRound({ room: telling(tell).room }, () => null), String(tell))
+  }
+  const t = telling(world => (world.step === 5 ? 1 : null))
+  playLiveRound({ room: t.room }, () => null, { onStep(tick) { assert.deepEqual(t.state().game.state.heard, tick > 5 ? [1] : undefined) } })
+})
