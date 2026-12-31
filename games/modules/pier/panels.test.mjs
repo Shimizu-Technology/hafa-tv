@@ -51,9 +51,9 @@ const view = (step, more = {}) => {
 }
 
 // A live step on the TV, with a body that `does` something at each step. Every frame is one the server would send.
-function run(page, step, does, { more = {}, seed = 1, each = () => {} } = {}) {
+function run(page, step, does, { more = {}, told = {}, seed = 1, each = () => {} } = {}) {
   const { state, tv } = view(step, more)
-  page.panel.update(tv)
+  page.panel.update({ ...tv, ...told })
   page.panel.scene(rules.scene())
   const world = rules.world(state, { seats: SEATS, random: mulberry32(seed) })
   let before = null
@@ -430,6 +430,11 @@ test('meet: a place, each move by its word, and both arms up in a rest', () => {
   const runs = [{ by: 'p1', camera: true, cleared: 9, of: 9, kinds: [[3, 3], [3, 3], [3, 3]] }, { by: 'p1', camera: true, cleared: 7, of: 9, kinds: [[3, 3], [2, 3], [2, 3]] }]
   run(rest, 'rest', () => ({ arms: 90 }), { more: { runs, shown: true }, each: () => rest.texts.forEach(text => said.add(text)) })
   for (const words of ['7', 'Super jumper!', 'Best run 9', 'Catch your breath', 'Both arms up', 'to run again']) assert.ok(said.has(words), words)
+  // With the camera gone nobody sees any arms.
+  const away = open()
+  said.clear()
+  run(away, 'rest', () => ({ arms: 90 }), { more: { runs, shown: true }, told: { lost: true }, each: () => away.texts.forEach(text => said.add(text)) })
+  assert.deepEqual(['Catch your breath', 'The camera is away', 'Look at your phones', 'Both arms up'].map(words => said.has(words)), [true, true, true, false])
 })
 
 // Where the light over the middle is, from 0 to 1 of the mirror it's in.

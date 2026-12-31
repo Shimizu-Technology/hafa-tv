@@ -223,6 +223,7 @@ export const controlRoutes = new Map(Object.entries({
   '/qr.js': readCode('qr.js', 'text/javascript; charset=utf-8'),
   '/albums.js': readCode('albums.js', 'text/javascript; charset=utf-8'),
   '/albums-look.js': readCode('albums-look.js', 'text/javascript; charset=utf-8'),
+  '/camera-row.js': readCode('camera-row.js', 'text/javascript; charset=utf-8'),
   '/far-evening.js': readCode('far-evening.js', 'text/javascript; charset=utf-8'),
   '/games-page.js': readCode('games-page.js', 'text/javascript; charset=utf-8'),
   '/tap-guard.js': readCode('tap-guard.js', 'text/javascript; charset=utf-8'),
@@ -567,6 +568,25 @@ export const controlRoutes = new Map(Object.entries({
     also: ({ runs }) => runs ? 'games' : null,
     secret: true,
     act: ({ prepared, identity, games, home, recheck }, signal) => games.pass(prepared, identity.id, home, { signal, recheck })
+  },
+  // The house's camera (games/house-camera.mjs). Whoever may run games may add, change and remove it. A code is for a
+  // device at home, so there's none away from there.
+  '/api/games/camera': {
+    ...read('games', ({ acted }) => acted),
+    act: ({ games, recheck }, signal) => games.readCamera({ signal, recheck })
+  },
+  '/api/games/camera/code': {
+    ...write('games', ({ data, place, store }) => {
+      const prepared = store.prepareCameraCode(data)
+      if (place !== 'home') throw new ControlError(409, 'home-only')
+      return prepared
+    }),
+    secret: true,
+    act: ({ prepared, games, recheck }, signal) => games.cameraCode(prepared, { signal, recheck })
+  },
+  '/api/games/camera/remove': {
+    ...write('games', ({ data, identity, store }) => store.prepareCameraRemove(data, identity)),
+    act: ({ prepared, games, recheck }, signal) => games.removeCamera(prepared, { signal, recheck })
   },
   // Whoever may start games hears that an evening is open and until when. The rest never leaves here for them.
   '/api/games/far': {

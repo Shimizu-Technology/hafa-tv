@@ -10,8 +10,8 @@ import { namedLenses } from './capture.mjs'
 import { createPicturePair, createPictures, pictureGap } from './picture.mjs'
 import { createLine, createReport, HOME_ONLY, WORDS } from './mirror.mjs'
 
-const source = readFileSync(process.env.HAFA_CAMERA_PAGE_BEFORE || new URL('./page.js', import.meta.url), 'utf8')
-  .replace(/^import .*\n/gm, '')
+const read = path => readFileSync(path, 'utf8').replace(/^import .*\n/gm, '').replace(/^export /gm, '')
+const source = read(new URL('./house.mjs', import.meta.url)) + read(process.env.HAFA_CAMERA_PAGE_BEFORE || new URL('./page.js', import.meta.url))
 const cleanPose = ({ sign = SIGN.good, side = 0, jump = false } = {}) => ({
   sign, side, crouch: 0, lean: 0, left: 0, right: 0, jump,
 })
@@ -69,7 +69,8 @@ function deferred() {
 }
 
 async function cameraPage({ noTv = false, inTrouble = false, step = 'camera', role = 'watch', refuseOff = 0, offReply = null,
-  taken = false, deferReadyView = false, hash = '', hereMs = 0, inputStatus = 200, mirrorStatus = 200, mirrorError, kept = {}, sharedBody = null, lensSettings = false, failWide = false } = {}) {
+  taken = false, deferReadyView = false, hash = '', hereMs = 0, inputStatus = 200, mirrorStatus = 200, mirrorError, kept = {}, sharedBody = null, lensSettings = false, failWide = false,
+  camera = null } = {}) { // `camera`: a server with a house camera, as { mine, name, code, waits, seat, allowed, apple }.
   const time = clock()
   const dom = new Map()
   const element = id => {
@@ -86,12 +87,36 @@ async function cameraPage({ noTv = false, inTrouble = false, step = 'camera', ro
   const lenses = []
   const replaced = []
   const small = []
+  const said = []
+  let loads = 0
   let pairedDrops = 0
   const saved = new Map(Object.entries(kept))
+  const tabSaved = new Map()
   const game = sharedBody ? 'bubbles' : 'pier'
   const gamePanel = sharedBody ? { body: { step, role, ...sharedBody } } : { step, role, moves: 'jump' }
   let view = { game, title: sharedBody ? 'Bubble Pop' : 'Pier Run', status: 'playing', stageNumber: 1, panel: gamePanel, you: { id: 'made-up' } }
   const livePanel = () => view.panel.body ?? view.panel
+  if (camera?.waits) view = { viewer: 'camera', status: 'waiting' }
+  const tracks = []
+  let refuses = null // Why the camera doesn't open.
+  let heldMedia = null
+  const newTrack = () => {
+    const track = Object.assign(new Events(), { enabled: true, readyState: 'live', stop() { this.readyState = 'ended' }, clone: newTrack })
+    tracks.push(track)
+    return track
+  }
+  let heldSeat = null
+  let locks = 0
+  const browser = {
+    userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X)', vendor: camera?.apple === false ? 'Google Inc.' : 'Apple Computer, Inc.', maxTouchPoints: 5,
+    mediaDevices: { async getUserMedia() {
+      await heldMedia?.promise
+      if (refuses) throw Object.assign(new Error('no'), { name: refuses })
+      return { getVideoTracks: () => [newTrack()] }
+    } },
+    permissions: { query: async () => ({ state: camera?.allowed ? 'granted' : 'prompt' }) },
+    wakeLock: { async request() { locks++; return Object.assign(new Events(), { release: async () => { locks-- } }) } },
+  }
   let offline = noTv
   let beats = true
   let hereStatus = 0
@@ -108,14 +133,16 @@ async function cameraPage({ noTv = false, inTrouble = false, step = 'camera', ro
   const devices = []
 
   class Stream extends Events {
-    constructor() {
+    constructor(path) {
       super()
+      this.path = path
       this.id = `seat-${streams.length + 1}`
       streams.push(this)
       time.setTimeout(() => {
         if (offline) { this.onerror?.(); return }
         if (this.closed) return
-        this.emit('connection', { data: JSON.stringify({ connection: this.id }) })
+        this.emit('connection', { data: JSON.stringify({ connection: this.id, version: camera?.version }) })
+        if (path === '/api/stream' && camera?.mine) return
         this.emit('state', { data: JSON.stringify(view) })
       }, 0)
     }
@@ -124,7 +151,8 @@ async function cameraPage({ noTv = false, inTrouble = false, step = 'camera', ro
 
   function set(next) {
     view = next
-    if (streams.at(-1) && !streams.at(-1).closed) streams.at(-1).emit('state', { data: JSON.stringify(next) })
+    const stream = streams.findLast(({ path }) => !camera?.mine || path === '/api/camera/stream')
+    if (stream && !stream.closed) stream.emit('state', { data: JSON.stringify(next) })
   }
   const stage = (step, role, stageNumber = view.stageNumber + 1) => {
     const next = { ...livePanel(), step, role }
@@ -148,8 +176,25 @@ async function cameraPage({ noTv = false, inTrouble = false, step = 'camera', ro
     const body = JSON.parse(options.body)
     requests.push({ path, body, at: time.now(), keepalive: options.keepalive })
     if (offline) throw new Error('offline')
+    if (path.startsWith('/api/camera/')) {
+      if (!camera || camera.gone) return answer(404)
+      const name = path.slice('/api/camera/'.length)
+      if (name === 'session') return answer(200, { mine: Boolean(camera.mine), name: camera.name ?? null, ...(camera.mine && { rev: 'house-01', isNew: camera.isNew ?? false, kept: camera.kept ?? true }) })
+      if (name === 'add') {
+        if (camera.refuse || body.code !== camera.code) return answer(camera.refuse === 'home-only' ? 403 : 404, { error: camera.refuse ?? 'wrong-code' })
+        camera.mine = true
+        return answer(200, { mine: true, name: body.name, rev: 'house-01', isNew: true, kept: camera.kept ?? true })
+      }
+      if (name === 'stop' && camera.refuse) return answer(409, { error: camera.refuse })
+      if (name === 'stop') { camera.mine = false; return answer(200) }
+      if (!camera.mine) return answer(403, { error: 'not-camera' })
+      path = `/api/${name}`
+    }
+    if (path === '/api/session' && camera?.mine) await heldSeat?.promise
+    if (path === '/api/session' && camera?.mine) return answer(200, camera.seat ? { you: { id: 'p1' } } : {})
     if (path === '/api/session') return troubled ? answer(500, { error: 'try-again' }) : answer(200, view)
     if (path === '/api/here') {
+      if (body.doing) said.push(body.doing)
       if (hereMs) await new Promise(resolve => time.setTimeout(resolve, hereMs))
       const status = hereStatus || 200
       hereStatus = 0
@@ -193,21 +238,23 @@ async function cameraPage({ noTv = false, inTrouble = false, step = 'camera', ro
     return answer(200)
   }
   time.setInterval(() => {
-    const stream = streams.at(-1)
-    if (beats && !offline && stream && !stream.closed) stream.emit('beat')
+    if (beats && !offline) for (const stream of streams) if (!stream.closed) stream.emit('beat')
   }, 1_500)
   const context = {
     ...time, console, AbortSignal, fetch, EventSource: Stream, document: doc,
-    performance: time, window: tab,
-    location: { hash, pathname: '/camera', search: '', replace: path => visits.push(path) },
+    performance: time, window: tab, navigator: browser, URL,
+    location: { reload: () => { loads++ }, hash, pathname: '/camera', search: '', replace: path => visits.push(path) },
     history: { replaceState: (_state, _title, path) => replaced.push(path) },
-    localStorage: { getItem: key => saved.get(key), setItem: (key, value) => saved.set(key, value) },
+    sessionStorage: { getItem: key => tabSaved.get(key), setItem: (key, value) => tabSaved.set(key, value), removeItem: key => tabSaved.delete(key) },
+    localStorage: { getItem: key => saved.get(key), setItem: (key, value) => saved.set(key, value), removeItem: key => saved.delete(key) },
     createCamera(callbacks) {
       cameraCallbacks = callbacks
       frames = callbacks.frame
       return {
         open(facing, fast, lens) {
           lenses.push(facing)
+          if (refuses === 'NotAllowedError') return void callbacks.stopped('This page may not use the camera.', { again: true, permission: true, error: refuses })
+          if (refuses) return void callbacks.stopped('The camera could not be opened.', { again: true, permission: false, error: refuses })
           if (failWide && lens.deviceId === 'wide-fixture') {
             callbacks.stopped('The camera could not be opened.')
             return
@@ -216,13 +263,15 @@ async function cameraPage({ noTv = false, inTrouble = false, step = 'camera', ro
           const back = lensSettings ? 'back-fixture' : undefined
           devices.push(lens.deviceId ?? (lens.preferWide && !failWide ? wide : undefined) ?? (facing === 'environment' ? back : undefined))
           live = true
+          const track = newTrack()
+          element('video').srcObject = { getVideoTracks: () => [track] }
           const lensesList = lensSettings ? { wide, back } : undefined
           const settings = lensSettings ? { deviceId: devices.at(-1), facingMode: facing } : undefined
           const current = { step: 'ready', preview: true, lenses: lensesList, settings }
           callbacks.change(current)
           callbacks.change(current)
         },
-        stop() { stopped++; live = false },
+        stop() { stopped++; live = false; element('video').srcObject?.getVideoTracks()[0].stop(); element('video').srcObject = null },
         getFiles: () => Promise.resolve(), percent: () => 100, current: () => null,
       }
     },
@@ -250,12 +299,17 @@ async function cameraPage({ noTv = false, inTrouble = false, step = 'camera', ro
     await time.advance(0)
   }
   return {
+    said, tracks, set, holdSeat() { heldSeat = deferred(); return heldSeat.resolve }, waits: () => set({ viewer: 'camera', status: 'waiting' }), locks: () => locks, loads: () => loads, dom: element,
+    kept: () => tracks.filter(({ readyState }) => readyState === 'live'), denied: (why = 'NotAllowedError') => { refuses = why },
+    holdMedia() { heldMedia = deferred(); return heldMedia.resolve },
+    readyStays: () => set({ ...view, panel: { ...view.panel, camera: true } }), // On, and the TV still says what the game is.
+    game: () => set({ viewer: 'camera', status: 'playing', game, title: view.title ?? 'Pier Run', stageNumber: 5, panel: sharedBody ? { body: { step: 'camera', role: null, ...sharedBody } } : { step: 'camera', role: null, moves: 'jump' } }),
     ...time, start, look, requests, small, pairedDrops: () => pairedDrops,
     privacy: () => element('privacy').textContent, tap: id => element(id).emit('click'), isHidden: id => element(id).hidden, text: id => element(id).textContent,
-    streams, visits, stage, tab, replaced, lenses, saved, devices,
+    streams, visits, stage, left: () => tabSaved.get('hafa-camera-left'), tab, replaced, lenses, saved, devices,
     title: () => doc.title, playing: () => cameraCallbacks.playing(),
     flip: () => element('back-lens').emit('click'),
-    refuseSwitch: () => { refuseSwitch = true },
+    refuseSwitch: (on = true) => { refuseSwitch = on },
     inputStatus: status => { inputStatus = status },
     hide(hidden) { doc.hidden = hidden; doc.emit('visibilitychange') },
     sign: () => element('sign').textContent, hint: () => element('hint').textContent,
@@ -1091,4 +1145,404 @@ test('a large capture is cancelled by a step change at the same stage and by cha
   page.flip()
   await page.advance(0)
   assert.equal(page.pairedDrops(), turning + 1)
+})
+
+// ---- The house's camera
+
+const CODE = 'aB3_dE6-hJ9k'
+const HOUSE_CAMERA = { mine: true, name: 'iPhone', waits: true }
+const houses = page => page.requests.filter(({ path }) => path.startsWith('/api/camera/'))
+const claims = page => page.requests.filter(({ path }) => path === '/api/camera/do').map(({ body }) => body.fields.on)
+const last = page => page.said.at(-1)
+
+test('the house\'s camera waits without a game, says it needs one tap, and is ready after it with no picture taken', async () => {
+  const page = await cameraPage({ camera: { ...HOUSE_CAMERA } })
+  assert.deepEqual([page.sign(), page.text('action'), last(page)], ['Tap once', 'Allow the camera', 'tap'])
+  assert.match(page.text('note'), /Website Settings/)
+  page.press()
+  await page.advance(0)
+  assert.deepEqual([page.sign(), last(page), page.isHidden('action'), page.locks()], ['I’m the camera', 'ready', true, 1])
+  assert.deepEqual(page.kept().map(({ enabled }) => enabled), [false], 'open, and switched off')
+  assert.match(page.privacy(), /stays open.*No picture is taken/)
+  assert.deepEqual([page.devices.length, page.small.length, page.inputs().length], [0, 0, 0])
+  await page.advance(30 * 60_000)
+  assert.deepEqual([page.kept().length, page.sign(), last(page), page.privacy()], [0, 'Tap once', 'tap', 'The camera is off.'], 'not for ever')
+})
+
+test('three games in a row: on by itself, off when it ends, and nobody touches the device in between', async () => {
+  const page = await cameraPage({ camera: { ...HOUSE_CAMERA } })
+  page.press()
+  await page.advance(0)
+  for (let game = 1; game <= 3; game++) {
+    page.game()
+    await page.advance(0)
+    page.look(cleanPose())
+    await page.advance(0)
+    assert.deepEqual([page.devices.length, last(page)], [game, 'on'])
+    assert.deepEqual(claims(page).slice(-2), ['soon', 'yes'])
+    page.waits()
+    await page.advance(0)
+    assert.deepEqual([page.stopped(), page.sign(), last(page)], [game, 'I’m the camera', 'ready'])
+    assert.deepEqual(page.kept().filter(({ enabled }) => enabled).length, 0, 'nothing that takes a picture is left')
+    assert.equal(page.visits.length, 0, 'it never leaves this page')
+  }
+  assert.equal(page.requests.some(({ path }) => path === '/api/do'), false)
+})
+
+test('on before the TV has said what the game is, it waits for that and doesn\'t give up', async () => {
+  const page = await cameraPage({ camera: { ...HOUSE_CAMERA, allowed: true }, deferReadyView: true, sharedBody: { people: 1, sit: false } })
+  page.game()
+  await page.advance(0)
+  page.look(cleanPose())
+  await page.advance(0)
+  page.readyStays()
+  for (let i = 0; i < 12; i++) { page.look(cleanPose()); await page.advance(1_000) }
+  assert.deepEqual([last(page), claims(page)], ['on', ['soon', 'yes']])
+})
+
+test('allowed for good in Safari, nothing stays open and nothing is ever asked', async () => {
+  const page = await cameraPage({ camera: { ...HOUSE_CAMERA, allowed: true } })
+  assert.deepEqual([page.sign(), last(page), page.kept().length], ['I’m the camera', 'ready', 0])
+  page.game()
+  await page.advance(0)
+  page.look(cleanPose())
+  page.waits()
+  await page.advance(0)
+  assert.deepEqual([last(page), page.kept().length, page.privacy()], ['ready', 0, 'The camera is off.'])
+})
+
+test('a code adds this device once, shows how to set it up, and then never again', async () => {
+  const camera = { code: CODE, waits: true }
+  const page = await cameraPage({ camera, hash: `#${CODE}&home=${encodeURIComponent('https://family.example.test/x')}` })
+  assert.deepEqual(houses(page).find(({ path }) => path.endsWith('/add')).body, { code: CODE, name: 'iPhone' })
+  assert.deepEqual([page.replaced, page.sign(), page.isHidden('setup')], [['/camera'], 'I’m the camera', false])
+  assert.deepEqual([page.saved.get('hafa-house-camera'), page.dom('pick').href], ['house-01', 'https://family.example.test/games#camera=house-01'])
+  page.press()
+  await page.advance(0)
+  assert.equal(page.isHidden('setup'), true)
+})
+
+test('an old code, a wrong place and too many tries: each says what to do, and nothing opens', async () => {
+  for (const [camera, sign] of [[{ code: 'another-code' }, 'This code is too old'], [{ code: CODE, refuse: 'home-only' }, 'Turn off Tailscale']]) {
+    const page = await cameraPage({ camera, hash: `#${CODE}&home=${encodeURIComponent('https://elsewhere.example.test')}` })
+    assert.deepEqual([page.sign(), page.streams.length, page.devices.length, page.saved.has('hafa-camera-home')], [sign, 0, 0, false])
+  }
+})
+
+test('another device than the house\'s camera only says who it is', async () => {
+  const page = await cameraPage({ camera: { mine: false, name: 'iPad' } })
+  assert.deepEqual([page.sign(), page.streams.length], ['The iPad is the camera', 0])
+})
+
+test('asleep and back: its last word goes out, nothing stays open, and it finds the TV and the game again', async () => {
+  const page = await cameraPage({ camera: { ...HOUSE_CAMERA } })
+  page.press()
+  await page.advance(0)
+  page.hide(true)
+  await page.advance(0)
+  const word = houses(page).filter(({ path }) => path.endsWith('/here')).at(-1)
+  assert.deepEqual([word.body.doing, word.keepalive, page.kept().length, page.locks()], ['asleep', true, 0, 0])
+  await page.advance(10_000)
+  assert.equal(last(page), 'asleep')
+  page.game()
+  page.hide(false)
+  await page.advance(0)
+  assert.equal(page.devices.length, 1, 'the game waited for it')
+  page.look(cleanPose())
+  await page.advance(0)
+  assert.equal(last(page), 'on')
+})
+
+test('without the TV it goes on looking for it, all night', async () => {
+  const page = await cameraPage({ camera: { ...HOUSE_CAMERA, allowed: true } })
+  page.offline()
+  await page.advance(60 * 60_000)
+  const before = page.requests.length
+  await page.advance(60_000)
+  assert.ok(page.requests.length - before <= 30, `${page.requests.length - before} questions a minute`)
+  assert.equal(page.text('hint'), 'Looking for Hafa TV…')
+  page.online()
+  await page.advance(6_000)
+  assert.deepEqual([last(page), page.sign()], ['ready', 'I’m the camera'])
+})
+
+test('stopped by hand it stays off for this game, and turns on in the next', async () => {
+  const page = await cameraPage({ camera: { ...HOUSE_CAMERA, allowed: true } })
+  page.game()
+  await page.advance(0)
+  page.look(cleanPose())
+  await page.advance(0)
+  page.press()
+  await page.advance(5_000)
+  assert.deepEqual([page.devices.length, last(page), page.text('action')], [1, 'tap', 'Turn the camera on'])
+  page.waits()
+  page.game()
+  await page.advance(300)
+  assert.equal(page.devices.length, 2)
+})
+
+test('removed: the picture stops at once and this device is nothing any more', async () => {
+  const page = await cameraPage({ camera: { ...HOUSE_CAMERA, allowed: true }, kept: { 'hafa-house-camera': 'house-01' } })
+  page.game()
+  await page.advance(0)
+  page.look(cleanPose())
+  await page.advance(0)
+  page.streams.findLast(({ path }) => path === '/api/camera/stream').emit('removed')
+  const sent = page.requests.length
+  await page.advance(20_000)
+  assert.deepEqual([page.stopped(), page.sign(), page.kept().length, page.locks()], [1, 'Not the camera any more', 0, 0])
+  assert.deepEqual([page.requests.length, page.saved.has('hafa-house-camera')], [sent, false])
+})
+
+test('"Stop being the camera" takes two taps', async () => {
+  const page = await cameraPage({ camera: { ...HOUSE_CAMERA, allowed: true } })
+  page.tap('quit')
+  await page.advance(4_000)
+  page.tap('quit')
+  await page.advance(0)
+  assert.equal(houses(page).some(({ path }) => path.endsWith('/stop')), false, 'too late for the second one')
+  page.tap('quit')
+  await page.advance(0)
+  assert.equal(page.sign(), 'Not the camera any more')
+})
+
+test('a player\'s phone that is the camera too keeps its place in the game', async () => {
+  const page = await cameraPage({ camera: { ...HOUSE_CAMERA, seat: true } })
+  const seats = () => page.streams.filter(({ path, closed }) => path === '/api/stream' && !closed)
+  await page.advance(3_100)
+  assert.equal(seats().length, 1)
+  assert.deepEqual(page.requests.filter(({ path }) => path === '/api/here').map(({ body }) => body), [{ connection: seats()[0].id }])
+  page.hide(true)
+  assert.equal(seats().length, 0)
+  const alone = await cameraPage({ camera: { ...HOUSE_CAMERA } })
+  await alone.advance(3_100)
+  assert.equal(alone.streams.some(({ path }) => path === '/api/stream'), false)
+})
+
+test('refused, busy or none at all: it stays the camera, says what helps, and everybody hears that a tap alone is not it', async () => {
+  for (const [why, sign] of [['NotAllowedError', 'The camera isn’t allowed'], ['NotReadableError', 'The camera didn’t turn on'], ['NotFoundError', 'No camera here']]) {
+    const page = await cameraPage({ camera: { ...HOUSE_CAMERA } })
+    page.denied(why)
+    page.press()
+    await page.advance(0)
+    assert.deepEqual([page.sign(), page.text('action'), last(page), page.privacy()], [sign, 'Try again', 'stuck', 'The camera is off.'])
+    assert.deepEqual([page.isHidden('action'), page.isHidden('back'), page.isHidden('quit')], [false, true, false])
+    page.denied(null)
+    page.press()
+    await page.advance(0)
+    // On the same page Safari doesn't ask a second time.
+    if (why === 'NotAllowedError') assert.deepEqual([page.loads(), last(page)], [1, 'stuck'])
+    else assert.deepEqual([page.loads(), last(page), page.sign()], [0, 'ready', 'I’m the camera'])
+  }
+  // In a game it's the same, and the next one doesn't ask again by itself.
+  const page = await cameraPage({ camera: { ...HOUSE_CAMERA } })
+  page.denied()
+  page.game()
+  await page.advance(0)
+  assert.deepEqual([last(page), page.hint()], ['tap', 'Tap to allow the camera.'])
+  page.press()
+  await page.advance(0)
+  assert.deepEqual([last(page), page.sign(), page.text('action')], ['stuck', 'The camera isn’t allowed', 'Try again'])
+  const asked = page.lenses.length
+  page.waits()
+  page.game()
+  await page.advance(5_000)
+  assert.equal(page.lenses.length, asked)
+})
+
+test('busy or gone as a game begins: everybody hears that too, and the next game tries again', async () => {
+  for (const [why, sign] of [['NotReadableError', 'The camera didn’t turn on'], ['NotFoundError', 'No camera here']]) {
+    const page = await cameraPage({ camera: { ...HOUSE_CAMERA, allowed: true } })
+    page.denied(why)
+    page.game()
+    await page.advance(5_000)
+    assert.deepEqual([last(page), page.sign(), page.text('action'), page.lenses.length], ['stuck', sign, 'Try again', 1])
+    page.waits()
+    page.denied(null)
+    page.game()
+    await page.advance(300)
+    page.look(cleanPose())
+    await page.advance(0)
+    assert.equal(last(page), 'on')
+  }
+})
+
+test('a game that ends before the first picture leaves the camera ready for the next one', async () => {
+  const page = await cameraPage({ camera: { ...HOUSE_CAMERA } })
+  page.press()
+  await page.advance(0)
+  const answer = page.holdClaim('soon')
+  page.game()
+  await page.advance(0)
+  page.waits()
+  answer()
+  await page.advance(0)
+  assert.deepEqual([page.devices.length, page.kept().length, last(page)], [0, 1, 'ready'])
+  page.game()
+  await page.advance(300)
+  page.look(cleanPose())
+  await page.advance(0)
+  assert.equal(last(page), 'on')
+  // By hand it's really off, also before the first picture.
+  const other = await cameraPage({ camera: { ...HOUSE_CAMERA } })
+  other.press()
+  await other.advance(0)
+  other.holdClaim('soon')
+  other.game()
+  await other.advance(0)
+  other.press()
+  assert.equal(other.kept().length, 0)
+})
+
+test('a player\'s camera was first: this one waits as long as that takes, and is on as soon as it\'s off', async () => {
+  const page = await cameraPage({ camera: { ...HOUSE_CAMERA, allowed: true }, sharedBody: { people: 1, sit: false } })
+  page.refuseSwitch() // The view is a moment behind.
+  page.game()
+  await page.advance(2_000)
+  assert.equal(last(page), 'ready', 'refused more often than a camera that fails may try')
+  const body = { step: 'camera', role: null, people: 1, sit: false }
+  page.set({ viewer: 'camera', status: 'playing', game: 'bubbles', title: 'Bubble Pop', stageNumber: 5, panel: { body, cameraId: 'p1' } })
+  const asked = claims(page).length
+  await page.advance(20_000)
+  assert.equal(claims(page).length, asked, 'it knows, and asks nothing')
+  page.refuseSwitch(false)
+  page.set({ viewer: 'camera', status: 'playing', game: 'bubbles', title: 'Bubble Pop', stageNumber: 5, panel: { body, cameraId: null } })
+  await page.advance(300)
+  page.look(cleanPose())
+  await page.advance(0)
+  assert.equal(last(page), 'on')
+})
+
+test('allowed in the settings meanwhile, it goes on by itself', async () => {
+  const camera = { ...HOUSE_CAMERA }
+  const page = await cameraPage({ camera })
+  page.denied()
+  page.press()
+  await page.advance(0)
+  page.hide(true)
+  camera.allowed = true
+  page.hide(false)
+  await page.advance(0)
+  assert.deepEqual([page.sign(), last(page)], ['I’m the camera', 'ready'])
+})
+
+test('new and allowed from the start, in the middle of a game: how to stand it is there first, once', async () => {
+  const page = await cameraPage({ camera: { code: CODE, allowed: true }, hash: `#${CODE}` })
+  page.game()
+  await page.advance(2_000)
+  assert.deepEqual([page.isHidden('setup'), page.text('action'), page.lenses.length, last(page)], [false, 'I’m in my place', 0, 'ready'])
+  page.press()
+  await page.advance(0)
+  assert.deepEqual([page.isHidden('setup'), page.lenses.length], [true, 1])
+  page.look(cleanPose())
+  await page.advance(0)
+  page.waits()
+  page.game()
+  await page.advance(300)
+  assert.deepEqual([page.lenses.length, page.isHidden('setup')], [2, true], 'the next one is by itself')
+  // Nobody has to tap: it only takes a little longer the first time.
+  const other = await cameraPage({ camera: { code: CODE, allowed: true }, hash: `#${CODE}` })
+  other.game()
+  await other.advance(9_000)
+  assert.equal(other.lenses.length, 0)
+  await other.advance(1_500)
+  assert.equal(other.lenses.length, 1)
+  // Read long before the game, there's nothing to wait for. And one that loads again before it was ever on shows it too.
+  const early = await cameraPage({ camera: { ...HOUSE_CAMERA, isNew: true, allowed: true } })
+  assert.equal(early.isHidden('setup'), false)
+  await early.advance(11_000)
+  early.game()
+  await early.advance(300)
+  assert.equal(early.lenses.length, 1)
+  // Allowed by a tap, whoever did it has seen them. A page that loads again before the first game needs no more time.
+  const remembers = { code: CODE, waits: true, apple: false }
+  const first = await cameraPage({ camera: remembers, hash: `#${CODE}` })
+  remembers.allowed = true // As soon as it was asked.
+  first.press()
+  await first.advance(0)
+  assert.equal(first.isHidden('setup'), true)
+  const kept = Object.fromEntries(first.saved)
+  for (const [saved, shown] of [[kept, true], [{ 'hafa-camera-placed': 'house-00' }, false]]) {
+    const again = await cameraPage({ camera: { ...HOUSE_CAMERA, isNew: true, allowed: true }, kept: saved })
+    assert.equal(again.isHidden('setup'), shown)
+    again.game()
+    await again.advance(300)
+    assert.equal(again.lenses.length, shown ? 1 : 0)
+  }
+})
+
+test('new, not allowed yet, in the middle of a game: the pictures, and one tap that allows and turns it on', async () => {
+  const page = await cameraPage({ camera: { code: CODE }, hash: `#${CODE}` })
+  page.game()
+  await page.advance(30_000)
+  assert.deepEqual([page.isHidden('setup'), page.text('action'), page.lenses.length, last(page)], [false, 'Allow the camera', 0, 'tap'])
+  page.press()
+  assert.equal(page.lenses.length, 1, 'inside the tap')
+  await page.advance(0)
+  page.look(cleanPose())
+  await page.advance(0)
+  assert.equal(last(page), 'on')
+})
+
+test('a camera that opens after the page was hidden or lost its place is shut again', async () => {
+  const page = await cameraPage({ camera: { ...HOUSE_CAMERA } })
+  const opens = page.holdMedia()
+  page.press()
+  await page.advance(0)
+  page.streams.findLast(({ path }) => path === '/api/camera/stream').emit('removed')
+  opens()
+  await page.advance(0)
+  assert.deepEqual([page.tracks.length, page.kept().length, page.sign()], [1, 0, 'Not the camera any more'])
+})
+
+test('its seat as a player: a lost line comes back, and one that was closed never does', async () => {
+  const seats = page => page.streams.filter(({ path, closed }) => path === '/api/stream' && !closed)
+  const page = await cameraPage({ camera: { ...HOUSE_CAMERA, seat: true } })
+  await page.advance(100)
+  const [first] = seats(page)
+  first.onerror()
+  assert.equal(seats(page).length, 0)
+  await page.advance(3_100)
+  assert.equal(seats(page).length, 1, 'the next beat')
+  seats(page)[0].emit('replaced')
+  await page.advance(10_000)
+  assert.equal(seats(page).length, 0, 'it is open in another tab')
+  // Removed while its answer was still on the way.
+  const other = await cameraPage({ camera: { ...HOUSE_CAMERA, seat: true } })
+  const opens = other.holdSeat()
+  other.hide(true)
+  other.hide(false)
+  await other.advance(0)
+  other.streams.findLast(({ path }) => path === '/api/camera/stream').emit('removed')
+  opens()
+  await other.advance(10_000)
+  assert.equal(seats(other).length, 0)
+})
+
+test('the server goes back to one without the house\'s camera: the page loads that one\'s own', async () => {
+  const camera = { ...HOUSE_CAMERA, allowed: true }
+  const page = await cameraPage({ camera })
+  camera.gone = true
+  page.offline()
+  page.online()
+  await page.advance(1_500)
+  assert.ok(page.loads() >= 1)
+})
+
+test('what can\'t be saved is said: a camera that a restart forgets, and one that is still it', async () => {
+  const page = await cameraPage({ camera: { code: CODE, waits: true, allowed: true, kept: false }, hash: `#${CODE}` })
+  assert.match(page.text('note'), /can’t save this/)
+  const full = await cameraPage({ camera: { code: CODE, refuse: 'not-saved' }, hash: `#${CODE}` })
+  assert.deepEqual([full.sign(), full.privacy()], ['Hafa TV couldn’t save that', ''])
+  const stays = await cameraPage({ camera: { ...HOUSE_CAMERA, refuse: 'not-saved', allowed: true } })
+  stays.tap('quit')
+  stays.tap('quit')
+  await stays.advance(0)
+  assert.deepEqual([stays.text('quit'), stays.sign()], ['That didn’t work. Try again', 'I’m the camera'])
+})
+
+test('whoever goes back to play by hand is not led here again', async () => {
+  const page = await cameraPage({ camera: { ...HOUSE_CAMERA } })
+  page.tap('back')
+  assert.equal(page.left(), 'yes')
 })

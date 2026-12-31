@@ -65,6 +65,9 @@
 //   - { type: 'world', stage, told }
 //   Only server.mjs sends this one, when the list of family photos changed:
 //   - { type: 'photos', photos }
+//   Only stream.mjs sends these two, about the house's camera (house-camera.mjs). It has no seat:
+//   - { type: 'house-camera', camera }              (null, or { rev, name, doing, isNew? }, whenever that changes)
+//   - { type: 'house-act', stage, action, fields }  (what its own page asks for: `camera` and `again`)
 //   Only games/far/ sends this one, and a `join` with `far: true`: somebody plays from far away:
 //   - { type: 'far', open }
 //   Operator commands (no tokenHash; created only by signed TV screen or control socket):
@@ -182,6 +185,8 @@ export const COMMAND_KEYS = {
   'world': new Set(['type', 'stage', 'outcome', 'error', 'told']),
   'photos': new Set(['type', 'photos']),
   'far': new Set(['type', 'open']),
+  'house-camera': new Set(['type', 'camera']),
+  'house-act': new Set(['type', 'stage', 'action', 'fields']),
   'operator-start': new Set(['type', 'game', 'stage']),
   'operator-continue': new Set(['type', 'game']),
   'operator-skip': new Set(['type', 'game', 'stage']),
@@ -644,6 +649,7 @@ export function createRoomState({ now, random, packs: rawPacks, avatars = DEFAUL
     howToMs,
     nobodyMs,
     leavingAt: null,
+    house: undefined, // The house's camera: { rev, name, doing }, null for none, or undefined where the server has no camera page.
     photos, // Names and years to be guessed: in no view, no answer and no event.
     used, // What each game has used up (module-game.mjs). Still here once closed, for the next room. In no view and no answer.
     kept: {}, // What each game keeps for its next start in this room only (module-game.mjs). In no view and no answer.
@@ -729,6 +735,19 @@ export function stepRoom(state, command, now, random) {
   if (command.type === 'photos') {
     const told = { ...cur, photos: command.photos }
     return { ok: true, status: 200, state: playing(told)?.photos?.(told, now, random, events) ?? told, events }
+  }
+
+  if (command.type === 'house-camera') {
+    const told = { ...cur, house: command.camera }
+    return { ok: true, status: 200, state: playing(told)?.house?.(told, cur.house, now, random, events) ?? told, events }
+  }
+
+  if (command.type === 'house-act') {
+    const game = playing(cur)
+    if (!game?.houseAct || !cur.house) return { ok: false, status: 409, code: 'not-now', state: cur, events }
+    const result = game.houseAct(cur, command, now, random, events)
+    if (!result.ok) return { ...result, state: cur, events }
+    return { ok: true, status: 200, reply: result.reply, state: { ...result.state, lastActivityAt: now }, events }
   }
 
   if (command.type === 'far') {
@@ -1277,6 +1296,9 @@ export function stepRoom(state, command, now, random) {
   return { ok: false, status: 400, code: 'unknown-command', state: cur, events }
 }
 
+// The house's camera, for the lists of games at home: who chooses is never somebody far away.
+const houseView = ({ house }) => (house === undefined ? {} : { house })
+
 export function viewFor(state, viewer, now = state.lastNow) {
   assertNow(now)
   if (!viewer || typeof viewer !== 'object') {
@@ -1307,6 +1329,7 @@ export function viewFor(state, viewer, now = state.lastNow) {
               options: shownOptions(state.games, state.settings),
               games: gamesWithIcons(state),
             },
+            ...houseView(state),
           }),
     }
     if (state.status === 'lobby') {
@@ -1395,6 +1418,7 @@ export function viewFor(state, viewer, now = state.lastNow) {
           ? { games: gamesWithIcons(state), options: shownOptions(state.games, state.settings) }
           : {}),
       },
+      ...(isHost && state.status !== 'playing' ? houseView(state) : {}),
       ...(isHost ? { players: publicPlayers(state) } : {}),
       ...(state.status !== 'playing' ? { takenAvatars: state.players.map(p => p.avatar) } : {}),
     }
@@ -1448,6 +1472,13 @@ export function viewFor(state, viewer, now = state.lastNow) {
       ...(playing(state).manifest ? { players: publicPlayers(state) } : {}),
       ...playing(state).phone(state, player, now),
     }
+  }
+
+  // The house's camera has no seat and hears of nothing but the game it's wanted for.
+  if (viewer.role === 'camera') {
+    const game = state.house && playing(state)
+    if (!game?.housePhone) return { viewer: 'camera', status: 'waiting' }
+    return { viewer: 'camera', status: 'playing', stageNumber: state.stageNumber, ...game.housePhone(state, now) }
   }
 
   throw new TypeError(`Unknown viewer role: ${viewer.role}`)

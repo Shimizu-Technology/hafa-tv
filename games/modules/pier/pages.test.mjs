@@ -104,7 +104,7 @@ test('with a camera page: the big button leads to it, the TV says how, and the c
   await fits(phone, '.pier-big')
   await fits(phone, '.pier-small')
   await phone.until(press('Another phone or iPad'))
-  await phone.until(says('Scan the code there, or type the four letters.'))
+  await phone.until(says('Scan this with it, here or on the TV. Then stand it under the TV.'))
   await fits(phone, '.pier-small')
   await phone.until(press('Back'))
   await phone.until(says('Which device is the camera?'))

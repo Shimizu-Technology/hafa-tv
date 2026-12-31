@@ -125,7 +125,7 @@ p { margin: 0; }
   color: var(--mist);
   font-size: clamp(1rem, .78rem + 1.15vw, 1.5rem);
 }
-.setup-picture { width: clamp(9.5rem, min(47vw, 24vh), 17rem); height: auto; }
+.setup-picture { width: clamp(9.5rem, min(47vw, 24vh), 17rem); max-width: 100%; height: auto; }
 .setup-steps { display: grid; gap: .3em; margin: 0; padding: 0; list-style: none; text-align: start; }
 .setup-steps li { display: grid; grid-template-columns: .45em 1fr; gap: .6em; }
 .setup-steps li::before {

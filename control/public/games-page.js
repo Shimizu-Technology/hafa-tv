@@ -1,3 +1,4 @@
+import { cameraRow } from './camera-row.js'
 import { farRow } from './far-evening.js'
 import { icon, initial, listCard, listRow, meButton } from './parts.js'
 import { can } from './rights.js'
@@ -880,8 +881,6 @@ export function gamesScreen({
     filters.append(control)
     return [key, control]
   }))
-  // For the row about the house's camera. Empty, it takes no room.
-  const cameraPlace = node('div', '', 'games-camera')
   const nextHeading = node('h2', 'Next game')
   const nextNote = node('p', 'Changes apply to the next game.', 'details')
   const nextSettings = guardedButton('', 'games-next-settings', openSettings, 'games-next-settings')
@@ -982,10 +981,12 @@ export function gamesScreen({
   const startBar = node('div', '', 'games-bar')
   startBar.append(startLine, startButtons, startHint) // On a phone the hint shows on top, so it pushes nothing away.
 
+  // The house's camera, above the games. Until its first answer the page waits a moment, as for the family off island.
+  const camera = cameraRow({ api, awake, viewer, openModal, closeModal, onAccessLost, onChange: () => { if (farWaits) render() } })
   const side = node('div', '', 'games-side')
   side.append(optionsPanel, startBar)
   const setup = node('div', '', 'games-setup')
-  setup.append(setupNote, cameraPlace, filters, wall)
+  setup.append(setupNote, camera.place, filters, wall)
   const content = node('div', '', 'games-content')
   content.append(roomPanel, setup, side)
 
@@ -1498,7 +1499,7 @@ export function gamesScreen({
 
   function render() {
     flow.question?.checkExpiry()
-    if (news().far !== undefined) farWaits = false
+    if (news().far !== undefined && camera.isKnown()) farWaits = false
     const state = view.configured && !farWaits ? currentState() : null
     // A look that's on its way says more in a moment, so what's there stays until it fails.
     const waiting = !state && view.configured && !view.failed
@@ -1626,6 +1627,7 @@ export function gamesScreen({
     refresh() {
       render() // What's known has grown old meanwhile.
       void refreshGames()
+      camera.refresh()
       if (needsTv()) void refreshTv()
     },
     onHashChange() {
@@ -1643,6 +1645,7 @@ export function gamesScreen({
     stop() {
       view.active = false
       clearTimeout(farTimer)
+      camera.stop()
       stopEntering()
       window.removeEventListener?.('pageshow', onPageShow)
       small?.removeEventListener('change', onSize)

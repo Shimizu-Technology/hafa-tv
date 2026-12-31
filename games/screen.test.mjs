@@ -1297,6 +1297,21 @@ test('8757 refuses no-attempt and non-TV peers before TLS/slots and drops stale 
 
 const MODULE_DIR = dirname(fileURLToPath(import.meta.url))
 
+// The TV and the party's screen have the same pictures and each its own line to the server.
+test('everything the server sends to a screen is heard on both of its pages', () => {
+  const read = name => readFileSync(join(MODULE_DIR, name), 'utf8')
+  const found = (name, how) => new Set([...read(name).matchAll(how)].map(([, event]) => event))
+  const hears = name => found(name, /es\.addEventListener\('([\w-]+)'/g)
+  const [tv, party] = [hears('screen/tv.js'), hears('screen/screen.js')]
+  const sent = found('stream.mjs', /writeScreenEvent\(\w+, '([\w-]+)'/g)
+  for (const event of ['scene', 'frame']) sent.add(event) // These come from live/world.mjs.
+  assert.ok(sent.has('state') && sent.has('camera-code') && sent.has('drawing'))
+  assert.deepEqual([...sent].filter(event => !tv.has(event) || !party.has(event)), [])
+  // Someone's own picture goes to the TV alone, and only the party's screen can be open twice.
+  assert.deepEqual([...tv].filter(event => !party.has(event)), ['mirror'])
+  assert.deepEqual([...party].filter(event => !tv.has(event)), ['replaced'])
+})
+
 test('tv.js and tv.html follow old TV browser ES5/CSP rules, share screen.js drawing code, and export key helpers', () => {
   const tvJs = readFileSync(join(MODULE_DIR, 'screen/tv.js'), 'utf8')
   const tvHtml = readFileSync(join(MODULE_DIR, 'screen/tv.html'), 'utf8')

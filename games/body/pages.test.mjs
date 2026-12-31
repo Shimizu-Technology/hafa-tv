@@ -64,7 +64,7 @@ test('which device is the camera: three buttons, the way to another device, and 
   for (const words of ['This phone', 'Another phone or iPad', 'No camera, my thumb', 'Clear the floor. Mind the ceiling fan. No socks.']) assert.ok(await phone.run(says(words)), words)
   await fits(phone, 'which')
   await phone.until(press('Another phone or iPad'))
-  await phone.until(says('Scan the code there, or type the four letters.'))
+  await phone.until(says('Scan this with it, here or on the TV. Then stand it under the TV.'))
   await fits(phone, 'another')
   await phone.until(press('Back'))
   await tv.until(says('Lay it on its side under the TV, screen facing you'), 'the pictures')

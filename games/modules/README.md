@@ -95,6 +95,8 @@ Both are `{ mount(root, ctx), update(view), unmount() }`. `update` gets what `tv
 | `strip({ done, points })` | Everyone along the bottom, with a tick for each id in `done` and "+2" for each in `points` |
 | `art`, `name`, `el`, `reducedMotion` | As on the phone |
 | `joinCode(wide)` | For a game that asks for one more phone: `{ letters, picture }`, the code to scan about `wide` pixels large, and your style says how large it's shown. `null` when nobody can come in |
+| `cameraCode(wide)` | The same with `{ key, picture }`, for the code that makes a phone or iPad the house's camera. `null` when there is one, or on a server without the camera's page |
+| `house` | What the TV says while the house's camera isn't on yet: `waits(view)`, `keyOf` and `fill` (`games/screen/house-camera.js`). Body games and Pier Run have it already. On the phone it's `camera` (`games/public/house-camera.js`) |
 
 - **On the phone, make things anew only when `view.stageNumber` changes**, and update them in place otherwise. `update` runs whenever anybody does anything, and drawing all of it again loses what's being typed.
 - Show something at once on every tap, before the answer comes back.
@@ -175,6 +177,8 @@ Everybody sets for themselves how far their thumb goes, in five steps from Calm 
 Somebody stands or sits in front of the TV, a phone under it is the camera, and the game goes by how they move. `games/body/` does everything but the round itself: who the camera is, finding the place, 3-2-1, standing still when nobody is seen, a camera that goes away, the rest with both arms up, six rounds, the results, the mirror, all words for them, and the phone. **Copy `games/samples/reach/`**, a whole game in about 100 lines.
 
 `game.json` says `"kind": "live"`, `"points": false` and `"body": { "sit": true }` (`false` when it needs somebody who stands). With that the server takes the camera's picture and its numbers for this game, only from the camera's seat, and adds the shared files. The game always stays at home. A game nobody can play with a thumb also says `"thumb": "none"`. For one or two people, copy the `people` row of the sample as it is. `doing` has a line for `ready`, `camera`, `meet`, `play` and `rest`, for `meet-two` and `play-two`, when two play together, and for `thumb-play` if a thumb can play. **A thumb is set up in three files or in none**: `thumb: true` in `rules.mjs`, `thumb: { words, button }` written out in `phone.js` (`button` is optional), and no `"thumb": "none"` in `game.json`. Anything else is refused when the game is loaded.
+
+The camera is the house's own, added once ("The house camera" in `games/README.md`), and `games/body/` does all of that. Your game has nothing to do for it.
 
 **`rules.mjs`** exports what `bodyGame({ … })` returns, all of it:
 

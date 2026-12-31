@@ -36,6 +36,8 @@ The shared folder is open for anyone to pass through (`root:wheel`, 0755). Each 
 
 Every account on the Mac can see the names, owners, modes and dates of the folders in `HafaTVShared`, as it could before, but nothing inside them. Three names are added, one more with the photos and one more with players far away.
 
+With the camera page there's one folder of the game account alone, `/private/var/db/hafa-games-state` (`_hafagames:wheel`, 0700). It holds one small file: a digest of the key of the phone or iPad that is the house camera, and a plain name for it, such as "iPad". `start` makes the folder. `gamesStateFolderWrong` in the log says that the server can't use it, and `gamesCameraFileFailed` that the file can't be read or written.
+
 ## Prepare a release
 
 Root installs only from a folder that root alone can change. In a clean checkout of the reviewed commit:
@@ -310,7 +312,9 @@ The first, as yourself, asks the npm registry and Google's model storage and kee
 
 1. Add `GAMES_CAMERA=on` to `/private/var/db/hafa-games-install/config`.
 2. Run `code`, `start` and `verify`. `start` ends any game in progress.
-3. On a phone on the home Wi-Fi, join the game room. Start Pier Run and choose "Use this phone as the camera" on that phone.
+3. On the family page, open the games and choose **Add a camera** at the top. Scan the code with the phone or iPad that will stay under the TV. The first camera game shows how to place it.
+
+The camera stays through an update, `rollback` and a restart, because the folder `hafa-games-state` isn't part of a version. A version from before the house camera doesn't read the folder, and `start` says so. The camera is back with the next version that does. If the file is lost or damaged, there's simply no camera until somebody adds one.
 
 To switch it off, take the line out and run `start`. The next `code` from a new release then leaves the model out as well. Every later release needs the two commands again for as long as the page is on: without them `code` stops and says so.
 
@@ -342,7 +346,7 @@ There's no script for this. In order:
 2. Take the four `HAFA_CONTROL_GAMES` lines, and the `HAFA_CONTROL_MESSENGER` line and the two `HAFA_CONTROL_GAME_PHOTOS` lines, if they're there, out of `/private/var/db/hafa-control-install/config` and run `sudo "$control_installer" network`, as described above. The check there prints `0`. From then on the control service no longer looks at `games-control` and `games-photos`, which step 5 deletes. The family's choices of photos stay in its database.
 3. Take `HAFA_GAMES_HOST` out of the certificate keeper's settings, or it will keep renewing the certificate and reporting a missing folder. Delete the games' DNS record.
 4. `sudo launchctl bootout system/com.shimizu.hafa-games`, then delete `/Library/LaunchDaemons/com.shimizu.hafa-games.plist`. If it's there, first the same with `com.shimizu.hafa-games-far`.
-5. Delete `/usr/local/lib/hafa-games` and anything beside it that starts with that name, `games-tls`, `games-tv`, `games-control`, `games-photos` and `games-far` in `/Library/Application Support/HafaTVShared`, `/private/var/db/hafa-games-install`, `/private/var/db/hafa-far`, `/private/var/log/hafa-games.log` and `/private/var/log/hafa-far.log`. Leave the rest of `HafaTVShared` alone. The photos on the TV come from it.
+5. Delete `/usr/local/lib/hafa-games` and anything beside it that starts with that name, `games-tls`, `games-tv`, `games-control`, `games-photos` and `games-far` in `/Library/Application Support/HafaTVShared`, `/private/var/db/hafa-games-install`, `/private/var/db/hafa-games-state`, `/private/var/db/hafa-far`, `/private/var/log/hafa-games.log` and `/private/var/log/hafa-far.log`. Leave the rest of `HafaTVShared` alone. The photos on the TV come from it.
    Delete `dns-cert-keeper.sh.before-games` beside the keeper, the releases in `/usr/local/src/hafa-games-*`, and the games' certificate and key in the keeper's own folder, the ones named after `GAMES_HOST`.
 6. `sudo dscl . -delete /Users/_hafagames`, `sudo dscl . -delete /Groups/_hafagameshare` and `sudo dscl . -delete /Groups/_hafagamectl`. With players far away also `/Users/_hafafar` and `/Groups/_hafafar`.
 7. Both other services were started while the two groups still existed, and a running service keeps its groups. Restart them when the TV is off or on Hafa TV: `sudo launchctl kickstart -k system/com.shimizu.hafa-control`, then `sudo launchctl kickstart -k system/com.shimizu.hafa-tv-home` and press Home on the TV remote.

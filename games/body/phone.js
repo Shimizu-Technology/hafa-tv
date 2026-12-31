@@ -65,11 +65,11 @@ export function bodyPhone({ hello, cheer, thumb: pad = null }) {
     return canvas
   }
 
-  function page(name, { title, words = '', face, buttons = [] }) {
+  function page(name, { title, words = '', face, buttons = [], extra = null }) {
     const box = ctx.el('section', `body-page is-${name}`)
     const line = ctx.el('p', 'body-text', words)
     line.setAttribute('aria-live', 'polite')
-    box.append(beast(face), ctx.el('h1', 'body-head', title), line)
+    box.append(...(extra ? [] : [beast(face)]), ctx.el('h1', 'body-head', title), line, ...(extra ? [extra] : []))
     const row = ctx.el('div', 'body-buttons')
     row.append(...buttons)
     if (buttons.length > 0) box.append(row)
@@ -89,6 +89,9 @@ export function bodyPhone({ hello, cheer, thumb: pad = null }) {
     }
     // Whoever plays with a thumb needn't wait for the answer.
     const byThumb = thumb ? [sender('No camera, my thumb', 'btn-secondary body-small', 'thumb')] : []
+    // The house's one camera comes by itself, or this says what it needs.
+    const house = ctx.camera?.waits(view, { another, thumb: byThumb, redraw(to) { another = to; refresh() } })
+    if (house) return page(another ? 'another' : 'choose', house)
     if (hasCamera === null) return page('choose', { title: 'One moment', buttons: byThumb })
     if (hasCamera === 'late') {
       return page('choose', { title: 'The camera page is slow', words: 'Is this phone on the Wi-Fi at home?', buttons: [button('Try again', 'btn-primary body-big', askForCamera), ...byThumb] })
@@ -104,13 +107,13 @@ export function bodyPhone({ hello, cheer, thumb: pad = null }) {
     const line = ctx.el('p', 'body-text', off ? 'The camera is off.' : '')
     line.setAttribute('aria-live', 'polite')
     line.hidden = !off
-    const here = toCamera('')
+    const here = button('', 'btn-primary body-big', node => (ctx.camera ? void ctx.camera.use(node) : location.assign(CAMERA_NOW)))
     here.classList.add('body-this')
     const device = ctx.el('span', 'body-device')
     device.setAttribute('aria-hidden', 'true')
     here.append(device, ctx.el('span', '', isIPad() ? 'This iPad' : 'This phone'))
     const other = button('', 'btn-secondary body-other', () => { another = true; refresh() })
-    other.append(ctx.el('span', '', 'Another phone or iPad'), ctx.el('small', '', 'Scan the code on the TV'))
+    other.append(ctx.el('span', '', 'Another phone or iPad'), ctx.el('small', '', 'It scans a code'))
     const row = ctx.el('div', 'body-buttons')
     row.append(here, other, ...byThumb)
     box.append(ctx.el('h1', 'body-head', 'Which device is the camera?'), line, ctx.el('p', 'body-safe', 'Clear the floor. Mind the ceiling fan. No socks.'), row)
@@ -118,12 +121,12 @@ export function bodyPhone({ hello, cheer, thumb: pad = null }) {
     parts = { box, words: line, buttons: [] }
   }
 
-  // The code is on the TV as long as nobody is the camera, and there it's the same question again.
+  // The same code is on the TV as long as the game has no camera.
   function howAnother() {
-    page('another', { title: 'Another phone or iPad', buttons: [button('Back', 'btn-secondary body-small', () => { another = false; refresh() })] })
-    const steps = ctx.el('ol', 'body-steps')
-    steps.append(ctx.el('li', '', 'Take it to the TV.'), ctx.el('li', '', 'Scan the code there, or type the four letters.'), ctx.el('li', '', 'Tap “This phone” or “This iPad” on it.'))
-    parts.words.replaceWith(steps)
+    page('another', {
+      title: 'Another phone or iPad', words: 'Scan this with it, here or on the TV. Then stand it under the TV.', extra: ctx.camera?.codeBox(),
+      buttons: [button('Back', 'btn-secondary body-small', () => { another = false; refresh() })],
+    })
   }
 
   function watch() {
@@ -131,16 +134,19 @@ export function bodyPhone({ hello, cheer, thumb: pad = null }) {
       return page('watch', { title: 'Your camera is closed', words: 'Open it, and lay this phone under the TV again.', buttons: [toCamera('Open the camera again')] })
     }
     const isOn = view.step === 'play'
+    // The camera under the TV is on by itself, and somebody has only a thumb for it today.
+    const byThumb = view.step === 'meet' && view.house && view.cameraId === null && view.thumb ? [sender('No camera, my thumb', 'btn-secondary body-small', 'thumb')] : []
     const title = isOn && view.actorId ? `${nameOf(view.actorId)} is playing!` : 'Look at the TV!'
-    page('watch', { title, words: isOn ? cheer : 'It starts in a moment.', face: { right: 0.95 } })
+    page('watch', { title, words: isOn ? cheer : 'It starts in a moment.', face: { right: 0.95 }, buttons: byThumb })
   }
 
   function rest() {
     const { score, unit, line, last, camera, cameraId, lost, actorId, thumb, body } = view
     const mine = body.role === 'thumb'
+    const byCamera = camera || cameraId !== null // The house's own has no player.
     const buttons = []
-    if (!last && !lost && (cameraId !== null || mine)) buttons.push(sender('Play again', 'btn-primary body-big', 'again'))
-    if (!last && thumb && (cameraId === null || lost) && !mine) buttons.push(sender('My turn!', 'btn-primary body-big', 'thumb'))
+    if (!last && !lost && (byCamera || mine)) buttons.push(sender('Play again', 'btn-primary body-big', 'again'))
+    if (!last && thumb && (!byCamera || lost) && !mine) buttons.push(sender('My turn!', 'btn-primary body-big', 'thumb'))
     const another = lost && !last ? [sender('Choose the camera again', 'btn-secondary body-small', 'camera', { on: 'no' })] : []
     const who = !mine && actorId ? `${nameOf(actorId)}: ` : ''
     page('rest', {
@@ -219,7 +225,7 @@ export function bodyPhone({ hello, cheer, thumb: pad = null }) {
     if (step !== 'camera') another = false
     if (body.role === 'camera' && !(step === 'rest' && last)) void closeCamera()
     // Only what this page is about makes it new: somebody who comes or goes changes nothing under a thumb.
-    const next = JSON.stringify([view.stageNumber, step, body.role, view.cameraId, view.off, last, view.lost, view.score, view.you.colorSlot, step === 'camera' ? hasCamera : null, another])
+    const next = JSON.stringify([view.stageNumber, step, body.role, view.cameraId, view.off, last, view.lost, view.score, view.you.colorSlot, view.you.isHost, step === 'camera' || step === 'meet' ? view.house : null, step === 'camera' ? hasCamera : null, another])
     if (next !== key) {
       key = next
       build()
