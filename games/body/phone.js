@@ -135,7 +135,7 @@ export function bodyPhone({ hello, cheer, thumb: pad = null }) {
     }
     const isOn = view.step === 'play'
     // The camera under the TV is on by itself, and somebody has only a thumb for it today.
-    const byThumb = view.step === 'meet' && view.house && view.thumb ? [sender('No camera, my thumb', 'btn-secondary body-small', 'thumb')] : []
+    const byThumb = view.step === 'meet' && view.house && view.cameraId === null && view.thumb ? [sender('No camera, my thumb', 'btn-secondary body-small', 'thumb')] : []
     const title = isOn && view.actorId ? `${nameOf(view.actorId)} is playing!` : 'Look at the TV!'
     page('watch', { title, words: isOn ? cheer : 'It starts in a moment.', face: { right: 0.95 }, buttons: byThumb })
   }

@@ -791,6 +791,58 @@ test('the camera is turned off: the pictures again, the runs so far are kept, an
   assert.equal(other.state.step, 'run', 'nobody turns off somebody else\'s')
 })
 
+test("the house's camera is asleep, taken away or turned off in a run: it ends at once, with what was cleared", () => {
+  const player = { id: 'house' }
+  const before = running({ camera: 'house', run: 2 })
+  const ways = {
+    away: () => seat(before, { player, change: 'away', now: 0 }),
+    removed: () => seat(before, { player, change: 'removed', now: 0 }),
+    off: () => act(before, { seats: SEATS, player, action: { type: 'camera', on: 'no' }, now: 0, house: player }),
+  }
+  for (const [name, how] of Object.entries(ways)) {
+    const { state, window } = how()
+    assert.deepEqual([state.step, state.closed, window], ['run', true, undefined], `${name}: only the world knows what they have`)
+    const w = open(before, 2)
+    play(w, { late: 0, ...does(w), until: () => w.cleared >= 2 })
+    step(w, {}, () => 0.5, state)
+    const outcome = over(w)
+    assert.deepEqual([outcome.why, outcome.cleared], ['closed', 2], name)
+    const { state: next } = advance(state, { seats: SEATS, now: 5_000, outcome, house: name === 'removed' ? null : { ...player, away: true } })
+    assert.deepEqual([next.step, next.camera, next.off, next.closed, next.run, next.runs.at(-1).cleared], ['camera', null, true, false, 2, 2], name)
+    // Before the first of them came there's nothing to keep.
+    const early = open(before, 2)
+    step(early, {}, () => 0.5, state)
+    const again = advance(state, { seats: SEATS, now: 5_000, outcome: over(early) }).state
+    assert.deepEqual([again.step, again.run, again.runs.length], ['camera', 1, before.runs.length], name)
+  }
+  const meets = seat(running({ step: 'meet', camera: 'house' }), { player, change: 'away', now: 5_000 })
+  assert.deepEqual([meets.state.step, meets.state.off, meets.window], ['camera', true, true])
+})
+
+test("a camera that's asleep in the rest: anybody goes on with a thumb, or chooses again", () => {
+  const before = running({ step: 'rest', camera: 'house', breathAt: 1_000 })
+  const house = { id: 'house', name: 'iPad', doing: 'asleep', away: true }
+  const may = (type, fields = {}) => act(before, { seats: SEATS, player: SEATS[1], action: { type, ...fields }, now: 2_000, house })
+  assert.equal(phone(before, { seats: SEATS, player: SEATS[1], now: 2_000, house }).lost, true)
+  assert.equal(may('again').refuse, 'not-now')
+  assert.deepEqual([may('thumb').state.step, may('thumb').state.thumb], ['run', SEATS[1].id])
+  assert.equal(may('camera', { on: 'no' }).state.step, 'camera')
+  const awake = { ...house, away: false }
+  assert.equal(phone(before, { seats: SEATS, player: SEATS[1], now: 2_000, house: awake }).lost, false)
+  assert.equal(act(before, { seats: SEATS, player: SEATS[1], action: { type: 'thumb' }, now: 2_000, house: awake }).refuse, 'not-now')
+})
+
+test("a house's camera that's added while a player's is on: that one stays for this game, and may still turn", () => {
+  const house = { id: 'house', name: 'iPad', doing: 'ready', away: false }
+  const turn = (player, on) => act(running(), { seats: SEATS, player, action: { type: 'camera', on }, now: 0, house })
+  assert.equal(turn(SEATS[0], 'soon').state.turning, true)
+  assert.equal(turn(house, 'soon').refuse, 'already')
+  const gone = { ...running(), step: 'camera', camera: null }
+  const next = on => act(gone, { seats: SEATS, player: on, action: { type: 'camera', on: 'soon' }, now: 0, house })
+  assert.equal(next(SEATS[0]).refuse, 'already', 'then it is the house’s')
+  assert.equal(next(house).state.camera, 'house')
+})
+
 test("the camera's device is gone: like nobody there, then the pictures, with the run kept", () => {
   const w = open(running(), 2)
   play(w, { late: 0, ...does(w), who: time => (time < 20_000 ? does(w).who(time) : 'silent') })

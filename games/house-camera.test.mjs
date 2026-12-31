@@ -76,6 +76,11 @@ async function open(t, options = {}) {
         await this.says(doing)
         return this
       },
+      // Its page is closed, and the server knows.
+      async closes() {
+        this.camera.close()
+        while ((await this.says(server.hub.camera.who().doing)).error !== 'not-connected') { /* It takes a moment. */ }
+      },
       says(doing) { return ask('/api/camera/here', { connection: this.camera.heard.connection.connection, doing }) },
       turn(on, stage = room().stageNumber) {
         return ask('/api/camera/do', { type: 'act', connection: this.camera.heard.connection.connection, stage, action: 'camera', fields: { on } })
@@ -162,12 +167,12 @@ test('the code on the TV is there while a game waits without a camera, and no lo
   const res = { writeHead() {}, write: text => tv.push(text), end() {}, once() {}, on() {}, off() {} }
   server.hub.openScreenStream(null, res)
   const codes = () => tv.filter(text => text.startsWith('event: camera-code')).map(text => JSON.parse(text.split('data: ')[1]).qr)
-  assert.deepEqual(codes(), [])
+  assert.deepEqual(codes(), [null], 'a page that comes back forgets the one it had')
   start('bubbles')
-  assert.equal(codes().length, 1)
-  assert.equal(codes()[0].length, 29)
+  assert.equal(codes().length, 2)
+  assert.equal(codes()[1].length, 29)
   server.advanceTime(0)
-  assert.equal(codes().length, 1)
+  assert.equal(codes().length, 2)
   // It runs out while nobody scans, and there's a new one.
   server.hub.dispatch({ type: 'operator-skip', stage: room().stageNumber })
   const ipad = device()
@@ -205,14 +210,16 @@ test('what it says is what everybody hears: ready, a tap, asleep, and back', asy
   assert.equal(who().doing, 'asleep')
   await ipad.says('ready')
   // The line is gone for a moment.
-  ipad.camera.close()
-  await until(() => server.hub.camera.act(null, '', {}).code === 'not-camera')
-  await until(() => !server.hub.getRoom().getState().house || true)
+  await ipad.closes()
   server.advanceTime(GONE_MS / 2)
   assert.equal(who().doing, 'ready')
   await ipad.wait()
   server.advanceTime(GONE_MS)
   assert.equal(who().doing, 'ready', 'it came back in time')
+  await ipad.closes()
+  server.advanceTime(GONE_MS)
+  assert.equal(who().doing, 'asleep', 'and this time it did not')
+  await ipad.wait()
   // Not a word for longer than that.
   server.advanceTime(SILENT_MS)
   assert.equal(who().doing, 'asleep')
@@ -317,6 +324,34 @@ test('removed in the middle of a round: it can send nothing from that moment on'
   assert.deepEqual([state().step, state().camera], ['camera', null])
   assert.equal((await ipad.ask('/api/camera/session')).mine, false)
 })
+
+// Its page is closed in the middle of a round. For a moment that may be a page that loads again.
+for (const [game, playing, list] of [['reach', 'play', 'results'], ['pier', 'run', 'runs']]) {
+  test(`${game}: its page is closed in a round, and after a moment everybody hears whose page to open`, async t => {
+    const { server, room, device, added, start, pass, state } = await open(t)
+    await device().sit('avatar-01')
+    const ipad = await added()
+    start(game)
+    await ipad.turn('soon')
+    await ipad.turn('yes')
+    server.hub.dispatch({ type: 'operator-skip', stage: room().stageNumber })
+    server.hub.openScreenStream(null, { writeHead() {}, write: () => true, end() {}, once() {}, on() {}, off() {} })
+    assert.equal(state().step, playing)
+    const stage = room().stageNumber
+    // It loads again: nobody notices.
+    await ipad.closes()
+    await pass(GONE_MS - 500, null, 100)
+    await ipad.wait('on')
+    await pass(2_000, ipad, 100)
+    assert.deepEqual([state().step, state().camera, room().stageNumber], [playing, HOUSE, stage])
+    await ipad.closes()
+    await pass(GONE_MS + 500, null, 100)
+    assert.deepEqual([state().step, state().off, state().camera, state()[list].length], ['camera', true, null, 0])
+    assert.equal(server.getRoom().view({ role: 'tv' }).panel.house.doing, 'asleep')
+    await ipad.wait()
+    assert.equal((await ipad.turn('soon')).status, 200, 'and it goes on as it comes back')
+  })
+}
 
 test('changed: the old one stays until the new one is in, and then it is out', async t => {
   const { server, device, add, added, who, start, state } = await open(t)

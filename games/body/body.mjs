@@ -10,6 +10,7 @@
 // 150 s, so each of them ends itself. A camera that goes away never ends one through `seat`: the world sees it.
 
 import { BACK_AGAIN, FAR, FEET, HEAD, MIDDLE, OUT_MS, SLOW, STOPS, canPlay, follow, newCrowd, placeOf, steps, takeMiddles } from './people.mjs'
+import { HOUSE } from '../house-camera.mjs'
 import { STEP_MS } from '../live/world.mjs'
 
 export * from './people.mjs'
@@ -178,7 +179,7 @@ export function bodyGame({ sit, seconds, unit, thumb = false, begin, play, show,
         return { state: toCamera(state, now, true), window: true }
       }
       if (state.camera !== null && !mine) return { refuse: 'already' }
-      if (house && player.id !== house.id) return { refuse: 'already' } // Another one is added first.
+      if (house && player.id !== house.id && !mine) return { refuse: 'already' } // Another one is added first. A player's that was on before it stays on.
       if (!isChoosing) return !mine ? { refuse: 'not-now' } : { state: state.turning === (action.on === 'soon') ? state : { ...state, turning: !state.turning } }
       if (mine && action.on === 'soon') return { state } // Said twice: its time doesn't start over.
       const next = { ...state, camera: player.id, slot: player.colorSlot ?? state.slot }
@@ -205,15 +206,17 @@ export function bodyGame({ sit, seconds, unit, thumb = false, begin, play, show,
 
   function seat(state, { player, change, now }) {
     if (!['left', 'removed', 'away'].includes(change)) return { state }
+    // The house's camera is only called away when its page had time to come back. So that's as good as gone.
+    const isGone = change !== 'away' || player.id === HOUSE
     if (state.step === 'ready' && state.camera === player.id) return { state: { ...state, camera: null, on: false } }
-    // Taken away, it says nothing more, so nobody waits for its next word.
-    if (state.step === 'meet' && state.camera === player.id && change === 'removed') return { state: toCamera(state, now, true), window: true }
+    // It says nothing more, so nobody waits for its next word.
+    if (state.step === 'meet' && state.camera === player.id && isGone && change !== 'left') return { state: toCamera(state, now, true), window: true }
     if (state.step === 'camera' && state.camera === player.id) return { state: toCamera(state, now, true), window: true }
     if (state.step === 'rest' && isLast(state) && state.camera === player.id) return { state: withoutCamera(state, now), window: true }
     // Whoever is still here gets the buttons at once.
     if (state.step === 'rest' && state.camera === player.id && change !== 'away') return { state: toCamera(state, now, true), window: true }
     if (state.step === 'rest' && state.thumb === player.id && change !== 'away') return { state: { ...state, thumb: null } }
-    if (state.step === 'play' && state.camera === player.id && change !== 'away') return { state: { ...state, closed: true } }
+    if (state.step === 'play' && state.camera === player.id && isGone) return { state: { ...state, closed: true } }
     return { state } // In a live round the world sees who's gone.
   }
 

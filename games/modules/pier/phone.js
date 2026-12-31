@@ -34,12 +34,12 @@ function button(text, className, tap) {
 }
 
 // A tap that's sent. `act` notes the stage, so it's asked for here and not in the tap.
-function sender(text, className, action) {
+function sender(text, className, action, fields = {}) {
   const send = ctx.act(action)
   return button(text, className, async node => {
     node.disabled = true
     ctx.buzz(18)
-    const { ok, code } = await send()
+    const { ok, code } = await send(fields)
     if (ok || !node.isConnected) return
     node.disabled = false
     if (code === 'already') Object.assign(parts.words, { textContent: 'Somebody was quicker!', hidden: false })
@@ -138,26 +138,29 @@ function watch() {
   }
   const title = view.step === 'run' && view.actorId ? `${nameOf(view.actorId)} is running!` : 'Look at the TV!'
   // The camera under the TV is on by itself, and somebody has only a thumb for it today.
-  const byThumb = view.step === 'meet' && view.house ? [sender('No camera, my thumb', 'btn-secondary pier-small', 'thumb')] : []
+  const byThumb = view.step === 'meet' && view.house && view.cameraId === null ? [sender('No camera, my thumb', 'btn-secondary pier-small', 'thumb')] : []
   return page('watch', { title, words: view.step === 'run' ? 'Clap, shout, help!' : 'Soon somebody runs.', face: { right: 0.95 }, buttons: byThumb })
 }
 
 function rest() {
-  const { role, cleared, line, last, camera, cameraId, actorId } = view
+  const { role, cleared, line, last, camera, cameraId, lost, actorId } = view
   const mine = role === 'thumb'
   const byCamera = camera || cameraId !== null // The house's own has no player.
   const buttons = []
-  if (!last && (byCamera || mine)) buttons.push(sender('Run again', 'btn-primary pier-big', 'again'))
-  if (!last && !byCamera && !mine) buttons.push(sender('My turn!', 'btn-primary pier-big', 'thumb'))
+  if (!last && !lost && (byCamera || mine)) buttons.push(sender('Run again', 'btn-primary pier-big', 'again'))
+  if (!last && (!byCamera || lost) && !mine) buttons.push(sender('My turn!', 'btn-primary pier-big', 'thumb'))
+  const again = lost && !last ? [sender('Choose the camera again', 'btn-secondary pier-small', 'camera', { on: 'no' })] : []
   const who = mine ? 'You' : actorId ? nameOf(actorId) : null
   page('rest', {
     title: cleared === null ? 'Ready for a run?' : `${cleared} cleared!`,
     words: last ? 'That was the last run.' : line ?? '',
     face: { left: 0.95, right: 0.95 },
-    buttons,
+    buttons: [...buttons, ...again],
   })
+  parts.buttons = buttons // These wait for the breath.
   if (who && cleared !== null && !mine) parts.words.textContent = `${who}: ${line}`
-  if (camera && !last) parts.box.append(ctx.el('p', 'pier-more', 'Or both arms up, in front of the TV'))
+  if (lost && !last) parts.box.append(ctx.el('p', 'pier-more', 'The camera is away. Is its screen still on?'))
+  else if (camera && !last) parts.box.append(ctx.el('p', 'pier-more', 'Or both arms up, in front of the TV'))
 }
 
 // Nobody can go on before they've had their breath. The server has the last word.
