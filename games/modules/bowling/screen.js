@@ -554,7 +554,7 @@
     var from = clamp(frameNo - 2, 0, Math.max(0, num - 5))
     return {
       hasHeads: story.warmFigures(),
-      frame: (frameNo + 1 === num ? 'LAST FRAME' : 'FRAME ' + (frameNo + 1) + ' OF ' + num) + (phase !== NEXT && phase < REACT ? '  \u00b7  ROLL ' + (rolls + 1) : ''),
+      frame: phase === FINISH ? 'LAST FRAME' : (frameNo + 1 === num ? 'LAST FRAME' : 'FRAME ' + (frameNo + 1) + ' OF ' + num) + (phase !== NEXT && phase < REACT ? '  \u00b7  ROLL ' + (rolls + 1) : ''),
       title: phase === FINISH ? 'That\u2019s it!' : turnOf(name),
       ask: ask,
       cells: [0, 1, 2, 3, 4].slice(0, num).map(function (i) {
@@ -718,7 +718,7 @@
   // Whoever is in front of the camera, and where their throwing hand is. Null when nobody is there.
   function bowler(g, one, slot, d, at, enter, alpha, face) {
     var person = one && one.here ? one.points : null
-    var pose = play.who.see(person, at)
+    var pose = play.who.see(person, at, person && one.size && one.size[0])
     if (!pose || alpha <= 0) return null
     // It stays in the hand that threw last until the other one swings. Both arms move in a swing, and the higher one is it.
     if (d[11] >= 0 && d[11] !== play.side && pose[5 + d[11]][1] < pose[6 - d[11]][1] - 14) { play.side = d[11]; play.gave = at }

@@ -4,7 +4,8 @@
  *     .draw(g, pose, { face, at, seat, look })   the feet's floor is 0, 0. About 245 high, and 130 calls on the canvas
  *     .head(g, x, y, size, face)       only the head, for a list of names
  *   HafaStory.follower()               turns the camera's thirteen joints into a pose, however few and whenever they come
- *     .see(points, at)                 with every picture on the screen: 13 of [x, y] or null on the stage of 960 by 540, or null
+ *     .see(points, at, percent)        with every picture on the screen: 13 of [x, y] or null on the stage of 960 by 540, or null.
+ *                                      `percent`: how many of its pixels one percent of the camera's picture is, `size[0]` of a person
  *     .pose                            13 points for draw(), or null when nobody is there. Never a broken limb
  *     .sits                            whether to give them a stool
  *   HafaStory.poses, .between(a, b, t), .swapped(pose)   made-up ones: standing, throwing, cheering
@@ -463,8 +464,11 @@
     put(g, part(own, 'jacket'), s[0], s[1], turn, 75, 17, 150, 160, span, tall)
     // The arm that throws comes last, in front of everything.
     var last = how.front === 0 ? 0 : 1
-    arm(g, own, limbs, p, 1 - last)
-    arm(g, own, limbs, p, last)
+    // Ears and a mane as wide as those would hide a hand that's up beside them.
+    var isWide = own.fur.kind === 'elephant' || own.fur.kind === 'lion'
+    var over = [0, 1].map(function (i) { return isWide && p[5 + i][1] < p[1 + i][1] - 6 && Math.abs(p[5 + i][0] - p[0][0]) > 44 })
+    if (!over[1 - last]) arm(g, own, limbs, p, 1 - last)
+    if (!over[last]) arm(g, own, limbs, p, last)
     var face = how.face || 'smile'
     // Everybody blinks, each at their own time.
     if ((face === 'smile' || face === 'focus') && at && (at + own.slot * 700) % 3700 < 130) face = 'blink'
@@ -475,6 +479,8 @@
     g.drawImage(part(own, 'head'), -HEAD_X, -HEAD_Y, 232, 236)
     g.drawImage(part(own, face), -HEAD_X + look * 6, -HEAD_Y, 232, 236)
     g.restore()
+    if (over[1 - last]) arm(g, own, limbs, p, 1 - last)
+    if (over[last]) arm(g, own, limbs, p, last)
   }
 
   function figure(slot) {
@@ -535,6 +541,8 @@
   var REST = { upper: 54, fore: 45, thigh: 43, shin: 39, torso: 87 }
   var GONE_MS = 500 // So long without a joint, and it goes back to where it hangs by itself.
   var AWAY_MS = 700
+  var SURE = 40 // Pictures, more or less two thirds of a second: a deep throw isn't sitting down.
+  var OTHER = [0, 2, 1, 4, 3, 6, 5, 8, 7, 10, 9, 12, 11] // The same joint of the other side.
 
   // What moves: a direction and a length each, so a limb that swings through never gets thin.
   // `angle` is the direction it's shown in: no arm turns quicker than this, however wrong a look was.
@@ -610,6 +618,8 @@
     var seatVotes = 0
     var good = [] // The last good place of each joint, for a short while.
     var goodAt = []
+    var percent = 6
+    var isBack = false
     var self = { pose: null, sits: false, seenAt: -Infinity }
 
     function reset() {
@@ -618,13 +628,15 @@
       last = null
       good = []
       goodAt = []
+      isBack = false
       gap = 66
       seatVotes = 0
       self.pose = null
       self.sits = false
     }
 
-    function see(points, at) {
+    function see(points, at, onePercent) {
+      percent = onePercent > 0 ? clamp(onePercent, 2, 14) : 6
       var dt = clamp((at - paintedAt) / 1000, 0.001, 0.1)
       paintedAt = at
       // One shoulder is enough, with something else that says it's somebody.
@@ -640,9 +652,19 @@
       for (var i = 0; i < 13; i++) {
         if (isPoint(points[i])) {
           sum += points[i][0] * (i + 1) + points[i][1] * (i + 3.1)
-          good[i] = [points[i][0], points[i][1]]
-          goodAt[i] = at
-        } else if (good[i] && at - goodAt[i] > GONE_MS) good[i] = null
+          var to = isBack ? OTHER[i] : i
+          good[to] = calmed(good[to], points[i], dt)
+          goodAt[to] = at
+        }
+      }
+      for (i = 0; i < 13; i++) if (good[i] && at - goodAt[i] > GONE_MS) good[i] = null
+      // Whoever turns their back has their left on the other side. The figure keeps looking at us, so there they change places.
+      if (good[1] && good[2]) {
+        if (good[2][0] - good[1][0] < -14) {
+          isBack = !isBack
+          good = OTHER.map(function (i) { return good[i] })
+          goodAt = OTHER.map(function (i) { return goodAt[i] })
+        }
       }
       if (last === null || Math.abs(sum - last) > 0.05) {
         if (last !== null && at - changedAt < 400) gap = mix(gap, clamp(at - changedAt, 16, 200), 0.25)
@@ -652,6 +674,16 @@
       var time = clamp(gap * 0.00062, 0.03, 0.11)
       shape(time, dt, at)
       return self.pose
+    }
+
+    // The camera speaks in whole percents of its picture, 6 to 10 of these pixels, and changes its mind about the last one all
+    // the time. So what moves by less than two comes slowly, or somebody who stands still would tremble. The rest comes at once.
+    function calmed(was, p, dt) {
+      if (!was) return [p[0], p[1]]
+      var x = p[0] - was[0], y = p[1] - was[1]
+      var by = clamp((Math.sqrt(x * x + y * y) / percent - 2.2) / 2.2, 0, 1)
+      by = Math.max(by, 1 - Math.exp(-dt / 0.16))
+      return [was[0] + x * by, was[1] + y * by]
     }
 
     function shape(time, dt, at) {
@@ -696,19 +728,25 @@
 
     // On a chair, or only half in the picture: both sit on a stool here. It takes a moment to believe it.
     function sit(hips, mid, at) {
+      for (var i = 0; i < 2; i++) {
+        // Feet without knees: they're on the way.
+        if (!good[9 + i] && good[7 + i] && good[11 + i]) { good[9 + i] = halfway(good[7 + i], good[11 + i]); goodAt[9 + i] = -Infinity }
+      }
+      var isGuess = !(goodAt[9] > 0 || goodAt[10] > 0)
       var knees = [good[9], good[10]].filter(Boolean)
       var vote = 0
       if (knees.length > 0) {
         legsAt = at
-        if (hips) {
-          var drop = knees.reduce(function (sum, knee) { return sum + knee[1] - hips[1] }, 0) / knees.length
+        if (hips && !isGuess) {
+          // The lower one: in a lunge one knee is up and the other isn't.
+          var drop = Math.max.apply(null, knees.map(function (knee) { return knee[1] - hips[1] }))
           vote = drop < 0.42 * Math.max(60, hips[1] - mid[1]) ? 1 : drop > 0.52 * Math.max(60, hips[1] - mid[1]) ? -1 : 0
         } else vote = -1
       } else if (at - legsAt > GONE_MS) vote = 1
-      seatVotes = clamp(seatVotes + vote, -12, 12)
+      seatVotes = clamp(seatVotes + vote, -SURE, SURE)
       if (self.pose === null) self.sits = vote > 0
-      else if (seatVotes >= 12) self.sits = true
-      else if (seatVotes <= -12) self.sits = false
+      else if (seatVotes >= SURE) self.sits = true
+      else if (seatVotes <= -SURE) self.sits = false
     }
 
     function legsOf(hips, torso, time, dt) {

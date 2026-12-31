@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url'
 import vm from 'node:vm'
 import { addModuleFiles } from '../http.mjs'
 import { loadModules } from '../modules.mjs'
+import { JOINT, MOVES, STAND, asSeen, moved } from '../test-moves.mjs'
 import { createWent, gameOf } from '../went.mjs'
 
 const read = name => readFileSync(new URL(name, import.meta.url), 'utf8')
@@ -17,44 +18,6 @@ for (const file of FILES) vm.runInContext(read(file), page)
 const { HafaStory: story } = page
 
 // --- The figure ---
-
-const STAND = [[480, 145], [434, 205], [526, 205], [418, 275], [542, 275], [410, 335], [550, 335], [452, 330], [508, 330], [450, 425], [510, 425], [448, 515], [512, 515]]
-const JOINT = { nose: 0, elbows: [3, 4], hands: [5, 6], hips: [7, 8], knees: [9, 10], feet: [11, 12] }
-const moved = (pose, changes) => pose.map((p, i) => (i in changes ? changes[i] : p))
-const from = (pose, x, y = 0) => pose.map(p => [p[0] + x, p[1] + y])
-const swing = (a, b, t) => a + (b - a) * (0.5 - 0.5 * Math.cos(Math.min(1, Math.max(0, t)) * Math.PI))
-
-// What people do in front of a TV, as the thirteen joints at a time in ms. `null` for a joint nobody sees.
-const MOVES = {
-  'standing still': () => STAND,
-  'walking up': ms => from(STAND, swing(-330, 0, ms / 2500)).map(([x, y], i) => [x, i > 8 ? y - Math.max(0, Math.sin(ms / 130 + (i % 2) * Math.PI)) * 34 : y + Math.sin(ms / 65) * 4]),
-  'a throw with the left': ms => thrown(ms, 0),
-  'a throw with the right': ms => thrown(ms, 1),
-  'clapping': ms => moved(STAND, { 5: [480 - 8 - 45 * Math.abs(Math.sin(ms / 110)), 240], 6: [480 + 8 + 45 * Math.abs(Math.sin(ms / 110)), 240] }),
-  'leaning': ms => STAND.map(([x, y]) => [x + (515 - y) * 0.32 * Math.sin(ms / 420), y]),
-  'turning sideways': ms => STAND.map(([x, y]) => [480 + (x - 480) * Math.cos(ms / 500), y]),
-  'both arms up': ms => moved(STAND, { 3: [420, swing(275, 165, ms / 400)], 4: [540, swing(275, 165, ms / 400)], 5: [424, swing(335, 95, ms / 400)], 6: [536, swing(335, 95, ms / 400)] }),
-  'on a chair': () => moved(STAND, { 9: [440, 350], 10: [520, 350], 11: [440, 440], 12: [520, 440] }),
-  'half in the picture': () => moved(STAND, { 7: null, 8: null, 9: null, 10: null, 11: null, 12: null }),
-  'a hand that comes and goes': ms => moved(STAND, { 5: Math.floor(ms / 200) % 2 ? null : [380, 220] }),
-  // What a camera gets wrong: a hand that is somewhere else in one look, and the left one for the right one.
-  'a hand at the wrong place': ms => (ms % 900 < 100 ? moved(STAND, { 5: [560, 90] }) : STAND),
-  'hands mixed up': ms => (ms % 900 < 200 ? moved(STAND, { 5: STAND[6], 6: STAND[5], 3: STAND[4], 4: STAND[3] }) : STAND),
-  'one side only': () => STAND.map((p, i) => (i !== 0 && i % 2 === 0 ? null : p)),
-  // The camera changes its mind about who it sees, twice.
-  'somebody walks through': ms => (ms > 900 && ms < 1300 ? from(STAND, 210, -20) : STAND),
-}
-function thrown(ms, right) {
-  const t = ms % 1600
-  const at = right ? 1 : 0
-  const way = right ? 1 : -1
-  const x = 480 + way * 70
-  const back = (t - 1_000) / 500
-  const palm = t < 700 ? [x + way * swing(0, 45, t / 700), swing(335, 260, t / 700)]
-    : t < 1_000 ? [x + way * swing(45, -20, (t - 700) / 220), swing(260, 150, (t - 700) / 220)]
-      : [x + way * swing(-20, 0, back), swing(150, 335, back)]
-  return moved(STAND, { [JOINT.hands[at]]: palm, [JOINT.elbows[at]]: [(palm[0] + 480 + way * 46) / 2 + way * 12, (palm[1] + 205) / 2 + 10] })
-}
 
 const length = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1])
 const BONES = { upper: [[1, 3], [2, 4]], fore: [[3, 5], [4, 6]], thigh: [[7, 9], [8, 10]], shin: [[9, 11], [10, 12]] }
@@ -94,10 +57,37 @@ for (const looks of [6, 10, 30]) {
       const { fastest } = follow(joints, looks)
       t.diagnostic(`${name}: ${fastest.toFixed(1)}`)
       assert.ok(fastest < 40, `${name}: ${fastest}`)
+      follow((ms => asSeen(joints(ms), { torso: 13, noise: () => (ms % 97) / 97 })), looks)
       if (name === 'standing still') assert.ok(fastest < 0.5, `${fastest}`)
     }
   })
 }
+
+// The camera page sends whole percents, and the last one is a guess. One step of it is 6 to 10 pixels here.
+test('whoever stands still doesn’t tremble, however unsure the camera is, and whoever is small neither', t => {
+  for (const torso of [21, 13]) {
+    for (const looks of [6, 10, 30]) {
+      let seed = 7
+      const noise = () => { seed = seed * 16807 % 2147483647; return seed / 2147483647 }
+      const seen = new Map()
+      const one = story.follower()
+      const travelled = Array(13).fill(0)
+      let before = null
+      for (let at = 0; at < 6_000; at += 1000 / 60) {
+        const look = Math.floor(at * looks / 1000)
+        if (!seen.has(look)) seen.set(look, asSeen(STAND, { torso, noise }))
+        const pose = one.see(seen.get(look), at, 125 / torso)
+        if (at > 1_000) pose.forEach((p, i) => { travelled[i] += length(p, before[i]) / 300 })
+        before = pose
+      }
+      const most = Math.max(...travelled)
+      t.diagnostic(`${torso} percent high, ${looks} looks: ${most.toFixed(2)} a picture`)
+      assert.ok(most < (torso === 21 ? 0.9 : 1.5), `${most}`)
+      const calm = follow(() => STAND, 10).pose
+      before.forEach((p, i) => assert.ok(length(p, calm[i]) < 24, `joint ${i} is where it was`))
+    }
+  }
+})
 
 test('the hand on the TV goes where the hand is, and both of them meet', () => {
   const up = follow(MOVES['both arms up'], 10).pose
@@ -105,6 +95,9 @@ test('the hand on the TV goes where the hand is, and both of them meet', () => {
   assert.ok(up[5][0] < up[0][0] - 40 && up[6][0] > up[0][0] + 40, 'beside the head, not in front of it')
   const together = follow(() => moved(STAND, { 5: [476, 240], 6: [484, 240] }), 10).pose
   assert.ok(length(together[5], together[6]) < 14, 'a clap')
+  // Whoever turns their back has their right on our left, and the figure's arms don't cross.
+  const back = follow(() => STAND.map(([x, y]) => [960 - x, y]), 10).pose
+  assert.ok(back[5][0] < back[1][0] && back[6][0] > back[2][0] && back[1][0] < back[2][0])
   const side = follow(() => moved(STAND, { 3: [365, 205], 5: [300, 205] }), 10).pose
   assert.ok(side[1][0] - side[5][0] > 80 && Math.abs(side[5][1] - side[1][1]) < 30, 'an arm to the side')
 })
@@ -114,6 +107,12 @@ test('it sits down when they do, and one wrong look isn’t enough', () => {
   assert.equal(follow(MOVES['on a chair'], 10).one.sits, true)
   assert.equal(follow(MOVES['half in the picture'], 10).one.sits, true)
   assert.equal(follow(ms => (ms === 1_500 ? MOVES['on a chair']() : STAND), 10).one.sits, false)
+  // A deep throw: one knee is up, and for a moment both are.
+  const deep = moved(STAND, { 7: [452, 380], 8: [508, 380], 9: [400, 390], 10: [540, 470] })
+  assert.equal(follow(() => deep, 10).one.sits, false)
+  assert.equal(follow(ms => (ms > 1_000 && ms < 1_500 ? MOVES['on a chair']() : STAND), 10, 1_500).one.sits, false)
+  // Feet, and no knees.
+  assert.equal(follow(() => moved(STAND, { 9: null, 10: null }), 10).one.sits, false)
 })
 
 test('wrong numbers do nothing, and nobody is nobody', () => {

@@ -415,7 +415,7 @@
       good: COLOURS.mint, almost: COLOURS.gold, wrong: '#f39a80', dark: '#2b2234',
       corner: { upright: [780, 28, 132, 176], lying: [760, 28, 152, 114] }, // Inside what every TV shows.
       write: function (g, text, x, y, size, fill, align, grow, room) {
-        var how = { style: size >= 44 ? 'display' : 'label', colour: FILLS[fill] || fill || COLOURS.cream, align: align || 'center', room: room }
+        var how = { style: size >= 44 ? 'display' : 'label', colour: FILLS[fill] || fill || COLOURS.cream, align: align || 'center', room: room || (align === 'left' ? Math.max(200, 912 - x) : 0) }
         g.save()
         g.translate(x, y)
         if (grow && grow !== 1) g.scale(grow, grow)
