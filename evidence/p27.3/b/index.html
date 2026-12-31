@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hafa TV — Coconut Bowling (Trial B: Toy World)</title>
+<style>
+  @font-face {
+    font-family: 'Lilita One';
+    font-style: normal;
+    font-weight: 400;
+    font-display: block;
+    src: url('./fonts/LilitaOne-Latin.woff2') format('woff2');
+  }
+  @font-face {
+    font-family: 'Fredoka';
+    font-style: normal;
+    font-weight: 400 700;
+    font-display: block;
+    src: url('./fonts/Fredoka-Latin.woff2') format('woff2');
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    background: #102026;
+    font-family: 'Fredoka', system-ui, sans-serif;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+  }
+  #stage-wrap {
+    position: relative;
+    width: 100vw;
+    height: 100vh;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  canvas#stage {
+    display: block;
+    width: min(100vw, calc(100vh * 16 / 9));
+    height: min(100vh, calc(100vw * 9 / 16));
+    background: #18363c;
+    box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55);
+  }
+  body.capture canvas#stage {
+    width: 1280px;
+    height: 720px;
+    box-shadow: none;
+  }
+  #controls {
+    position: fixed;
+    bottom: 14px;
+    left: 50%;
+    transform: translateX(-50%);
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    padding: 8px 14px;
+    border-radius: 999px;
+    background: rgba(18, 39, 44, 0.86);
+    border: 1.5px solid rgba(255, 240, 200, 0.25);
+    backdrop-filter: blur(8px);
+    color: #fff5df;
+    font-size: 14px;
+    z-index: 20;
+    transition: opacity 0.25s;
+  }
+  body.capture #controls { display: none; }
+  #controls button {
+    font-family: 'Fredoka', sans-serif;
+    font-weight: 600;
+    font-size: 13px;
+    color: #fff5df;
+    background: rgba(255, 255, 255, 0.10);
+    border: 1px solid rgba(255, 240, 200, 0.22);
+    border-radius: 999px;
+    padding: 6px 12px;
+    cursor: pointer;
+  }
+  #controls button.active, #controls button:hover {
+    background: #f2b938;
+    color: #1f2a2c;
+    border-color: #ffe799;
+  }
+  #controls .sep {
+    width: 1px;
+    height: 18px;
+    background: rgba(255, 240, 200, 0.22);
+  }
+  #hud-stat {
+    font-variant-numeric: tabular-nums;
+    font-size: 12px;
+    color: #a9e6dc;
+    min-width: 130px;
+  }
+</style>
+</head>
+<body>
+  <div id="stage-wrap">
+    <canvas id="stage" width="1280" height="720"></canvas>
+  </div>
+  <div id="controls" aria-label="Trial B playback controls">
+    <button id="btn-clip" class="active">Play Clip (10.5s)</button>
+    <div class="sep"></div>
+    <button id="btn-title">1. Title</button>
+    <button id="btn-throw">2. Throw</button>
+    <button id="btn-strike">3. Strike</button>
+    <button id="btn-results">4. Results</button>
+    <button id="btn-poses">5. 5 Poses</button>
+    <div class="sep"></div>
+    <button id="btn-joints">Joints</button>
+    <button id="btn-sound">Sound: Off</button>
+    <span id="hud-stat">Loading…</span>
+  </div>
+  <script src="./app.js"></script>
+</body>
+</html>
