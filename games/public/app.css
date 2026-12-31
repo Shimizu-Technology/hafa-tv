@@ -251,6 +251,76 @@ a.btn {
   padding-right: 62px;
 }
 
+/* Waving back to a guest from far away. It lies over the player's own animal and shows that same one, so nothing on the
+   page moves or is covered when it comes. Its place is measured (app.js). */
+.wave-btn {
+  position: absolute;
+  z-index: 6;
+  padding: 0;
+  border-radius: 50%;
+  background: #1c3a50;
+  border: 2px solid var(--accent);
+}
+
+.wave-btn img {
+  position: absolute;
+}
+
+.wave-btn .wave-btn-me {
+  top: 8%;
+  left: 8%;
+  width: 84%;
+  height: 84%;
+}
+
+.wave-btn .wave-btn-hand {
+  right: -14%;
+  bottom: -14%;
+  width: 60%;
+  height: 60%;
+}
+
+.wave-card {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.wave-card .far-wave {
+  font-size: min(0.875rem, 4.5vw);
+}
+
+/* The four, here and on the page of a guest from far away (far/page/page.js). */
+.far-waves {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  width: 100%;
+}
+
+.far-wave {
+  min-width: 0;
+  min-height: 72px;
+  padding: 6px 2px;
+  border-radius: 16px;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1.5px solid var(--border);
+  font-size: min(0.875rem, 5.4vw);
+  font-weight: 700;
+  transition: transform 0.12s ease;
+}
+
+.far-wave:active {
+  transform: scale(0.94);
+}
+
+.far-wave img {
+  display: block;
+  width: 40px;
+  height: 40px;
+  margin: 0 auto 2px;
+}
+
 /* Between games it stands in the player's own bar, or beside the way back to Games. */
 .app[data-screen="lobby"] .more-btn,
 .app[data-screen="results"] .more-btn {

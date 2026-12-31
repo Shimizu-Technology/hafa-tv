@@ -20,6 +20,9 @@ export const WAVES = Object.freeze(['wave', 'heart', 'laugh', 'star'])
 export const WAVE_GAP_MS = 1_000
 export const WAVE_ON_TV_MS = 3_000
 export const MAX_WAVES_ON_TV = 3
+export const HELLO_MS = 4_000 // How long a name stands big on the TV when somebody comes in.
+export const HELLO_LEAST_MS = 2_500 // With less than that nobody has read it, and it comes again.
+export const HELLO_AGAIN_MS = 10 * 60_000 // Who left and is back sooner was only away for a moment.
 
 export const KEY = /^[0-9a-f]{32}$/
 

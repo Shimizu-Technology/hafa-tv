@@ -47,6 +47,6 @@ for (const game of createGames({ modules: MODULES }).values()) {
     assert.equal(closed.control, without.control, 'the control page')
     assert.equal(closed.again, without.again, 'also after it was open')
     assert.equal(closed.house.lines.filter(line => !/^\{"(open|closed)"/.test(line)).length, 0)
-    for (const word of ['"far"', 'event: wave']) assert.ok(![closed.tv, ...closed.phones].some(bytes => bytes.includes(word)), word)
+    for (const word of ['"far"', 'event: wave', 'event: guests']) assert.ok(![closed.tv, ...closed.phones].some(bytes => bytes.includes(word)), word)
   })
 }

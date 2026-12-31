@@ -3193,3 +3193,147 @@ body {
   0% { visibility: hidden; }
   100% { visibility: visible; }
 }
+
+/* ---------------------------------------------------------------------------
+ * Guests from far away (far.js). Nothing of it is there without one.
+ * ------------------------------------------------------------------------- */
+.tv-roster-from {
+  display: flex;
+  flex-wrap: wrap;
+  overflow: hidden;
+  color: #9ff3dc;
+  font-size: 20px;
+  font-weight: 700;
+  line-height: 1.15;
+  white-space: nowrap;
+}
+
+/* From six players on it's one line each: the place gives way, the time never does. */
+.is-crowded .tv-roster-from {
+  flex-wrap: nowrap;
+}
+
+.tv-roster-place {
+  min-width: 0;
+  max-width: 100%;
+  margin-right: 17px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* The dot stands in the gap between the two. On a line of its own the time has it outside, where nobody sees it. */
+.tv-roster-time {
+  position: relative;
+  flex: none;
+}
+
+.tv-roster-time::before {
+  content: '\00b7';
+  position: absolute;
+  left: -12px;
+}
+
+/* Low on the screen: what was just won or answered stands above it. */
+.far-hello {
+  position: absolute;
+  z-index: 12;
+  left: 12vw;
+  right: 12vw;
+  bottom: 6vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2.4vh 3vw;
+  border: 0.32vw solid #9ff3dc;
+  border-radius: 3vw;
+  background: #102c3f;
+  box-shadow: 0 2vh 6vh rgba(0, 0, 0, 0.55);
+  animation: far-hello-in 0.45s ease-out both;
+}
+
+.far-hello-animal {
+  flex: none;
+  width: 27vh;
+  height: 27vh;
+  margin-right: 2.6vw;
+}
+
+.far-hello-words {
+  min-width: 0;
+}
+
+/* The longest name and place there are take five lines, and those fit. */
+.far-hello-title {
+  color: #ffffff;
+  font-size: 5.4vw;
+  font-weight: 800;
+  line-height: 1.05;
+  word-break: break-word;
+}
+
+.far-hello-name {
+  color: #ffd13b;
+}
+
+.far-hello-place {
+  margin-top: 1vh;
+  color: #9ff3dc;
+  font-size: 3.2vw;
+  font-weight: 700;
+  line-height: 1.2;
+  word-break: break-word;
+}
+
+@keyframes far-hello-in {
+  from { opacity: 0; transform: translateY(8vh); }
+  to { opacity: 1; transform: none; }
+}
+
+.far-sky {
+  position: absolute;
+  z-index: 11;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.far-wave-by {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  padding: 0.9vh 1vw;
+  border: 0.24vw solid #9ff3dc;
+  border-radius: 999px;
+  background: rgba(8, 19, 28, 0.94);
+  animation: far-wave-up 2.8s ease-out both;
+}
+
+.far-wave-by img {
+  width: 9.5vh;
+  height: 9.5vh;
+}
+
+.far-wave-by .far-wave-what {
+  margin-left: 0.4vw;
+}
+
+.far-wave-by.is-still {
+  animation: none;
+}
+
+@keyframes far-wave-up {
+  0% { opacity: 0; transform: translateY(6vh) scale(0.7); }
+  12% { opacity: 1; transform: none; }
+  75% { opacity: 1; }
+  100% { opacity: 0; transform: translateY(-26vh); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .far-hello,
+  .far-wave-by {
+    animation: none;
+  }
+}

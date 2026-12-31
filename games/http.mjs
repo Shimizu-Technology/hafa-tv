@@ -8,6 +8,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { LARGE_PICTURE_MAX_BYTES, MIRROR_MAX_BYTES, MIRROR_PER_SEC_LIMIT, MIRROR_READ_MS, cleanPicture, readPicturePose, readSendAddress } from './mirror-picture.mjs'
 import { DOINGS } from './house-camera.mjs'
+import { WAVES } from './far/rules.mjs'
 import { createRoomHub } from './stream.mjs'
 
 export const COOKIE_NAME = '__Host-hafagame'
@@ -56,6 +57,7 @@ const ALLOWED_DO_TYPES = new Set([
   'let-choose',
   'stop-game',
   'end-games',
+  'wave', // Only while a guest from far away is in: games/far/evening.mjs.
 ])
 const DRAWING_COMMANDS = new Set(['draw-batch', 'draw-clear'])
 
@@ -121,8 +123,13 @@ const LIVE_FILES = Object.freeze({
   phone: [['/live/phone.js', liveFile('phone.js', 'javascript')], ['/live/phone.css', liveFile('phone.css', 'css')],
     ['/house-camera.js', liveFile('../public/house-camera.js', 'javascript')], ['/house-camera.css', liveFile('../public/house-camera.css', 'css')]],
   tv: [['/screen/live.js', liveFile('tv.js', 'javascript')], ['/screen/sound.js', liveFile('sound.js', 'javascript')],
+    ['/screen/far.js', liveFile('../screen/far.js', 'javascript')],
     ['/screen/house-camera.js', liveFile('../screen/house-camera.js', 'javascript')], ['/screen/house-camera.css', liveFile('../screen/house-camera.css', 'css')]],
 })
+
+// The four waves and who's greeted: only pages with a guest from far away in the room ask for these.
+const WAVE_FILES = [['wave', 'far/page/wave.svg'], ['heart', 'far/page/heart.svg'], ['laugh', 'far/page/laugh.svg'], ['star', 'art/star.svg']]
+  .map(([what, file]) => [`/far/${what}.svg`, Object.freeze({ type: 'image/svg+xml; charset=utf-8', bytes: readFileSync(join(MODULE_DIR, file)) })])
 
 // The letters of the storybook look, for every game that has it, and their licences.
 const FONT_FILES = ['dm-sans-700.woff2', 'fraunces-900.woff2', 'fraunces-italic-800.woff2', 'OFL-DM-Sans.txt', 'OFL-Fraunces.txt'].map(file =>
@@ -132,6 +139,7 @@ const FONT_FILES = ['dm-sans-700.woff2', 'fraunces-900.woff2', 'fraunces-italic-
 // that page, so its rules, data and tests are simply not there.
 export function addModuleFiles(assets, modules, list) {
   for (const [route, asset] of LIVE_FILES[list]) assets.set(route, asset)
+  for (const [route, asset] of WAVE_FILES) assets.set(route, asset)
   if (list === 'tv') for (const [route, asset] of FONT_FILES) assets.set(route, asset)
   for (const { files } of modules) {
     for (const [route, asset] of files[list]) assets.set(route, asset)
@@ -386,6 +394,7 @@ const ROOM_KEYS = new Set(['code'])
 const JOIN_KEYS = new Set(['code', 'avatar', 'little'])
 const PASS_KEYS = new Set(['pass', 'avatar', 'name', 'little'])
 const HERE_KEYS = new Set(['connection'])
+const WAVE_KEYS = new Set(['connection', 'type', 'what'])
 const CAMERA_OF_KEYS = new Set(['connection', 'of'])
 const ADD_KEYS = new Set(['code', 'name'])
 const CAMERA_HERE_KEYS = new Set(['connection', 'doing'])
@@ -731,6 +740,12 @@ export function createGuestHandler({
           secondLimits.take(`cmd:${cookie.hash}`)
         }
         const { connection, ...command } = data
+        if (command.type === 'wave') {
+          assertOnlyKeys(data, WAVE_KEYS)
+          if (!WAVES.includes(command.what)) throw new HttpError(400, 'invalid-command')
+          sendRoomResult(res, hub.wave(cookie.hash, connection, command.what))
+          return { isStream: false }
+        }
         const result = hub.playerCommand(cookie.hash, connection, command)
         sendRoomResult(res, result)
         return { isStream: false }

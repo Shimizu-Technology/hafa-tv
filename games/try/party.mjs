@@ -19,6 +19,7 @@ import { makeHand, openScreen, pressAnything } from './browsers.mjs'
 import { startWith } from './choose.mjs'
 import { sheet, startFilm } from './film.mjs'
 import { openAlbum, samplePhotos } from './photos.mjs'
+import { GUESTS, openGuests } from './guests.mjs'
 import { startRelay } from './relay.mjs'
 import { findInFile, findPiece, findSecret, mayKnow, quote, readBytes, takeOutFiles, watchSecrets } from './secrets.mjs'
 import { TV_ADDRESS, pause, startServer, until } from './server.mjs'
@@ -164,7 +165,7 @@ export async function openParty(options, closers, say = () => {}) {
 
   const code = room.getState().code
   async function sitDown() {
-    const i = phones.length
+    const i = phones.filter(({ isFar }) => !isFar).length
     if (i >= ANIMALS.length) throw new Error('there are only 8 phones')
     const name = ANIMALS[i]
     const [width, height] = SIZES[i]
@@ -199,10 +200,31 @@ export async function openParty(options, closers, say = () => {}) {
     return phone
   }
   for (let i = 0; i < players; i++) await sitDown()
-  say(`${players} phones are in: ${phones.map(({ name, person }) => `${name} (${person.typeName})`).join(', ')}`)
+  let far = null
+  if (options.far > 0) {
+    far = await openGuests({ server, modules, closers })
+    for (const [i, one] of GUESTS.slice(0, options.far).entries()) {
+      const webkit = Boolean(browsers.webkit) && i === 0
+      const guest = await far.come(webkit ? browsers.webkit : browsers.chromium, { ...one, webkit })
+      guest.person = makePerson('normal', random)
+      guest.hand = makeHand(guest, guest.person, pause)
+      screens.push(guest)
+      phones.push(guest)
+    }
+  }
+  say(`${phones.length} phones are in: ${phones.map(({ name, person }) => `${name} (${person.typeName})`).join(', ')}`)
 
   // Everybody who's still at it. Somebody who was taken out has no seat, and somebody who left no page.
   const here = () => phones.filter(phone => phone.seat() && !phone.gone)
+
+  // What everybody sees at this moment.
+  async function photograph(into) {
+    mkdirSync(into, { recursive: true })
+    await Promise.all(screens.filter(({ gone }) => !gone).map(async screen => {
+      const bytes = await screen.page.screenshot({ timeout: 8_000, animations: 'allow', caret: 'initial' }).catch(() => null)
+      if (bytes) writeFileSync(join(into, `${screen.name.toLowerCase()}.png`), bytes)
+    }))
+  }
 
   // The same person again after they closed the page.
   async function comeBack(phone) {
@@ -619,5 +641,5 @@ export async function openParty(options, closers, say = () => {}) {
     await pause(300)
   }
 
-  return { server, room, tv, album, phones, screens, modules, here, sitDown, comeBack, play, end, makeFilms }
+  return { server, room, tv, album, phones, screens, modules, far, here, sitDown, comeBack, photograph, play, end, makeFilms }
 }

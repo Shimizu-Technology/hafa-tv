@@ -355,6 +355,7 @@
       try { stream.close() } catch (_) {}
       stream = null
       renderer.liveMirror(null) // A new one says so when there's a picture.
+      renderer.far('guests', null) // And when a guest from far away is there.
     }
   }
 
@@ -581,6 +582,19 @@
       heard()
       var data = safeParseJson(ev.data)
       if (data) renderer.setCameraCode(data.qr)
+    })
+
+    // Guests from far away: who's there, and a wave.
+    es.addEventListener('guests', function (ev) {
+      if (stream !== es || ended || closing) return
+      heard()
+      renderer.far('guests', safeParseJson(ev.data))
+    })
+
+    es.addEventListener('wave', function (ev) {
+      if (stream !== es || ended || closing) return
+      heard()
+      renderer.far('wave', safeParseJson(ev.data))
     })
 
     es.addEventListener('beat', function () {

@@ -170,8 +170,8 @@ export function isBadAnswer(method, status, url) {
   return status >= 400 && pathname !== '/favicon.ico' && !(status === 404 && (PHOTO_ADDRESS.test(pathname) || pathname.startsWith('/mirror/')))
 }
 
-// One screen: its own cookies, its own relay, its own size.
-export async function openScreen(browser, { name, relay, url, width, height, phone = true, webkit = false, theme = 'dark' }) {
+// One screen: its own cookies, its own relay, its own size. A guest from far away comes over no relay, from a zone of their own.
+export async function openScreen(browser, { name, relay, url, width, height, phone = true, webkit = false, theme = 'dark', zone }) {
   const context = await browser.newContext({
     viewport: { width, height },
     deviceScaleFactor: phone ? 2 : 1,
@@ -179,12 +179,13 @@ export async function openScreen(browser, { name, relay, url, width, height, pho
     isMobile: phone,
     colorScheme: theme,
     ignoreHTTPSErrors: true,
-    proxy: { server: relay.url },
+    ...(relay && { proxy: { server: relay.url } }),
+    timezoneId: zone,
   })
   context.setDefaultTimeout(20_000)
   await context.addInitScript(watchPage)
   const screen = {
-    name, relay, context, width, height, phone, webkit, theme, page: null, errors: [], answers: {}, bad: [], steeredAt: 0,
+    name, relay: relay ?? { chunks: [], drops: 0, set() {} }, context, width, height, phone, webkit, theme, page: null, errors: [], answers: {}, bad: [], steeredAt: 0,
     async open(address = url) {
       const page = await context.newPage()
       page.on('pageerror', error => screen.errors.push(whatAndWhere(error)))

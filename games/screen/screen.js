@@ -1658,6 +1658,43 @@
       }
     }
 
+    // --- Guests from far away: far.js. The page only asks for it when the server first speaks of one, and never before. ---
+
+    var far = null
+    var farScript = null
+    var farSaid = {} // What came while it was on its way: the newest of each.
+
+    // what: 'guests' or 'wave', as in games/far/evening.mjs. null: the line is gone, or nobody is there any more.
+    function tellFar(what, data) {
+      if (far) {
+        far[what](data)
+        return
+      }
+      if (!data) {
+        delete farSaid[what]
+        return
+      }
+      farSaid[what] = data
+      if (farScript) return
+      farScript = document.createElement('script')
+      farScript.src = '/screen/far.js'
+      farScript.onload = function () {
+        far = root.HafaFar.create({
+          stageEl: stageEl, screenRoot: screenRoot, el: el, art: makeArtImg, name: playerDisplayName, sound: playSound, reducedMotion: reducedMotion,
+          player: function (id) { return findPlayerById(currentView, id) },
+          tiles: function () { return mountedLobby ? mountedLobby.playerNodes : {} }
+        })
+        if (farSaid.guests) far.guests(farSaid.guests)
+        if (farSaid.wave) far.wave(farSaid.wave)
+        farSaid = {}
+      }
+      farScript.onerror = function () { // The next word asks again.
+        document.head.removeChild(farScript)
+        farScript = null
+      }
+      document.head.appendChild(farScript)
+    }
+
     // During a game: small, only the letters, and which button leads out.
     function updateGameLine(screen, view) {
       var inGame = isGameScreen(screen)
@@ -2527,6 +2564,7 @@
           delete shell.playerNodes[oldId]
         }
       }
+      if (far) far.writeTiles()
     }
 
     function syncMountedWall() {
@@ -3845,6 +3883,7 @@
       liveScene: function (data) { if (live) live.scene(data) },
       liveFrame: function (data) { if (live) live.frame(data) },
       liveMirror: function (data) { if (live) live.mirror(data) },
+      far: tellFar,
       setReplaced: function (flag) {
         replaced = Boolean(flag)
         render()
@@ -4061,6 +4100,7 @@
     if (stream) {
       try { stream.close() } catch (_) {}
       stream = null
+      renderer.far('guests', null) // The new one says so when somebody is there.
     }
   }
 
@@ -4128,6 +4168,19 @@
       heard()
       var data = safeParseJson(ev.data)
       if (data) renderer.setCameraCode(data.qr)
+    })
+
+    // Guests from far away: who's there, and a wave.
+    es.addEventListener('guests', function (ev) {
+      if (stream !== es) return
+      heard()
+      renderer.far('guests', safeParseJson(ev.data))
+    })
+
+    es.addEventListener('wave', function (ev) {
+      if (stream !== es) return
+      heard()
+      renderer.far('wave', safeParseJson(ev.data))
     })
 
     es.addEventListener('beat', function () {
