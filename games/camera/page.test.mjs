@@ -1215,7 +1215,7 @@ test('a code adds this device once, shows how to set it up, and then never again
   const page = await cameraPage({ camera, hash: `#${CODE}&home=${encodeURIComponent('https://family.example.test/x')}` })
   assert.deepEqual(houses(page).find(({ path }) => path.endsWith('/add')).body, { code: CODE, name: 'iPhone' })
   assert.deepEqual([page.replaced, page.sign(), page.isHidden('setup')], [['/camera'], 'I’m the camera', false])
-  assert.deepEqual([page.saved.get('hafa-house-camera'), page.dom('pick').href], ['house-01', 'https://family.example.test/games#camera'])
+  assert.deepEqual([page.saved.get('hafa-house-camera'), page.dom('pick').href], ['house-01', 'https://family.example.test/games#camera=house-01'])
   page.press()
   await page.advance(0)
   assert.equal(page.isHidden('setup'), true)

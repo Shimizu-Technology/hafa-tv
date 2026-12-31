@@ -14,8 +14,8 @@ const CAMERA_POLL_MS = 3_000
 const CAMERA_OFF_MS = 5 * 60_000
 const CAMERA_CODE_MS = 60_000 // One is good for two minutes at least.
 const CAMERA_SURE_MS = 4_000
-// This very phone is the camera, and "Pick a game" on the camera's page led here with #camera. So it goes back there by
-// itself when a camera game waits, and says so until then. Only this tab knows, and only as long as the server still has
+// This very phone is the camera, and "Pick a game" on the camera's page led here with #camera=<rev>. So it goes back there
+// by itself when a camera game waits, and says so until then. Only this tab knows, and only as long as the server still has
 // the same camera, and it isn't on elsewhere.
 const CAMERA_HERE = 'hafa-camera-here'
 const CAMERA_STATES = { ready: 'Ready under the TV', on: 'On now', tap: 'Tap it once', stuck: 'Can’t turn on. Look at it', asleep: 'Asleep. Open Hafa TV on it' }
@@ -32,8 +32,11 @@ export function cameraRow({ api, awake, viewer, openModal, closeModal, onAccessL
   let turn = 0 // An answer from before a change says nothing any more.
   let sheet = null
 
-  let arrived = location.hash === '#camera'
-  if (arrived) history.replaceState(null, '', location.pathname)
+  const arrived = /^#camera=([\w-]{8})$/.exec(location.hash)
+  if (arrived) {
+    keepHere(arrived[1]) // The first answer may be from before this was the camera.
+    history.replaceState(null, '', location.pathname)
+  }
   function isHere() {
     try { return Boolean(camera?.rev) && sessionStorage.getItem(CAMERA_HERE) === camera.rev } catch { return false }
   }
@@ -45,9 +48,7 @@ export function cameraRow({ api, awake, viewer, openModal, closeModal, onAccessL
     const before = camera
     camera = answer
     failed = false
-    if (arrived) keepHere(answer.rev)
-    else if (before?.doing === 'asleep' && answer.doing !== 'asleep') keepHere(null)
-    arrived = false
+    if (before?.rev === answer.rev && before?.doing === 'asleep' && answer.doing !== 'asleep') keepHere(null)
     // Not in a game that waited already: whoever left the camera's page in the middle of one means it.
     if (isHere() && before?.wanted === false && answer.wanted) location.assign(answer.url)
     draw()

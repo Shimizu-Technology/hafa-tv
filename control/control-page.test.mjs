@@ -22832,9 +22832,15 @@ test('the camera’s sheet is about the one it showed: another iPad closes it, a
 })
 
 test('"This phone is the camera" only holds for as long as the server has the same one', async () => {
-  const at = { camera: { rev: 'my-phone', name: 'iPhone', doing: 'asleep' } }
-  const f = cameraPage(at, { env: { hash: '#camera' } })
+  // The first answer is from before this phone was the camera, and the second from before it left the camera's page.
+  const at = { camera: NO_CAMERA }
+  const f = cameraPage(at, { env: { hash: '#camera=my-phone' } })
   await settle()
+  assert.match(f.row(), /Add a camera/)
+  for (const doing of ['ready', 'asleep']) {
+    at.camera = { rev: 'my-phone', name: 'iPhone', doing }
+    await f.screen.pass(3_100)
+  }
   assert.match(f.row(), /This phone is the camera/)
   // Another iPhone by now, and asleep too. Its game starts.
   at.camera = { rev: 'other-01', name: 'iPhone', doing: 'asleep' }

@@ -323,7 +323,7 @@ function render() {
   $('action').hidden = mode === 'end' || (isWaiting && !['tap', 'stuck'].includes(doing()))
   $('action').disabled = !mine && !isWaiting && (!canStart() || !synced || !connection || Boolean(closing))
   $('pick').hidden = $('quit').hidden = !isWaiting
-  $('pick').href = home
+  $('pick').href = home === '/' ? home : `${home}=${houseRev}` // Its own answer may be older than this camera.
   $('note').hidden = !isWaiting
   setText('note', !isWaiting ? '' : !isKept ? 'Hafa TV can’t save this. After it starts again, add me once more.' : !awake.works() ? 'My screen can turn off here. In Settings, set Auto-Lock to Never.'
     : doing() === 'tap' && permission.forgets && !isFirst ? 'So I never ask again: page menu beside the address, Website Settings, Camera, Allow.' : '')
