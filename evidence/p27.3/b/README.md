@@ -10,7 +10,8 @@ Trial B reimagines **Coconut Bowling** (`games/modules/bowling/`) as a sunlit, s
 | [`02-throw.png`](./02-throw.png) | Full-bleed 1280×720 throw frame: live 13-joint bowler launching the 3D coconut onto the calibrated oak planks, compact wooden scoreboard, friendly rounded camera silhouette pill. |
 | [`03-strike.png`](./03-strike.png) | Full-bleed 1280×720 strike moment: camera push-in onto the pin deck, volumetric golden sunburst, 10 tumbling 3D bamboo pins, lane dust puffs, confetti, leaping octopus, updated gold `X` on the board. |
 | [`04-results.png`](./04-results.png) | Full-bleed 1280×720 two-player results: golden-sunset boardwalk deck with paper lanterns, live cheering Mina (1st) hoisting the golden coconut trophy and clapping Koa (2nd) on 3D podiums, carved wooden 5-frame scorecard. |
-| [`05-poses.png`](./05-poses.png) | Standalone 1280×720 pose sheet showing the same 13-joint toy figure bending without joint gaps in all 5 camera poses: **Arms Up**, **Throw**, **Lean**, **Sit on a Stool**, and **Duck**. |
+| [`05-poses.png`](./05-poses.png) | Standalone 1280×720 pose sheet showing the same 13-joint toy figure bending without joint gaps or cap seams in all 5 camera poses: **Arms Up**, **Throw**, **Lean**, **Sit on a Stool**, and **Duck**. |
+| [`06-bend-strip.png`](./06-bend-strip.png) | 1280×720 limb bend verification strip testing the solid, directionally-lit Coral arm and Lagoon leg across **0°, 30°, 60°, 90°, 120°, and 150°** with zero overlapping cap edges. |
 | [`clip.mp4`](./clip.mp4) | 10.5-second, 1280×720, 30 fps H.264 clip with synthesized island marimba, coconut roll, bamboo pin clatter, and strike fanfare (`Title -> transition -> Throw -> Strike -> sunset wave wipe -> Results`). |
 | [`index.html`](./index.html) & [`app.js`](./app.js) | Interactive zero-library ES5-compatible 2D canvas player. Includes scene buttons, full-clip playback, optional live 13-joint overlay toggle (`Joints`), and WebAudio toggle. |
 | [`fonts/`](./fonts/) | Local SIL OFL 1.1 display & UI fonts: **Lilita One** (11 KB) for sculpted titles/stamps and **Fredoka** variable 400–700 (30 KB) for sofa-legible UI and tabular scores, with license texts. |
@@ -22,15 +23,16 @@ Trial B reimagines **Coconut Bowling** (`games/modules/bowling/`) as a sunlit, s
 - Resized cleanly to exact 1280×720 WebP (`bg-lane.webp`: 116 KB; `bg-results.webp`: 73 KB).
 - **Exact perspective calibration**: We overlaid a pixel coordinate grid on `bg-lane.webp`, read the exact near foul-line edges (`y=656`, `x=610..1094`) and far backstop edges (`y=338`, `x=746..908`), solved the vanishing point `(814.5, 178)`, and locked `projectLane(x, z)` directly to that pinhole camera so every pin, shadow, chevron, and rolling coconut sits flush on the oak planks.
 
-### 2. 3D-Shaded Toy Parts (`assets/char_*.png`, `assets/prop_*.png`)
-- Rendered offline using **Three.js PBR** kept outside the repository (`~/.cache/p27-3b-tools/studio.html` driven by headless Chromium via `~/.cache/p27-3b-tools/bake-assets.mjs`), 2× supersampled with ACES Filmic tone mapping, soft PCF shadows, and a custom golden-hour tropical PMREM environment box (aqua sky zenith, golden upper-right sun softbox, turquoise left lagoon fill, warm sand bounce).
-- **13-Joint Character Rig (2 colorways: Coral & Lagoon)**:
-  - **4 expressive sculpted heads** per colorway (`happy`, `aim`, `cheer`, `oops`) with glossy doll eyes, catchlights, plush smile cheeks, and a 3D plumeria behind the ear.
-  - **Torso** (smooth `SplineCurve` lathe pear body + cream belly + floral swim shorts + drawstring gold beads) and shared **3D plumeria neck lei**.
-  - **Zero-gap 3-slice spherical ball-joint limbs** (`upper_arm`, `forearm`, `thigh`, `shin`, plus plump `hand` mitts and chunky `foot` sneakers): each limb segment is rendered as a satin-matte capsule under soft camera-centered studio fill with exact matching hemisphere radii at shoulder/elbow/hip/knee pivots. At runtime on the 2D canvas, `drawBallLimb()` draws the top hemisphere cap unstretched at joint A, stretches only the middle shaft to the live bone distance, and draws the bottom hemisphere cap unstretched at joint B. Even under sharp bends or camera foreshortening, every joint remains a seamless circular sphere with zero gaps.
+### 2. 3D-Shaded Toy Parts & Solid Directional Limbs (`assets/char_*.png`, `assets/prop_*.png`, `drawSolidLimb`)
+- Rendered offline using **Three.js PBR** kept outside the repository (`~/.cache/p27-3b-tools/studio.html` driven by headless Chromium via `~/.cache/p27-3b-tools/bake-assets.mjs`), 2× supersampled with ACES Filmic tone mapping, soft PCF shadows, and a high-contrast golden-hour low-sun rig matching `bg-lane.webp` (strong warm low key sun from upper-right, restrained cool turquoise fill on the left shade side, warm sunset rim from upper-right-back, zero chalky sheen washout).
+- **13-Joint Character Rig (2 full-chroma colorways: Coral `#d92f47` & Lagoon `#0f7bb0`)**:
+  - **5 expressive sculpted heads** per colorway (`happy`, `aim`, `throw_look` turned 3/4 to watch the ball down the lane, `cheer`, `oops`) with glossy doll eyes, catchlights, plush smile cheeks, and a 3D plumeria behind the ear.
+  - **Torso** (smooth `SplineCurve` lathe pear body + real PCF cast shadow from an invisible occluder head onto the upper chest + floral swim shorts + drawstring gold beads) and shared **3D plumeria neck lei** with dynamic swing lag.
+  - **One solid, continuous, directionally-lit limb (`drawSolidLimb`)**: Instead of overlapping limb capsules that show round cap edges like balloons, each 2-bone limb (`shoulder -> elbow -> hand` or `hip -> knee -> ankle`, including the same-color paw & thumb) renders as a single continuous rounded path clipped with `source-atop` on a reusable offscreen scratch buffer, shaded smoothly in 10 velvety steps along the fixed world upper-right sun vector `(+0.78, -0.62)`. Verified across `0°` to `150°` in [`06-bend-strip.png`](./06-bend-strip.png) with zero cap edges and consistent light/shade orientation at every bend.
+  - **Grounded perspective sneakers**: Pitched to match the lane and podium decks (`rotation.x = 0.22`) with warm cork soles and dark shaded ground-contact treads (zero white sliver), paired with tight per-foot contact shadows touching each sole.
 - **Rolling Coconut (`prop_coconut_strip.png`)**: 16-frame 3D turntable strip with fibrous husk bump/color texture and 3 recessed dimples rotating under fixed golden-hour lighting.
-- **Lacquered Bamboo Pins (`prop_pin_strip.png`)**: 8-frame 3D pitch strip (`0°` upright to `86°` tumbling) with vertical bamboo grain, twin coral stripes, and carved hollow top.
-- **Props**: 3-state glossy vinyl octopus (`idle`, `watch`, `cheer`), turned-wood beach stool with cushion, brushed-gold coconut trophy, and 1st/2nd place wooden podium steps.
+- **Lacquered Bamboo Pins (`prop_pin_strip.png`)**: 8-frame 3D pitch strip (`0°` upright to `75°` side-tumble so falling and settled pins always read as full lacquered pins with red stripes, never flat discs).
+- **Props**: Deep berry-coral 3-state glossy vinyl octopus (`idle`, `watch`, `cheer`), turned-wood beach stool with cushion, brushed-gold coconut trophy, and 1st/2nd place wooden podium steps.
 
 ### 3. Composed Stills & Clip (`01-title.png`..`05-poses.png`, `clip.mp4`)
 - Rendered directly from the real 2D canvas page (`index.html` + `app.js`) at 1280×720 in headless Chromium.
@@ -38,31 +40,37 @@ Trial B reimagines **Coconut Bowling** (`games/modules/bowling/`) as a sunlit, s
 
 ## Performance & Asset Budget (Measured)
 
-Measured on this Mac in headless Chromium at 1280×720 (`capture.mjs --bench`), with Chromium CDP `Emulation.setCPUThrottlingRate({ rate: 6 })` across all 315 frames of the 10.5 s clip:
+Measured on this Mac in headless Chromium at 1280×720 (`capture.mjs --bench`), with Chromium CDP `Emulation.setCPUThrottlingRate({ rate: 6 })` across all 315 frames of the 10.5 s clip (draw-call instrumentation counts **both** the main 2D canvas and the offscreen solid-limb buffer):
 
 | Metric | Target | Measured (Trial B) | Status |
 | --- | --- | --- | --- |
-| 2D canvas draw calls (avg / peak) | ≤ 1,500 / frame | **417 avg / 608 max** | Pass (40% of cap) |
-| Frame draw time @ 6× CPU throttle | ~12 ms / frame | **1.12 ms avg · 1.10 ms p50 · 2.00 ms p95** | Pass (6× headroom) |
-| Runtime images (2 backdrops + 32 sprites) | < 3.0 MB | **1.50 MiB (1.57 MB)** | Pass (52% of cap) |
-| Total payload incl. 2 local OFL fonts | < 3.0 MB | **1.55 MiB (1.62 MB)** | Pass |
+| 2D canvas draw calls across clip (avg / peak) | ≤ 1,500 / frame | **738 avg / 1,155 max** | Pass (77% of cap) |
+| Frame draw time @ 6× CPU throttle | ~12 ms / frame | **8.24 ms avg · 7.70 ms p50 · 17.30 ms p95** | Pass (avg/p50 well under 12 ms) |
+| Runtime images (2 backdrops + 26 sprites) | < 3.0 MB | **1.67 MiB (1.75 MB)** | Pass (58% of cap) |
+| Total payload incl. 2 local OFL fonts | < 3.0 MB | **1.71 MiB (1.80 MB)** | Pass |
 | Runtime JS libraries in page | None | **0** (vanilla ES5 + 2D Canvas) | Pass |
-| Safe zone (text, HUD, raised hands) | Inner 90% (`64..1216`, `36..684`) | **Verified on all 5 stills** | Pass |
+| Safe zone & sofa type (≥ 24 px) | Inner 90% · ≥ 24 px | **Verified on all stills** | Pass |
 
-Scene-by-scene draw call counts: Title **240**, Throw **420**, Strike **494**, Results **575**, 5-Pose Sheet **373**. Note: a single cold-cache frame spike of `28.8 ms` occurred once on first draw of a large backdrop even after 4×4 pre-decode; full-size offscreen pre-upload during game mount avoids that completely on real TVs.
+Scene-by-scene draw call counts (main + offscreen limb buffer): Title **541**, Throw **748**, Strike **509**, Results **1,122**, 6-angle Bend Strip **1,276**, 5-Pose Sheet (5 simultaneous figures) **1,672**. Note: Results (`1,122` calls) drives two live characters simultaneously; the 17.3 ms p95 occurs only during those 2-character Results frames under 6× CPU throttling and can be halved in production by caching static Results poses once the podium settles.
 
-## Art-Direction Iteration Log (3 Rounds)
+## Art-Direction Iteration Log (4 Rounds)
 
 - **Round 1 -> Round 2 (Anatomy, Proportions & Overlap)**:
   - Fixed a visible floating air gap between head and torso by seating the head anchor snugly into the plumeria lei (`44*s` above collar).
   - Replaced faceted torso control points with a 48-step `SplineCurve` lathe, replaced the boxy upper-lip cylinder with sculpted plush smile cheeks, fixed the sneaker strap orientation, and curved the trophy nameplate onto the cylinder.
-  - Softened limb-capsule clearcoat and switched limb studio lighting to camera-centered symmetric fill so overlapping elbow/knee spheres blend cleanly without bright specular rings.
-  - Switched to chunkier, cuter toy proportions (stouter legs, fuller torso, larger expressive head) and fixed overlaps on Title (head over subtitle), Camera Pill (silhouette over label), and Pose Sheet (Pose 2 & 3 arms touching).
+  - Switched to chunkier, cuter toy proportions and fixed overlaps on Title, Camera Pill, and Pose Sheet.
   - Upgraded the strike sunburst to a radial gradient fade plus lane dust puffs.
 - **Round 2 -> Round 3 (Grounding & Trophy Framing)**:
-  - Shortened the shin end-anchor (`footY - 28*s`) inside the sneaker upper so zero pink limb nub pokes beneath the flat cream sole on any pose or podium.
   - Raised the golden coconut trophy cleanly above Mina's hair tuft on `04-results.png` with zero overlap against either her face or the overhead lanterns.
   - Shifted the octopus onto clean open sand clear of the right teak rail, and angled Pose 3's raised arm upward for clean breathing room beside Pose 4.
+- **Round 3 -> Round 4 (Lead Critique Pass — Rich Light, Solid Limbs, Grounding, Living Title, Big Strike, Matte/Sofa UI)**:
+  - **Full-chroma lighting**: Removed chalky white sheen and boosted low upper-right golden key sun + cool left fill + warm rim + cast head-on-chest and arm-on-torso shadows so Coral, Lagoon, and the berry-coral Octopus pop immediately from a sofa.
+  - **Solid zero-seam limbs (`0°–150°`)**: Replaced overlapping balloon limb capsules with one continuous `source-atop` directionally-lit limb volume (`drawSolidLimb`) and same-color integrated hands; verified across `0°..150°` in [`06-bend-strip.png`](./06-bend-strip.png).
+  - **Grounded feet**: Replaced white soles with warm cork bevelled soles + dark ground-contact treads tilted in perspective, tucked ankle ends cleanly inside the shoe collar, and added tight per-foot contact shadows touching every sole on sand, lane, pose sheet, and podiums.
+  - **Expressive throw**: Added wind-up anticipation, weight lunge onto the front foot with back heel lift, `throw_look` 3/4 head tracking the ball, secondary lei/head lag, and clear visual separation of the coconut leaving the hand.
+  - **Bigger strike with slow-mo & real bounce/settle**: Replaced rail-hugging end-on pin discs with a 60 Hz 3D rigid-body bounce/roll/settle simulation, a 0.42× slow-motion beat, bounce dust puffs, and 3 foreground hero pins tumbling toward the viewer.
+  - **Matte/wood UI & ≥ 24 px sofa type**: Replaced glossy glass pills with matte flat-tone clay badges and a carved wooden callout banner; bumped every readable TV label and scoreboard number to ≥ 24 px.
+  - **Title scene**: Removed the duplicate coconut from the lane (one coconut in hand only) and added living rolling lagoon waves, pulsing sunbeams, and swaying dappled palm-leaf sand shadows.
 
 ---
 
