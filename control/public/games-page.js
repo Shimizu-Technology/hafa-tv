@@ -1,5 +1,5 @@
 import { farRow } from './far-evening.js'
-import { icon, initial, listCard, listRow, meButton, segments } from './parts.js'
+import { icon, initial, listCard, listRow, meButton } from './parts.js'
 import { can } from './rights.js'
 import { qrSvg } from './qr.js'
 import { grownBy } from './screen-height.js'
@@ -35,7 +35,19 @@ const GAMES_CHECKING_TEXT = 'Checking what happened…'
 const GAMES_ENDED_TEXT = 'That game already ended.'
 const GAMES_PLAYER_LEFT_TEXT = 'That player already left.'
 const GAMES_OUTDATED_TEXT = 'Update Hafa TV to use games.'
-const GAMES_GROUPS = [['little', 'Little kids'], ['everyone', 'Everyone'], ['grown', 'Teens and adults']]
+// What a game is played with, which its card says too. A game server from before says nothing about it.
+const GAMES_USES = {
+  camera: { icon: 'camera', heading: 'Move: uses the camera', spoken: 'Uses the camera' },
+  phones: { icon: 'phone', heading: 'Phones: no camera', spoken: 'Played on phones' }
+}
+const GAMES_FILTERS = [
+  { key: 'all', label: 'All', has: () => true },
+  { key: 'camera', label: 'Camera', has: game => game.uses === 'camera' },
+  { key: 'phones', label: 'Phones', has: game => game.uses === 'phones' },
+  { key: 'alone', label: 'Just me', has: game => game.alone },
+  { key: 'little', label: 'Little kids', has: game => game.group === 'little' },
+  { key: 'grown', label: 'Teens and adults', has: game => game.group === 'grown' }
+]
 const GAMES_ANIMALS = [
   'Lion', 'Bear', 'Monkey', 'Elephant', 'Rabbit', 'Frog', 'Owl', 'Penguin', 'Panda', 'Giraffe', 'Tiger', 'Whale'
 ]
@@ -46,7 +58,9 @@ const gameById = (state, id) => state?.games.find(game => game.id === id)
 const gameTitle = (state, id) => gameById(state, id)?.title ?? 'A game'
 
 const players = count => count + (count === 1 ? ' player' : ' players')
-const seatsText = ({ min, max }) => min === max ? players(min) : min + ' to ' + players(max)
+const seatsText = ({ plays, min, max }) => plays ?? (min === max ? players(min) : min + ' to ' + players(max))
+// null when there's none anywhere.
+const pictureOf = ({ id, picture }) => picture === undefined ? '/game-icons/' + id + '.svg' : picture
 
 function shortReason(game) {
   if (game.why === 'players') return 'Needs ' + players(game.min)
@@ -836,14 +850,22 @@ export function gamesScreen({
   const playerRows = new Map()
 
   // Choosing a game, also the next one while another is on.
-  let group = 'all'
-  const groups = segments('Which games to show', [['all', 'All'], ...GAMES_GROUPS].map(([key, label]) => ({ key, label })), {
-    onPick(key) {
-      group = key
-      renderGroups()
-    }
-  })
-  groups.element.classList.add('games-groups')
+  let filter = 'all'
+  const filters = node('div', '', 'games-filters')
+  filters.setAttribute('role', 'group')
+  filters.setAttribute('aria-label', 'Which games to show')
+  const filterButtons = new Map(GAMES_FILTERS.map(({ key, label }) => {
+    const control = button(label, () => {
+      filter = key
+      renderFilters(drawn)
+      control.scrollIntoView?.({ block: 'nearest', inline: 'center' }) // It may be half behind the edge.
+    }, 'games-filter')
+    control.dataset.control = 'games-filter:' + key
+    filters.append(control)
+    return [key, control]
+  }))
+  // For the row about the house's camera. Empty, it takes no room.
+  const cameraPlace = node('div', '', 'games-camera')
   const nextHeading = node('h2', 'Next game')
   const nextNote = node('p', 'Changes apply to the next game.', 'details')
   const nextSettings = guardedButton('', 'games-next-settings', openSettings, 'games-next-settings')
@@ -853,7 +875,7 @@ export function gamesScreen({
   setupNote.append(nextWords, nextSettings)
   const wall = node('div', '', 'games-wall')
   const cards = new Map()
-  const sections = new Map()
+  let sections = [] // { section, games }: one with the camera, one with phones
   let wallKey = ''
   const optionsHeading = node('h2')
   const optionsList = node('div', '', 'games-options-list')
@@ -893,6 +915,9 @@ export function gamesScreen({
   }
 
   const startTitle = node('p', '', 'games-start-title')
+  const startMark = node('span', '', 'games-start-mark')
+  const startName = node('div', '', 'games-start-name')
+  startName.append(startMark, startTitle)
   const settingsText = node('span', '', 'games-settings-text')
   const settingsButton = guardedButton('', 'games-settings', openSettings, 'games-settings-button', { pinned: true })
   settingsButton.append(settingsText, node('span', 'Change', 'games-settings-change'))
@@ -934,7 +959,7 @@ export function gamesScreen({
   const startButtons = node('div', '', 'games-start-buttons')
   startButtons.append(startButton, othersButton)
   const startWords = node('div', '', 'games-start-words')
-  startWords.append(startTitle, settingsButton)
+  startWords.append(startName, settingsButton)
   const startLine = node('div', '', 'games-start-line')
   startLine.append(startWords, whoIsIn)
   const startBar = node('div', '', 'games-bar')
@@ -943,7 +968,7 @@ export function gamesScreen({
   const side = node('div', '', 'games-side')
   side.append(optionsPanel, startBar)
   const setup = node('div', '', 'games-setup')
-  setup.append(setupNote, groups.element, wall)
+  setup.append(setupNote, cameraPlace, filters, wall)
   const content = node('div', '', 'games-content')
   content.append(roomPanel, setup, side)
 
@@ -1010,22 +1035,34 @@ export function gamesScreen({
     if (button.getAttribute('aria-pressed') !== String(on)) button.setAttribute('aria-pressed', String(on))
   }
 
-  function drawPicture(picture, { id, title }) {
+  function drawPicture(picture, { title }, address) {
+    if (picture.dataset.address === String(address)) return
+    picture.dataset.address = address
+    if (!address) return void (picture.textContent = title.slice(0, 1))
     const image = node('img')
     image.alt = ''
     image.draggable = false
     image.width = image.height = 96
     image.addEventListener('error', () => { picture.textContent = title.slice(0, 1) })
-    image.src = '/game-icons/' + id + '.svg'
+    image.src = address
     picture.replaceChildren(image)
+  }
+
+  // Camera or phone, to see and to hear.
+  function drawUses(mark, uses) {
+    if (mark.dataset.uses === uses) return
+    mark.dataset.uses = uses
+    mark.replaceChildren(icon(GAMES_USES[uses].icon), node('span', GAMES_USES[uses].spoken + '. ', 'sr-only'))
   }
 
   function buildCard({ id, title }) {
     const picture = node('span', '', 'games-picture')
-    drawPicture(picture, { id, title })
     const tick = node('span', '', 'games-card-tick')
     tick.append(icon('check'))
+    const mark = node('span', '', 'games-card-mark')
     const details = node('span', '', 'games-card-details')
+    const line = node('span', '', 'games-card-line')
+    line.append(mark, details)
     const card = guardedButton('', 'games-choose:' + id, opener => {
       const game = gameById(drawn, id)
       if (!game) return
@@ -1040,8 +1077,8 @@ export function gamesScreen({
         missed = view.feedback
       }
     })
-    card.append(picture, node('span', title, 'games-card-title'), details, tick)
-    return { card, details }
+    card.append(picture, node('span', title, 'games-card-title'), line, tick)
+    return { card, picture, mark, details }
   }
 
   // What a game still needs, and for whoever may do something about it the way there.
@@ -1075,12 +1112,18 @@ export function gamesScreen({
     guard.own(() => openModal(opener, content, { focus: () => heading.focus({ preventScroll: true }), accessChanged: draw }))
   }
 
-  // A choice without games isn't offered.
-  function renderGroups() {
-    if (group !== 'all' && !sections.has(group)) group = 'all'
-    for (const [key, section] of sections) section.hidden = group !== 'all' && key !== group
-    groups.update(Object.fromEntries(GAMES_GROUPS.map(([key]) => [key, sections.has(key) ? 0 : null])), group)
-    groups.element.hidden = sections.size < 2
+  // A filter without games isn't offered. The one chosen stays while the page is open.
+  function renderFilters(state) {
+    const some = GAMES_FILTERS.filter(({ has }) => state.games.some(has))
+    const { key: current, has } = some.find(({ key }) => key === filter) ?? some[0]
+    for (const [key, control] of filterButtons) {
+      control.hidden = !some.some(item => item.key === key)
+      setPressed(control, key === current)
+    }
+    for (const { section, games } of sections) {
+      for (const { id } of games) cards.get(id).card.hidden = !has(gameById(state, id))
+      section.hidden = games.every(({ id }) => cards.get(id).card.hidden)
+    }
     guard.syncAll()
   }
 
@@ -1098,36 +1141,39 @@ export function gamesScreen({
   }
 
   function renderWall(state) {
-    const key = JSON.stringify(state.games.map(({ id, title, group }) => [id, title, group]))
+    const key = JSON.stringify(state.games.map(({ id, title, group, uses, alone }) => [id, title, group, uses, alone]))
     if (key !== wallKey) {
       wallKey = key
       keepingFocus(wall, () => cards.get(state.chosen)?.card, () => {
         for (const { card } of cards.values()) guard.unregister(card)
         cards.clear()
-        sections.clear()
-        wall.replaceChildren(...GAMES_GROUPS.flatMap(([group, label]) => {
-          const games = state.games.filter(game => game.group === group)
-          if (!games.length) return []
-          const title = node('h2', label, 'sr-only')
-          title.id = 'games-group-' + group
-          const grid = node('div', '', 'games-cards')
-          grid.setAttribute('role', 'group')
-          grid.setAttribute('aria-labelledby', title.id)
-          for (const game of games) {
-            cards.set(game.id, buildCard(game))
-            grid.append(cards.get(game.id).card)
-          }
-          const section = node('section', '', 'games-group')
-          section.append(title, grid)
-          sections.set(group, section)
-          return [section]
-        }))
-        renderGroups()
+        sections = ['camera', 'phones', undefined].map(uses => ({ uses, games: state.games.filter(game => game.uses === uses) }))
+          .filter(({ games }) => games.length)
+          .map(({ uses, games }) => {
+            const about = GAMES_USES[uses]
+            const title = node('h2', '', about ? 'games-section-title' : 'sr-only')
+            title.id = 'games-section-' + (uses ?? 'all')
+            title.append(...(about ? [icon(about.icon), node('span', about.heading)] : [node('span', 'Games')]))
+            const grid = node('div', '', 'games-cards')
+            grid.setAttribute('role', 'group')
+            grid.setAttribute('aria-labelledby', title.id)
+            for (const game of games) {
+              cards.set(game.id, buildCard(game))
+              grid.append(cards.get(game.id).card)
+            }
+            const section = node('section', '', 'games-section')
+            section.append(title, grid)
+            return { section, games }
+          })
+        wall.replaceChildren(...sections.map(({ section }) => section))
+        renderFilters(state)
       })
     }
     const waiting = view.changes.findLast(item => item.command === 'choose')?.payload.game
     for (const game of state.games) {
-      const { card, details } = cards.get(game.id)
+      const { card, picture, mark, details } = cards.get(game.id)
+      drawPicture(picture, game, pictureOf(game))
+      if (game.uses) drawUses(mark, game.uses)
       // Before anybody is in, too few players says nothing about a game.
       const enough = !state.room?.players.length || (view.passes && countWithMe(state.room) >= game.min)
       const grey = !game.ok && !(game.why === 'players' && enough)
@@ -1365,10 +1411,7 @@ export function gamesScreen({
     if (roomPanel.hidden) return
     const inLobby = !room || room.status === 'lobby'
     const game = gameById(state, inLobby ? state.chosen : room.game)
-    if (game && roomPicture.dataset.game !== game.id) {
-      roomPicture.dataset.game = game.id
-      drawPicture(roomPicture, game)
-    }
+    if (game) drawPicture(roomPicture, game, pictureOf(game))
     setTextIfChanged(roomTitle, inLobby ? 'Who’s playing?' : gameTitle(state, room.game))
     setTextIfChanged(roomStatus, !room ? GAMES_OPENING_TEXT
       : inLobby ? view.seat ? 'You’re in. Others point their camera at the TV.' : canEnter() ? 'Tap Play. Others point their camera at the TV.' : 'Point your phone’s camera at the TV to join.' : room.status === 'results' ? 'Results' : 'Playing now')
@@ -1413,7 +1456,10 @@ export function gamesScreen({
     startBar.hidden = playing && !canEnter()
     if (startBar.hidden) return
     const { text, hint = '', note = '', off = false } = startState(state)
-    setTextIfChanged(startTitle, gameTitle(state, playing ? room.game : chosenNow(state)))
+    const game = gameById(state, playing ? room.game : chosenNow(state))
+    setTextIfChanged(startTitle, game?.title ?? 'A game')
+    startMark.hidden = !game?.uses
+    if (game?.uses) drawUses(startMark, game.uses)
     settingsButton.hidden ||= playing // The settings are for the next game.
     renderWho(room)
     setTextIfChanged(startButton, text)
@@ -1655,7 +1701,7 @@ export function joinScreen({ main, node, panel, button, api, enterScreen, viewer
       image.alt = ''
       image.width = image.height = 96
       image.addEventListener('error', () => { picture.textContent = (open.title ?? 'G').slice(0, 1) })
-      image.src = '/game-icons/' + open.game + '.svg'
+      image.src = pictureOf({ id: open.game, picture: open.picture })
       picture.replaceChildren(image)
     }
     setTextIfChanged(title, open.status === 'lobby' ? 'Games are open on the TV' : open.title ?? 'A game is on the TV')

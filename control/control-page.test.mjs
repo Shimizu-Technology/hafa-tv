@@ -11228,14 +11228,14 @@ test('Games stays out of the links when it is not set up, and /games says so', a
   assert.deepEqual(g.screen.links, ['/', '/photos', '/games'])
 })
 
-test('twelve picture cards in three groups, the chosen one marked, its settings under it, and nothing marked before the server says so', async () => {
+test('twelve picture cards in the order they come, the chosen one marked, its settings under it, and nothing marked before the server says so', async () => {
   let gate
   const f = await openGames({ on: path => path === '/api/games/choose' ? gate?.promise : undefined })
-  const groups = f.screen.main.querySelectorAll('section').filter(item => item.className === 'games-group')
-  assert.deepEqual(groups.map(item => item.querySelector('h2').textContent), ['Little kids', 'Everyone', 'Teens and adults'])
-  assert.deepEqual(groups.map(item => item.querySelectorAll('button').map(card => card.dataset.control.slice(13))), [
-    ['coconut', 'match', 'splash'], ['canoe', 'sumo', 'draw', 'charades', 'photo'], ['fake', 'imposter', 'likely', 'year']
-  ])
+  // This game server is from before the sections, so there's one, and its heading is only to hear.
+  const [section, ...more] = f.screen.main.querySelectorAll('section').filter(item => item.className === 'games-section')
+  assert.deepEqual([more.length, section.querySelector('h2').textContent, section.querySelector('h2').className], [0, 'Games', 'sr-only'])
+  assert.deepEqual(section.querySelectorAll('button').map(card => card.dataset.control.slice(13)), f.games.list.map(({ id }) => id))
+  assert.equal(f.get('games-choose:sumo').querySelector('.games-card-line').textContent, '2 to 8 players')
   const pictures = f.screen.main.querySelectorAll('img')
   assert.deepEqual([pictures.length, pictures[0].src, pictures[0].alt], [12, '/game-icons/coconut.svg', ''])
   assert.deepEqual(chosenCard(f), ['match'])
@@ -11439,20 +11439,71 @@ test('on a phone the settings are in a sheet, that follows the game, saves each 
   assert.equal(f.games.room.status, 'playing')
 })
 
-test('the groups show one kind of game at a time, and what is chosen stays chosen', async () => {
-  const f = await openGames()
-  const seen = () => f.games.list.map(({ id }) => id).filter(id => !f.get('games-choose:' + id).parentElement.parentElement.hidden)
+const CAMERA = { uses: 'camera', plays: '1 or 2 at a time', alone: true, picture: '/game-icons/coconut.svg' }
+const PHONES = { uses: 'phones', plays: '2 to 8 players', alone: false, picture: null }
+// As the control server gives them: what uses the camera first.
+const withFacts = f => {
+  for (const game of f.games.list) game.about = ['canoe', 'photo'].includes(game.id) ? CAMERA : PHONES
+  f.games.game('splash').about = { ...PHONES, alone: true }
+  f.games.list.sort((a, b) => (b.about === CAMERA) - (a.about === CAMERA))
+}
+const shownFilters = f => f.screen.main.querySelectorAll('.games-filter').filter(item => !item.hidden).map(item => item.textContent)
+
+test('games stand under what they are played with, and each card says it too, with how many play', async () => {
+  const f = gamesPage()
+  withFacts(f)
+  await settle()
+  const sections = f.screen.main.querySelectorAll('section').filter(item => item.className === 'games-section')
+  assert.deepEqual(sections.map(item => item.querySelector('h2').textContent), ['Move: uses the camera', 'Phones: no camera'])
+  assert.deepEqual(sections.map(item => item.querySelectorAll('button').map(card => card.dataset.control.slice(13))), [
+    ['canoe', 'photo'], ['coconut', 'match', 'splash', 'sumo', 'draw', 'charades', 'fake', 'imposter', 'likely', 'year']
+  ])
+  const line = id => f.get('games-choose:' + id).querySelector('.games-card-line').textContent
+  assert.deepEqual([line('canoe'), line('sumo')], ['Uses the camera. 1 or 2 at a time', 'Played on phones. 2 to 8 players'])
+  assert.equal(f.screen.main.querySelector('.games-start-name').textContent, 'Played on phones. Picture Match-Up')
+
+  // Where to find the picture comes from the server, and without one it's a letter. A better one takes its place.
+  const picture = id => f.get('games-choose:' + id).children[0]
+  assert.deepEqual([picture('canoe').querySelector('img').src, picture('sumo').textContent], ['/game-icons/coconut.svg', 'C'])
+  const card = f.get('games-choose:sumo')
+  f.games.game('sumo').about = { ...PHONES, picture: '/api/games/picture/sumo?v=1' }
+  await f.screen.pass(1_000)
+  assert.equal(picture('sumo').querySelector('img').src, '/api/games/picture/sumo?v=1')
+  assert.equal(f.get('games-choose:sumo'), card)
+
+  // The row about the house's camera has its place above the filters.
+  const [, place, filters] = f.screen.main.querySelector('.games-setup').children
+  assert.deepEqual([place.className, place.children.length, filters.className], ['games-camera', 0, 'games-filters'])
+})
+
+test('a filter shows one kind of game, stays while the page is open, and is not there without a game', async () => {
+  const f = gamesPage()
+  withFacts(f)
+  await settle()
+  const seen = () => f.games.list.map(({ id }) => id).filter(id => !f.get('games-choose:' + id).hidden)
+  const sections = () => f.screen.main.querySelectorAll('section').filter(item => item.className === 'games-section' && !item.hidden).length
+  const pick = key => f.get('games-filter:' + key).click()
+  assert.deepEqual(shownFilters(f), ['All', 'Camera', 'Phones', 'Just me', 'Little kids', 'Teens and adults'])
   assert.equal(seen().length, 12)
-  f.get('segment:little').click()
-  assert.deepEqual(seen(), ['coconut', 'match', 'splash'])
-  f.get('segment:grown').click()
-  assert.deepEqual(seen(), ['fake', 'imposter', 'likely', 'year'])
+  for (const [key, ids, headings] of [
+    ['camera', ['canoe', 'photo'], 1], ['alone', ['canoe', 'photo', 'splash'], 2], ['little', ['coconut', 'match', 'splash'], 1], ['grown', ['fake', 'imposter', 'likely', 'year'], 1]
+  ]) {
+    pick(key)
+    assert.deepEqual([seen(), sections()], [ids, headings], key)
+    assert.deepEqual(f.screen.main.querySelectorAll('.games-filter').filter(item => item.getAttribute('aria-pressed') === 'true').map(item => item.dataset.control), ['games-filter:' + key])
+  }
   await f.screen.pass(2_000)
   assert.equal(seen().length, 4, 'a new look keeps it')
-  assert.match(f.text(), /Picture Match-Up/)
-  assert.deepEqual([chosenCard(f), f.writes()], [['match'], []])
-  f.get('segment:all').click()
-  assert.equal(seen().length, 12)
+  assert.deepEqual([chosenCard(f), f.writes()], [['match'], []], 'what is chosen stays chosen')
+
+  // Without a game for them the filter goes, and all games are there instead of none.
+  for (const game of f.games.list) if (game.group === 'grown') game.group = 'everyone'
+  await f.screen.pass(1_000)
+  assert.deepEqual(shownFilters(f), ['All', 'Camera', 'Phones', 'Just me', 'Little kids'])
+  assert.deepEqual([seen().length, f.get('games-filter:all').getAttribute('aria-pressed')], [12, 'true'])
+
+  const old = await openGames()
+  assert.deepEqual(shownFilters(old), ['All', 'Little kids', 'Teens and adults'], 'a game server from before says less')
 })
 
 test('a game server of another version asks for an update', async () => {
