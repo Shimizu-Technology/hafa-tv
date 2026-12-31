@@ -2025,13 +2025,82 @@ body {
   color: #ffd13b;
 }
 
-/* Right column: 3-group Picture Wall + Action bar */
+/* Right column: filters, the wall of pictures and the action bar */
 .tv-wall-col {
   flex: 1;
   min-width: 0;
   min-height: 0;
   display: flex;
   flex-direction: column;
+}
+
+/* One row, whatever the size of the letters. It goes along with the ring, which needs the room
+ * around it. */
+.tv-wall-filters {
+  position: relative;
+  display: flex;
+  flex-shrink: 0;
+  margin: -6px 0 2px -6px;
+  padding: 6px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+
+.tv-wall-filters::-webkit-scrollbar {
+  display: none;
+}
+
+.tv-wall-filter {
+  flex: none;
+  min-height: 44px;
+  margin-right: 6px;
+  padding: 5px 10px;
+  border-radius: 22px;
+  background: rgba(18, 43, 62, 0.94);
+  border: 2px solid rgba(255, 255, 255, 0.16);
+  color: #ffffff;
+  font: inherit;
+  font-size: 24px;
+  font-weight: 700;
+  line-height: 1.2;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.tv-wall-filter[hidden] {
+  display: none;
+}
+
+.tv-wall-filter:last-child {
+  margin-right: 0;
+}
+
+.tv-wall-filter[aria-pressed="true"] {
+  background: #9ff3dc;
+  border-color: #9ff3dc;
+  color: #08131c;
+}
+
+.tv-wall-filter:focus {
+  outline: none;
+}
+
+.tv-wall-filter.is-focused {
+  border-color: #ffffff;
+  box-shadow: 0 0 0 4px #ffffff;
+}
+
+.tv-uses-icon {
+  display: block;
+  flex-shrink: 0;
+  width: 26px;
+  height: 26px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 
 .tv-wall-window {
@@ -2121,11 +2190,17 @@ body {
 }
 
 .tv-wall-group-label {
+  display: flex;
+  align-items: center;
   font-size: 24px;
   font-weight: 800;
   line-height: 1.05;
   color: #9ff3dc;
   margin-bottom: 3px;
+}
+
+.tv-wall-group-label .tv-uses-icon {
+  margin-right: 8px;
 }
 
 .tv-wall-row {
@@ -2143,7 +2218,7 @@ body {
   flex: 1 1 0;
   min-width: 0;
   max-width: none;
-  height: 140px;
+  min-height: 140px;
   margin-right: 6px;
   padding: 3px 4px 5px 4px;
   border-radius: 14px;
@@ -2315,6 +2390,28 @@ body {
   text-overflow: ellipsis;
 }
 
+/* How many play. The bar below says it in full. */
+.tv-wall-count {
+  display: block;
+  padding-bottom: 3px;
+  color: #b7c8d3;
+  font-size: 24px;
+  font-weight: 600;
+  line-height: 1.16;
+  white-space: nowrap;
+}
+
+.tv-wall-count[hidden] {
+  display: none;
+}
+
+.tv-wall-tile > .tv-uses-icon {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  color: #b7c8d3;
+}
+
 .tv-wall-title {
   width: 100%;
   padding-bottom: 1px;
@@ -2334,12 +2431,7 @@ body {
   padding: 3px 2px 5px 2px;
 }
 
-/* The wall moves, so a line may be as tall as its longest title needs. */
-.tv-wall-groups.is-many .tv-wall-tile {
-  height: auto;
-  min-height: 140px;
-}
-
+/* The wall moves, so a title may take another line. */
 .tv-wall-groups.is-many .tv-wall-title {
   -webkit-line-clamp: 3;
 }
@@ -2394,6 +2486,24 @@ body {
   margin-right: 10px;
 }
 
+.tv-action-head {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 24px;
+  line-height: 1.12;
+}
+
+.tv-action-plays {
+  margin-left: 12px;
+  color: #b7c8d3;
+  font-weight: 600;
+}
+
+.tv-action-title[hidden] + .tv-action-plays {
+  margin-left: 0;
+}
+
 .tv-action-title {
   font-size: 24px;
   font-weight: 900;
@@ -2415,7 +2525,7 @@ body {
   text-overflow: ellipsis;
 }
 
-.tv-action-info.is-long .tv-action-title {
+.tv-action-info.is-long .tv-action-head {
   display: none;
 }
 

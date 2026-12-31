@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { request as httpRequest } from 'node:http'
 import { isAbsolute } from 'node:path'
 import { ControlError } from './devices.mjs'
+import { isPlainDrawing, markOf, readGameIcons } from './game-icons.mjs'
 import { clockFrom, hasExactKeys, privateSocket, sharedState } from './private-socket.mjs'
 
 export const GAMES_VERSION = 2
@@ -17,15 +18,19 @@ export const FAR_REFUSALS = Object.freeze(['not-set-up', 'already', 'no-line', '
 
 export const MAX_REQUEST_BYTES = 1024
 export const MAX_RESPONSE_BYTES = 8192
+export const MAX_SHELF_BYTES = 16 * 1024 // what it says about 64 games
+export const MAX_PICTURE_BYTES = 128 * 1024 // a game's picture, as text in JSON
 export const MAX_HEADER_BYTES = 4096
 export const MAX_CONNECTIONS = 4
 export const STATE_MAX_AGE_MS = 5_000
 export const STATE_POLL_MS = 1_000
 export const COMMAND_TIMEOUT_MS = 2_000
 export const PASSES_RETRY_MS = 60_000 // how often an older game server is asked whether it gives passes by now
+export const SHELF_MS = 60_000 // how often it's asked what it says about each game
 
 const WATCH_TTL_MS = 6_000
-const MAX_GAMES = 32
+const SHELF_RETRY_MS = 5_000
+const MAX_GAMES = 64
 const MAX_OPTIONS = 3
 const MAX_VALUES = 32
 const MAX_PLAYERS = 8
@@ -36,6 +41,7 @@ const PLAYER_ID = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$/
 const AVATAR_ID = /^avatar-(?:0[1-9]|1[0-2])$/
 const HOLDER = /^[0-9a-f]{32}$/
 const PASS = /^[A-Za-z0-9_-]{22,64}$/
+const PICTURE_MARK = /^[0-9a-f]{16}$/
 const REFUSAL = /^[a-z][a-z-]{0,31}$/
 // Control letters, line breaks and marks that turn the text around them.
 const HIDDEN_LETTERS = /[\p{Cc}\p{Zl}\p{Zp}\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/gu
@@ -143,6 +149,26 @@ export function parseGameState(value) {
     options: parseList(value.options, MAX_OPTIONS, 'options', option => option.key, parseOption),
     games
   }
+}
+
+// What each game is played with and by how many, which every screen says in the game server's words. It may say more by
+// then than this page knows, so only what's known here is taken.
+export function parseShelf(value) {
+  must(value && typeof value === 'object', 'shelf')
+  return new Map(parseList(value.games, MAX_GAMES, 'shelf', item => item.id, item => {
+    const { id, uses, plays, alone, picture } = item ?? {}
+    must(matches(id, WORD) && ['camera', 'phones'].includes(uses) && typeof alone === 'boolean', 'shelf')
+    must(picture === null || matches(picture, PICTURE_MARK), 'shelf')
+    return { id, uses, plays: parseLabel(plays, 'shelf'), alone, picture }
+  }).map(({ id, ...about }) => [id, about]))
+}
+
+// Only a plain drawing, by the same rules as this server's own.
+function parsePicture(value) {
+  must(hasExactKeys(value, ['svg']) && typeof value.svg === 'string', 'picture')
+  const svg = Buffer.from(value.svg)
+  must(isPlainDrawing(svg), 'picture')
+  return svg
 }
 
 // An evening with people far away. Names and places are a stranger's words. `off` is a house without it, and says no more.
@@ -257,6 +283,7 @@ export function createGamesClient(config = {}, {
   pollMs = STATE_POLL_MS,
   watchTtlMs = WATCH_TTL_MS,
   maxConnections = MAX_CONNECTIONS,
+  icons = readGameIcons(),
   beforeConnect,
   lstat
 } = {}) {
@@ -276,11 +303,20 @@ export function createGamesClient(config = {}, {
 
   let activeConnections = 0
   let activeState = 0
+  let activeShelf = 0
   let closed = false
   let outdated = false
 
-  // Takes a place on the socket, always keeping one free for state reads.
+  // Takes a place on the socket, always keeping one free for state reads. What it says about the games and their
+  // pictures come one at a time on a place of their own, which the game server has for them: no command ever waits
+  // or fails because of a picture.
   function admit(lane) {
+    if (lane === 'shelf') {
+      // One that hasn't told anything yet may be from before that place.
+      if (activeShelf >= 1 || (!shelf && activeConnections > 0)) throw unavailable()
+      activeShelf += 1
+      return () => { activeShelf -= 1 }
+    }
     if (lane === 'state') {
       if (activeState >= 1 || activeConnections >= maxConnections) throw unavailable()
       activeState += 1
@@ -295,7 +331,7 @@ export function createGamesClient(config = {}, {
   }
 
   // Plain HTTP/1.1, one request on each connection.
-  function callSocket(method, path, payload, { signal, recheck, lane = 'action', parse = parseGameState, refusals } = {}) {
+  function callSocket(method, path, payload, { signal, recheck, lane = 'action', parse = parseGameState, refusals, maxBytes = MAX_RESPONSE_BYTES } = {}) {
     const body = payload === undefined ? '' : JSON.stringify(payload)
     if (Buffer.byteLength(body, 'utf8') > MAX_REQUEST_BYTES) {
       return Promise.reject(new ControlError(400, 'invalid-request'))
@@ -322,7 +358,7 @@ export function createGamesClient(config = {}, {
             return
           }
           if ((status !== 200 && status !== 409) || !JSON_CONTENT_TYPE.test(headers['content-type'] ?? '') ||
-              Number(headers['content-length'] ?? 0) > MAX_RESPONSE_BYTES) {
+              Number(headers['content-length'] ?? 0) > maxBytes) {
             res.resume()
             finish(unavailable())
             return
@@ -331,7 +367,7 @@ export function createGamesClient(config = {}, {
           let receivedBytes = 0
           res.on('data', chunk => {
             receivedBytes += chunk.length
-            if (receivedBytes > MAX_RESPONSE_BYTES) finish(unavailable())
+            if (receivedBytes > maxBytes) finish(unavailable())
             else chunks.push(chunk)
           })
           res.once('end', () => {
@@ -370,9 +406,63 @@ export function createGamesClient(config = {}, {
     }
   }
 
+  let shelf = null // What the game server says about each game. An older one says nothing.
+  let askShelfAt = -Infinity
+  let learning = false
+  const pictures = new Map() // game -> svg: only what the shelf names now and this server doesn't have itself.
+
+  const isOwn = (id, mark) => icons.has(id) && markOf(icons.get(id)) === mark
+
+  // Nobody waits for this: until it's here the page has what the state says, and this server's own pictures.
+  async function learnShelf() {
+    if (learning || closed || clock() < askShelfAt) return
+    learning = true
+    askShelfAt = clock() + SHELF_MS
+    try {
+      const before = shelf
+      shelf = await callSocket('GET', '/shelf', undefined, { lane: 'shelf', parse: parseShelf, maxBytes: MAX_SHELF_BYTES })
+      for (const id of pictures.keys()) if (shelf.get(id)?.picture !== before?.get(id)?.picture) pictures.delete(id)
+      await learnPictures()
+    } catch (error) {
+      if (error.unknown) {
+        shelf = null
+        pictures.clear()
+      } else askShelfAt = clock() + SHELF_RETRY_MS
+    } finally {
+      learning = false
+    }
+  }
+
+  // One after the other. A picture that fails, or isn't the one the shelf names, is passed over until the next look.
+  async function learnPictures() {
+    for (const [id, { picture: mark }] of shelf) {
+      if (mark === null || isOwn(id, mark) || pictures.has(id)) continue
+      if (closed || clock() >= askShelfAt) return // Another look is due, maybe at another release.
+      try {
+        const svg = await callSocket('GET', '/picture/' + id, undefined, { lane: 'shelf', parse: parsePicture, maxBytes: MAX_PICTURE_BYTES })
+        if (markOf(svg) === mark) pictures.set(id, svg)
+      } catch { /* The next one may be fine. */ }
+    }
+  }
+
+  // Where the page finds a game's picture, or null when there's none anywhere. Its card shows a letter then.
+  function pictureOf(id, mark) {
+    if (pictures.has(id)) return '/api/games/picture/' + id + '?v=' + mark
+    return icons.has(id) ? '/game-icons/' + id + '.svg' : null
+  }
+
+  const withShelf = state => shelf ? {
+    ...state,
+    games: state.games.map(game => {
+      const about = shelf.get(game.id)
+      return about ? { ...game, ...about, picture: pictureOf(game.id, about.picture) } : game
+    })
+  } : state
+
   let seats = nobody
   const shared = sharedState({
     async read() {
+      void learnShelf()
       try {
         const state = await callSocket('GET', '/state', undefined, { lane: 'state' })
         outdated = false
@@ -380,6 +470,7 @@ export function createGamesClient(config = {}, {
         return state
       } catch (error) {
         outdated = error.message === 'games-outdated'
+        askShelfAt = -Infinity // It may come back as another release.
         if (outdated) shared.forget()
         throw error
       }
@@ -453,7 +544,9 @@ export function createGamesClient(config = {}, {
     // Checks what a page sent before anything is opened, and returns only the fields it may hold.
     prepare: (command, data) => prepared(data, commands[command]),
     prepareFar: (command, data) => prepared(data, farCommands[command]),
-    send: (command, payload, options) => sendFor(shared, '/' + command, payload, options),
+    send: async (command, payload, options) => withShelf(await sendFor(shared, '/' + command, payload, options)),
+    // A picture the page was sent to at the games service, or null.
+    picture: id => pictures.get(id) ?? null,
     sendFar: (command, payload, options) =>
       callFar(() => sendFor(evening, '/far/' + command, payload, { ...options, parse: parseFar, refusals: FAR_REFUSALS })),
     // For this answer only, like a pass: nothing keeps it or writes it down.
@@ -476,7 +569,7 @@ export function createGamesClient(config = {}, {
       if (latest) {
         const { state } = latest
         const seat = passes && state.room && seats.room === state.room.id ? seats.of.get(holderOf(deviceId)) ?? null : null
-        return { configured, available: true, stateAge: latest.age, state, guestUrl, passes, seat }
+        return { configured, available: true, stateAge: latest.age, state: withShelf(state), guestUrl, passes, seat }
       }
       return { configured, available: false, outdated: configured && outdated, state: null, guestUrl }
     },

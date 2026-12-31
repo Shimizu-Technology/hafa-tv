@@ -69,10 +69,18 @@
   var REMOTE_PICK_GUARD_MS = 2500
   var WALL_PEEK = 44
 
-  var GAME_GROUPS = [
-    { id: 'little', label: 'Little kids' },
-    { id: 'everyone', label: 'Everyone' },
-    { id: 'grown', label: 'Teens and adults' }
+  // The wall in two parts. Each game says which it's in, on its tile too.
+  var GAME_USES = [
+    { id: 'camera', heading: 'Move: uses the camera', spoken: 'uses the camera' },
+    { id: 'phones', heading: 'Phones: no camera', spoken: 'played on phones' }
+  ]
+  var GAME_FILTERS = [
+    { id: 'all', label: 'All', has: function () { return true } },
+    { id: 'camera', label: 'Camera', has: function (game) { return game.uses === 'camera' } },
+    { id: 'phones', label: 'Phones', has: function (game) { return game.uses === 'phones' } },
+    { id: 'alone', label: 'Just me', has: function (game) { return game.alone } },
+    { id: 'little', label: 'Little kids', has: function (game) { return game.group === 'little' } },
+    { id: 'grown', label: 'Teens and adults', has: function (game) { return game.group === 'grown' } }
   ]
 
   // A new game's screen.js calls HafaGames.add(id, { mount, update, unmount }) when it loads, and a live
@@ -278,6 +286,10 @@
           group: g.group || 'everyone',
           min: typeof g.min === 'number' ? g.min : 1,
           max: typeof g.max === 'number' ? g.max : 8,
+          uses: g.uses === 'camera' ? 'camera' : 'phones',
+          count: g.count || '',
+          plays: g.plays || '',
+          alone: Boolean(g.alone),
           ok: Boolean(g.ok),
           why: g.why || null,
           short: g.short || null,
@@ -291,6 +303,10 @@
         group: 'little',
         min: 1,
         max: 8,
+        uses: 'phones',
+        count: '1 to 8',
+        plays: '1 to 8 players',
+        alone: false,
         ok: connected >= 1,
         why: connected < 1 ? 'players' : null,
         icon: null
@@ -301,6 +317,10 @@
         group: 'everyone',
         min: 2,
         max: 8,
+        uses: 'phones',
+        count: '2 to 8',
+        plays: '2 to 8 players',
+        alone: false,
         ok: connected >= 2,
         why: connected < 2 ? 'players' : null,
         icon: null
@@ -344,20 +364,21 @@
   }
 
   // The server sends the games in the order of the shelf.
-  function groupGames(games) {
+  function sectionsOf(games) {
     var result = []
-    if (!Array.isArray(games)) return result
-    for (var i = 0; i < GAME_GROUPS.length; i++) {
-      var inGroup = []
-      for (var j = 0; j < games.length; j++) {
-        if (games[j].group === GAME_GROUPS[i].id) inGroup.push(games[j])
-      }
-      if (inGroup.length > 0) result.push({ id: GAME_GROUPS[i].id, label: GAME_GROUPS[i].label, games: inGroup })
+    for (var i = 0; i < GAME_USES.length; i++) {
+      var mine = games.filter(function (game) { return game.uses === GAME_USES[i].id })
+      if (mine.length > 0) result.push({ id: GAME_USES[i].id, heading: GAME_USES[i].heading, spoken: GAME_USES[i].spoken, games: mine })
     }
     return result
   }
 
-  // A group's games in lines of at most five, as even as they go: 7 are 4 and 3.
+  // A filter without a game isn't offered.
+  function filtersOf(games) {
+    return GAME_FILTERS.filter(function (filter) { return games.some(filter.has) })
+  }
+
+  // A section's games in lines of at most five, as even as they go: 7 are 4 and 3.
   var MAX_IN_LINE = 5
   function wallLines(games) {
     var count = Math.ceil(games.length / MAX_IN_LINE)
@@ -963,6 +984,18 @@
       return svg
     }
 
+    // Camera or phone. Its words stand beside it, or in the name of the button it's on.
+    function makeUsesSvg(uses) {
+      var svg = svgEl('svg', { viewBox: '0 0 24 24', 'aria-hidden': 'true' })
+      svg.classList.add('tv-uses-icon')
+      var camera = uses === 'camera'
+      svg.appendChild(svgEl('rect', camera
+        ? { x: '3', y: '7', width: '12', height: '10', rx: '2.5' }
+        : { x: '7', y: '2.5', width: '10', height: '19', rx: '2.5' }))
+      svg.appendChild(svgEl('path', { d: camera ? 'M15 11l6-3.5v9L15 13z' : 'M11 18.5h2' }))
+      return svg
+    }
+
     function makeArtImg(key, className, altText) {
       var img = document.createElement('img')
       if (className) img.className = className
@@ -1028,16 +1061,18 @@
       refreshNoticeNodes()
     }
 
-    // What OK does is never cut: when it's too long for one line it takes both. The game's name is on the card or on
-    // Play already.
+    // What OK does is never cut: when it's too long for one line it takes both. How many play isn't either: it goes
+    // before the game's name, which is on the card or on Play already.
     function fitActionInfo(shell) {
       if (!shell.actionInfo || !shell.actionReason) return
       shell.actionInfo.className = 'tv-action-info'
+      shell.actionTitle.hidden = false
       shell.actionBar.className = 'tv-action-bar'
       // "Play Who's Most Likely To" leaves too little room, and so does "Scores" as a third button. Then
       // the buttons take two lines too: first only Play, then all of them.
       if (shell.actionInfo.clientWidth < 215) shell.actionBar.className += ' has-long-start'
       if (shell.actionInfo.clientWidth < 215) shell.actionBar.className += ' has-narrow-buttons'
+      if (shell.actionPlays.textContent && shell.actionHead.scrollWidth > shell.actionHead.clientWidth) shell.actionTitle.hidden = true
       var tooLong = shell.actionReason.scrollWidth > shell.actionReason.clientWidth
       if (tooLong || shell.needsPhotos) shell.actionInfo.className = 'tv-action-info is-long'
     }
@@ -1102,7 +1137,13 @@
       var title = shownGame ? shownGame.title : ''
       var line = ''
       var blockedGame = null // The one it says what's missing for.
-      if (focusKey === 'action:settings') {
+      var focusedFilter = null
+      for (var ff = 0; ff < GAME_FILTERS.length; ff++) if (focusKey === 'filter:' + GAME_FILTERS[ff].id) focusedFilter = GAME_FILTERS[ff]
+      if (focusedFilter) {
+        shownGame = null
+        title = focusedFilter.label
+        line = focusedFilter.id === gameFilter ? 'Press Down for the games' : 'Press OK to see these games'
+      } else if (focusKey === 'action:settings') {
         line = 'Press OK for settings'
       } else if (focusKey === 'action:back-results') {
         title = 'Scores'
@@ -1117,6 +1158,7 @@
         line = shownGame.id === setup.chosen ? toPlay : 'Press OK to choose'
       }
       shell.actionTitle.textContent = title
+      shell.actionPlays.textContent = shownGame && title === shownGame.title ? shownGame.plays : ''
       shell.actionReason.textContent = line
       // What a game with photos needs always takes both lines.
       shell.needsPhotos = Boolean(blockedGame && blockedGame.why === 'photos')
@@ -1168,6 +1210,7 @@
         if (wall) wall.scrollTop = wallAt
       }
       if (moveDomFocus && foundEl) showTile(foundEl, false)
+      if (foundEl) showFilter(foundEl)
       return foundEl
     }
 
@@ -1199,6 +1242,14 @@
     function startIn(row) {
       for (var i = 0; i < row.length; i++) {
         if (row[i].key === 'action:start') return i
+      }
+      return -1
+    }
+
+    // Up from the games leads to the filter that's on.
+    function filterIn(row) {
+      for (var i = 0; i < row.length; i++) {
+        if (row[i].el.getAttribute('aria-pressed') === 'true' && row[i].key.indexOf('filter:') === 0) return i
       }
       return -1
     }
@@ -1261,6 +1312,16 @@
       if (Math.abs(to - wall.scrollTop) > 1 || wallMoveId !== null) moveWall(to, atOnce)
     }
 
+    // With big letters the filters are wider than the wall. The row goes along with the ring, and shows a bit of the next.
+    var FILTER_PEEK = 48
+    function showFilter(btn) {
+      var row = mountedLobby && mountedLobby.filterRow
+      if (!row || btn.parentNode !== row) return
+      var most = btn.offsetLeft - FILTER_PEEK
+      var least = btn.offsetLeft + btn.offsetWidth + FILTER_PEEK - row.clientWidth
+      row.scrollLeft = Math.min(most, Math.max(least, row.scrollLeft))
+    }
+
     function moveFocus(dir) {
       if (!focusRows.length) return false
       var pos = findFocusCoords(focusKey)
@@ -1277,12 +1338,13 @@
       } else if (dir === 'up') {
         if (nextR > 0) {
           nextR -= 1
-          nextC = nearestIn(focusRows[nextR], focusRows[pos.r][pos.c])
+          nextC = filterIn(focusRows[nextR]) >= 0 ? filterIn(focusRows[nextR]) : nearestIn(focusRows[nextR], focusRows[pos.r][pos.c])
         }
       } else if (dir === 'down') {
         if (nextR < focusRows.length - 1) {
           nextR += 1
-          nextC = startIn(focusRows[nextR]) >= 0 ? startIn(focusRows[nextR]) : nearestIn(focusRows[nextR], focusRows[pos.r][pos.c])
+          if (focusKey.indexOf('filter:') === 0) nextC = 0 // The first of what it shows.
+          else nextC = startIn(focusRows[nextR]) >= 0 ? startIn(focusRows[nextR]) : nearestIn(focusRows[nextR], focusRows[pos.r][pos.c])
         }
       }
       var nextItem = focusRows[nextR] && focusRows[nextR][nextC]
@@ -1836,6 +1898,17 @@
       }
     }
 
+    // What it shows stays while the page is open, whoever chooses a game and after one too. It's this screen's own:
+    // the phones have theirs.
+    var gameFilter = 'all'
+    function triggerFilterActivate(id) {
+      if (!mountedLobby) return
+      playSound('pop')
+      statusNotice = ''
+      gameFilter = id
+      syncMountedWall()
+    }
+
     function triggerGameTileActivate(gameId) {
       if (!currentView) return
       var stage = currentView.stageNumber
@@ -2088,9 +2161,7 @@
         ? playerDisplayName(away[0]) + ' is away. Open the phone to come back.'
         : away.length + ' players are away. Open a phone to come back.')
 
-      var games = []
-      groupGames(normalizeTvSetup(view).games).forEach(function (group) { games = games.concat(group.games) })
-      games = games.slice(0, TASTE_GAMES)
+      var games = normalizeTvSetup(view).games.slice(0, TASTE_GAMES)
       var gamesSig = games.map(function (game) { return game.id }).join(',')
       if (shell.lastGamesSig !== gamesSig) {
         shell.lastGamesSig = gamesSig
@@ -2158,9 +2229,26 @@
       leftCol.appendChild(photosBtn)
       layout.appendChild(leftCol)
 
-      // Right column: 3-group picture wall + Action bar
+      // Right column: filters, the wall of pictures and the action bar
       var rightCol = el('section', 'tv-wall-col')
       rightCol.setAttribute('aria-label', 'Choose a game')
+
+      var filterRow = el('div', 'tv-wall-filters')
+      filterRow.setAttribute('role', 'group')
+      filterRow.setAttribute('aria-label', 'Which games to show')
+      var filterBtns = {}
+      GAME_FILTERS.forEach(function (filter) {
+        var btn = el('button', 'tv-wall-filter', filter.label)
+        btn.type = 'button'
+        btn.setAttribute('data-focus-key', 'filter:' + filter.id)
+        btn.addEventListener('click', function () {
+          focusKey = 'filter:' + filter.id
+          triggerFilterActivate(filter.id)
+        })
+        filterBtns[filter.id] = btn
+        filterRow.appendChild(btn)
+      })
+      rightCol.appendChild(filterRow)
 
       var wallWindow = el('div', 'tv-wall-window')
       var wallGroupsEl = el('div', 'tv-wall-groups')
@@ -2174,11 +2262,15 @@
 
       var actionBar = el('div', 'tv-action-bar')
       var actionInfo = el('div', 'tv-action-info')
-      var actionTitle = el('div', 'tv-action-title', '')
+      var actionHead = el('div', 'tv-action-head')
+      var actionTitle = el('span', 'tv-action-title', '')
+      var actionPlays = el('span', 'tv-action-plays', '')
+      actionHead.appendChild(actionTitle)
+      actionHead.appendChild(actionPlays)
       var actionReason = el('div', 'tv-action-reason', '')
       var noticeEl = el('div', 'tv-action-notice', '')
       noticeEl.hidden = true
-      actionInfo.appendChild(actionTitle)
+      actionInfo.appendChild(actionHead)
       actionInfo.appendChild(actionReason)
       actionInfo.appendChild(noticeEl)
       actionBar.appendChild(actionInfo)
@@ -2256,12 +2348,15 @@
         wallGroupsEl: wallGroupsEl,
         wallMore: wallMore,
         shownChosen: null,
-        groupSections: {},
+        filterRow: filterRow,
+        filterBtns: filterBtns,
         tileNodes: {},
         lastGamesSig: '',
         actionBar: actionBar,
         actionInfo: actionInfo,
+        actionHead: actionHead,
         actionTitle: actionTitle,
+        actionPlays: actionPlays,
         actionReason: actionReason,
         noticeEl: noticeEl,
         startBtn: startBtn,
@@ -2358,6 +2453,9 @@
       var shell = mountedLobby
       var view = currentView
       var setup = normalizeTvSetup(view)
+      var filters = filtersOf(setup.games)
+      // Only a filter that has no game any more gives way to all of them.
+      var shown = filters.filter(function (one) { return one.id === gameFilter })[0] || GAME_FILTERS[0]
       if (lastConfirmedChosen !== null && setup.chosen !== lastConfirmedChosen) {
         var tvPicked = Boolean(
           (pendingChoose && pendingChoose.id === setup.chosen) ||
@@ -2365,8 +2463,10 @@
         )
         if (!tvPicked) {
           remotePickGuard = { id: setup.chosen, at: nowMono() }
-          // The ring goes where the phone is, but not off what somebody has just pressed here: that comes next.
-          if (!pendingChoose || nowMono() - pendingChoose.sentAt > PENDING_SIGNAL_TIMEOUT_MS) {
+          // The ring goes where the phone is, but not off what somebody has just pressed here: that comes next. And not
+          // when the filter here hides that game.
+          if (!shown.has(setup.chosenGame)) remoteUsed = false
+          else if (!pendingChoose || nowMono() - pendingChoose.sentAt > PENDING_SIGNAL_TIMEOUT_MS) {
             remoteUsed = false
             if (settingsOpen) settingsReturnKey = 'game:' + setup.chosen
             else focusKey = 'game:' + setup.chosen
@@ -2379,34 +2479,43 @@
       clearStalePending(setup)
       syncLobbyPlayers(shell, view)
 
-      var groups = groupGames(setup.games)
-      var sigParts = []
-      for (var gIdx = 0; gIdx < groups.length; gIdx++) {
-        var ids = []
-        for (var j = 0; j < groups[gIdx].games.length; j++) {
-          ids.push(groups[gIdx].games[j].id)
-        }
-        sigParts.push(groups[gIdx].id + ':' + ids.join(','))
+      var groups = sectionsOf(setup.games.filter(shown.has))
+      // Where the ring goes when what it was on isn't here: to the chosen game, or the first one shown.
+      var homeId = setup.chosenGame && !shown.has(setup.chosenGame) && groups.length > 0 ? groups[0].games[0].id : setup.chosen
+      if (focusKey && focusKey.indexOf('game:') === 0 && setup.games.some(function (one) { return 'game:' + one.id === focusKey && !shown.has(one) })) {
+        focusKey = 'game:' + homeId
       }
-      var gamesSig = sigParts.join('|')
+      var gamesSig = shown.id
+      for (var gIdx = 0; gIdx < groups.length; gIdx++) {
+        gamesSig += '|' + groups[gIdx].id + ':' + groups[gIdx].games.map(function (one) { return one.id }).join(',')
+      }
 
-      // Only build wall DOM structure when the set of games changes (never on player join or pick!)
+      // Only build wall DOM structure when the games shown change (never on player join or pick!)
       if (shell.lastGamesSig !== gamesSig) {
         shell.lastGamesSig = gamesSig
         clearNode(shell.wallGroupsEl)
-        shell.groupSections = {}
         shell.tileNodes = {}
-        var totalGames = setup.games.length
+        var totalGames = 0
         var lineCount = 0
-        for (var lc = 0; lc < groups.length; lc++) lineCount += wallLines(groups[lc].games).length
-        shell.wallGroupsEl.className = 'tv-wall-groups' + (totalGames <= 4 ? ' is-few' : (lineCount > 3 ? ' is-many' : ''))
+        var longest = 0
+        for (var lc = 0; lc < groups.length; lc++) {
+          var its = wallLines(groups[lc].games)
+          totalGames += groups[lc].games.length
+          lineCount += its.length
+          longest = Math.max(longest, its[0].length)
+        }
+        shell.wallGroupsEl.className = 'tv-wall-groups' + (totalGames <= 4 && longest <= 2 ? ' is-few' : (lineCount > 2 ? ' is-many' : ''))
+        shell.wallGroupsEl.scrollTop = 0
         shell.shownChosen = null
 
         for (var gi = 0; gi < groups.length; gi++) {
           var grp = groups[gi]
           var sec = el('div', 'tv-wall-group')
-          sec.setAttribute('data-group', grp.id)
-          sec.appendChild(el('div', 'tv-wall-group-label', grp.label))
+          sec.setAttribute('data-uses', grp.id)
+          var label = el('div', 'tv-wall-group-label')
+          label.appendChild(makeUsesSvg(grp.id))
+          label.appendChild(el('span', '', grp.heading))
+          sec.appendChild(label)
           var lines = wallLines(grp.games)
           var rowEl = null
           for (var ti = 0, li = 0, inLine = 0; ti < grp.games.length; ti++, inLine++) {
@@ -2425,6 +2534,7 @@
             var iconBox = el('div', 'tv-wall-icon-box')
             iconBox.appendChild(makeGameIconNode(game, 'tv-wall-icon'))
             tile.appendChild(iconBox)
+            tile.appendChild(makeUsesSvg(game.uses))
 
             var chosenBadge = el('span', 'tv-wall-chosen-badge', '\u2713')
             chosenBadge.setAttribute('aria-hidden', 'true')
@@ -2435,7 +2545,9 @@
             var titleEl = el('span', 'tv-wall-title', game.title)
             textStack.appendChild(titleEl)
 
-            // Reason sits below the title so the picture always stays clear.
+            // How many play, and what's missing, sits below the title so the picture always stays clear.
+            var countLine = el('span', 'tv-wall-count', game.count)
+            textStack.appendChild(countLine)
             var reasonPill = el('span', 'tv-wall-reason', '')
             reasonPill.hidden = true
             textStack.appendChild(reasonPill)
@@ -2453,6 +2565,7 @@
             rowEl.appendChild(tile)
             shell.tileNodes[game.id] = {
               btn: tile,
+              countLine: countLine,
               reasonPill: reasonPill,
               chosenBadge: chosenBadge,
               titleEl: titleEl
@@ -2461,12 +2574,22 @@
           // The tiles of a shorter line are as wide as those above it.
           for (var sp = lines[li].length; sp < lines[0].length; sp++) rowEl.appendChild(el('span', 'tv-wall-spacer'))
           shell.wallGroupsEl.appendChild(sec)
-          shell.groupSections[grp.id] = sec
         }
       }
 
       // Update every game tile IN PLACE (preserving DOM identity & focus!)
-      var wallFocusRows = []
+      var filterItems = []
+      var hadFocus = document.activeElement
+      for (var fb = 0; fb < GAME_FILTERS.length; fb++) {
+        var filterId = GAME_FILTERS[fb].id
+        var filterBtn = shell.filterBtns[filterId]
+        filterBtn.hidden = filters.indexOf(GAME_FILTERS[fb]) < 0
+        filterBtn.setAttribute('aria-pressed', shown.id === filterId ? 'true' : 'false')
+        if (!filterBtn.hidden) filterItems.push({ key: 'filter:' + filterId, el: filterBtn })
+        else if (focusKey === 'filter:' + filterId) focusKey = 'filter:all'
+      }
+      var filterWent = hadFocus && hadFocus.hidden && hadFocus.parentNode === shell.filterRow
+      var wallFocusRows = [filterItems]
       for (var ug = 0; ug < groups.length; ug++) {
         var rItems = []
         var rowOf = null
@@ -2486,11 +2609,13 @@
           ref.btn.setAttribute('aria-pressed', isChosen ? 'true' : 'false')
           ref.btn.setAttribute('aria-disabled', gm.ok ? 'false' : 'true')
           var reasonShort = whyNotText(gm, setup.connected)
-          ref.reasonPill.textContent = reasonShort
-          ref.reasonPill.hidden = gm.ok || !reasonShort
+          // Too few players: the count in grey says it.
+          var pill = gm.why === 'photos' || gm.why === 'words' ? reasonShort : ''
+          ref.reasonPill.textContent = pill
+          ref.reasonPill.hidden = !pill
           ref.chosenBadge.hidden = !isChosen
           if (ref.titleEl.textContent !== gm.title) ref.titleEl.textContent = gm.title
-          var ariaLabel = gm.title + (isChosen ? ', chosen' : '') + (reasonShort ? ', ' + reasonShort : '')
+          var ariaLabel = gm.title + (isChosen ? ', chosen' : '') + ', ' + groups[ug].spoken + ', ' + gm.plays + (reasonShort ? ', ' + reasonShort : '')
           ref.btn.setAttribute('aria-label', ariaLabel)
           if (rowOf && ref.btn.parentNode !== rowOf) {
             wallFocusRows.push(rItems)
@@ -2523,7 +2648,7 @@
       // If another screen switched to a game with no settings while settings are open, close the empty box.
       if (settingsOpen && (!setup.options || setup.options.length === 0)) {
         settingsOpen = false
-        focusKey = 'game:' + setup.chosen
+        focusKey = 'game:' + homeId
       }
 
       // Settings overlay (at most 3 rows)
@@ -2604,7 +2729,7 @@
         ensureValidFocus('settings:done', false)
       } else {
         focusRows = wallFocusRows
-        ensureValidFocus('game:' + setup.chosen, false)
+        ensureValidFocus('game:' + homeId, filterWent)
       }
       refreshNoticeNodes()
     }
@@ -3428,6 +3553,10 @@
           triggerGameTileActivate(focusKey.slice(5))
           return true
         }
+        if (focusKey && focusKey.indexOf('filter:') === 0) {
+          triggerFilterActivate(focusKey.slice(7))
+          return true
+        }
         if (focusKey === 'action:start') {
           var startSetup = normalizeTvSetup(currentView)
           triggerStartActivate(currentView && currentView.stageNumber, startSetup.chosenGame && startSetup.chosenGame.id)
@@ -3679,7 +3808,8 @@
     HOWTO_MAX_MS: HOWTO_MAX_MS,
     RESULTS_GUARD_MS: RESULTS_GUARD_MS,
     PLAYER_COLORS: PLAYER_COLORS,
-    GAME_GROUPS: GAME_GROUPS,
+    GAME_USES: GAME_USES,
+    GAME_FILTERS: GAME_FILTERS,
     roomFullCopy: roomFullCopy,
     avatarLabel: avatarLabel,
     artLabel: artLabel,
@@ -3694,7 +3824,8 @@
     isGameScreen: isGameScreen,
     isRoundScreen: isRoundScreen,
     normalizeTvSetup: normalizeTvSetup,
-    groupGames: groupGames,
+    sectionsOf: sectionsOf,
+    filtersOf: filtersOf,
     wallLines: wallLines,
     signalForChoose: signalForChoose,
     signalForOption: signalForOption,

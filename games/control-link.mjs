@@ -4,9 +4,11 @@
 // removes only this account's own stale socket, creates `control.sock` with
 // mode 0660 before anyone can connect, and serves plain HTTP/1.1 with one
 // request per connection, a 2 s hard deadline, 1 KiB request cap, 8 KiB
-// response cap, exact JSON keys, and at most 4 simultaneous connections.
+// response cap (more for the shelf and a picture), exact JSON keys, and at most 5
+// simultaneous connections: 4 for the state and commands, 1 for the shelf and the pictures.
 
 import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { once } from 'node:events'
 import { lstatSync, unlinkSync } from 'node:fs'
 import { createServer } from 'node:http'
@@ -15,16 +17,19 @@ import { isAbsolute, join, resolve } from 'node:path'
 import { StartupError } from '../lan-tls.mjs'
 import { readJsonBody } from './http.mjs'
 import { HOLDER_RE, isHomeAddress } from './passes.mjs'
-import { currentResultsStandings, gameList, shownScore } from './room.mjs'
+import { MAX_SEATS, currentResultsStandings, gameList, shownScore } from './room.mjs'
 import { shownOptions } from './settings.mjs'
+import { byPlace, factsOf } from './shelf.mjs'
 
 export const CONTROL_SOCKET_NAME = 'control.sock'
 export const CONTROL_DIR_MODE = 0o750
 export const CONTROL_SOCKET_MODE = 0o660
-export const CONTROL_MAX_CONNECTIONS = 4
+export const CONTROL_MAX_CONNECTIONS = 5
 export const CONTROL_TIMEOUT_MS = 2_000
 export const CONTROL_MAX_REQUEST_BYTES = 1024
 export const CONTROL_MAX_RESPONSE_BYTES = 8 * 1024
+export const CONTROL_MAX_SHELF_BYTES = 16 * 1024 // What it says about 64 games.
+export const CONTROL_MAX_PICTURE_BYTES = 128 * 1024 // One game's picture, as text in JSON.
 
 const SOCKET_UMASK = 0o117
 const PROBE_TIMEOUT_MS = 500
@@ -218,6 +223,17 @@ export function buildControlState({ games, settings, packs, room, photos }) {
   }
 }
 
+// What the shelf says about each game, and a mark of its picture that changes when the picture does. It's null for the two
+// older games, whose pictures the control page has itself.
+export function buildShelf({ games, pictures }) {
+  return {
+    games: [...games.values()].sort(byPlace).map(game => {
+      const svg = pictures.get(game.id)
+      return { id: game.id, ...factsOf(game, MAX_SEATS), picture: svg ? createHash('sha256').update(svg).digest('hex').slice(0, 16) : null }
+    }),
+  }
+}
+
 const isText = value => typeof value === 'string' && value !== ''
 const isStage = Number.isSafeInteger
 
@@ -310,6 +326,7 @@ export async function startControlLink({
   packs,
   getSettings,
   getPhotos = () => [],
+  pictures = new Map(), // Each game's own icon.svg, by its id.
   changeSetting,
   getFar = () => null,
   expectedUid = process.geteuid(),
@@ -333,11 +350,11 @@ export async function startControlLink({
   const badSockets = new WeakSet()
   let closed = false
 
-  function sendJson(req, res, status, payload, destroyAfter = false) {
+  function sendJson(req, res, status, payload, destroyAfter = false, mostBytes = maxResponseBytes) {
     if (res.destroyed || req.socket?.destroyed) return
     const text = JSON.stringify(payload)
     const byteLength = Buffer.byteLength(text, 'utf8')
-    if (byteLength > maxResponseBytes) {
+    if (byteLength > mostBytes) {
       report('controlResponseOversized')
       const fallback = '{"error":"oversized"}'
       res.writeHead(500, {
@@ -412,6 +429,19 @@ export async function startControlLink({
         return
       }
       sendJson(req, res, 200, { room: hub.getRoom()?.getState().id ?? null, seats: hub.seatsOfHolders() })
+      return
+    }
+
+    // The same for what each game is played with and by how many, and for a game's picture: a control page from before
+    // doesn't ask.
+    if (path === '/shelf' && req.method === 'GET' && !hasIncomingBody(req)) {
+      sendJson(req, res, 200, buildShelf({ games, pictures }), false, CONTROL_MAX_SHELF_BYTES)
+      return
+    }
+    if (path.startsWith('/picture/') && req.method === 'GET' && !hasIncomingBody(req)) {
+      const svg = pictures.get(path.slice('/picture/'.length))
+      if (svg) sendJson(req, res, 200, { svg: String(svg) }, false, CONTROL_MAX_PICTURE_BYTES)
+      else sendJson(req, res, 400, { error: 'bad-request' }, true)
       return
     }
 

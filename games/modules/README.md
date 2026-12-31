@@ -35,6 +35,10 @@ Both come from `game.json`. No page has a line for your game.
 - **`"group"`** is `little`, `everyone` or `grown`, and **`"order"`** the place in it, 1 to 999, the smallest first. The games there are count in tens (`grep '"order"' games/modules/*/game.json`; Picture Match-Up is 20 in `little`, Draw and Guess 30 in `everyone`), so there's room between them. With the same number the title decides.
 - **`"doing"`** is optional: who does what, and with what, for each `phase` or `step` of your `tv` view, in at most 60 letters. The TV shows it at the top left for as long as the game is on: `"doing": { "write": "Everybody: type a fake answer on your phone" }`. `{actorId}` in it becomes the name of the player whose id your view has in that field. A step it doesn't name says "Everybody: watch the TV". Without `doing` the line comes from `kind` and `thumb`.
 - **A live game has no how-to in front of it.** Start with `step: 'ready'` and show the goal, a thumb on a phone with what it does, and everybody in their colour. The first time the room keeps that screen for at least 10 seconds, and OK goes on (it asks your `skip`).
+- **How many really play** is said in the same words on every screen (`factsOf()` in `games/shelf.mjs`). With phones it's `players`: "2 to 8 players". In front of the camera a few play and the rest cheer, so a game with `"body"` also needs **`"plays"`**: `{ "most": 2, "how": "at-a-time" }` is "1 or 2 at a time", and `{ "most": 6, "how": "turns" }` is "1 to 6, take turns". Say only what's true: play it once and count.
+- **`"camera": true`** is for a game that uses the camera without `"body"`, as Pier Run does. It needs `"plays"` too. Whether there's a camera decides which of the two parts of the list the game is in.
+- **`"alone": true`** when it's real fun for one person: there's the computer, a best score or something to make. Then it's under "Just me". A quiz with nobody to beat isn't.
+- `games/shelf.test.mjs` has a line for every game with what it says here. Add yours.
 - **`"howTo"`** is optional, for a game with turns: the small moving drawing beside the goal. Without it that's your icon on a phone with a thumb on the button. With it, show the phone and what's tapped on it. `games/art/how-phone-….svg` has a card, choices, a dial, a drawing, people, a button and a text, and `how-thumb` is the thumb:
 
 ```json
@@ -228,6 +232,8 @@ Somebody stands or sits in front of the TV, a phone under it is the camera, and 
   "goal": "Ring the bell over your head!",
   "group": "everyone",
   "order": 900,
+  "plays": { "most": 2, "how": "at-a-time" },
+  "alone": true,
   "players": { "min": 1, "max": 8 },
   "icon": "icon.svg",
   "points": false,

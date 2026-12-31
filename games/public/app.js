@@ -26,10 +26,18 @@
   const SAFE_ART_RE = /^\/art\/[a-z0-9-]+\.svg$/
   const SVG_NS = 'http://www.w3.org/2000/svg'
 
-  const GAME_GROUPS = Object.freeze([
-    Object.freeze({ id: 'little', label: 'Little kids' }),
-    Object.freeze({ id: 'everyone', label: 'Everyone' }),
-    Object.freeze({ id: 'grown', label: 'Teens and adults' }),
+  // The list in two parts. Each game says which it's in, on its card too.
+  const GAME_USES = Object.freeze({
+    camera: Object.freeze({ heading: 'Move: uses the camera', spoken: 'uses the camera' }),
+    phones: Object.freeze({ heading: 'Phones: no camera', spoken: 'played on phones' }),
+  })
+  const GAME_FILTERS = Object.freeze([
+    Object.freeze({ id: 'all', label: 'All', has: () => true }),
+    Object.freeze({ id: 'camera', label: 'Camera', has: game => game.uses === 'camera' }),
+    Object.freeze({ id: 'phones', label: 'Phones', has: game => game.uses === 'phones' }),
+    Object.freeze({ id: 'alone', label: 'Just me', has: game => game.alone }),
+    Object.freeze({ id: 'little', label: 'Little kids', has: game => game.group === 'little' }),
+    Object.freeze({ id: 'grown', label: 'Teens and adults', has: game => game.group === 'grown' }),
   ])
 
   const PLAYER_COLORS = Object.freeze([
@@ -131,16 +139,19 @@
   // What the server says about choosing. Every phone gets the chosen game and who has the crown. The crown
   // player's phone also gets all the games and the chosen one's options, except while a game is on.
   function readSetup(view) {
-    const { game, title, icon, ok, why, short, needed, crown, games = [], options = [], little = [] } = view.setup
-    return { chosen: { id: game, title, icon, ok, why, short, min: needed }, crown, games, options, little }
+    const { game, title, icon, uses, plays, ok, why, short, needed, crown, games = [], options = [], little = [] } = view.setup
+    return { chosen: { id: game, title, icon, uses, plays, ok, why, short, min: needed }, crown, games, options, little }
   }
 
   // The server sends the games in the order of the shelf.
-  function groupGames(games) {
-    if (!Array.isArray(games)) return []
-    return GAME_GROUPS
-      .map(({ id, label }) => ({ id, label, games: games.filter(game => game.group === id) }))
-      .filter(group => group.games.length > 0)
+  const sectionsOf = games => Object.entries(GAME_USES)
+    .map(([uses, { heading }]) => ({ uses, heading, games: games.filter(game => game.uses === uses) }))
+    .filter(section => section.games.length > 0)
+
+  // A filter without a game isn't offered. Where the chosen one has none any more, all games are there.
+  function filtersOf(games, wanted) {
+    const filters = GAME_FILTERS.filter(({ has }) => games.some(has))
+    return { filters, current: filters.find(({ id }) => id === wanted) || GAME_FILTERS[0] }
   }
 
   // What the results on this phone are about. Against the computer it's rounds, and points beside them would only seem to
@@ -724,7 +735,8 @@
     SILENCE_TIMEOUT_MS,
     REQUEST_TIMEOUT_MS,
     RECONNECT_DELAYS,
-    GAME_GROUPS,
+    GAME_USES,
+    GAME_FILTERS,
     PLAYER_COLORS,
     RESULTS_GUARD_MS,
     playerColorOf,
@@ -735,7 +747,8 @@
     safeIconSrc,
     whyNotText,
     readSetup,
-    groupGames,
+    sectionsOf,
+    filtersOf,
     resultsWinnerLine,
     playedFor,
     crownLine,
@@ -801,6 +814,7 @@
     connectionId: null,
     playersOpen: false,
     resultsChoosingOpen: false,
+    gameFilter: 'all', // Stays while the page is open.
     pickedAvatar: null, // Tapped on the way in, before "Who's playing?"
     somebodyElse: false, // Not who this phone was last time
     nameToSend: '', // From last time. The seat gets it once it's there.
@@ -912,6 +926,15 @@
 
   function makePlayTriangleSvg() {
     return makeSvg('0 0 32 32', 'M9 6 L26 16 L9 26 Z', { fill: 'currentColor' })
+  }
+
+  // Camera or phone. Its words stand beside it, or in the name of the button it's on.
+  function makeUsesSvg(uses, className) {
+    const svg = svgEl('svg', { viewBox: '0 0 24 24', class: className, 'aria-hidden': 'true' })
+    if (uses === 'camera') {
+      svg.append(svgEl('rect', { x: '3', y: '7', width: '12', height: '10', rx: '2.5' }), svgEl('path', { d: 'M15 11l6-3.5v9L15 13z' }))
+    } else svg.append(svgEl('rect', { x: '7', y: '2.5', width: '10', height: '19', rx: '2.5' }), svgEl('path', { d: 'M11 18.5h2' }))
+    return svg
   }
 
   function makeSettingsSvg() {
@@ -2603,6 +2626,24 @@
     if (mountedCrownWall) return mountedCrownWall
     const wrap = el('div', 'crown-wall-shell')
 
+    const filters = el('div', 'phone-filters')
+    filters.setAttribute('role', 'group')
+    filters.setAttribute('aria-label', 'Which games to show')
+    const filterBtns = {}
+    for (const { id, label } of GAME_FILTERS) {
+      const btn = el('button', 'phone-filter', label)
+      btn.type = 'button'
+      btn.setAttribute('data-filter', id)
+      btn.addEventListener('click', () => {
+        state.gameFilter = id
+        syncActiveWall()
+        btn.scrollIntoView({ block: 'nearest', inline: 'center' }) // It may be half behind the edge.
+      })
+      filterBtns[id] = btn
+      filters.appendChild(btn)
+    }
+    wrap.appendChild(filters)
+
     const wallGroups = el('div', 'phone-wall-groups')
     wrap.appendChild(wallGroups)
 
@@ -2664,7 +2705,9 @@
       heroLabel,
       lastHeroIconKey: '',
       statusLine,
+      filterBtns,
       wallGroups,
+      sectionNodes: [],
       tileNodes: {},
       lastGamesSig: '',
       secondary,
@@ -2729,20 +2772,23 @@
     if (wall.settingsStatus) wall.settingsStatus.textContent = isErr ? statusText : ''
     wall.statusLine.className = 'start-status' + (isErr ? ' is-error' : '') + (statusText ? ' has-text' : '')
 
-    // 3-Group Picture Wall — build once per game list, update IN PLACE on every view!
-    const groups = groupGames(setup.games)
-    const gamesSig = groups.map(g => g.id + ':' + g.games.map(x => x.id).join(',')).join('|')
+    // The wall of pictures — built once per game list, updated IN PLACE on every view!
+    const sections = sectionsOf(setup.games)
+    const gamesSig = sections.map(part => part.uses + ':' + part.games.map(x => x.id).join(',')).join('|')
     if (wall.lastGamesSig !== gamesSig) {
       wall.lastGamesSig = gamesSig
       clearNode(wall.wallGroups)
       wall.wallGroups.className = 'phone-wall-groups' + (setup.games.length > 12 ? ' is-many' : '')
       wall.tileNodes = {}
-      for (const grp of groups) {
+      wall.sectionNodes = []
+      for (const part of sections) {
         const sec = el('section', 'phone-wall-group')
-        sec.setAttribute('data-group', grp.id)
-        sec.appendChild(el('h2', 'phone-wall-group-label', grp.label))
+        sec.setAttribute('data-uses', part.uses)
+        const heading = el('h2', 'phone-wall-group-label')
+        heading.append(makeUsesSvg(part.uses, 'uses-icon'), el('span', '', part.heading))
+        sec.appendChild(heading)
         const grid = el('div', 'phone-wall-grid')
-        for (const gm of grp.games) {
+        for (const gm of part.games) {
           const tile = el('button', 'phone-wall-tile')
           tile.type = 'button'
           tile.setAttribute('data-game-id', gm.id)
@@ -2754,10 +2800,9 @@
           iconWrap.appendChild(badge)
           tile.appendChild(iconWrap)
           const titleEl = el('span', 'phone-wall-title', gm.title)
+          const playsEl = el('span', 'phone-wall-plays', '')
           const reasonEl = el('span', 'phone-wall-reason', '')
-          reasonEl.hidden = true
-          tile.appendChild(titleEl)
-          tile.appendChild(reasonEl)
+          tile.append(titleEl, playsEl, reasonEl, makeUsesSvg(gm.uses, 'uses-icon phone-wall-uses'))
 
           tile.addEventListener('click', () => {
             const game = readSetup(state.view).games.find(one => one.id === gm.id)
@@ -2766,16 +2811,27 @@
           })
 
           grid.appendChild(tile)
-          wall.tileNodes[gm.id] = { btn: tile, badge, titleEl, reasonEl }
+          wall.tileNodes[gm.id] = { btn: tile, badge, titleEl, playsEl, reasonEl }
         }
         sec.appendChild(grid)
         wall.wallGroups.appendChild(sec)
+        wall.sectionNodes.push({ sec, games: part.games })
       }
     }
+
+    const { filters, current } = filtersOf(setup.games, state.gameFilter)
+    const focused = document.activeElement
+    for (const { id } of GAME_FILTERS) {
+      wall.filterBtns[id].hidden = !filters.some(filter => filter.id === id)
+      wall.filterBtns[id].setAttribute('aria-pressed', id === current.id ? 'true' : 'false')
+      if (wall.filterBtns[id].hidden && wall.filterBtns[id] === focused) wall.filterBtns.all.focus()
+    }
+    for (const { sec, games } of wall.sectionNodes) sec.hidden = !games.some(current.has)
 
     for (const gm of setup.games) {
       const ref = wall.tileNodes[gm.id]
       if (!ref) continue
+      ref.btn.hidden = !current.has(gm)
       const isChosen = chosenGame.id === gm.id
       const isPending = state.pendingChooseGame === gm.id && !isChosen
       const cls = 'phone-wall-tile' +
@@ -2787,9 +2843,12 @@
       ref.badge.hidden = !isChosen
       if (ref.titleEl.textContent !== gm.title) ref.titleEl.textContent = gm.title
       const reason = whyNotText(gm, here)
-      ref.reasonEl.textContent = reason
-      ref.reasonEl.hidden = gm.ok || !reason
-      ref.btn.setAttribute('aria-label', gm.title + (isChosen ? ', chosen' : '') + (reason ? ', ' + reason : ''))
+      if (ref.playsEl.textContent !== gm.plays) ref.playsEl.textContent = gm.plays
+      // Too few players: how many play, in grey, says it. Whoever only hears it is told both.
+      const missing = gm.why === 'photos' || gm.why === 'words' ? reason : ''
+      if (ref.reasonEl.textContent !== missing) ref.reasonEl.textContent = missing
+      ref.reasonEl.hidden = !missing
+      ref.btn.setAttribute('aria-label', [gm.title, isChosen && 'chosen', GAME_USES[gm.uses].spoken, gm.plays, reason].filter(Boolean).join(', '))
     }
 
     // Settings (at most 3 rows; the button is hidden when there are none)
@@ -3173,8 +3232,10 @@
     const chosenMeta = el('div', 'guest-chosen-meta')
     chosenMeta.appendChild(el('span', 'guest-chosen-eyebrow', 'Chosen game'))
     const chosenTitle = el('h1', 'screen-title guest-chosen-title', '')
+    const chosenFacts = el('p', 'guest-chosen-facts', '')
     const chosenStatus = el('p', 'guest-chosen-status', '')
     chosenMeta.appendChild(chosenTitle)
+    chosenMeta.appendChild(chosenFacts)
     chosenMeta.appendChild(chosenStatus)
     chosenBox.appendChild(iconSlot)
     chosenBox.appendChild(chosenMeta)
@@ -3189,7 +3250,7 @@
     wrap.appendChild(animalImg)
     card.appendChild(wrap)
 
-    mountedGuestLobby = { card, iconSlot, chosenTitle, chosenStatus, whoEl, animalImg, lastIconKey: '' }
+    mountedGuestLobby = { card, iconSlot, chosenTitle, chosenFacts, chosenStatus, whoEl, animalImg, lastIconKey: '' }
     return mountedGuestLobby
   }
 
@@ -3236,6 +3297,12 @@
         guest.lastIconKey = iconKey
         clearNode(guest.iconSlot)
         guest.iconSlot.appendChild(makeGameIconNode(chosenGame, 'guest-chosen-img'))
+        const mark = makeUsesSvg(chosenGame.uses, 'uses-icon')
+        mark.removeAttribute('aria-hidden')
+        mark.setAttribute('role', 'img')
+        mark.setAttribute('aria-label', GAME_USES[chosenGame.uses].spoken)
+        clearNode(guest.chosenFacts)
+        guest.chosenFacts.append(mark, el('span', '', chosenGame.plays))
       }
       guest.chosenTitle.textContent = chosenGame.title
       const why = whyNotText(chosenGame)

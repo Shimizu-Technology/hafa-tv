@@ -127,32 +127,33 @@ test('TV helpers: 2 & 12 games order, v1/v2 signals, roomFullCopy, no-points res
     setup: { settings: { game: 'match', pack: 'kids', matchLength: 'normal', drawLength: 'once', time: 'normal' } },
   })
   assert.equal(two.v, 1)
-  assert.deepEqual(Screen.groupGames(two.games).map(g => g.id), ['little', 'everyone'])
+  assert.deepEqual(Screen.sectionsOf(two.games).map(part => [part.id, part.games.length]), [['phones', 2]])
   assert.equal(Screen.signalForChoose(two, 'draw'), 'Set game draw')
   assert.equal(Screen.signalForStart(two), 'Start game')
 
-  // The page keeps the order the server sends, group by group.
+  // The page keeps the order the server sends, in two parts.
   const twelveGames = [
     { id: 'year', title: 'Guess the Year', group: 'grown', min: 1, max: 8, ok: false, why: 'photos' },
     { id: 'coconut', title: 'Coconut Catch', group: 'little', min: 1, max: 8, ok: true },
-    { id: 'canoe', title: 'Canoe Race', group: 'everyone', min: 1, max: 8, ok: true },
+    { id: 'canoe', title: 'Canoe Race', group: 'everyone', min: 1, max: 8, ok: true, uses: 'camera', alone: true },
     { id: 'match', title: 'Picture Match-Up', group: 'little', min: 1, max: 8, ok: true },
     { id: 'sumo', title: 'Crab Sumo', group: 'everyone', min: 2, max: 8, ok: true },
     { id: 'splash', title: 'Color Splash', group: 'little', min: 1, max: 8, ok: true },
     { id: 'draw', title: 'Draw and Guess', group: 'everyone', min: 2, max: 8, ok: true },
     { id: 'charades', title: 'Charades', group: 'everyone', min: 2, max: 8, ok: true },
     { id: 'fake', title: 'Fake Answer', group: 'grown', min: 3, max: 8, ok: false, why: 'players' },
-    { id: 'photo', title: 'Photo Reveal', group: 'everyone', min: 1, max: 8, ok: false, why: 'photos' },
+    { id: 'photo', title: 'Photo Reveal', group: 'everyone', min: 1, max: 8, ok: false, why: 'photos', uses: 'camera' },
     { id: 'imposter', title: 'Imposter', group: 'grown', min: 3, max: 8, ok: false, why: 'players' },
     { id: 'likely', title: "Who's Most Likely To", group: 'grown', min: 3, max: 8, ok: false, why: 'players' },
   ]
   const twelve = Screen.normalizeTvSetup({ viewer: 'tv', status: 'lobby', players: [], setup: { chosen: 'splash', games: twelveGames, options: [] } })
   assert.equal(twelve.v, 2)
-  const grouped = Screen.groupGames(twelve.games)
-  assert.deepEqual(grouped.map(g => g.label), ['Little kids', 'Everyone', 'Teens and adults'])
-  assert.deepEqual(grouped[0].games.map(g => g.id), ['coconut', 'match', 'splash'])
-  assert.deepEqual(grouped[1].games.map(g => g.id), ['canoe', 'sumo', 'draw', 'charades', 'photo'])
-  assert.deepEqual(grouped[2].games.map(g => g.id), ['year', 'fake', 'imposter', 'likely'])
+  const parts = Screen.sectionsOf(twelve.games)
+  assert.deepEqual(parts.map(part => part.heading), ['Move: uses the camera', 'Phones: no camera'])
+  assert.deepEqual(parts.map(part => part.games.map(g => g.id)), [['canoe', 'photo'], ['year', 'coconut', 'match', 'sumo', 'splash', 'draw', 'charades', 'fake', 'imposter', 'likely']])
+  assert.deepEqual(Screen.filtersOf(twelve.games).map(filter => [filter.label, twelve.games.filter(filter.has).length]),
+    [['All', 12], ['Camera', 2], ['Phones', 10], ['Just me', 1], ['Little kids', 3], ['Teens and adults', 4]])
+  assert.deepEqual(Screen.filtersOf(two.games).map(filter => filter.label), ['All', 'Phones', 'Little kids'], 'none without a game')
   assert.equal(Screen.signalForChoose(twelve, 'splash'), 'Choose splash')
   assert.equal(Screen.signalForOption(twelve, 'splash', 'speed', 'gentle'), 'Set splash speed gentle')
   assert.equal(Screen.signalForStart(twelve, 'splash'), 'Start splash')
@@ -161,7 +162,7 @@ test('TV helpers: 2 & 12 games order, v1/v2 signals, roomFullCopy, no-points res
   assert.equal(Screen.roomFullCopy({ status: 'lobby', seatsMax: 8 }), 'Full: 8 players')
 
   // What's missing counts only phones that are here, and says what to do.
-  const fake = grouped[2].games[1]
+  const fake = twelve.games.find(g => g.id === 'fake')
   assert.deepEqual([0, 1, 2].map(here => Screen.whyNotText(fake, here)), ['Needs 3 more', 'Needs 2 more', 'Needs 1 more'])
   assert.equal(Screen.whyNotFullText(fake, 1), '2 more people needed. They point their camera at the TV.')
   assert.equal(Screen.whyNotFullText(fake, 2), '1 more person needed. They point their camera at the TV.')

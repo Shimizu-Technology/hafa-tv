@@ -5,6 +5,7 @@
 //   await page.run('document.title')                  the value of an expression
 //   await page.until('condition', 'what for')         tries until it's true
 //   await page.block(['*phone.js'])                   these addresses fail, until block([])
+//   await page.key('Tab')                             a real press of Tab or Enter
 //   await page.shot(path)                             a picture
 //   await page.send('Input.dispatchTouchEvent', {})   anything else its debugging socket takes
 // `openBrowser(t, { args })` starts Chrome with more flags.
@@ -124,7 +125,12 @@ export async function openBrowser(t, { args = [] } = {}) {
       await send('Network.enable', {}, sessionId)
       await send('Network.setBlockedURLs', { urls }, sessionId)
     }
-    return { browserContextId, run, until, block, shot, send: (method, params) => send(method, params, sessionId) }
+    async function key(name) {
+      const about = { key: name, code: name, windowsVirtualKeyCode: { Tab: 9, Enter: 13 }[name] }
+      await send('Input.dispatchKeyEvent', { type: 'keyDown', ...about, ...(name === 'Enter' && { text: '\r' }) }, sessionId)
+      await send('Input.dispatchKeyEvent', { type: 'keyUp', ...about }, sessionId)
+    }
+    return { browserContextId, run, until, block, shot, key, send: (method, params) => send(method, params, sessionId) }
   }
   return { page, send, on: listen => listeners.push(listen), pid: child.pid, profile }
 }
