@@ -35,19 +35,42 @@ With less motion: [a lean](still-two-lean.png), [the answer](still-two-answer.pn
 | | leans | leans a little | steps | points to the side | points down to the name | points, arm bent |
 | --- | --- | --- | --- | --- | --- | --- |
 | Adult | 100/100/100/100 | 100/100/100/100 | 100/100/100/100 | 100/100/100/100 | 100/100/100/100 | 100/100/100/100 |
-| Small, wild child | 100/100/100/100 | 100/100/100/100 | 100/100/100/100 | 96/96/96/96 | 96/96/96/88 | 96/96/96/92 |
-| Slow senior | 100/100/100/100 | 100/100/100/100 | 100/100/100/100 | 96/96/96/100 | 96/96/100/100 | 96/96/96/100 |
+| Small, wild child | 100/100/100/100 | 100/100/100/100 | 100/100/100/100 | 96/96/96/100 | 96/92/96/96 | 96/96/96/96 |
+| Slow senior | 100/100/100/100 | 100/100/100/100 | 100/100/100/100 | 100/100/96/92 | 92/96/96/92 | 96/96/96/92 |
 | On a chair | 100/100/100/100 | 100/100/100/100 | | 100/100/100/100 | 100/100/100/100 | 100/100/100/100 |
-| On a sofa, no hips seen | 92/92/92/92 | 100/100/100/100 | | 100/100/100/96 | 96/96/96/96 | 100/100/100/96 |
-| One arm in a sling | 100/100/100/100 | 100/100/100/96 | 100/100/100/100 | 100/100/100/100 | 96/92/92/92 | 100/100/100/100 |
-| One arm never seen | 100/100/100/100 | 100/100/100/100 | 100/100/100/100 | 100/100/100/100 | 96/92/92/92 | 100/100/100/100 |
+| On a sofa, no hips seen | 100/100/100/100 | 100/100/100/100 | | 100/100/92/96 | 92/96/88/88 | 96/100/92/96 |
+| One arm in a sling | 100/100/100/100 | 100/100/100/100 | 100/100/100/100 | 100/100/100/100 | 100/100/100/100 | 100/100/100/100 |
+| One arm never seen | 100/100/100/100 | 100/100/100/100 | 100/100/100/100 | 100/100/100/100 | 100/100/100/100 | 100/100/100/100 |
 | Very near the phone | 100/100/100/100 | 100/100/100/100 | 100/100/100/100 | 100/100/100/100 | 100/100/100/100 | 100/100/100/100 |
 
-Leaning with both hands on the thighs, or with an arm on an armrest: 100 %. With a phone that stands upright the pointing hand is out of the picture: 96 to 100 %. On another set of seeds (`77,1234,555`) the wild child who points down to the name got 88 %, the only one of these under 90 %.
+Leaning with both hands on the thighs, or with an arm on an armrest: 100 %. With a phone that stands upright the pointing hand is out of the picture: 92 to 100 %. On two other sets of seeds the lowest of these were the small child who points down to the name, 83 % at 10 and 75 % at 6 pictures a second, and the sofa, 83 % at 6.
 
-What must not answer: wiping on with both hands while the names hang there 0 of 384. Wiping with one hand, at each one's own pace and a fifth slower, on two sets of seeds that were never tuned on: 8 of 1,152 (2 of 576 at their own pace). A senior at their own pace: 0 of 96, where it was 6 to 10 of 48 before. Nearly all that's left is somebody deep in a sofa whose hips nobody sees. Clapping at the belly: 0 of 288 on most seeds, 2 of 288 on one.
+The same three ways to point with news as slow and as late as it gets (24, 15, 8 or 6 pictures a second, 250 or 500 ms late), 144 tries each, on the same seeds. "Trembles more" is a quarter more than recorded. The time is from when the arm begins to move, without the time the news is on its way:
 
-A hand that points further out than it ever wiped counts at full speed. Any other one has to be really still for the last 0.9 s, and fills more slowly the slower that hand wiped before.
+| | counts | at 6 a second | trembles more | at 6 a second | taken after |
+| --- | --- | --- | --- | --- | --- |
+| Adult | 100 % | 100 % | 100 % | 100 % | 1.9 s |
+| Small, wild child | 96 % | 92 % | 94 % | 83 % | 2.0 s |
+| Slow senior, whose arm needs 0.9 s to get there | 100 % | 100 % | 98 % | 92 % | 2.5 s |
+| On a chair | 100 % | 100 % | 100 % | 100 % | 1.9 s |
+| On a sofa | 98 % | 81 % | 94 % | 86 % | 2.1 s |
+
+Half of all of them are taken within 2.1 s.
+
+What must not answer: wiping on with both hands while the names hang there 0 of 384. Wiping with one hand, at each one's own pace and a fifth slower: 2 of 576. Clapping at the belly: 0 of 288.
+
+And with that slow and late news, on four sets of seeds together, everybody with a rhythm and a spot of their own:
+
+| | before | now |
+| --- | --- | --- |
+| One hand, 0.8 as fast | 19 of 1,152 | 2 of 1,152 |
+| One hand, 0.6 as fast | 97 of 1,152 | 25 of 1,152 (2.2 %) |
+| One hand, half as fast | 219 of 1,152 | 96 of 1,152 (8.3 %) |
+| One hand that rubs a spot right beside a sign, for a grown-up 10 to 20 cm to each side | 887 of 1,152 | 156 of 1,152 (13.5 %) |
+
+All three slow ones together: 3.6 %. Most of those are a senior and somebody on a sofa, and half of the rubbing ones the small child, whose spot is only 6 to 13 cm and who is small in the picture. Asking for a stiller hand would bring the rubbing to about 10 %, and then fewer than nine of ten children who point are understood.
+
+Whoever points has to stay in one place for the last 1.5 s, a little less strictly when they're small in the picture. A hand that points further out than it ever wiped fills at full speed, and any other one more slowly the slower it wiped before.
 
 ## Can they win?
 
@@ -55,10 +78,10 @@ Six photos each, 12 rounds, 15 pictures a second. "Needs" is from the names to t
 
 | | needs | known of 6 | stars of 30 | with a TV 300 ms late |
 | --- | --- | --- | --- | --- |
-| Child of six | 0.7 to 0.9 s | 5.9 | 18.0 | 6.0 and 17.2 |
-| Senior | 0.9 to 1.2 s | 5.9 | 24.8 | 5.9 and 24.0 |
-| Chair | 0.9 to 1.2 s | 5.8 | 22.8 | 5.8 and 21.4 |
-| Adult | 0.4 to 0.6 s | 6.0 | 23.7 | 6.0 and 22.3 |
+| Child of six | 0.7 to 0.9 s | 5.9 | 18.0 | 5.8 and 16.5 |
+| Senior | 0.9 to 1.2 s | 6.0 | 25.2 | 6.0 and 24.3 |
+| Chair | 0.9 to 1.2 s | 6.0 | 23.3 | 6.0 and 22.3 |
+| Adult | 0.4 to 0.6 s | 6.0 | 23.8 | 6.0 and 22.3 |
 
 The child has fewer stars because they wipe more before the names come. That's how the game is meant: less wiped, more stars.
 

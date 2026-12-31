@@ -275,8 +275,9 @@ test('one hand that wipes slowly, or only rubs a small spot right beside a sign,
     return wrong / count
   }
   const slow = [0.8, 0.6, 0.5].map(speed => shareOfWrong(`one hand, ${speed} as fast`, (one, ms) => one.wipesWithOne(ms * speed)))
+  const rubs = shareOfWrong('rubs beside a sign', (one, ms) => one.rubs(ms))
   assert.ok(slow.reduce((sum, share) => sum + share, 0) / slow.length <= 0.035, `${slow}`)
-  assert.ok(shareOfWrong('rubs beside a sign', (one, ms) => one.rubs(ms)) <= 0.12)
+  assert.ok(rubs <= 0.12, `${rubs}`)
 })
 
 test('whoever points and trembles a little more than most counts too, also a senior and somebody on a chair, and within about 2.5 s', t => {
