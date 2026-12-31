@@ -50,3 +50,17 @@
   .house-row { flex-wrap: wrap; }
   .house-row .house-change { width: 100%; }
 }
+/* On its side a phone has room for the code beside the words, and no scrolling. */
+@media (orientation: landscape) and (max-height: 500px) {
+  #phone-root .is-another, .house-sheet.house-sheet {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-content: center;
+    align-items: center;
+    column-gap: 24px;
+    max-width: none;
+  }
+  .house-sheet.house-sheet { width: min(620px, 94vw); row-gap: 8px; }
+  #phone-root .is-another > *, .house-sheet > * { grid-column: 2; margin-block: 0; }
+  #phone-root .is-another > .house-code, .house-sheet > .house-code { grid-column: 1; grid-row: 1 / span 6; }
+}

@@ -8,6 +8,7 @@
   const LEFT = 'hafa-camera-left' // It was left by hand in this tab, so nothing leads back by itself.
   const WENT = 'hafa-camera-went' // The last game this page went there for.
   const SURE_MS = 4_000
+  const AGAIN_MS = 1_200
   const STATES = { ready: 'Ready under the TV', on: 'On now', tap: 'Tap it once', asleep: 'Asleep. Open Hafa TV on it' }
 
   const read = (storage, key) => { try { return root[storage].getItem(key) } catch { return null } }
@@ -49,7 +50,13 @@
       node.addEventListener('click', () => tap(node))
       return node
     }
-    const ask = name => post('/api/camera/' + name, { connection: connection() })
+    // Once more when the line blinked, or somebody was too quick for the server.
+    async function ask(name) {
+      const answer = await post('/api/camera/' + name, { connection: connection() })
+      if (answer.status !== 0 && answer.status !== 429) return answer
+      await new Promise(done => setTimeout(done, AGAIN_MS))
+      return post('/api/camera/' + name, { connection: connection() })
+    }
     const open = () => root.location.assign('/camera')
 
     // A server or a line that can't give a code: then this seat is the camera, for this game.
