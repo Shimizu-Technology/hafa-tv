@@ -2,7 +2,7 @@
 // receives the same numbers and panel code that a signed screen receives.
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
 import { startFixtureServer } from '../../fixture-server.mjs'
@@ -11,9 +11,9 @@ import { MODULES_DIR, loadModule } from '../../modules.mjs'
 import { openBrowser } from '../../test-browser.mjs'
 import { modelAssets } from '../../test-model.mjs'
 import { mulberry32 } from '../../test-helpers.mjs'
-import { FREEZE, MOVES } from './moves.mjs'
+import { FREEZE, MOVES, WAVE } from './moves.mjs'
 import { camera, player, PROFILES } from './players.test.mjs'
-import { FINALE, HIT, MISS, TURNS, frame, start, step, world } from './rules.mjs'
+import { BOSS, BOSS_AT, HIT, MAX_TURNS, MIN_TURNS, MISS, PARADE, PARADE_AT, REACT, frame, start, step, world } from './rules.mjs'
 
 const out = process.env.MIX_PICTURES
 const motion = process.env.MIX_MOTION
@@ -24,35 +24,39 @@ function frames(people, seed, { kind, mode = 'honest', all = false } = {}) {
   const { state } = start({ seats, options: { people: people === 1 ? 'one' : 'two' }, now: 0 })
   const random = mulberry32(seed)
   const live = world({ ...state, step: 'play', camera: 'p1', on: true, round: 1 }, { seats, random })
-  if (kind !== undefined) live.round.cards[0].kind = kind
+  if (kind !== undefined) Object.assign(live.round.cards[0], { kind, until: 6100 })
   const see = camera(people)
   const players = Array.from({ length: people }, (_, i) => player(seed + 57 * i, i ? PROFILES.armrest : PROFILES.adult, i, people))
   const age = 250, results = [], shots = {}
   let more = null
   for (let i = 1; !live.end; i++) {
-    const card = live.round.cards.at(-1)
     const ms = (live.clock + 1) * STEP_MS
-    const since = ms - age - card.since
+    const captured = ms - age
+    const card = live.round.boss?.findLast(beat => beat.since <= captured) ??
+      live.round.cards.findLast(beat => beat.since <= captured) ?? live.round.cards[0]
+    const since = captured - card.since + (card.boss ? 650 : 0)
     if (i % 2 === 1) {
-      const bodies = players.map((one, idx) => one({ kind: card.kind, since,
+      const cheering = live.round.rally !== null && captured >= live.round.rally && captured < BOSS_AT
+      const bodies = players.map((one, idx) => one({ kind: cheering ? WAVE : card.kind,
+        since: cheering ? captured - live.round.rally + 1200 : since,
         way: people === 1 ? card.way : idx === 0 ? -1 : 1,
-        mode: all && (card.n + idx * 4) % 5 === 2 ? 'still' : mode }))
+        mode: all && !card.boss && (card.n + idx * 4) % 7 === 3 ? 'still' : mode }))
       more = see(bodies, i * STEP_MS, age)
     }
     step(live, { p1: { more, moreMs: i % 2 === 1 ? 0 : STEP_MS } }, random)
     const f = frame(live)
-    if (all && i % 5 === 0 && live.clock >= 0) results.push(f)
+    if (all && i % 3 === 0 && live.clock >= 0) results.push(f)
     if (kind === undefined || live.round.cards.length > 1) {
       if (!all) break
       continue
     }
     const elapsed = ms - card.since
-    const word = kind === FREEZE ? 3030 : 650
-    const doing = kind === FREEZE ? 2340 : 2270
+    const word = kind === FREEZE ? 2990 : 510
+    const doing = kind === FREEZE ? 2340 : 2260
     if (elapsed >= word && !shots.word) shots.word = f
     if (elapsed >= doing && !shots.doing) shots.doing = f
-    if (card.phase === 2 && !shots.hit && card.outcome === HIT) shots.hit = f
-    if (card.phase === 2 && !shots.miss && card.outcome === MISS) shots.miss = f
+    if (card.phase === REACT && ms - card.resolved >= 320 && !shots.hit && card.outcome === HIT) shots.hit = f
+    if (card.phase === REACT && ms - card.resolved >= 320 && !shots.miss && card.outcome === MISS) shots.miss = f
   }
   return all ? results : shots
 }
@@ -61,10 +65,13 @@ async function tvPage(browser) {
   const tv = await browser.page({ width: 1280, height: 720, url: 'about:blank' })
   const module = await loadModule(folder.pathname, 'mix')
   const script = String(module.files.tv.get('/games/mix/screen.js').bytes)
+  const sound = readFileSync(new URL('../../live/sound.js', import.meta.url), 'utf8')
   await tv.run(`document.body.style = 'margin:0;background:#0b2530;overflow:hidden';
     window.HafaGames = { add(id, panel) { window.panel = panel } };
     ${script}
-    let clock = 0, ctx, seen, source, calls = 0;
+    ${sound}
+    let clock = 0, ctx, seen, source, calls = 0, elapsed = 0;
+    window.effects = [];
     const canvas = CanvasRenderingContext2D.prototype;
     for (const key of Object.getOwnPropertyNames(canvas)) {
       const desc = Object.getOwnPropertyDescriptor(canvas, key);
@@ -74,7 +81,7 @@ async function tvPage(browser) {
     }
     performance.now = () => clock;
     const tools = {
-      reducedMotion: false, sound() {}, name: () => '', joinCode: () => null,
+      reducedMotion: false, sound(name) { effects.push([elapsed, name]) }, name: () => '', joinCode: () => null,
       el(tag, cls, text) {
         const el = document.createElement(tag); el.className = cls || ''; el.textContent = text || ''; return el;
       },
@@ -85,17 +92,35 @@ async function tvPage(browser) {
     };
     window.newTV = (people, view) => {
       if (seen) panel.unmount();
-      document.body.replaceChildren(); clock = 0; seen = null;
+      document.body.replaceChildren(); clock = 0; seen = null; effects.length = 0;
       panel.mount(document.body, tools);
       panel.update(Object.assign({ step: 'play', slots: [2, 5], people, camera: true, sit: true }, view)); panel.scene({});
     };
     window.paint = data => {
       clock += 1000 / 30;
+      elapsed = Math.max(0, data[1][0] * 1000 / 30);
       calls = 0; panel.frame(data); panel.draw(seen || data, data, 1, data); seen = data; return calls;
     };
     window.film = batch => batch.map(f => {
-      paint(f); return source.toDataURL('image/jpeg', 0.82).split(',')[1];
+      const cost = paint(f); return [cost, source.toDataURL('image/jpeg', 0.82).split(',')[1]];
     });
+    window.soundClip = async name => {
+      const off = new OfflineAudioContext(1, 24000, 24000);
+      const sound = HafaSound.createSound(function () {
+        return {
+          state: 'running', destination: off.destination, sampleRate: off.sampleRate, currentTime: 0,
+          createBuffer: off.createBuffer.bind(off), createGain: off.createGain.bind(off),
+          createBiquadFilter: off.createBiquadFilter.bind(off), createBufferSource: off.createBufferSource.bind(off),
+          createOscillator: off.createOscillator.bind(off)
+        }
+      }, () => 0);
+      sound.start(); sound.play(name);
+      const pcm = (await off.startRendering()).getChannelData(0);
+      const bytes = new Uint8Array(pcm.buffer);
+      let binary = '';
+      for (let i = 0; i < bytes.length; i += 4096) binary += String.fromCharCode.apply(null, bytes.subarray(i, i + 4096));
+      return btoa(binary);
+    };
     true`)
   return tv
 }
@@ -126,30 +151,72 @@ test('1280×720 cue, move and reactions for all 14 cards, alone and together', {
   t.diagnostic(`Largest first frame on real Chromium: ${maxCalls} drawing calls`)
 })
 
-test('records all ten cards and the parade from a complete two-person round', { skip: !motion, timeout: 55_000 }, async t => {
+async function recordSound(tv, dir, start) {
+  const events = await tv.run('effects')
+  const clips = new Map()
+  for (const name of new Set(events.map(([, name]) => name))) {
+    const b64 = await tv.run(`soundClip(${JSON.stringify(name)})`)
+    const bytes = Uint8Array.from(Buffer.from(b64, 'base64'))
+    clips.set(name, new Float32Array(bytes.buffer))
+  }
+  const rate = 24_000, frames = rate * 91
+  const sum = new Float32Array(frames)
+  for (const [ms, name] of events) {
+    const clip = clips.get(name), offset = Math.max(0, Math.round((ms - start) * rate / 1000))
+    for (let n = 0; n < clip.length && offset + n < frames; n++) sum[offset + n] += clip[n]
+  }
+  const wav = Buffer.alloc(44 + 2 * frames)
+  wav.write('RIFF', 0); wav.writeUInt32LE(wav.length - 8, 4); wav.write('WAVEfmt ', 8)
+  wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22)
+  wav.writeUInt32LE(rate, 24); wav.writeUInt32LE(rate * 2, 28); wav.writeUInt16LE(2, 32); wav.writeUInt16LE(16, 34)
+  wav.write('data', 36); wav.writeUInt32LE(frames * 2, 40)
+  for (let i = 0; i < frames; i++) wav.writeInt16LE(Math.round(Math.max(-1, Math.min(1, sum[i])) * 32767), 44 + 2 * i)
+  writeFileSync(join(dir, 'sound.wav'), wav)
+  assert.ok(events.filter(([, name]) => name === 'mixDrum').length > 55)
+  assert.equal(events.filter(([, name]) => name === 'mixRush').length, 2)
+  assert.equal(events.filter(([, name]) => name === 'mixCart').length, 1)
+}
+
+for (const people of [1, 2]) test(`records a complete ${people}-player round with sound`, { skip: !motion, timeout: 55_000 }, async t => {
   const browser = await openBrowser(t)
   assert.ok(browser)
   const lifecycle = process.env.MIX_LIFECYCLE
   if (lifecycle) execFileSync('dev-lifecycle', ['claim', 'process', String(browser.pid), '--session', lifecycle, '--reason', 'Party Mix replay Chromium'])
   const tv = await tvPage(browser)
-  const release = frames(2, 17_821, { all: true })
-  assert.equal(new Set(release.map(f => f[4][2])).size, TURNS)
+  const release = frames(people, people === 1 ? 8201 : 17_821, { all: true })
+  const turns = new Set(release.map(f => f[4]).filter(data => data[1] < 3).map(data => data[2])).size
+  assert.ok(turns >= MIN_TURNS && turns <= MAX_TURNS, turns)
   const last = release.at(-1)
-  assert.equal(last[4][1], FINALE)
-  const bytes = Math.max(...release.map((f, i) => Buffer.byteLength(JSON.stringify({ r: 12, t: i * 5, f }))))
+  assert.equal(last[4][1], PARADE)
+  const boss = release.filter(f => f[4][1] === BOSS)
+  assert.equal(new Set(boss.map(f => f[4][2])).size, 4)
+  const bytes = Math.max(...release.map((f, i) => Buffer.byteLength(JSON.stringify({ r: 12, t: i * 3, f }))))
   assert.ok(bytes <= MAX_FRAME_BYTES)
-  t.diagnostic(`Largest frame in the two-player replay: ${bytes} bytes`)
-  mkdirSync(motion, { recursive: true })
-  await tv.run('newTV(2); true')
-  for (let i = 0; i < release.length; i += 15) {
-    const batch = release.slice(i, i + 15)
+  t.diagnostic(`${turns} cards, rally starts at ${release.find(f => f[4][1] >= 4)[4][3]} ms, boss ${last[4][13].map(beat => beat[1]).join('/')}, ${bytes} bytes`)
+  const dir = join(motion, people === 1 ? 'one' : 'two')
+  mkdirSync(dir, { recursive: true })
+  await tv.run(`newTV(${people}); true`)
+  let maxCalls = 0
+  for (let i = 0; i < release.length; i += 20) {
+    const batch = release.slice(i, i + 20)
     const images = await tv.run(`film(${JSON.stringify(batch)})`)
-    images.forEach((jpeg, j) => writeFileSync(join(motion, `frame-${String(i + j).padStart(4, '0')}.jpg`), Buffer.from(jpeg, 'base64')))
+    images.forEach(([calls, jpeg], j) => {
+      maxCalls = Math.max(maxCalls, calls)
+      writeFileSync(join(dir, `frame-${String(i + j).padStart(4, '0')}.jpg`), Buffer.from(jpeg, 'base64'))
+    })
   }
-  if (out) {
+  assert.ok(maxCalls < 1500, maxCalls)
+  t.diagnostic(`Largest draw in the replay: ${maxCalls} calls`)
+  await recordSound(tv, dir, release[0][1][0] * STEP_MS)
+  if (out && people === 2) {
+    const parade = release.find(f => f[1][0] * STEP_MS >= PARADE_AT + 1900)
+    await tv.run(`paint(${JSON.stringify(parade)})`)
     await tv.shot(join(out, 'two-finale.png'))
+    const beat = boss.find(f => f[1][0] * STEP_MS >= BOSS_AT + 1800)
+    await tv.run(`paint(${JSON.stringify(beat)})`)
+    await tv.shot(join(out, 'two-boss.png'))
     const [shells, score] = last[4].slice(5, 7)
-    const view = { step: 'rest', score, result: { shells }, line: 'Who wants a turn?' }
+    const view = { step: 'rest', score, result: { shells }, line: 'Coconut parade!' }
     const rest = [3, [30, 0, 270, 0], last[2], last[3], []]
     const calls = await tv.run(`newTV(2, ${JSON.stringify(view)}); paint(${JSON.stringify(rest)})`)
     assert.ok(calls < 1500, calls)

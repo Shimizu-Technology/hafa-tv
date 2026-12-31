@@ -1,3 +1,4 @@
+import { BOSS, DEMO, PLAY } from './rules.mjs'
 import { camera, player, PROFILES } from './players.test.mjs'
 
 export default {
@@ -22,8 +23,8 @@ export default {
     me.mixAt = (me.mixAt ?? 0) + 67
     const ms = Math.round((frame?.[1]?.[0] ?? 0) * 1000 / 30)
     const show = frame?.[0] === 2 ? frame[4] : null
-    const bodies = me.mixPeople.map((one, i) => one(show && show[1] < 2 ? {
-      kind: show[0], since: ms - show[3], way: count === 1 ? show[7] : i === 0 ? -1 : 1,
+    const bodies = me.mixPeople.map((one, i) => one(show && [DEMO, PLAY, BOSS].includes(show[1]) ? {
+      kind: show[0], since: ms - show[3] + (show[1] === BOSS ? 600 : 0), way: count === 1 ? show[7] : i === 0 ? -1 : 1,
       mode: (show[2] + i * 3) % 7 === 5 ? 'still' : 'honest',
     } : {}))
     return { more: me.mixCamera(bodies, me.mixAt, 250) }

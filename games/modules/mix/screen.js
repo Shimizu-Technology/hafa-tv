@@ -1,5 +1,4 @@
-/* Party Mix on a beach stage. The card gives the cue and the lanes show what
- * happens. The upper right belongs to the live picture on every screen. */
+/* Party Mix. Every cue gets a little world of its own. The upper right belongs to the camera. */
 (function (root) {
   'use strict'
   var kit, art, heard
@@ -7,14 +6,24 @@
   var GOLD = '#ffcd78', MINT = '#91e1bc', CORAL = '#ff9479'
   // The wire order and the crab’s wake time are in moves.mjs.
   var CUE = ['Duck!', 'Freeze!', 'Pop!', 'Catch!', 'Save!', 'Dodge!', 'Flap!', 'Wipe!', 'Clap!', 'Star!', 'Hold!', 'Swing!', 'Wave!', 'Lean!']
-  var SHEET = ['#b8decf', '#f6c98c', '#b7e4eb', '#ffd391', '#c4dda8', '#ffb7a2', '#bcded0',
-    '#b8d8eb', '#f0c0a2', '#fadd97', '#b8e5cd', '#f1c8a2', '#b5dce9', '#bddcc7']
   var HIT_WORD = ['Feather hat!', 'Nice statue!', 'Bubble beard!', 'Mango hug!', 'Puffer ball!', 'X went swimming!',
     'Chick lift!', 'Clean snout!', 'Bug pancake!', 'Star shades!', 'Crab cork!', 'Shell strike!', 'Captain waves!', 'Dry ride!']
   var MISS_WORD = ['Gull scarf!', 'Crab saw!', 'Bubble escape!', 'Mango splat!', 'Ball bath!', 'X gets dizzy!',
     'Chicken nap!', 'Fog moustache!', 'Bug gets away!', 'Sleepy star!', 'Crab shower!', 'Coconut nap!', 'Boat snores!', 'Wet captain!']
   var CHIME = ['dash', 'freeze', 'pop', 'blop', 'keeperSmack', 'splash', 'hop', 'squirt', 'smack', 'gold', 'knock', 'bump', 'where', 'splash']
   var OOPS = ['fall', 'laugh', 'tingle', 'splat', 'splash', 'bonk', 'snore', 'dash', 'tingle', 'snore', 'squirt', 'knock', 'snore', 'fall']
+  var CALL = ['branch', 'snore', 'pop', 'blop', 'keeperKick', 'side', 'hop', 'dash', 'knock', 'gold', 'squirt', 'tug', 'where', 'splash']
+  var DEMO = 0, REACT = 2, PARADE = 3, RALLY = 4, BOSS = 5
+  var WORD = 820, WAKE = 2750, BOSS_AT = 75000, PARADE_AT = 86000
+  var SKIES = [
+    ['#7BD9F2','#C8F3F2','#249DAD','#FFD48A'], ['#6155A2','#BA89C4','#6559A0','#E29B80'],
+    ['#46C6E4','#9BF2E5','#45BAC0','#B2ECD6'], ['#FFE096','#FFD49D','#77B685','#F3BE6E'],
+    ['#6FCCEB','#D7F6EB','#42A8B2','#EFC77F'], ['#F59DAC','#FFD3B6','#72579C','#D28DAD'],
+    ['#A5DFEF','#F5E6AA','#8DBB88','#F5C773'], ['#C8E5E8','#F0FFF5','#7EBBC5','#D0E9E7'],
+    ['#343567','#685790','#454779','#8981AD'], ['#FFAB74','#FFE59B','#D96A87','#F7B596'],
+    ['#72D7CD','#C0EBD5','#B1815D','#D9A675'], ['#FFC38D','#FFE1A3','#CD7D69','#EDB27B'],
+    ['#91D9EA','#FFD3A8','#36A2B4','#B5DCCD'], ['#93D9E9','#D2EDB5','#3B9FAD','#86BF83']
+  ]
 
   function bound(n) { return Math.max(0, Math.min(1, n)) }
   function ease(n) { n = bound(n); return n * n * (3 - 2 * n) }
@@ -69,9 +78,10 @@
     oval(g, 0, 0, 21, 18, cracked ? '#a87360' : '#d58b55', 2.7)
     if (cracked) {
       shape(g, [[-19, 2], [-8, -4], [-3, 3], [6, -5], [18, -1], [8, 1], [0, 8], [-8, 1]], CREAM, 1.5)
+      if (face) eyes(g, 0, -8, true)
     } else {
       line(g, [-16, 6, -9, 11, 1, 13, 10, 9], '#a25f41', 2.3)
-      if (face) { eyes(g, 0, -4, false); line(g, [-4, 3, 0, 6, 4, 3], INK, 2) }
+      if (face) { eyes(g, 0, -4, false); oval(g, 0, 5, 5, 4, INK) }
       else { dot(g, 8, -6, 2.3, INK); dot(g, 14, -2, 1.8, INK) }
     }
     g.restore()
@@ -99,14 +109,14 @@
         if (mood === 2) oval(g, 0, 12, 9, 6, INK)
       } else eyes(g, 0, 3, true)
     },
-    function bubbles(g, mood, p, count) {
+    function bubbles(g, mood, p, count, golden) {
       for (var i = 0; i < 3; i++) {
         var x = [11, -13, 10][i], y = 24 - i * 26
         if (mood === 1 || i < count) {
           dot(g, x - 10, y + 3, 6, '#a4e8df'); dot(g, x + 9, y + 5, 8, '#f6ffec'); dot(g, x, y - 4, 9, '#d5f6e3')
         } else {
           if (mood === 2) { x += i * 9 - 10; y -= 13 }
-          oval(g, x, y, 15, 15, '#a0e4ea', 2.6); line(g, [x - 7, y - 2, x - 4, y - 7, x, y - 8], CREAM, 2.7)
+          oval(g, x, y, 15, 15, golden ? '#ffcf70' : '#a0e4ea', 2.6); line(g, [x - 7, y - 2, x - 4, y - 7, x, y - 8], CREAM, 2.7)
         }
       }
       if (mood === 1) eyes(g, 1, -16, false)
@@ -218,253 +228,506 @@
   ]
   function triangleBeak(g, x, y) { shape(g, [[x - 3, y - 3], [x + 14, y], [x - 3, y + 4]], CORAL, 2); dot(g, x - 6, y - 8, 2.3, INK) }
 
-  function toy(g, n, x, y, scale, mood, p, count) {
+  function toy(g, n, x, y, scale, mood, p, count, variant) {
     g.save(); g.translate(x, y); g.scale(scale, scale)
-    toys[n](g, mood, p, count)
+    toys[n](g, mood, p, count, variant)
     g.restore()
   }
 
-  function back(g) {
-    rect(g, 0, 0, 960, 540, DEEP)
-    oval(g, 741, 57, 37, 37, '#e7be83')
-    shape(g, [[0, 197], [180, 122], [297, 178], [433, 114], [559, 165], [632, 144], [807, 196], [960, 158], [960, 411], [0, 411]], '#144351')
-    shape(g, [[0, 218], [140, 248], [320, 219], [570, 245], [693, 218], [890, 239], [960, 214], [960, 452], [0, 452]], '#23575e')
-    shape(g, [[0, 386], [127, 405], [356, 374], [527, 405], [750, 383], [960, 411], [960, 452], [0, 452]], '#2b6267')
-    // A palm hanging over the empty shore, below the camera window.
-    line(g, [875, 438, 891, 384, 887, 322], '#153940', 13)
-    shape(g, [[887, 322], [848, 308], [825, 327], [836, 298], [871, 296], [887, 315], [914, 293],
-      [941, 304], [949, 326], [916, 311], [894, 325], [926, 334], [936, 359], [914, 347], [885, 331],
-      [865, 352], [840, 363], [854, 337]], '#153940')
-    rect(g, 0, 436, 960, 104, '#153940')
-    line(g, [24, 445, 936, 445], '#52827a', 2)
+  function cloud(g, x, y, s) {
+    oval(g, x - 24 * s, y + 3 * s, 29 * s, 12 * s, '#f4ffed')
+    oval(g, x, y - 7 * s, 28 * s, 19 * s, '#f4ffed')
+    oval(g, x + 24 * s, y + 4 * s, 30 * s, 12 * s, '#f4ffed')
   }
 
-  // One large drawing per word, with generous gestures and no leg movement.
-  function model(g, kind, x, y, way, p, slot) {
-    var l = [-49, 131], r = [42, 130], down = 0, over = 0
-    if (kind === 0) down = 30 * p
-    if (kind === 1) { l = [-57, 77 - 48 * p]; r = [61, 32 + 41 * p] }
-    if (kind === 2) r = [48, 113 - 114 * p]
-    if (kind === 3) r = [53 - 24 * p, 133 - 42 * p]
-    if (kind === 4) r = [35 + 42 * p, 133 - 60 * p]
-    if (kind === 5 || kind === 13) over = way * p * 34
-    if (kind === 6) { l = [-65, 103 - 91 * p]; r = [66, 101 - 87 * p] }
-    if (kind === 7) r = [18 + 69 * p, 67]
-    if (kind === 8) { l = [-53 + 47 * p, 97]; r = [52 - 46 * p, 99] }
-    if (kind === 9) r = [40 + 28 * p, 124 - 130 * p]
-    if (kind === 10) r = [57, 123 - 53 * p]
-    if (kind === 11) r = [47 - 13 * p, 150 - 75 * p]
-    if (kind === 12) r = [51 + 32 * p, 23]
-    var points = [[over, 23 + down], [-23 + over, 52 + down], [23 + over, 52 + down],
-      [(l[0] - 25 + over) / 2, (l[1] + 62 + down) / 2], [(r[0] + 25 + over) / 2, (r[1] + 62 + down) / 2],
-      [l[0] + over, l[1] + down], [r[0] + over, r[1] + down], [-16, 117], [16, 117], [-24, 146], [24, 146], [-29, 175], [29, 175]]
-    g.save(); g.translate(x, y); g.scale(0.6, 0.6)
-    points = points.map(function (p) { return [p[0] * 1.67, p[1] * 1.67] })
-    art.drawPuppet(g, slot, points, { face: 'happy' })
+  function palm(g, x, y, size, way, color) {
+    g.save(); g.translate(x, y); g.scale(size * way, size)
+    line(g, [0, 0, 13, -66, 5, -134], color, 14)
+    shape(g, [[5,-134],[-58,-133],[-87,-101],[-69,-148],[-33,-160],[5,-146],[46,-170],[83,-162],[105,-130],
+      [65,-142],[22,-139],[58,-114],[63,-88],[22,-110],[5,-133],[-23,-109],[-48,-92],[-33,-126]], color)
     g.restore()
-    if (kind === 0) arrow(g, x - 64, y + 57, Math.PI / 2, 0.8)
-    if (kind === 5 || kind === 13) arrow(g, x + way * 62, y + 40, way < 0 ? Math.PI : 0, 0.8)
-    if (kind === 2 || kind === 9 || kind === 11) arrow(g, x + 77, y + 111, -Math.PI / 2, 0.75)
-    if (kind === 7 || kind === 12 || kind === 4) arrow(g, x + 57, y + (kind === 12 ? 49 : 88), 0, 0.75)
   }
 
-  function laneCard(g, n, phase, since, way, outcome, slot, ms, still) {
-    var word = n === 1 && since < 2750 ? 'Move!' : CUE[n]
-    var motion = still ? 1 : (1 - Math.cos(since / 760 * 2 * Math.PI)) / 2
-    var telling = phase === 2 && outcome !== 3
-    if (n === 1 && since >= 2750) motion = 0.5
-    if (n === 10 || n === 2 || n === 3 || n === 4 || n === 11) motion = still ? 1 : ease((since % 1500) / 690)
-    box(g, 25, 82, 222, 344, 17, DEEP)
-    box(g, 24, 77, 220, 343, 16, SHEET[n])
-    g.save(); g.font = '900 49px sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'
-    g.fillStyle = INK; g.fillText(word, 134, 125, 201); g.restore()
-    line(g, [45, 157, 222, 157], '#52777c', 1.6)
-    model(g, n, 121, 186, way, motion, slot)
-    if (n !== 0) oval(g, 195, 357, 37, 35, 'rgba(255,255,255,0.38)')
-    toy(g, n, n === 0 ? 177 : 195, n === 0 ? 183 : 355, n === 0 ? 0.64 : 0.78, telling ? outcome : 0, since / 6500, 0)
-    if (telling) {
-      box(g, 32, 389, 203, 25, 8, INK)
-      kit.fit(outcome === 1 ? HIT_WORD[n] : MISS_WORD[n], 133, 409, 19, 188, CREAM)
+  function water(g, y, color) {
+    for (var i = 0; i < 5; i++) {
+      var x = 68 + 193 * i
+      line(g, [x - 47, y + i % 2 * 17, x - 22, y + i % 2 * 17 - 4, x + 12, y + i % 2 * 17, x + 43, y + i % 2 * 17 - 3], color, 6)
     }
-    var share = phase === 0 ? bound(since / 1000) : phase === 1 ? bound(ms) : 1
-    rect(g, 35, 427, 198, 4, '#456a6a')
-    rect(g, 35, 427, 198 * share, 4, phase === 0 ? GOLD : MINT)
   }
 
-  function seated(g, p) {
-    var a = p[7] || p[8]
-    var b = p[1] || p[2]
-    if (!a || !b) return
-    var lx = p[7] && p[8] ? (p[7][0] + p[8][0]) / 2 : a[0]
-    var y = a[1] + 16
-    var thighA = p[9] && p[9][1] - a[1], thighB = p[10] && p[10][1] - a[1]
-    if (Math.max(thighA || 0, thighB || 0) > (a[1] - b[1]) * 0.52) return
-    line(g, [lx - 34, y, lx - 38, y + 88, lx - 31, y + 91], '#2b2526', 9)
-    line(g, [lx + 34, y, lx + 38, y + 88, lx + 31, y + 91], '#2b2526', 9)
-    box(g, lx - 47, y - 8, 94, 17, 5, '#d5a773')
-    box(g, lx - 42, y - 65, 84, 27, 9, '#8ab5ae')
+  function stripes(g, top, color) {
+    for (var i = 0; i < 8; i++) {
+      var x = 120 * i
+      shape(g, [[x,top],[x + 62,top],[x + 123,540],[x + 7,540]], color)
+    }
   }
 
-  function target(g, n, x, since, p, way, mood, count, still, reaction) {
-    var motion = still ? 0.5 : ease(p)
-    var float = still ? 0 : Math.sin(since / 420) * 7
-    var y = [166, 385, 211, 295, 264, 188, 159, 213, 177, 160, 238, 365, 348, 379][n]
-    var dx = [0, 72, 76, 74, 80, 0, 74, 80, 78, 74, 79, 65, 69, 34][n] * way
-    if (n === 0) dx = way * (60 - motion * 114)
-    if (n === 3) y -= (1 - motion) * 118
-    if (n === 4) y -= (1 - motion) * 32
-    if (n === 5) dx = -way * motion * 24
-    if (n === 6 && mood === 1) y -= 25
-    if (n === 8) y += motion * 46
-    if (n === 11 && mood === 1) dx += way * 14
-    if (n === 12 && mood === 1) dx += way * 12
-    if (n === 13) dx = 0
-    if (mood === 3) return
-    // Keep the joke outside the player's head area, even for small bends.
-    if (n === 0 || n === 5 || n === 6 || n === 8 || n === 9) y = Math.min(170, y)
-    var jump = !still && reaction >= 0 && reaction < 0.62 ? Math.sin(bound(reaction / 0.62) * Math.PI) : 0
-    y -= jump * (mood === 1 ? 23 : 12)
-    var big = mood === 0 && (n === 0 || n === 3 || n === 4 || n === 5) ? 0.93 + motion * 0.36 : 1.13
-    toy(g, n, x + dx, y + float, big + jump * 0.15, mood, p, count)
-    if (mood === 1) drops(g, x + dx, y - 25, MINT)
-    if (mood === 2) drops(g, x + dx, y - 25, CORAL)
-  }
-
-  function stage(g, now, data, since) {
-    var n = data[0], people = now.people, two = people.length === 2
-    var p = bound((since - 1000) / (data[4] - 2500))
-    var middle = two ? [385, 640] : [520]
-    var width = two ? 233 : 467
-    for (var i = 0; i < people.length; i++) {
-      var x = middle[i], one = people[i], way = two ? (i === 0 ? -1 : 1) : data[7]
-      var lane = data[8][i] || [0, 0, -1]
-      var mood = lane[0]
-      var reaction = mood === 1 ? (since - lane[2]) / 1000 : (since - data[4] + 850) / 1000
-      var points = one.points
-      box(g, x - width / 2, 119, width, 299, 15, '#214a51')
-      line(g, [x - width / 2 + 13, 405, x + width / 2 - 13, 405], '#5b8a85', 2)
-      oval(g, x, 402, 73, 11, INK)
-      if (data[1] === 0) {
-        // The cue retains the same word and figure while live bodies become visible.
-        toy(g, n, x + way * 76, 176, 1.02, 0, p, 0)
+  function scenery(g, n, variant) {
+    var c = SKIES[n]
+    rect(g, 0, 0, 960, 540, c[0])
+    rect(g, 0, 140, 960, 400, c[1])
+    if (n === 7 || n === 10) {
+      var grout = n === 7 ? '#aad7db' : '#97674b'
+      rect(g, 0, n === 7 ? 110 : 150, 960, 390, c[2])
+      for (var row = 0; row < 4; row++) {
+        var top = 142 + row * 85
+        line(g, [0, top, 961, top], grout, 4)
+        for (var x = -30 + row % 2 * 48; x < 960; x += 155) line(g, [x, top, x, top + 85], grout, 3)
+      }
+      if (n === 7) {
+        box(g, 96, 130, 770, 315, 32, '#548c9b')
+        box(g, 108, 140, 746, 293, 25, '#c4ede9')
+        line(g, [482, 144, 482, 427], '#9acbd0', 6)
+        if (variant) line(g, [143, 217, 325, 174, 418, 180], '#eafeed', 20)
+        else line(g, [154, 198, 276, 165, 363, 164], '#eafeed', 20)
+        rect(g, 0, 454, 960, 86, c[3])
       } else {
-        target(g, n, x, since, p, way, mood, lane[1], now.isStill || kit.still, reaction)
+        line(g, [0, 155, 960, 155], '#81573d', 22)
+        for (var j = 0; j < 3; j++) {
+          oval(g, 140 + j * 337, 216, 49, 45, '#b1734e', 4)
+          oval(g, 140 + j * 337, 216, 34, 31, '#62c9d9', 3)
+          line(g, [123 + j * 337, 209, 142 + j * 337, 200], CREAM, 4)
+        }
+        rect(g, 0, 465, 960, 75, c[3])
       }
-      if (n === 5 || n === 13) {
-        g.save(); g.translate(x + way * 88, 221)
-        line(g, [-13 * way, 0, 13 * way, 0, 4 * way, -8, 13 * way, 0, 4 * way, 8], MINT, 5)
-        g.restore()
+      return
+    }
+    if (n === 8 || n === 9 || n === 5) {
+      var floor = n === 8 ? 440 : 413
+      rect(g, 0, floor, 960, 540 - floor, c[2])
+      if (n === 8) {
+        oval(g, 706, 130, 70, 70, '#ffe7b2')
+        oval(g, 735, 107, 56, 56, c[1])
+        shape(g, [[46,437],[98,191],[480,97],[861,191],[918,437]], 'rgba(205,222,247,0.21)', 3)
+        line(g, [98,191,480,130,861,191], '#a99cc9', 6)
+        for (var k = 1; k < 8; k++) line(g, [95 + k * 94, 200, 49 + k * 108, 436], '#9388b3', 2)
+        for (k = 0; k < 6; k++) star(g, 126 + 126 * k, 166 + 40 * (k % 2), 5, '#ffe4c7')
+      } else {
+        shape(g, [[0,133],[189,135],[156,347],[0,438]], c[3])
+        shape(g, [[960,133],[772,135],[803,347],[960,438]], c[3])
+        shape(g, [[238,440],[392,141],[501,141],[678,440]], 'rgba(255,236,169,0.45)')
+        oval(g, 481, 515, 440, 95, c[3])
+        stripes(g, 466, 'rgba(255,243,207,0.27)')
+        if (n === 5) {
+          for (var s = 0; s < 4; s++) line(g, [77 + 268 * s, 277, 102 + 268 * s, 251], '#a96795', 11)
+        } else {
+          star(g, 109, 247, 42, GOLD); star(g, 843, 247, 42, GOLD)
+        }
       }
-      if (points && one.here) {
-        var at = two ? (i === 0 ? 270 : 690) : 480
-        g.save()
-        // Clip each puppet to its own lane. The camera corner is outside both.
-        var extra = two ? 20 : 0
-        g.beginPath(); g.rect(x - width / 2 - (i === 0 ? extra : 0), 109, width + extra, 313); g.clip()
-        var floor = Math.max(points[11] ? points[11][1] : 479, points[12] ? points[12][1] : 479)
-        var scale = Math.min(0.64, 180 / Math.max(200, floor - 205))
-        g.translate(x - at * scale, 222 - 205 * scale); g.scale(scale, scale)
-        seated(g, points)
-        art.drawPuppet(g, one.slot, points, { face: mood === 2 ? 'wow' : 'happy' })
-        g.restore()
+      return
+    }
+    oval(g, n === 11 ? 481 : 706, n === 11 ? 219 : 133, n === 11 ? 106 : 59, n === 11 ? 106 : 59,
+      n === 1 ? '#ffd3a1' : '#fff1a1')
+    if (n !== 1 && n !== 11) { cloud(g, 135, 155, 1.28); cloud(g, 407, 146, 0.93) }
+    shape(g, [[0,296],[158,212],[285,271],[427,234],[539,278],[744,235],[960,280],[960,540],[0,540]], c[2])
+    if (n === 2 || n === 12 || n === 13 || n === 1) {
+      rect(g, 0, 301, 960, 239, c[2])
+      water(g, 335, 'rgba(238,255,228,0.6)'); water(g, 402, 'rgba(238,255,228,0.39)')
+      shape(g, [[0,462],[149,414],[363,429],[541,507],[732,460],[960,425],[960,540],[0,540]], c[3])
+      if (n === 2) {
+        shape(g, [[0,445],[81,379],[111,431],[178,400],[220,469],[0,501]], '#6fb6a0')
+        shape(g, [[960,437],[879,371],[839,425],[792,401],[731,488],[960,508]], '#74b9a6')
       }
-      if (mood === 1 || mood === 2) {
-        var stamp = mood === 1 ? MINT : CORAL
-        box(g, x - 15, 389, 30, 29, 7, stamp)
-        if (mood === 1) line(g, [x - 7, 402, x - 2, 407, x + 7, 397], INK, 3.2)
-        else line(g, [x - 7, 402, x - 2, 397, x + 1, 407, x + 7, 401], INK, 3.2)
+      if (n === 12) {
+        rect(g, 0, 429, 960, 111, '#cd955f')
+        for (var w = 0; w < 5; w++) line(g, [0, 441 + w * 23, 960, 441 + w * 23], '#a97557', 2)
+      }
+    } else {
+      shape(g, [[0,409],[174,387],[401,420],[609,367],[817,401],[960,373],[960,540],[0,540]], c[3])
+      if (n === 3 || n === 6) {
+        palm(g, 72, 454, 1.54, 1, '#569774'); palm(g, 887, 464, 1.4, -1, '#569774')
+        if (n === 3) {
+          oval(g, 89, 258, 55, 39, '#6fa77d')
+          oval(g, 869, 250, 62, 46, '#6fa77d')
+          for (var m = 0; m < 5; m++) oval(g, 53 + m * 20, 242 + (m % 2) * 31, 9, 12, GOLD)
+        } else {
+          shape(g, [[281,446],[356,376],[398,426],[521,395],[635,455]], '#eca978')
+          line(g, [109,454,248,438,369,449], CREAM, 8)
+        }
+      }
+      if (n === 4) {
+        var goal = '#e9f2d4'
+        for (var net = 0; net < 9; net++) line(g, [179 + net * 76, 252, 161 + net * 80, 471], 'rgba(255,253,221,0.54)', 2)
+        for (net = 0; net < 6; net++) line(g, [174, 261 + net * 40, 792, 261 + net * 40], 'rgba(255,253,221,0.54)', 2)
+        line(g, [164,472,179,247,781,247,797,472], INK, 14)
+        line(g, [164,472,179,247,781,247,797,472], goal, 8)
+        line(g, [0,492,960,492], CREAM, 6)
+      }
+      if (n === 11) stripes(g, 415, 'rgba(255,239,190,0.35)')
+      if (n === 0) {
+        shape(g, [[0,305],[170,262],[322,300],[508,263],[666,305],[960,277],[960,405],[0,405]], '#82d7d5')
+        line(g, [18, 450, 218, 432, 491, 452, 760, 424, 933, 441], '#ffeab0', 13)
       }
     }
   }
 
-  function footer(g, data) {
-    for (var i = 0; i < 5; i++) coconut(g, 51 + 43 * i, 482, 16, i >= data[5], false)
-    star(g, 694, 482, 16, GOLD)
-    kit.write(String(data[6]), 727, 487, 35, CREAM)
-    for (i = 0; i < 10; i++) {
-      var mark = data[9][i], x = 304 + 34 * i
-      box(g, x, 468, 26, 29, 5, mark === 1 ? MINT : mark === 2 ? CORAL : mark === 3 ? '#8ca8a5' : i === data[2] ? GOLD : '#2d565f')
-      if (mark === 1) line(g, [x + 6, 482, x + 11, 487, x + 19, 478], INK, 2.5)
-      if (mark === 2) line(g, [x + 6, 482, x + 11, 477, x + 14, 487, x + 20, 481], INK, 2.5)
-      if (mark === 3) line(g, [x + 7, 483, x + 19, 483], INK, 2.5)
+  // The same pose principles as the camera figures, drawn as a large,
+  // uncluttered silhouette while the word is being read.
+  function model(g, n, x, y, way, motion, slot, size) {
+    var l = [-52, 127], r = [46, 132], down = 0, across = 0
+    if (n === 0) down = 31 * motion
+    if (n === 1) { l = [-66, 77 - 52 * motion]; r = [64, 29 + 48 * motion] }
+    if (n === 2) r = [51, 125 - 136 * motion]
+    if (n === 3) r = [57 - 33 * motion, 132 - 51 * motion]
+    if (n === 4) r = [42 + 48 * motion, 130 - 64 * motion]
+    if (n === 5 || n === 13) across = way * motion * 34
+    if (n === 6) { l = [-65, 112 - 124 * motion]; r = [63, 114 - 125 * motion] }
+    if (n === 7) r = [9 + 76 * motion, 68]
+    if (n === 8) { l = [-57 + 54 * motion, 99]; r = [56 - 54 * motion, 99] }
+    if (n === 9) r = [43 + 44 * motion, 124 - 161 * motion]
+    if (n === 10) r = [56 + 24 * motion, 126 - 55 * motion]
+    if (n === 11) r = [59 - 28 * motion, 152 - 86 * motion]
+    if (n === 12) r = [39 + 42 * motion, 29 - 9 * motion]
+    var p = [[across, 20 + down], [-26 + across, 54 + down], [26 + across, 54 + down],
+      [(l[0] - 28) / 2 + across, (l[1] + 69) / 2 + down], [(r[0] + 28) / 2 + across, (r[1] + 69) / 2 + down],
+      [l[0] + across, l[1] + down], [r[0] + across, r[1] + down],
+      [-20, 122], [20, 122], [-26, 160], [26, 160], [-28, 187], [28, 187]]
+    g.save(); g.translate(x, y); g.scale(size * 0.6, size * 0.6)
+    p = p.map(function (point) { return [point[0] * 1.67, point[1] * 1.67] })
+    art.drawPuppet(g, slot, p)
+    g.restore()
+  }
+
+  function stool(g, p) {
+    var hip = p[7] || p[8], shoulder = p[1] || p[2]
+    if (!hip || !shoulder) return
+    var knee = Math.max(p[9] ? p[9][1] : hip[1], p[10] ? p[10][1] : hip[1])
+    if ((knee - hip[1]) > (hip[1] - shoulder[1]) * 0.52) return
+    var x = p[7] && p[8] ? (p[7][0] + p[8][0]) / 2 : hip[0]
+    var y = hip[1] + 16
+    line(g, [x - 37, y, x - 42, y + 98, x - 33, y + 101], '#533d46', 12)
+    line(g, [x + 37, y, x + 42, y + 98, x + 33, y + 101], '#533d46', 12)
+    line(g, [x - 36, y + 62, x + 36, y + 62], '#765144', 8)
+    oval(g, x, y, 52, 12, '#f5c482', 4)
+  }
+
+  function location(one, i, two) {
+    var p = one.points
+    var base = two ? (i === 0 ? 270 : 690) : 480
+    var x = two ? (i === 0 ? 280 : 665) : 485
+    var y = two ? 269 : 249
+    var floor = p ? Math.max(p[11] ? p[11][1] : 510, p[12] ? p[12][1] : 510) : 510
+    var scale = Math.min(two ? 0.81 : 0.96, (505 - y) / Math.max(245, floor - 205))
+    var head = p && p[0]
+    var hands = p ? [p[5], p[6]].filter(Boolean) : []
+    return {
+      x: x, y: y, base: base, scale: scale, p: p, foot: Math.min(509, y + (floor - 205) * scale),
+      face: head ? [x + (head[0] - base) * scale, y + (head[1] - 205) * scale] : [x, y - 56],
+      hands: hands.map(function (hand) { return [x + (hand[0] - base) * scale, y + (hand[1] - 205) * scale] })
     }
   }
 
-  function parade(g, data, since, still) {
-    var p = still ? 1 : ease(since / 2600)
-    var x = 384 + p * 112, y = 335
-    box(g, 83, 101, 681, 319, 22, '#215057')
-    kit.fit(data[5] === 0 ? 'Coconut snacks!' : 'Coconut parade!', 424, 178, 56, 620, CREAM)
-    box(g, x - 174, y - 37, 348, 61, 13, '#b46a4a')
-    line(g, [x - 169, y - 33, x + 169, y - 33], GOLD, 5)
-    oval(g, x - 118, y + 25, 21, 23, INK); oval(g, x + 118, y + 25, 21, 23, INK)
-    dot(g, x - 118, y + 25, 7, GOLD); dot(g, x + 118, y + 25, 7, GOLD)
-    for (var j = 0; j < 5; j++) {
-      var bob = still ? 0 : Math.sin(since / 260 + j * 0.8) * 7
-      coconut(g, x - 132 + j * 66, y - 54 + bob, 25, j >= data[5], true)
+  function prop(g, n, loc, way, p, elapsed, lane, variant, still, engaged) {
+    var mood = lane[0], progress = lane[1]
+    if (mood === 3) return
+    var calm = still ? 0 : Math.sin(elapsed / 140)
+    var approach = still ? 0.81 : ease(p)
+    var dx = way * (175 - 63 * approach)
+    var y = [145, 438, 294, 180, 310, 232, 280, 271, 228, 245, 272, 430, 430, 443][n]
+    var size = 1.55 + approach * 1.07
+    if (n === 0) {
+      dx = way * (176 - 245 * approach); y = Math.max(140, loc.face[1] - (1 - approach) * 93 - 34)
+      if (variant) toy(g, n, loc.x + dx + way * 155, y - 33, 1.28, 0, p, 0)
     }
-    line(g, [x + 146, y - 38, x + 146, y - 140], CREAM, 4)
-    shape(g, [[x + 147, y - 140], [x + 192, y - 129], [x + 147, y - 116]], CORAL, 2)
+    if (n === 1 && variant && elapsed > 1620 && elapsed < 2240) y -= 14 * calm
+    if (n === 3) {
+      y += 176 * approach
+      if (variant && p < 0.34) y += Math.sin(p / 0.34 * Math.PI) * 52
+    }
+    if (n === 4) y += (variant ? 45 : -48) * (1 - approach)
+    if (n === 5) { dx *= approach * -0.47; if (variant) y += 30 - 78 * approach }
+    if (n === 6) {
+      y -= approxLift(loc, way) * 0.23 + (mood === 1 ? 44 : 0)
+      if (variant && mood === 0) oval(g, loc.x + dx + way * 28, y + 64, 20, 29, '#fff0cc', 3)
+    }
+    if (n === 8) { y += 104 * approach; if (variant) dx += way * calm * 24 }
+    if (n === 9) {
+      y -= approxLift(loc, way) * 0.28
+      if (variant) { star(g, loc.x + dx - 37, y - 61, 13, CREAM); star(g, loc.x + dx + 40, y + 44, 11, GOLD) }
+    }
+    if (n === 10 && variant) {
+      for (var spray = 0; spray < 3; spray++) {
+        var reach = still ? 13 : 13 + 12 * Math.sin(elapsed / 280 + spray)
+        line(g, [loc.x + dx + spray * 14 - 12, y + 15, loc.x + dx + spray * 20 - 16, y + 35 + reach], '#e0fcff', 5)
+      }
+    }
+    if (n === 11 && variant && !mood) {
+      oval(g, loc.x + dx + way * 41, y + 16, 23, 11, '#b6745e', 3)
+      line(g, [loc.x + dx + way * 38, y + 11, loc.x + dx + way * 44, y - 14], CREAM, 6)
+    }
+    if (n === 12) dx += (variant ? -1 : 1) * calm * 10
+    if (n === 13) { dx *= 0.74; y += variant ? calm * 9 : -calm * 5 }
+    if (n === 4 || n === 7 || n === 10 || n === 3) {
+      for (var h = 0; h < loc.hands.length; h++) {
+        var hand = loc.hands[h], gap = hand[0] - (loc.x + dx)
+        if (Math.abs(gap) < 115 && (hand[0] - loc.x) * way > 25 && hand[1] < loc.y + 80) {
+          dx += gap * 0.38 * approach
+          y += (hand[1] - y) * 0.24 * approach
+        }
+      }
+    }
+    var bounce = mood === 1 && !still ? Math.sin(Math.min(1, Math.max(0, elapsed - lane[2]) / 540) * Math.PI) : 0
+    if (mood === 1 && n === 2) {
+      var foam = variant ? '#ffe18e' : '#cdf9ea'
+      for (var b = -2; b <= 2; b++) {
+        dot(g, loc.face[0] + b * 13, loc.face[1] + 32 + (2 - Math.abs(b)) * 13 - bounce * 7, 14, b % 2 ? '#fff8e0' : foam)
+      }
+      return
+    }
+    if (mood === 1 && n === 0) {
+      dx = loc.face[0] - loc.x + way * 15
+      y = loc.face[1] - 65
+      size = 1.46
+    }
+    if (mood === 2 && (n === 3 || n === 4)) y += 61
+    if (engaged && !mood) {
+      var wave = still ? 0.5 : 1 - bound((elapsed - lane[2]) / 530)
+      oval(g, loc.x + dx, y, 62 + 13 * (1 - wave), 54 + 12 * (1 - wave), 'rgba(255,250,217,0.46)')
+      size += wave * 0.19
+    }
+    var tx = loc.x + dx
+    // Keep the flying things under the camera inset on the far right.
+    if (tx > 754 && y < 232) y = 232
+    toy(g, n, tx, y - bounce * 38, size * (1 + bounce * 0.23), mood,
+      n === 1 ? (elapsed >= WAKE || variant && elapsed >= 1740 && elapsed <= 2030 ? 0.8 : 0.17) : p, progress, variant)
+    if (mood === 1 && n !== 2) drops(g, tx, y - 44, '#ffffff')
+    if (mood === 2) drops(g, tx, y - 50, '#ed6846')
   }
+
+  function approxLift(loc, way) {
+    var height = 0
+    for (var i = 0; i < loc.hands.length; i++) {
+      var hand = loc.hands[i]
+      if ((hand[0] - loc.x) * way > 0) height = Math.max(height, loc.y - hand[1])
+    }
+    return height
+  }
+
+  function people(g, now, data, elapsed, still, warmup) {
+    var list = now.people, two = list.length === 2, n = data[0]
+    var progress = bound((elapsed - WORD) / Math.max(2100, (data[15] || data[4]) - WORD))
+    if (data[1] === BOSS) progress = bound(elapsed / Math.max(1750, data[4]))
+    for (var i = 0; i < list.length; i++) {
+      var one = list[i], loc = location(one, i, two)
+      var way = two ? i === 0 ? -1 : 1 : data[7]
+      var lane = data[8][i] || [0, 0, -1]
+      var engaged = lane[0] === 1 && data[1] !== BOSS && data[1] !== REACT && elapsed < data[15]
+      if (engaged) lane = [0, lane[1], lane[2]]
+      g.save()
+      g.beginPath(); g.rect(two && i > 0 ? 480 : 0, 92, two ? 480 : 960, 448); g.clip()
+      oval(g, loc.x, loc.foot - 5, 98 * loc.scale, 14, 'rgba(37,63,71,0.32)')
+      if (!warmup && (n !== 0 && n !== 2 || lane[0] !== 1)) prop(g, n, loc, way, progress, elapsed, lane, data[10], still, engaged)
+      if (loc.p && one.here) {
+        g.save(); g.translate(loc.x - loc.base * loc.scale, loc.y - 205 * loc.scale); g.scale(loc.scale, loc.scale)
+        stool(g, loc.p)
+        art.drawPuppet(g, one.slot, loc.p, { face: !warmup && lane[0] === 2 ? 'wow' : 'happy' })
+        g.restore()
+      }
+      if (!warmup && (n === 0 || n === 2) && lane[0] === 1) prop(g, n, loc, way, progress, elapsed, lane, data[10], still, engaged)
+      if (!warmup && (n === 5 || n === 13)) {
+        var ax = Math.max(70, Math.min(890, loc.x + way * 144))
+        oval(g, ax, 340, 27, 25, CREAM, 3)
+        arrow(g, ax, 340, way > 0 ? 0 : Math.PI, 0.9)
+      }
+      g.restore()
+    }
+  }
+
+  function crowd(g, y, elapsed, energy) {
+    for (var i = 0; i < 9; i++) {
+      var x = 36 + i * 112
+      var bob = energy * Math.abs(Math.sin(elapsed / 265 + 0.42 * i))
+      oval(g, x, y + i % 2 * 18 - bob, 29, 27, i % 2 ? '#c75d78' : '#70568e')
+      eyes(g, x, y - 4 + i % 2 * 18 - bob, false)
+    }
+  }
+
+  function burst(g, x, y, color, time, still) {
+    var p = still ? 0.7 : ease(time)
+    for (var n = 0; n < 8; n++) {
+      var a = Math.PI * n / 4
+      var dx = Math.cos(a), dy = Math.sin(a)
+      line(g, [x + (18 + 32 * p) * dx, y + (18 + 32 * p) * dy, x + (27 + 53 * p) * dx, y + (27 + 53 * p) * dy], color, 5)
+      dot(g, x + (38 + 61 * p) * dx, y + (38 + 61 * p) * dy, 4.2, color)
+    }
+  }
+
+  function finale(g, data, ms, still) {
+    scenery(g, 9, 1)
+    crowd(g, 516, ms, still ? 0 : 17)
+    var p = still ? 0.56 : bound(ms / 4000)
+    var x = -212 + 1345 * p
+    burst(g, 216, 244, '#fff6bc', ms / 2700, still)
+    burst(g, 747, 277, '#fff2d8', ms / 3200, still)
+    kit.fit(data[5] ? 'Coconut parade!' : 'Coconut snacks!', 462, 165, 59, 650, CREAM)
+    box(g, x - 191, 365, 382, 78, 16, '#bf674f')
+    line(g, [x - 182, 374, x + 182, 374], GOLD, 10)
+    oval(g, x - 124, 446, 31, 32, INK); oval(g, x + 124, 446, 31, 32, INK)
+    dot(g, x - 124, 446, 12, GOLD); dot(g, x + 124, 446, 12, GOLD)
+    for (var i = 0; i < Math.max(1, data[5]); i++) {
+      var bob = still ? 0 : -Math.abs(Math.sin(ms / 175 + i * 0.8)) * 24
+      coconut(g, x + (i - (data[5] - 1) / 2) * 68, 342 + bob, 27, data[5] === 0, true)
+    }
+    line(g, [x + 165, 366, x + 165, 244], CREAM, 7)
+    shape(g, [[x + 165,244],[x + 236,268],[x + 165,291]], '#f16982', 4)
+  }
+
+  function hud(g, data, ms, still) {
+    box(g, 19, 17, 300, 64, 31, DEEP)
+    var crackedAt = data[11]
+    for (var i = 0; i < 5; i++) {
+      var t = ms - crackedAt
+      var shake = data[9] === 2 && i === data[5] && t < 410 && !still ? 5 * Math.sin(t / 26) : 0
+      coconut(g, 50 + 46 * i + shake, 49, 19, i >= data[5], true)
+    }
+    kit.write(String(data[6]), 279, 50, 36, CREAM)
+  }
+
+  function blackboard(g, data, word, elapsed, view, still) {
+    var n = data[0], way = view.people === 2 ? -1 : data[7]
+    var span = data[1] === BOSS ? 560 : WORD
+    var progress = bound(elapsed / span)
+    var shrink = still || data[1] === BOSS ? 0 : ease((progress - 0.83) / 0.17)
+    var x = 67 + 143 * shrink, y = 137 - 48 * shrink
+    var width = 701 - 289 * shrink
+    var height = 282 - 206 * shrink
+    if (data[1] === BOSS) { x = 157; y = 119; width = 640; height = 218 }
+    box(g, x + 5, y + 10, width, height, 24, INK)
+    box(g, x, y, width, height, 24, '#fff1cc')
+    var pulse = still || (n === 1 && elapsed >= WAKE) ? 0.92 : ease(progress * 1.8)
+    var size = data[1] === BOSS ? 0.87 : 1.11 - shrink * 0.67
+    var lineY = y + height * 0.51
+    g.save()
+    g.font = '900 ' + Math.round((data[1] === BOSS ? 76 : 104) - 55 * shrink) + 'px sans-serif'
+    g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillStyle = INK
+    g.fillText(word, x + width * 0.37, lineY, width * 0.65)
+    g.restore()
+    var figure = x + width * 0.80
+    model(g, n, figure, lineY - 90 * size, way, pulse, view.slots[0], size)
+    if (data[1] !== BOSS && (n === 0 || n === 2 || n === 7 || n === 13)) {
+      arrow(g, figure - 82 * size, lineY + 41 * size, n === 0 ? Math.PI / 2 : n === 2 ? -Math.PI / 2 : way === 1 ? 0 : Math.PI, size * 0.75)
+    }
+  }
+
+  function upperWord(g, word) {
+    box(g, 375, 22, 214, 57, 26, DEEP)
+    kit.fit(word, 482, 50, 38, 192, CREAM)
+  }
+
+  function wipe(g, ms, from) {
+    if (ms >= 165 || ms < 0 || from <= 0) return
+    var width = 960 * (1 - ease(ms / 165))
+    shape(g, [[0,0],[width,0],[Math.max(0,width - 102),540],[0,540]], '#fff0bd')
+    if (width > 25) shape(g, [[0,0],[width - 24,0],[Math.max(0,width - 126),540],[0,540]], '#ed916e')
+  }
+
+  function back(g) { scenery(g, 12, 0) }
 
   function rest(g, view) {
-    var score = view.score
-    if (score !== null && view.result) {
-      var shells = view.result.shells
-      box(g, 71, 90, 686, 329, 21, '#215057')
-      star(g, 367, 187, 29, GOLD)
-      kit.write(String(score), 450, 190, 94, CREAM)
-      kit.fit(view.line, 414, 253, 39, 630, CREAM)
-      for (var i = 0; i < 5; i++) coconut(g, 287 + i * 64, 326, 24, i >= shells, true)
+    box(g, 73, 97, 693, 314, 34, DEEP)
+    if (view.score !== null && view.result) {
+      kit.write(String(view.score), 420, 191, 97, GOLD)
+      kit.fit(view.line, 421, 259, 44, 630, CREAM)
+      for (var i = 0; i < 5; i++) coconut(g, 284 + i * 68, 333, 25, i >= view.result.shells, true)
     }
+    box(g, 191, 447, 552, 65, 27, DEEP)
     kit.fit(view.last ? 'What a team!' : view.lost ? 'Look at your phones' : 'Tap Play again on a phone',
-      413, 466, 34, 690, CREAM)
+      466, 479, 36, 520, CREAM)
+  }
+
+  function go(g, now) {
+    var data = now.newest
+    if (!data || data.length < 15) return
+    var n = data[0], phase = data[1], elapsed = Math.max(0, now.ms - data[3])
+    var still = now.isStill || kit.still
+    if (now.ms < 0) { scenery(g, n, data[10]); hud(g, data, now.ms, still); return }
+    if (phase === PARADE) {
+      finale(g, data, elapsed, still); hud(g, data, now.ms, still); return
+    }
+    var boss = phase === BOSS || phase === RALLY
+    scenery(g, boss ? 9 : n, data[10])
+    if (boss) {
+      var energy = now.people.reduce(function (sum, one) { return sum + one.moved }, 0)
+      crowd(g, 517, elapsed, still ? 0 : 13 + Math.min(23, energy * 0.14))
+    }
+    if (phase !== DEMO) people(g, now, data, elapsed, still, phase === RALLY)
+    var word = n === 1 && elapsed < WAKE ? 'Move!' : CUE[n]
+    if (phase === RALLY) {
+      upperWord(g, 'Boss!')
+      var rising = Math.floor(bound(elapsed / Math.max(1, BOSS_AT - data[3])) * 4)
+      for (var i = 0; i < 4; i++) {
+        var bob = still ? 0 : Math.abs(Math.sin(elapsed / 210 - i * 0.45)) * 10
+        var x = 378 + i * 68, y = 395 - bob
+        oval(g, x, y, 31, 31, i <= rising ? GOLD : CREAM, 4)
+        if (data[13][i]) toy(g, data[13][i][0], x, y, 0.54, 0, 0, 0)
+      }
+    } else if ((phase === DEMO || phase === BOSS && elapsed < 560) || n === 1 && elapsed >= WAKE && elapsed < WAKE + 590) {
+      var displayTime = n === 1 && elapsed >= WAKE ? elapsed - WAKE : elapsed
+      blackboard(g, data, word, displayTime, now.view, still)
+    } else upperWord(g, word)
+
+    if (phase === BOSS) {
+      for (var j = 0; j < 4; j++) {
+        var beat = data[13][j], fill = beat && beat[1] === 1 ? MINT : beat && beat[1] === 2 ? CORAL : CREAM
+        oval(g, 427 + j * 36, 505, 12, 12, fill, 3)
+      }
+    }
+    if (phase === REACT && data[9] !== 3) {
+      var reaction = Math.max(0, now.ms - data[11])
+      var grow = still ? 1 : 0.94 + 0.14 * Math.sin(Math.min(1, reaction / 310) * Math.PI)
+      var phrase = data[9] === 1 ? HIT_WORD[n] : MISS_WORD[n]
+      if (n === 2 && data[10] && data[9] === 1) phrase = 'Golden beard! +3'
+      g.save(); g.translate(477, 478); g.scale(grow, grow)
+      kit.fit(phrase, 0, 0, 64, 809, data[9] === 1 ? CREAM : '#ffcf96')
+      g.restore()
+    }
+    var faster = (now.ms >= 24000 && now.ms < 25050) || (now.ms >= 49000 && now.ms < 50050)
+    if (faster) {
+      box(g, 603, 22, 176, 54, 26, DEEP)
+      kit.fit('Faster!', 691, 50, 37, 154, GOLD)
+    }
+    if (!still && phase === DEMO) wipe(g, elapsed, data[2])
+    hud(g, data, now.ms, still)
   }
 
   root.HafaBody.add('mix', {
     title: 'Party Mix',
-    mount: function (tools) { kit = tools; art = tools.art },
+    hideTime: true,
+    mount: function (tools) { kit = tools; art = kit.art },
     unmount: function () { kit = art = heard = null },
     begin: function () { heard = null },
     back: back,
     rest: rest,
     demo: function (g, ms, view) {
-      back(g)
-      var cards = [2, 0, 12]
-      for (var i = 0; i < 3; i++) {
-        g.save(); g.translate(86 + i * 290, 96); g.scale(0.83, 0.83)
-        laneCard(g, cards[i], 0, kit.still ? 700 : ms % 3000, -1, 0, view.slots[i % view.slots.length], 0, kit.still)
-        g.restore()
-      }
-      for (i = 0; i < 5; i++) coconut(g, 366 + i * 56, 480, 20, false, true)
+      var n = [2, 0, 12][Math.floor(ms / 2000) % 3]
+      scenery(g, n, 0)
+      blackboard(g, [n, DEMO, 0, 0, 5000, 5, 0, -1], CUE[n], kit.still ? 630 : Math.min(630, ms % 2000), view, kit.still)
+      hud(g, [n, DEMO, 0, 0, 5000, 5, 0], ms, kit.still)
     },
     frame: function (data, time) {
-      if (!data || data.length < 10 || time.ms < 0 || time.isStill) return
-      var n = data[0], phase = data[1], turn = data[2], ms = time.ms - data[3]
-      var wake = n === 1 && phase !== 3 && ms >= 2750
+      if (!data || data.length < 15 || time.ms < 0 || time.isStill) return
+      var n = data[0], phase = data[1], elapsed = time.ms - data[3]
+      var step = data[12], speed = step === 0 ? 594 : step === 1 ? 474 : 372
+      var offset = step === 0 ? 0 : step === 1 ? 24000 : 49000
+      var beat = phase === BOSS ? Math.floor((time.ms - BOSS_AT) / 655) : Math.floor((time.ms - offset) / speed)
       var hits = data[8].filter(function (lane) { return lane[0] === 1 }).length
-      var mood = data[9][turn]
+      var wake = n === 1 && elapsed >= WAKE
       if (heard) {
-        if (heard.phase !== 3 && phase === 3) kit.sound('mixCart')
-        else if (heard.turn !== turn) kit.sound('mixCue')
-        else if (!heard.wake && wake) kit.sound('freeze')
-        else if (hits > heard.hits) kit.sound(CHIME[n])
-        if (heard.turn === turn && heard.mood === 0 && mood === 2) {
-          kit.sound(OOPS[n]); kit.sound('mixCrack')
+        if (phase === PARADE && heard.phase !== PARADE) { kit.sound('mixCart'); kit.sound('keeperCrowd') }
+        if (phase === RALLY && heard.phase !== RALLY || phase === BOSS && heard.phase !== RALLY && heard.phase !== BOSS) {
+          kit.sound('keeperCrowd')
         }
+        if (data[2] !== heard.serial && phase !== PARADE) { kit.sound('mixCue'); kit.sound(CALL[n]) }
+        else if (!heard.wake && wake && phase !== PARADE) kit.sound('freeze')
+        else if (hits > heard.hits && phase !== PARADE) kit.sound(CHIME[n])
+        if (data[9] === 2 && heard.outcome !== 2 && phase !== PARADE) { kit.sound(OOPS[n]); kit.sound('mixCrack') }
+        if (step !== heard.speed) kit.sound('mixRush')
+        if (beat !== heard.beat) kit.sound(beat % 2 === 0 ? 'mixDrum' : 'mixStick')
+      } else if (data[2] === 0 && elapsed < 120) {
+        kit.sound('mixCue'); kit.sound(CALL[n])
       }
-      heard = { turn: turn, phase: phase, wake: wake, hits: hits, mood: mood }
+      heard = { serial: data[2], phase: phase, wake: wake, outcome: data[9], hits: hits, speed: step, beat: beat }
     },
-    draw: function (g, now) {
-      var data = now.newest
-      if (!data || data.length < 10) return
-      back(g)
-      var since = Math.max(0, now.ms - data[3])
-      footer(g, data)
-      if (data[1] === 3) { parade(g, data, since, (now.isStill || kit.still)); return }
-      laneCard(g, data[0], data[1], since, now.people.length === 2 ? -1 : data[7],
-        data[9][data[2]], now.view.slots[0], 1 - (since - 1000) / (data[4] - 1000), (now.isStill || kit.still))
-      stage(g, now, data, since)
-    }
+    draw: go
   })
 }(typeof window !== 'undefined' ? window : this))

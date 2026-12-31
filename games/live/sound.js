@@ -54,7 +54,10 @@
     // Party Mix: the card turns, the coconut cracks, and the cart rolls in.
     mixCue: [['triangle', 410, 590, 0, 105, 0.17], ['sine', 635, 810, 100, 110, 0.14]],
     mixCrack: [['air', 1500, 420, 0, 92, 0.25], ['triangle', 254, 130, 50, 210, 0.19]],
-    mixCart: [['sine', 170, 640, 0, 250, 0.19], ['air', 650, 1200, 160, 320, 0.14]]
+    mixCart: [['sine', 170, 640, 0, 250, 0.19], ['air', 650, 1200, 160, 320, 0.14]],
+    mixDrum: [['sine', 106, 61, 0, 145, 0.19], ['air', 440, 185, 0, 70, 0.07]],
+    mixStick: [['triangle', 590, 340, 0, 72, 0.10], ['air', 2200, 1050, 24, 60, 0.07]],
+    mixRush: [['triangle', 390, 610, 0, 100, 0.2], ['triangle', 610, 810, 120, 95, 0.18], ['air', 900, 2400, 200, 210, 0.15]]
   }
   var SAME_AGAIN_MS = 60
   var MOST_AT_ONCE = 8

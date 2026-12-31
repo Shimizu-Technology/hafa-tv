@@ -19,7 +19,10 @@ function attempt(seed, kind, fps, age, profile, mode = 'honest', count = 1) {
   const see = camera(count)
   const round = begin({ people: count, random })
   const card = round.cards[0]
+  // Every profile gets the same full window here. The round pacing and
+  // shortest live windows are covered separately.
   card.kind = kind
+  card.until = 6_350
   const way = count === 2 ? i === 0 ? -1 : 1 : seed % 2 ? -1 : 1
   card.way = way
   let picture = 0, latest, arrivedAt, next = seed % 37 - 630
