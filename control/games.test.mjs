@@ -843,13 +843,20 @@ test('what each game is played with, by how many and its picture come from the g
   }
   const asked = path => srv.calls.filter(call => call.path === path).length
 
-  const first = await look()
+  // The state doesn't wait for it, so it may come a moment later.
+  const lookFor = async (what, there) => {
+    for (const end = performance.now() + 5_000; performance.now() < end;) {
+      const games = await look()
+      if (there(games)) return games
+    }
+    assert.fail('never came: ' + what)
+  }
+  const first = await lookFor('what it says about each game', games => games.coconut.uses)
   assert.deepEqual(first.coconut, { id: 'coconut', title: 'Game coconut', group: 'everyone', min: 1, max: 8, ok: false, why: 'players', uses: 'phones', plays: '1 to 8 players', alone: true, picture: '/game-icons/coconut.svg' })
   assert.deepEqual([first.match.picture, first.match.alone, first.kites.uses, first.kites.plays], ['/game-icons/match.svg', false, 'camera', '1 or 2 at a time'])
 
   // The new pictures are on their way. A drawing that isn't plain never gets to a page.
-  let games = first
-  while (!games.kites.picture || !asked('/picture/broken')) games = await look()
+  const games = await lookFor('the new pictures', ({ kites, sumo }) => kites.picture && sumo.picture.startsWith('/api/') && asked('/picture/broken'))
   const path = '/api/games/picture/kites?v=' + markOf(Buffer.from(drawing))
   assert.deepEqual([games.kites.picture, games.sumo.picture, games.broken.picture], [path, path.replace('kites', 'sumo'), null])
   const reply = await f.http(path, { cookie: owner.browser })
@@ -862,9 +869,112 @@ test('what each game is played with, by how many and its picture come from the g
   assert.deepEqual(['/shelf', '/picture/kites', '/picture/broken', '/picture/coconut'].map(asked), [1, 1, 1, 0])
   wait = SHELF_MS
   srvOptions.shelf[3].plays = '1 to 6, take turns'
-  await look()
-  assert.equal((await look()).kites.plays, '1 to 6, take turns')
+  await lookFor('the next shelf', ({ kites }) => kites.plays === '1 to 6, take turns')
   assert.deepEqual(['/shelf', '/picture/kites'].map(asked), [2, 1])
+})
+
+// A client alone, on a game server with these games on its shelf. `later()` is when it asks about them again.
+async function shelfClient(t, pictures, { marks = {}, icons = new Map(), commandTimeoutMs = 1_000 } = {}) {
+  const config = gamesConfiguration()
+  const ids = Object.keys(pictures)
+  const about = id => ({ id, uses: 'phones', count: '1 to 8', plays: '1 to 8 players', alone: true, picture: marks[id] ?? markOf(Buffer.from(pictures[id])) })
+  const shelf = ids.map(about)
+  const srv = await createFakeGameServer(config.gamesDir, { chosen: ids[0], catalog: ids.map(id => [id, 'A game', 'everyone', 1, 8, []]), shelf, pictures })
+  t.after(() => srv.close())
+  let wait = 0
+  const games = createGamesClient(config, { commandTimeoutMs, pollMs: 1, icons, now: () => performance.now() + wait })
+  t.after(() => games.close())
+  const addresses = async () => Object.fromEntries((await games.readState()).state.games.map(({ id, picture }) => [id, picture]))
+  return {
+    srv, games, shelf, addresses,
+    later: () => { wait += SHELF_MS },
+    asked: path => srv.calls.filter(call => call.path === path).length,
+    async until(what, check) {
+      for (const end = performance.now() + 5_000; performance.now() < end; await delay(5)) if (await check()) return
+      assert.fail('never came: ' + what)
+    }
+  }
+}
+const DRAWING = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"><path d="M0 0"/></svg>'
+const drawn = n => DRAWING.replace('M0 0', 'M0 ' + n)
+const addressOf = (id, svg) => '/api/games/picture/' + id + '?v=' + markOf(Buffer.from(svg))
+
+test('the state and every command go on while the shelf or a picture gets no answer, and the next picture still comes', { timeout: 20_000 }, async t => {
+  const pictures = { kites: drawn(1), reef: drawn(2) }
+  const f = await shelfClient(t, pictures)
+  let dead = '/shelf'
+  f.srv.setHandler(({ path }) => path === dead)
+
+  let began = performance.now()
+  assert.equal((await f.games.readState()).available, true)
+  assert.ok(performance.now() - began < 500, 'the state waited for the shelf')
+  await f.until('the shelf being asked for', () => f.asked('/shelf') === 1)
+
+  await delay(1_100) // It gives up, and asks again later.
+  dead = '/picture/kites'
+  f.later()
+  await f.until('a picture being asked for', async () => { await f.games.readState(); return f.asked('/picture/kites') })
+  // All three places for commands and the one for the state are free, while that picture hangs.
+  const held = []
+  f.srv.setHandler((entry, res) => {
+    if (entry.path === '/choose') held.push(() => sendJson(res, 200, f.srv.games.state()))
+    return entry.path === '/choose' || entry.path === dead
+  })
+  const commands = ['kites', 'reef', 'kites'].map(game => f.games.send('choose', { game }))
+  await f.until('all three commands', () => held.length === 3)
+  began = performance.now()
+  assert.equal((await f.games.readState()).available, true)
+  assert.ok(performance.now() - began < 500, 'the state waited for a picture')
+  for (const release of held) release()
+  await Promise.all(commands)
+
+  // It is passed over, and tried again with a later look.
+  await f.until('the next picture', async () => (await f.addresses()).reef === addressOf('reef', pictures.reef))
+  assert.deepEqual([(await f.addresses()).kites, f.asked('/picture/kites')], [null, 1])
+  f.srv.setHandler(null)
+  f.later()
+  await f.until('the picture that failed', async () => (await f.addresses()).kites === addressOf('kites', pictures.kites))
+  assert.equal(f.asked('/picture/reef'), 1)
+})
+
+test('only a drawing with something in it and the very mark the shelf names is used, and the own one until it is here', { timeout: 20_000 }, async t => {
+  const empty = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"><g fill="#fff"></g></svg>'
+  const own = Buffer.from(drawn(9))
+  const pictures = { other: drawn(1), empty, reef: drawn(2), kites: drawn(3) }
+  const f = await shelfClient(t, pictures, { marks: { other: '0'.repeat(16) }, icons: new Map(['other', 'empty', 'reef'].map(id => [id, own])) })
+  const reef = f.shelf.find(game => game.id === 'reef')
+  await f.until('the pictures', async () => (await f.addresses()).kites === addressOf('kites', pictures.kites))
+  assert.deepEqual([f.asked('/picture/other'), f.asked('/picture/empty')], [1, 1])
+  assert.deepEqual(await f.addresses(), {
+    other: '/game-icons/other.svg', empty: '/game-icons/empty.svg', reef: addressOf('reef', pictures.reef), kites: addressOf('kites', pictures.kites)
+  })
+  assert.deepEqual([f.games.picture('other'), f.games.picture('empty')], [null, null])
+
+  // Another one there: the own copy, or none, until it's here.
+  let release
+  f.srv.setHandler(({ path }, res) => path === '/picture/reef' && new Promise(resolve => {
+    release = () => { sendJson(res, 200, { svg: pictures.reef }); resolve(true) }
+  }))
+  pictures.reef = drawn(4)
+  reef.picture = markOf(Buffer.from(pictures.reef))
+  f.later()
+  await f.until('the new one being asked for', async () => { await f.games.readState(); return release })
+  assert.deepEqual([(await f.addresses()).reef, f.games.picture('reef')], ['/game-icons/reef.svg', null])
+  release()
+  await f.until('the new one', async () => (await f.addresses()).reef === addressOf('reef', pictures.reef))
+
+  // None there any more.
+  reef.picture = f.shelf.find(game => game.id === 'kites').picture = null
+  f.later()
+  await f.until('the next shelf', async () => (await f.addresses()).kites === null)
+  assert.deepEqual([(await f.addresses()).reef, f.games.picture('reef'), f.games.picture('kites')], ['/game-icons/reef.svg', null, null])
+})
+
+test('a shelf of 64 games with the longest names is read', { timeout: 20_000 }, async t => {
+  const f = await shelfClient(t, Object.fromEntries(Array.from({ length: 64 }, (_, n) => ['g'.repeat(18) + String(n).padStart(2, '0'), DRAWING])))
+  assert.ok(Buffer.byteLength(JSON.stringify({ games: f.shelf })) > MAX_RESPONSE_BYTES)
+  f.srv.setHandler(({ path }, res) => path.startsWith('/picture/') && (sendJson(res, 400, {}), true))
+  await f.until('the shelf', async () => (await f.games.readState()).state.games.every(game => game.uses === 'phones'))
 })
 
 test('a game in the list always has a picture on the family page', async () => {

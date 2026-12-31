@@ -4,7 +4,8 @@
 // removes only this account's own stale socket, creates `control.sock` with
 // mode 0660 before anyone can connect, and serves plain HTTP/1.1 with one
 // request per connection, a 2 s hard deadline, 1 KiB request cap, 8 KiB
-// response cap, exact JSON keys, and at most 4 simultaneous connections.
+// response cap (more for the shelf and a picture), exact JSON keys, and at most 5
+// simultaneous connections: 4 for the state and commands, 1 for the shelf and the pictures.
 
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -23,10 +24,11 @@ import { byPlace, factsOf } from './shelf.mjs'
 export const CONTROL_SOCKET_NAME = 'control.sock'
 export const CONTROL_DIR_MODE = 0o750
 export const CONTROL_SOCKET_MODE = 0o660
-export const CONTROL_MAX_CONNECTIONS = 4
+export const CONTROL_MAX_CONNECTIONS = 5
 export const CONTROL_TIMEOUT_MS = 2_000
 export const CONTROL_MAX_REQUEST_BYTES = 1024
 export const CONTROL_MAX_RESPONSE_BYTES = 8 * 1024
+export const CONTROL_MAX_SHELF_BYTES = 16 * 1024 // What it says about 64 games.
 export const CONTROL_MAX_PICTURE_BYTES = 128 * 1024 // One game's picture, as text in JSON.
 
 const SOCKET_UMASK = 0o117
@@ -433,7 +435,7 @@ export async function startControlLink({
     // The same for what each game is played with and by how many, and for a game's picture: a control page from before
     // doesn't ask.
     if (path === '/shelf' && req.method === 'GET' && !hasIncomingBody(req)) {
-      sendJson(req, res, 200, buildShelf({ games, pictures }))
+      sendJson(req, res, 200, buildShelf({ games, pictures }), false, CONTROL_MAX_SHELF_BYTES)
       return
     }
     if (path.startsWith('/picture/') && req.method === 'GET' && !hasIncomingBody(req)) {

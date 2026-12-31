@@ -12,6 +12,7 @@ const MAX_ICON_BYTES = 64 * 1024
 const ID = /^[a-z][a-z0-9-]{1,19}$/
 const SHAPES = 'svg|g|path|circle|ellipse|rect|line|polygon|polyline'
 const DRAWING = new RegExp(`^<svg [^>]*>(?:\\s|</?(?:${SHAPES})(?:\\s+[a-zA-Z][a-zA-Z0-9-]*="[^"<>&]*")*\\s*/?>)*</svg>\\s*$`)
+const SHAPE = /<(?:path|circle|ellipse|rect|line|polygon|polyline)\s+[a-zA-Z]/ // Without one there's nothing to see.
 const REACHES_OUT = /[\s:](?:on[a-z]*|style|href)\s*=|url\s*\(|javascript:/i
 
 // The mark the games service gives a picture, to tell whether it's the one there is here (buildShelf in games/control-link.mjs).
@@ -20,7 +21,7 @@ export const markOf = bytes => createHash('sha256').update(bytes).digest('hex').
 // Shapes only: nothing that runs, loads something else or holds text.
 export function isPlainDrawing(bytes) {
   const text = bytes.toString('utf8')
-  return bytes.length <= MAX_ICON_BYTES && DRAWING.test(text) && !REACHES_OUT.test(text)
+  return bytes.length <= MAX_ICON_BYTES && DRAWING.test(text) && SHAPE.test(text) && !REACHES_OUT.test(text)
 }
 
 // A picture that's missing or odd is left out, and its card shows a letter. The page never depends on them.

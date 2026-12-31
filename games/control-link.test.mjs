@@ -25,6 +25,7 @@ import {
   CONTROL_MAX_CONNECTIONS,
   CONTROL_MAX_REQUEST_BYTES,
   CONTROL_MAX_RESPONSE_BYTES,
+  CONTROL_MAX_SHELF_BYTES,
   CONTROL_SOCKET_MODE,
   CONTROL_SOCKET_NAME,
   buildControlState,
@@ -209,7 +210,7 @@ const change = hub => ({ game, key, value }) =>
   hub.dispatch(key === undefined ? { type: 'choose', game } : { type: 'set-up', game, key, value })
 
 // A room, its hub and a real control socket, on a clock the test holds.
-async function openLink(t, { players = 0, getFar, ...options } = {}) {
+async function openLink(t, { players = 0, getFar, pictures, ...options } = {}) {
   let now = 50_000
   const make = id => createRoom({
     now, id, random: mulberry32(314), packs: [makeKidsPack(), makeWordsPack()], ...options,
@@ -225,6 +226,7 @@ async function openLink(t, { players = 0, getFar, ...options } = {}) {
     getSettings: () => room.getState().settings,
     changeSetting: change(hub),
     ...(getFar && { getFar }),
+    ...(pictures && { pictures }),
   })
   t.after(() => link.close())
   const seat = i => hub.join(hashToken(`tok-${i}`), room.getState().code, `avatar-0${i}`)
@@ -956,7 +958,7 @@ test('TV mode: what a game has asked is kept for the next room after End game, a
   for (const word of [shown, ...second, '"used"']) assert.equal(text.includes(word), false)
 })
 
-test('control socket limits: max 4 connections, 1 request per connection, 2 s timeout, 8 KiB response cap, and stuck control clients never delay phones or TV', async t => {
+test('control socket limits: max 5 connections, 1 request per connection, 2 s timeout, 8 KiB response cap, and stuck control clients never delay phones or TV', async t => {
   const daemon = makeFakeDaemon()
   await daemon.start()
   t.after(() => daemon.close())
@@ -990,7 +992,7 @@ test('control socket limits: max 4 connections, 1 request per connection, 2 s ti
 
   const sockPath = srv.controlSocket
 
-  // 1. Hold 4 silent/stuck connections open (filling all 4 slots).
+  // 1. Hold 5 silent/stuck connections open (filling all 5 slots).
   const stuck = []
   for (let i = 0; i < CONTROL_MAX_CONNECTIONS; i++) {
     const s = createConnection(sockPath)
@@ -1000,8 +1002,8 @@ test('control socket limits: max 4 connections, 1 request per connection, 2 s ti
   }
   t.after(() => { for (const s of stuck) s.destroy() })
 
-  // 2. A 5th connection while 4 are active is closed immediately with no response bytes.
-  const fifth = await new Promise(resolve => {
+  // 2. A 6th connection while 5 are active is closed immediately with no response bytes.
+  const sixth = await new Promise(resolve => {
     const s5 = createConnection(sockPath)
     let receivedBytes = 0
     s5.on('data', chunk => { receivedBytes += chunk.length })
@@ -1009,10 +1011,10 @@ test('control socket limits: max 4 connections, 1 request per connection, 2 s ti
     s5.on('error', () => {})
     s5.write('GET /state HTTP/1.1\r\nHost: localhost\r\n\r\n')
   })
-  assert.equal(fifth.closed, true)
-  assert.equal(fifth.receivedBytes, 0)
+  assert.equal(sixth.closed, true)
+  assert.equal(sixth.receivedBytes, 0)
 
-  // 3. While all 4 control sockets are stuck, phones and TV respond immediately without delay!
+  // 3. While all 5 control sockets are stuck, phones and TV respond immediately without delay!
   const t0 = performance.now()
   const [phoneRes, tvRes] = await Promise.all([
     guestSend('/api/session', { method: 'POST' }),
@@ -1023,7 +1025,7 @@ test('control socket limits: max 4 connections, 1 request per connection, 2 s ti
   assert.equal(tvRes.status, 200)
   assert.ok(elapsed < 200, `Phone/TV delayed by stuck control clients (${elapsed} ms)`)
 
-  // 4. All 4 stuck control clients are forcibly closed by the timeout.
+  // 4. All 5 stuck control clients are forcibly closed by the timeout.
   await Promise.all(stuck.map(s => (s.destroyed || s.closed ? Promise.resolve() : once(s, 'close'))))
 
   // 5. After stuck clients close, control socket serves requests cleanly again, one request per connection.
@@ -1289,6 +1291,16 @@ test('control socket: places by points, Remove in the results, and a game withou
   const seated = [1, 2, 3, 4].map(n => [`p${n}`, null, null])
   assert.deepEqual([rows(quiet.started), rows(quiet.over)], [seated, seated])
   assert.deepEqual(Object.keys(quiet.over.data.room.players[0]), Object.keys(over.data.room.players[0]))
+})
+
+test('control socket: a shelf of 64 games with the longest names fits in its answer', async t => {
+  const modules = Array.from({ length: 62 }, (_, i) => ({ ...sample, manifest: { ...sample.manifest, id: `${'g'.repeat(17)}-${10 + i}` } }))
+  const link = await openLink(t, { modules, pictures: new Map(modules.map(({ manifest }) => [manifest.id, '<svg/>'])) })
+  const { status, data } = await link.call('/shelf')
+  assert.deepEqual([status, data.games?.length], [200, 64])
+  const size = games => Buffer.byteLength(JSON.stringify({ games }))
+  assert.ok(size(data.games) > CONTROL_MAX_RESPONSE_BYTES)
+  assert.ok(size(data.games.map(game => ({ ...game, plays: '1 to 6, take turns' }))) < CONTROL_MAX_SHELF_BYTES)
 })
 
 test('the largest answer, TV view and phone view there can be, with 12 new games beside the older two', () => {
