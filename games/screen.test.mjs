@@ -129,6 +129,7 @@ function makeHarness({ allowedPeer = peer => peer.startsWith('192.0.2.') && peer
       host = ORIGIN.host,
       body,
       rawBody,
+      onRead, // Before its body is all here.
       headers = {},
     } = opts
     const origin = Object.hasOwn(opts, 'origin') ? opts.origin : (method === 'POST' ? ORIGIN.origin : undefined)
@@ -137,7 +138,7 @@ function makeHarness({ allowedPeer = peer => peer.startsWith('192.0.2.') && peer
       : body !== undefined
         ? Buffer.from(JSON.stringify(body), 'utf8')
         : null
-    const req = Readable.from(bodyBuf ? [bodyBuf] : [])
+    const req = Readable.from(bodyBuf ? (async function* () { onRead?.(); yield bodyBuf })() : [])
     req.method = method
     req.url = path
     req.complete = true
@@ -430,6 +431,13 @@ test('how a game went: four numbers from the signed-in TV make one line, and nob
   assert.equal(await went(streamKey), 200)
   assert.equal(await went(streamKey), 404) // Once a game.
   assert.deepEqual(lines, ['gamesTvWent:bowling:frames=2964:median=17:p95=18:light=0'])
+  played = {}
+  // The numbers are of the game that was on when the TV began to say them.
+  const next = makeHarness({ report: line => line.startsWith('gamesTvWent') && lines.push(line), played: () => played })
+  const nextKey = (await next.openAndActivate(ATTEMPT_1)).streamKey
+  played = { game: { kind: 'bowling' } }
+  assert.equal((await next.call(`/went/${nextKey}`, { method: 'POST', body: numbers, onRead: () => { played = { game: { kind: 'draw' } } } })).status, 200)
+  assert.equal(lines.at(-1), 'gamesTvWent:bowling:frames=2964:median=17:p95=18:light=0')
   played = {}
   // It never ends anything.
   assert.equal((await h.call(`/stream/${streamKey}`)).status, 200)

@@ -119,6 +119,7 @@ export function createPartyHandler({
         }
         if (expect) res.writeContinue?.()
         const isWent = path === '/went' // How a game went on this screen: went.mjs.
+        const wentGame = isWent ? gameOf(hub.getRoom()) : null // Now: the next game can begin before the numbers are here.
         const data = await readJsonBody(req, {
           allowEmpty: false,
           ...(isWent && { allowAnyJson: true }),
@@ -127,7 +128,7 @@ export function createPartyHandler({
         })
         if (res.destroyed || req.socket?.destroyed) return { isStream: false }
         if (isWent) {
-          if (!went(gameOf(hub.getRoom()), data)) throw new HttpError(400, 'invalid-numbers')
+          if (!went(wentGame, data)) throw new HttpError(400, 'invalid-numbers')
           writeJson(res, 200, {})
           return { isStream: false }
         }

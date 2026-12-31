@@ -379,8 +379,9 @@ export function createTvScreenController({
       const site = req.headers['sec-fetch-site']
       if (req.method !== 'POST' || (site !== undefined && site !== 'same-origin') || req.headers.origin !== origin.origin || !isOurs()) return deny(req, res)
       if (expect) res.writeContinue?.()
+      const game = gameOf(hub.getRoom?.()) // Now: the next one can begin before the numbers are here.
       const numbers = await readJsonBody(req, { allowEmpty: false, allowAnyJson: true, maxBytes: WENT_MAX_BYTES, timeoutMs: bodyTimeout }).catch(() => null)
-      if (!isOurs() || !went(gameOf(hub.getRoom?.()), numbers)) return deny(req, res)
+      if (!isOurs() || !went(game, numbers)) return deny(req, res)
       res.writeHead(200, { 'Content-Type': 'application/json' })
       res.end('{}')
       return { isStream: false }

@@ -635,6 +635,7 @@
       goodAt = []
       isBack = false
       gap = 66
+      legsAt = -Infinity
       seatVotes = 0
       self.pose = null
       self.sits = false

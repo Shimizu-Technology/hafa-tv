@@ -542,8 +542,8 @@
     g.globalAlpha = 1
   }
 
-  function sayCard(view, values, all) {
-    var phase = values[0], row = values[1], frameNo = values[2], d = values[3], cards = values[6]
+  function sayCard(view, values, all, row) {
+    var phase = values[0], frameNo = values[2], d = values[3], cards = values[6]
     var num = d[10]
     var name = all[row].name
     var mine = cards[row]
@@ -830,6 +830,7 @@
     var at = now.at
     if (!d || !cards || !cards[row]) { scene(g, 0, at); alive(g, at); front(g, at); return }
     if (!play) anew()
+    if (phase === FINISH && cards[play.row]) row = play.row // Whoever rolled last stays there for the end.
     var all = bowlers(now.view)
     var dt = clamp(at - (play.before === null ? at : play.before), 0, 100)
     play.before = at
@@ -923,7 +924,9 @@
     if (kit.still) play.here = 1
     else play.here = clamp(play.here + (aim || isSaved || phase === ROLL && bz > 3.4 || close > 0.22 ? -dt / 130 : dt / 260), 0, 1)
     var enter = kit.still ? 1 : out((at - play.since) / 620)
-    var hand = bowler(g, now.people[0], all[row].slot, d, at, enter, play.here * clamp(enter * 1.7 - 0.2, 0, 1), face)
+    // One after the other: two animals that melt into each other are neither.
+    var arrives = enter < 1 ? clamp(enter * 1.7 - 0.2, 0, 1) * kit.comes() : 1
+    var hand = bowler(g, now.people[0], all[row].slot, d, at, enter, play.here * arrives, face)
     if (hand && phase < ROLL) {
       play.hand = hand
       if (phase === NEXT) play.tookAt = null
@@ -949,7 +952,7 @@
     var isNear = close > 0.35 || kit.still
     var isCalled = isSaved || isNear && (strikeAge >= 0 || phase === REACT) || strikeAge >= 0 && phase === ROLL
     var words = play.here * kit.comes()
-    if (!isCalled && words > 0 && !(phase === REACT && at - play.saidAt < 700)) column(g, sayCard(now.view, values, all), words)
+    if (!isCalled && words > 0 && !(phase === REACT && at - play.saidAt < 700)) column(g, sayCard(now.view, values, all, row), words)
     if (d[6] === 2 && (phase === SETTLE || phase === AIM)) coach(g, all[row].slot, play.who.sits, at)
     if (!isCalled) return
     if (isSaved) shout(g, 'Back in!', 'What a bounce', at - play.savedAt)
@@ -1086,23 +1089,33 @@
     O(g, x, y, wide / 2, 14, isFirst ? '#ffd09a' : '#d9b6ba', '#603f4c', 3)
   }
 
+  function scoresOf(list) { return list.map(function (one) { return one.score }).sort(function (a, b) { return a - b }).join() }
+
   // Best first. The last view of the game knows it all. Without one, on a page that came later, the line of the results does.
   function endOf(view, last) {
     var from = last && last.result ? last : view.result ? view : null
+    var said = String(view.moment && view.moment.text || '').split(/\s+\u00b7\s+/).map(function (part) {
+      var found = /^(.*) (\d+)$/.exec(part)
+      return found && { name: found[1], score: Number(found[2]), slot: null }
+    }).filter(Boolean)
     var list
+    // Skipped before anybody rolled, there are no scores yet.
     if (from) {
-      list = bowlers(from).map(function (one, i) { return { name: one.name, slot: one.slot, score: from.result.scores[i] || 0 } })
-    } else {
-      var seats = view.standings || []
+      list = bowlers(from).map(function (one, i) { return { name: one.name, slot: one.slot, score: from.result.scores && from.result.scores[i] || 0 } })
+      // The last rolls can have been missed.
+      if (said.length && scoresOf(list) !== scoresOf(said)) from = null
+    }
+    if (!from) {
       var taken = {}
-      list = String(view.moment && view.moment.text || '').split(/\s+\u00b7\s+/).map(function (part) {
-        var found = /^(.*) (\d+)$/.exec(part)
-        if (!found) return null
-        var slot = null
-        seats.forEach(function (seat) { if (kit.name(seat) === found[1] && seat.colorSlot >= 0) slot = seat.colorSlot % 8 })
-        if (slot !== null) taken[slot] = true
-        return { name: found[1], score: Number(found[2]), slot: slot }
-      }).filter(Boolean)
+      list = said
+      // Two can have the same name, so each place is for one of them, and their points say whose it is.
+      ;(view.standings || []).forEach(function (seat) {
+        if (!(seat.colorSlot >= 0)) return
+        var theirs = list.filter(function (one) { return one.slot === null && one.name === kit.name(seat) })
+        var same = theirs.filter(function (one) { return one.score === parseInt(seat.note, 10) })
+        var one = same[0] || (typeof seat.note === 'string' ? null : theirs[0])
+        if (one) taken[one.slot = seat.colorSlot % 8] = true
+      })
       list.forEach(function (one) {
         for (var n = 0; one.slot === null && n < 8; n++) if (!taken[n]) { one.slot = n; taken[n] = true }
       })
@@ -1119,7 +1132,7 @@
   var end = null // The drums and names, painted once for each result.
   function results(g, view, at, last) {
     // What stood there before the page had its buttons goes on, and doesn't come a second time.
-    ending(g, view, at + restFor, endOf(view, last), view.moment ? view.moment.title : null, view.endMessage || '', true, last && last.result || view.result)
+    ending(g, view, at + (last ? restFor : 0), endOf(view, last), view.moment ? view.moment.title : null, view.endMessage || '', true, last && last.result || view.result)
   }
 
   function ending(g, view, at, list, title, note, hasButtons, result) {
@@ -1129,7 +1142,7 @@
     // All of them can have rolled to the end and hit nothing. A page that came later only has the title to go by.
     var none = !best && (result ? !result.rolls : title === 'See you at the lane!')
     var isDone = !result || result.done !== false
-    if (!title) title = !isDone ? 'Score so far' : none ? 'See you at the lane!' : tie ? 'Tie for first!' : list[0].name + ' wins!'
+    if (!title) title = none ? 'See you at the lane!' : !isDone ? 'Score so far' : tie ? 'Tie for first!' : list[0].name + ' wins!'
     var isWin = / wins!$/.test(title)
     var isWide = many > 3
     // Up to three stand beside the title, and more have the whole width under it.

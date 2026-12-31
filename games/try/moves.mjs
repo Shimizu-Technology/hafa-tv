@@ -83,6 +83,7 @@ try {
     for (const picture of await page.run(`paintSome(${from}, ${Math.min(all, from + 60)})`)) if (!film.stdin.write(Buffer.from(picture, 'base64'))) await once(film.stdin, 'drain')
   }
   film.stdin.end()
-  await once(film, 'close')
+  const [code, signal] = await once(film, 'close')
+  if (code !== 0) throw new Error(`ffmpeg ended with ${signal ?? code}, so ${out} isn't whole`)
   console.log(`${out}: ${moves.length} moves, ${all / 60} s`)
 } finally { for (const run of after.reverse()) await run() }

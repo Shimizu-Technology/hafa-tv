@@ -136,6 +136,16 @@ test('it sits down when they do, and one wrong look isn’t enough', () => {
   assert.equal(follow(() => moved(STAND, { 9: null, 10: null }), 10).one.sits, false)
 })
 
+test('the next one starts from nothing: whether the one before had legs in the picture says nothing about them', () => {
+  const half = moved(STAND, { 7: null, 8: null, 9: null, 10: null, 11: null, 12: null })
+  const sitsAtOnce = one => { one.see(half, 1_017); return one.sits }
+  const again = story.follower()
+  for (let at = 0; at <= 1_000; at += 17) again.see(STAND, at)
+  assert.equal(again.sits, false)
+  again.forget()
+  assert.deepEqual([sitsAtOnce(again), sitsAtOnce(story.follower())], [true, true])
+})
+
 test('whoever leaves the picture fades, and so does whoever comes back', () => {
   const one = story.follower()
   let before = 0
@@ -298,6 +308,25 @@ test('one tune at a time, also when the sound goes off and on again at once, and
     goOn(200)
     assert.equal(heard().length, 1)
   }
+})
+
+test('the results get the last view of their own game, and never one of the game before', () => {
+  const own = vm.createContext({ console, performance: { now: () => 0 }, requestAnimationFrame: () => 1, cancelAnimationFrame() {} })
+  own.HafaBody = { add: (_, game) => { own.theirs = game } }
+  for (const file of FILES) vm.runInContext(read(file), own)
+  const g = new Proxy({ canvas: { width: 1280, height: 720 } }, { get: (all, key) => all[key] ?? (() => {}), set: () => true })
+  const got = []
+  own.HafaStory.add('try', { title: 'Try', mount() {}, results: (_, view, at, last) => got.push(last && last.name) })
+  const ctx = { reducedMotion: true, canvas: () => g }
+  own.theirs.look.open(g, ctx)
+  own.theirs.mount()
+  own.theirs.view({ step: 'rest', stageNumber: 7, name: 'this one' })
+  for (const stageNumber of [8, 16]) { // Eight comes right after it. In between sixteen and that there was a whole game.
+    own.theirs.results.mount({}, ctx)
+    own.theirs.results.update({ stageNumber })
+    own.theirs.results.unmount()
+  }
+  assert.deepEqual(got, ['this one', null])
 })
 
 // --- Who gets it ---

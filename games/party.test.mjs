@@ -205,7 +205,18 @@ test('party screen enforces Host, Origin, security headers, fixed assets, reload
   assert.equal(await wentWith([100, 17, 'Ana', 0]), 400)
   assert.equal(await wentWith([100, 17, 18, 0]), 200)
   assert.equal((await sendHttp(port, '/went')).status, 405)
-  assert.deepEqual(reports.filter(line => line.startsWith('gamesTvWent')), ['gamesTvWent:bowling:frames=100:median=17:p95=18:light=0'])
+  // Its numbers are of the game that was on when it began to say them, even if the next one starts before they're all here.
+  const slow = httpRequest({ host: '127.0.0.1', port, path: '/went', method: 'POST', headers: { Host: `127.0.0.1:${port}`, Origin: ownOrigin, 'Content-Type': 'application/json', 'Content-Length': '14' } })
+  await new Promise(resolve => setTimeout(resolve, 3_050)) // Once a game: went.mjs.
+  slow.write('[100,')
+  await new Promise(resolve => setTimeout(resolve, 100))
+  played = { game: { kind: 'draw' } }
+  slow.end('17,18,0] ')
+  const [slowly] = await once(slow, 'response')
+  slowly.resume()
+  assert.equal(slowly.statusCode, 200)
+  assert.equal(reports.filter(line => line.startsWith('gamesTvWent:draw')).length, 0)
+  assert.deepEqual(reports.filter(line => line.startsWith('gamesTvWent')), Array(2).fill('gamesTvWent:bowling:frames=100:median=17:p95=18:light=0'))
   played = {}
 
   // Open stream, receive room + state.

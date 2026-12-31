@@ -5,7 +5,7 @@
  *     back(g, at)                the place, for whatever the shared part writes over it
  *     demo(g, ms, view), draw(g, now), rest(g, view, at)     as in any body game
  *     frame, view, begin, unmount                            the same
- *     results(g, view, at, last) the end of the game, under the page's buttons. `last` is the last view of the game, or null
+ *     results(g, view, at, last) the end of the game, under the page's buttons. `last` is the last view of this game, or null
  *     tune                       its music: { file, from, long }, in seconds. It has to go on past both ends of that part
  *     sounds                     its own sounds: { file, clips: { name: [from s, for s, how loud, 'the TV\'s own'] } }. 1 is as loud
  *                                as anything may be here, whatever the file has. "How loud" below is the only place that says it
@@ -529,7 +529,9 @@
       if (light.drew(now()) && light.step() === STEPS) setSize(g, STEPS)
       followMusic()
       whole(g, light.step())
+      // The line can have been away for the end of this game, or for all of the next one. Then it's an older one's.
       var last = lastView()
+      if (last && last.stageNumber !== view.stageNumber - 1) last = null
       game.results(g, view, kit.still ? 60000 : now() - began, last)
       melt(g)
       loop = requestAnimationFrame(again)

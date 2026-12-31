@@ -18,12 +18,12 @@ HafaStory.add('bowling', {
   demo: function (g, ms, view) {},          // the title
   draw: function (g, now) {},               // the game
   rest: function (g, view, at) {},          // between two rounds
-  results: function (g, view, at, last) {}, // the end. `last` is the last view of the game, or null
+  results: function (g, view, at, last) {}, // the end. `last` is the last view of this game, or null
   frame: function (values) {}               // each time the numbers come: for sounds
 })
 ```
 
-`stage.js` has the whole list at its top. Everything is drawn in units of 1280 by 720, and the picture is the whole screen. The camera's part (set-up, "I see you!", its small picture, "Step back") comes from `games/body/` and puts on the look by itself.
+`stage.js` has the whole list at its top. Everything is drawn in units of 1280 by 720, and the picture is the whole screen. The camera's part (set-up, "I see you!", its small picture, "Step back") comes from `games/body/` and puts on the look by itself, also while the house's camera is asked for. Only the cards for setting a camera up have the page's own look.
 
 A game brings its place, its things and its moments. The rest is here:
 
@@ -43,19 +43,21 @@ A game brings its place, its things and its moments. The rest is here:
 
 **Shadows.** Everything that stands on something has a soft one under it. It gets smaller when the thing leaves the ground.
 
-**Figures.** Whoever plays has the animal and the shirt of their seat: `HafaStory.figure(slot)`. Their arms are theirs. A game may add to the legs and the body for a moment, as Bowling does at a throw, but the camera's arms come back by themselves. Give the joints to one `follower()` for each person, and draw its `pose`. It smooths, fills in what the camera didn't see, and sits down when they do. Never draw the joints themselves.
+**Figures.** Whoever plays has the animal and the shirt of their seat: `HafaStory.figure(slot)`. Their arms are theirs. A game may add to the legs and the body for a moment, as Bowling does at a throw, but the camera's arms come back by themselves. Give the joints to one `follower()` for each person, and draw its `pose`. It smooths, fills in what the camera didn't see, and sits down when they do. Never draw the joints themselves. A hand over a face is in front of it, by itself. Whoever leaves the picture fades: paint as much of them as `follower().here` says.
 
-**Letters.** `display` (Fraunces) says one short thing. `italic` is for what's worth a cheer. `label` (DM Sans) is everything else. Whatever matters is at least 28 high. Give names a `room`, and a long one gets smaller, then narrower, then cut. Words stay where the scene is dark, at least 64 from the left and right and 36 from the top and bottom. The bottom 90 on the left belong to the page.
+**Letters.** `display` (Fraunces) says one short thing. `italic` is for what's worth a cheer. `label` (DM Sans) is everything else. Whatever matters is at least 28 high. Give names a `room`, and a long one gets smaller, then narrower, then cut. Words stay where the scene is dark, at least 64 from the left and right and 36 from the top and bottom. The bottom 115 on the left belong to the page.
 
-**From one moment to the next.** Steps of the game melt into each other by themselves. Inside one, `kit.change()` before a jump melts too. There's no black and no box.
+**From one moment to the next.** Steps of the game melt into each other by themselves. Inside one, `kit.change()` before a jump melts too. There's no black and no box. What's written in the new moment waits until the old one has gone: paint it as strong as `kit.comes()` says. The same goes for a figure that takes the place of another.
 
 **One great moment.** Each game has one, and only that one has everything: the camera goes near, the light rings, paper flies, everybody cheers. The others get a word.
 
-**Results.** Everybody who played is in the picture, best first, with a name and a number. Up to three stand beside the title, and more under it. The page's buttons are at the bottom left and the code to join at the top right, from 1016 to 1216 and down to 276.
+**Results.** Everybody who played is in the picture, best first, with a name and a number. Up to three stand beside the title, and more under it. The page's buttons are at the bottom left, whoever joined for the next game is beside them, and the code to join at the top right, from 1016 to 1216 and down to 276.
 
 **Reduced motion.** With `kit.still` nothing moves by itself, the camera stays, and nobody hops. Whoever plays still moves, because that's the game.
 
 **Music.** It's made by code (`games/try/tune.mjs`), or names its source and its licence here. `kit.calm(true)` while there's something to read or to listen to. It obeys the TV's sound switch.
+
+**How loud.** A family sets its TV once, for all games. The base measures each file and turns it down to what the TV's own sounds have, so a game's files can be as loud as they like. The number of a clip is its share of the loudest allowed: 1 for the one great moment, less for the rest. The tune is about 10 dB under that, and 6 more while it's calm. `loudness.test.mjs` measures every game with the look.
 
 ## A slow TV
 
