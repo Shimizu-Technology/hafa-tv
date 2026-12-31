@@ -79,7 +79,7 @@ export async function openGuests({ server, modules, closers }) {
     await photograph('wave-back')
     await home.page.locator('.wave-card .far-wave', { hasText: 'Heart' }).tap({ timeout: 3_000 }).catch(() => {})
     check('a wave from home is on the TV', await seen(tv.page, '.far-wave-what[src="/far/heart.svg"]', 'the heart'), 'there was none')
-    await guest.page.locator('.far-wave', { hasText: 'Laugh' }).first().tap({ timeout: 3_000 }).catch(() => {})
+    await guest.page.locator('.far-wave:visible', { hasText: 'Laugh' }).first().tap({ timeout: 3_000 }).catch(() => {})
     check('a wave from far away is on the TV', await seen(tv.page, '.far-wave-what[src="/far/laugh.svg"]', 'the laugh'), 'there was none')
     await pause(400)
     await photograph('waves')

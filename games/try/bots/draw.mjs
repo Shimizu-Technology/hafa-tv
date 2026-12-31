@@ -23,7 +23,7 @@ export default {
   },
   press: (hand, action, fields) => (action === 'answer'
     ? tapChoice(hand, fields)
-    : hand.drag('.draw-canvas', STROKES[fields.stroke], 700)),
+    : hand.drag('.draw-canvas, .far-canvas', STROKES[fields.stroke], 700)),
   commands: {
     ...answerCommand,
     'draw-batch': ({ stroke, seq }) => ({

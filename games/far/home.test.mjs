@@ -67,6 +67,38 @@ for (const game of ['match', 'draw', 'splash', 'fake', 'imposter']) {
   })
 }
 
+test('first everybody sees who it was: over a drawing\'s end the hello comes a little later', async () => {
+  const house = await openHouse({ home: 4, far: 0, seed: 3 })
+  let [stage, since, came] = [null, 0, null]
+  await house.play('draw', {
+    onStep() {
+      const { stageNumber } = house.state()
+      if (stageNumber !== stage) [stage, since] = [stageNumber, house.now()]
+      if (house.guests.length === 0 && !pauseOf(view(house)).waves) house.addGuest()
+      if (came === null && now(house)?.hello) came = house.now() - since
+    },
+  })
+  assert.ok(came >= 2_000, `after ${came} ms`)
+})
+
+test('too late in a pause to be read, it waits for the next one', async () => {
+  const house = await openHouse({ home: 4, far: 0, seed: 3 })
+  let late = null
+  await house.play('match', {
+    onStep() {
+      const pause = pauseOf(view(house))
+      const left = house.state().status === 'playing' ? house.hub.getRoom().nextDeadline() - house.now() : 0
+      if (late === null && pause.hello !== null && left > 0 && left < HELLO_LEAST_MS) {
+        late = house.state().stageNumber
+        house.addGuest()
+      }
+      if (late === house.state().stageNumber) assert.equal(now(house)?.hello ?? null, null)
+    },
+  })
+  assert.ok(late !== null)
+  assert.equal(hellos(house).length, 1)
+})
+
 test('one that was cut short comes again', async () => {
   const house = await openHouse({ home: 2 })
   const [guest] = house.guests
