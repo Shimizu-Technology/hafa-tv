@@ -25,6 +25,50 @@ The library is MediaPipe Tasks Vision, exactly 0.10.35, with the model Pose Land
 - When round trips stay over 180 ms for 3 s or two requests go unanswered, the phone asks for home Wi-Fi. It measures the line even before the camera is on. A lone player who turns away hears to face the phone and cannot steer until the camera sees them facing it. After three seconds of fresh looks with nobody found, the phone suggests more light in front of the player.
 - "Copy what the camera saw" is available after Stop and under the info button during play. It reports the capture rate the page asked for and got, gaps between looks, the longest stretch of fresh looks with no body, rejected bodies, light and connection. Pose and heartbeat refusals have separate counts by server reason or HTTP status. The page keeps the report in memory and copies it only when asked. It has no image, joints, address or personal name. The lens, picture direction and "Outline only" are the settings kept between visits.
 
+## The house camera
+
+One phone or iPad that stands under the TV. It's added once and stays the camera through games, rooms, evenings, a restart and an install, until somebody changes or removes it. `games/house-camera.mjs` is the only owner of its state. Everything else asks there.
+
+**What's kept.** A random key in a cookie only that device has (`__Host-hafacamera`). The server keeps the key's digest and a plain name, "iPad", "iPhone", "tablet" or "phone", in one file in `HAFA_GAMES_STATE` (mode 600). Without that folder it's remembered until the server stops. The lens, its direction and "Outline only" stay on the device. No picture, address or time is kept.
+
+**It isn't a player.** It has no seat, animal or place, isn't counted, and can't choose or press anything but its own camera. A phone may be both: its seat and its camera know nothing of each other on the server.
+
+| State | How it gets there | The TV, in a camera game | Its own page | The lists |
+|---|---|---|---|---|
+| none | never added, or removed | the pictures for setting up, and a code to scan | | Add a camera |
+| asleep | its page is closed, hidden or silent for 6 s, or its line was gone for 4 s | "Open Hafa TV on the iPad" | | Asleep |
+| tap | its page is open, but the browser would ask first | "Tap the iPad" | "Tap once, then I'm ready" | Needs a tap |
+| ready | its page is open and may use the camera | "The iPad is turning on", for a moment | "I'm the camera", dark and awake | Ready under the TV |
+| on | a camera game is on | "I see you!" and the game | the picture | On |
+
+**Who may do what**
+
+| | See it | Add | Change, remove | Be it |
+|---|---|---|---|---|
+| Family page, with the right to start games | yes | yes | yes | with a code |
+| The phone that chooses the games | yes | yes | yes | with a code |
+| Another player at home | in a camera game | while a camera game waits and there's none | no | with a code |
+| The camera itself | yes | | only stop being it | yes |
+| Somebody far away, or over Tailscale | no | no | no | never |
+
+- **A code** is 72 random bits, for one device, for five minutes. There's one at a time, only in memory. It exists because somebody from the table asked for it, or while a camera game waits and there's no camera. While there is one, only Change makes a code, and the old camera stays until the new one is in. Used, changed, removed or too old, it's worth nothing.
+- **Every request of the camera** is held against the digest as it is now. A removed device can send nothing from that moment on: its line is closed, its picture leaves memory and the round it was in ends with what they have.
+- **A thumb always may.** Whoever wants to play with a thumb takes the game from the waiting camera, which goes back to waiting.
+
+**What happens on a loss**
+
+| Lost | What happens |
+|---|---|
+| The page, in a round | the round ends with what they have, and the TV says "Open Hafa TV on the iPad". Open again, it turns on by itself |
+| The Wi-Fi for a moment | under 4 s nobody sees anything |
+| The server restarts | the page keeps trying, and is the camera again |
+| The server goes back a version | the page loads itself again, and that version's own page has the way through a player's seat |
+| A page from before this one | the way through a player's seat, as long as there's no house camera |
+| The device | Change, or Remove, on the family page or the phone that chooses |
+| The file | the server starts without a camera and says so in its log |
+
+**The browser's question.** Safari forgets that it may use the camera one minute after the last picture on an iPhone, ten on a Mac or an iPad that acts like one (`UserMediaPermissionRequestManagerProxy` in WebKit), and with the page. So after a game the page keeps the camera's track open for up to 30 minutes, switched off: nothing reads it, the page says so, and the device's own camera sign may stay on. After that the state is "tap". With Website Settings, Camera, Allow, Safari never asks, and the track closes with the game. Chrome remembers by itself.
+
 ## What counts as a jump
 
 `RULES` in `jump.mjs`, all measured in the person's own torso length, so a child and an adult go by the same numbers: hips and shoulders go up fast together, both feet leave the ground, and the hips are further from the ground than with straight legs. The page first needs about half a second of somebody standing. After that, a jump is over when they're down again.
