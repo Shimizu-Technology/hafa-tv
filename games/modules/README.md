@@ -100,13 +100,14 @@ Both are `{ mount(root, ctx), update(view), unmount() }`. `update` gets what `tv
 
 ## Family photos
 
-A game that plays with the photos the family chose says `"needs": ["photos"]` in `game.json`. `games/modules/photo/` and `games/modules/year/` are the two there are.
+A game that plays with the photos the family chose says `"needs": ["photos"]` in `game.json`. `games/modules/photo/`, `games/modules/year/` and `games/modules/foggy/`, which is played in front of a camera, are the three there are.
 
 - `start` and `advance` also get `photos`, a list of `{ id, kind, name, year }`, and `year`, the calendar year it is now. `kind` is `person`, `place` or `event`, and a photo's `year` is a number or `null`.
 - `rules.mjs` exports three more functions. `checkPhotos(photos, year)` says whether the game can start with these. When it can't, `photosNeeded(photos, year)` returns `{ more, what }`, such as `{ more: 1, what: '1 more photo with a year' }`, and every screen says `what`. `photos(state, { seats, photos, year, now, random })` is asked whenever the list changes: a photo that isn't in it any more must be gone from both views.
 - `tv` returns `photoId` and `photoStep`, from 0, a blur, to 4, sharp. Only that one picture can be loaded, and only by the TV. The panel gets it with `ctx.photo(photoId, photoStep)`. The `photoId` a panel sees is a random one for this round.
 - **`phone` never returns `photoId`, or a name or year that's still to be guessed**, except as one of the choices. It may say how far the round is: Photo Reveal's phones get `photoStep` for the points. `tv` doesn't return the answer before it's shown either.
 - **A choice must be written the same way whether it's the answer or not.** Two photos may say "Uncle Bo" and "uncle bo". `gameNameKey` in `game-names.mjs` says whether two names are the same, and Photo Reveal uses one spelling for each.
+- **In front of a camera** nothing of this changes: a photo and its names stay in the room's state and in `tv`, and never go into the world, a frame or `show`, which carry only numbers. `screen.js` loads the photo of its `view(view)` (below) and no other. `games/modules/foggy/photos.test.mjs` holds a game to it.
 - `node games/try/play.mjs <id>` plays it in real pages with drawn pictures and made-up names. `--trouble photo-hidden` takes a photo away in the middle.
 
 ## Players far away
@@ -199,6 +200,7 @@ Somebody stands or sits in front of the TV, a phone under it is the camera, and 
 | `mount(kit)`, `unmount()` | `kit` is `{ art, still, sound, write, fit, drawn }`. `kit.write(text, x, y, size, fill)` paints big words, `kit.fit(text, x, y, size, room, fill)` never wider than `room`, `kit.drawn(width, height, paint)` a picture drawn ahead. `kit.still`: they asked for less motion |
 | `back(g, at)` | The background, also behind the rest and on the TV in the set-up picture |
 | `demo(g, ms, view)` | The first screen: show in a few seconds what one does, with few words |
+| `view(view)` | Optional. The panel's view, each time it changes: what the rules' `tv` gave, and `photo`, `{ id, step, src }` or `null`, for a game with photos |
 | `begin()` | A round begins, or the picture starts again in the middle of one: forget what you've told |
 | `frame(show, { ms, isStill })` | The newest numbers of `show`, for sounds and what happens once. The same ones can come twice |
 | `draw(g, now)` | The round: `now` is `{ from, to, mix, newest, ms, left, at, people, isStill }`. The first four are your `show` numbers, as in any live game. `ms` and `left` are the clock of the round, which stands still when everything does. `at` is the browser's own, for what only moves for its looks |
@@ -350,7 +352,7 @@ test('it rings, and the TV shows it', async () => {
 })
 ```
 
-**Test it without a camera** with the made-up people of `games/test-body.mjs`: `playBody(t, { a, b })` plays a whole game, `pretendBodyTv` draws it, and `node games/test-body.mjs reach --two --out some/folder` plays a round on real pages and makes a picture of every step. Somebody who plays your game well goes into `person(place, count)` of its `bot.test.mjs`. A person of the bench is a function: it gets `{ step, ms, clock, still, show }` and returns how they stand, or `null` for nobody. `ms` starts at 0 in each of `meet`, `play` and `rest`, and `clock` is the round's, in steps, below 0 in the 3-2-1. Rules for all of them: the middle of the picture is the middle, nothing passes through the figure, small children and somebody on a chair can play, and there's no running forward, spinning or diving.
+**Test it without a camera** with the made-up people of `games/test-body.mjs`: `playBody(t, { a, b })` plays a whole game, `pretendBodyTv` draws it, and `node games/test-body.mjs reach --two --out some/folder` plays a round on real pages and makes a picture of every step. A game with photos gets made-up ones there, and with `startTable({ ..., photos })`. `--still` is a TV that asked for less motion, and a bot's own `pictures` are taken at the moments it names. Somebody who plays your game well goes into `person(place, count)` of its `bot.test.mjs`. A person of the bench is a function: it gets `{ step, ms, clock, still, show }` and returns how they stand, or `null` for nobody. `ms` starts at 0 in each of `meet`, `play` and `rest`, and `clock` is the round's, in steps, below 0 in the 3-2-1. Rules for all of them: the middle of the picture is the middle, nothing passes through the figure, small children and somebody on a chair can play, and there's no running forward, spinning or diving.
 
 ## Computer players
 
