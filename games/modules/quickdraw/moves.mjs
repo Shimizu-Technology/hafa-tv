@@ -143,7 +143,7 @@ export function progress(kind, way, pose, rest) {
     return Math.min(top / 0.069, hip / 0.069, ...feet.map(foot => foot / rest.torso / 0.061))
   }
   const nose = vertical(pose, rest, 'nose')
-  return nose === null ? null : Math.min(-top / (pose.stands ? 0.095 : 0.075), -nose / 0.12)
+  return nose === null ? null : Math.min(-top / (pose.stands ? 0.095 : 0.062), -nose / 0.108)
 }
 
 export function crossed(before, after) {
@@ -172,7 +172,8 @@ export function supported(kind, way, pose, rest) {
   if (kind === HAND || kind === BOTH) {
     const clear = pose.arms.map((arm, i) => {
       const base = rest.arms[i]
-      return raised(arm, base) >= 1 && (difference(arm.elbow, base.elbow) ?? 0) >= 0.19
+      return arm.wrist !== null && base.wrist !== null && raised(arm, base) >= 1 &&
+        (difference(arm.elbow, base.elbow) ?? 0) >= 0.19
     })
     return kind === BOTH ? clear.every(Boolean) : clear.some(Boolean)
   }

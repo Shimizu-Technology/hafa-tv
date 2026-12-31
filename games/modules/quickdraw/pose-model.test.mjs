@@ -209,3 +209,27 @@ test('late TV and missing pictures keep the villager fair and a shifting child g
     assert.ok(rounds.every(row => !row.hits && !row.strikes))
   }
 })
+
+test('held-out camera positions, phases and noise meet the gesture targets', t => {
+  const select = mulberry32(0x729af1)
+  const independent = mulberry32(0xa5e209)
+  const seeds = [select, independent].flatMap(random =>
+    Array.from({ length: 16 }, () => Math.floor(random() * 1_000_000)))
+  const misses = []
+  for (const body of TYPES) for (const sit of [false, true]) for (const rate of [6, 10, 30]) {
+    const counts = Array(8).fill(0)
+    let strikes = 0
+    let wins = 0
+    for (const [i, seed] of seeds.entries()) {
+      const { rounds, score } = trial({ seed, body, sit, rate, rest: sit ? 'armrests' : 'plain', late: i % 2 ? 170 : 0 })
+      rounds.forEach(row => { counts[row.kind] += Number(row.hits); strikes += row.strikes })
+      wins += score[0]
+    }
+    const moves = counts.filter((_, i) => i !== (sit ? HOP : STRETCH))
+    const label = body.name + ' ' + (sit ? 'seated ' : 'standing ') + rate + '/s'
+    t.diagnostic(label + ' | worst cue ' + Math.min(...moves) + '/' + seeds.length + ', wins ' +
+      (wins / seeds.length).toFixed(2) + ', false starts ' + strikes)
+    if (moves.some(hits => hits < seeds.length * (rate === 6 ? .8 : .9)) || strikes) misses.push(label + ' | ' + moves.join(', '))
+  }
+  assert.deepEqual(misses, [])
+})

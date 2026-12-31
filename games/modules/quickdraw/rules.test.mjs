@@ -314,7 +314,8 @@ test('a late TV can draw both standing players and two jets halfway through a ti
       lateCue.paint(table, numbers)
       assert.ok(!lateCue.sounds.includes('drawGo'))
     }
-    if (sampled || show[1] !== REPLAY || show[7] !== DRAW || numbers[1][0] * STEP - show[11] * 10 < 1050) return
+    if (sampled || show[0] !== DUELS.length - 1 || show[1] !== REPLAY || show[7] !== DRAW ||
+      numbers[1][0] * STEP - show[11] * 10 < 1050) return
     sampled = true
     cold.paint(table, numbers)
     const bytes = Buffer.byteLength(live.frame(tick).json)
