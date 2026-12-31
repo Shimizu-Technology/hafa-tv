@@ -8,7 +8,7 @@
 // A person is a function: ({ step, ms, show, still, clock }) => how they stand now, or null when nobody's there. `ms` is
 // since the round began, `show` what the game's `show` said last. How they stand, all of it optional:
 //   { side: steps to the TV's right, in torsos     left, right: where that hand is on the stage of 960 by 540, or 'up'
-//     elbows: [left, right], optional points on the same stage
+//     elbows: [left, right], optional points on the same stage     legs: [knee, knee, foot, foot], the same
 //     duck: 0 to 1    jump: 0 to 1, how high       sits: true, without legs     lean: -1 to 1     sign: a camera's sign }
 // PEOPLE has ready ones: stand, wave, jump, duck, aside, up, and helloThen(person), who also finds the place and rests.
 //
@@ -32,7 +32,7 @@ const clamp = (value, low, high) => Math.max(low, Math.min(high, value))
 
 // Thirteen joints on the stage for somebody whose middle is at `centre`.
 export function jointsOf(how, centre) {
-  const { side = 0, left = null, right = null, duck = 0, jump = 0, lean = 0, sits = false, elbows = [] } = how
+  const { side = 0, left = null, right = null, duck = 0, jump = 0, lean = 0, sits = false, elbows = [], legs: given = [] } = how
   const x = centre + side * TORSO
   const y = 205 + duck * 80 - jump * 60
   const over = lean * 50
@@ -43,7 +43,7 @@ export function jointsOf(how, centre) {
   }
   const [a, b] = [arm(-1, left), arm(1, right)]
   const [hips, floor] = [y + TORSO, 510 - jump * 60]
-  const legs = sits ? [null, null, null, null] : [-1, 1].map(way => [x + way * (30 + duck * 30), (hips + floor) / 2]).concat([-1, 1].map(way => [x + way * 32, floor]))
+  const legs = sits ? [null, null, null, null] : [-1, 1].map(way => [x + way * (30 + duck * 30), (hips + floor) / 2]).concat([-1, 1].map(way => [x + way * 32, floor])).map((at, i) => given[i] ?? at)
   return [[x + over * 1.4, y - 62], a[0], b[0], a[1], b[1], a[2], b[2], [x - 26, hips], [x + 26, hips], ...legs]
 }
 
@@ -212,7 +212,8 @@ async function show({ id, two, out, watch }) {
       void phone.send(stage(), camera(a(now), two ? b(now) : null))
     })
     const start = async () => {
-      if (two) await phone.do({ type: 'set-option', game: id, key: 'people', value: 'two', stage: stage() })
+      const options = bot.bench ?? (two ? { people: 'two' } : {})
+      for (const [key, value] of Object.entries(options)) await phone.do({ type: 'set-option', game: id, key, value, stage: stage() })
       await phone.do({ type: 'start-game', game: id, stage: stage() })
     }
     const setUp = async on => { await phone.act(stage(), 'camera', { on }) }
