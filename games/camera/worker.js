@@ -3,6 +3,7 @@
 
 import { PoseLandmarker } from '/camera/model/vision_bundle.mjs'
 import { createBodyMoves, createMoves } from './moves.mjs'
+import { encodeLargePicture } from './picture.mjs'
 import { createRotation, drawPicture } from './rotation.mjs'
 import ModuleFactory from '/camera/model/vision_wasm_module_internal.js'
 
@@ -53,6 +54,8 @@ async function look({ picture, at, playing, running }) {
   let began
   let bodies = []
   let brightness = null
+  let jpeg = null
+  let model
   try {
     const wanted = playing?.people === 2 && !slowPair ? 3 : playing ? 2 : poses
     if (activePoses !== wanted) {
@@ -84,10 +87,14 @@ async function look({ picture, at, playing, running }) {
     marker.detectForVideo(trial ? canvas : picture, lastAt, ({ landmarks }) => {
       bodies = landmarks.map(body => body.map(({ x, y, visibility }) => [x * width, y, visibility]))
     })
+    if (running && playing?.pictureId) {
+      model = performance.now() - began
+      jpeg = encodeLargePicture(picture, trial, playing.pictureConstrained)
+    }
   } finally {
     picture.close()
   }
-  const model = performance.now() - began
+  model ??= performance.now() - began
   if (!playing) return { joints: bodies[0] ?? null, width, model }
   const { turn, use } = rotation.see(bodies, at)
   if (running && activePoses === 3) {
@@ -113,6 +120,7 @@ async function look({ picture, at, playing, running }) {
   return {
     ...(playing.people ? { body: result, peopleMode: playing.people } : { pose: result }),
     people, poses: activePoses, reasons, brightness, width: uprightWidth, turn, aligned: use, model,
+    ...(playing.pictureId ? { pictureId: playing.pictureId, jpeg: turn === trial ? await jpeg : null } : {}),
   }
 }
 

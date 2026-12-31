@@ -2,9 +2,9 @@
 
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { createPictures, pictureGap } from './picture.mjs'
+import { createPicturePair, createPictures, pictureGap } from './picture.mjs'
 
-function sender({ status = () => 200, takes = () => 0, take = null } = {}) {
+function sender({ status = () => 200, takes = () => 0, take = null, large = false, checkMs = 0 } = {}) {
   let time = 0
   let timers = []
   const s = { to: { connection: 'a', round: 3 }, reply: 20, gap: 100, sent: [], waiting: 0, most: 0, changes: 0 }
@@ -15,13 +15,15 @@ function sender({ status = () => 200, takes = () => 0, take = null } = {}) {
     signal?.addEventListener('abort', resolve, { once: true })
   })
   s.pictures = createPictures({
-    now: () => time, setTimer, clearTimer, aim: () => s.to, reply: () => s.reply, gap: () => s.gap, take: take ?? (async () => `at ${time}`),
+    now: () => time, setTimer, clearTimer, aim: () => s.to, reply: () => s.reply, gap: () => s.gap,
+    large: () => large, take: take ?? (async () => `at ${time}`),
     seat: () => s.seat ?? s.to, letGo: () => { s.letGo = (s.letGo ?? 0) + 1 },
     changed: () => { s.changes++ },
-    async send(to, jpeg, signal) {
-      s.sent.push({ ...to, jpeg, signal, at: time })
+    async send(to, jpeg, signal, check) {
+      s.sent.push({ ...to, jpeg, signal, check, at: time })
       s.most = Math.max(s.most, ++s.waiting)
       if (jpeg) await wait(takes(), signal)
+      if (check && checkMs) await wait(checkMs, signal)
       s.waiting--
       return { status: signal?.aborted ? 0 : status(to) }
     },
@@ -60,6 +62,21 @@ test('one at a time, each a new picture with a higher number, and a slow answer 
   await lost.pass(2_500)
   assert.equal(lost.sent.length, 4, 'one without an answer is given up after a second')
   assert.equal(lost.most, 1)
+})
+
+test('every large capture needs its own empty check, and a check cannot authorize a new round', async () => {
+  let captures = 0
+  const s = sender({ large: true, checkMs: 30, take: async () => `capture ${++captures}` })
+  void s.pictures.next()
+  assert.deepEqual(s.sent.map(({ round, check, jpeg }) => [round, check, jpeg]), [[3, true, null]])
+  s.to = { connection: 'a', round: 4 }
+  await s.pass(100)
+  assert.equal(s.sent.length, 1, 'the first check finished after its round ended')
+  assert.equal(captures, 0)
+  await s.pass(1_500)
+  const after = s.sent.slice(1, 7)
+  assert.deepEqual(after.map(({ round, check, jpeg }) => [round, check, Boolean(jpeg)]),
+    Array.from({ length: 6 }, (_, i) => [4, i % 2 === 0, i % 2 === 1]))
 })
 
 test('a slow line has none, until it is clearly better', async () => {
@@ -174,4 +191,23 @@ test('no seat, no picture, and Stop stops', async () => {
 
 test('fewer in a run, and fewer again where the model is slow', () => {
   assert.deepEqual([{}, { running: true }, { model: 60 }, { running: true, model: 60 }].map(pictureGap), [100, 166, 200, 332])
+})
+
+
+test('a large capture is requested once, never queued, and a result from before stop is ignored', async () => {
+  const pair = createPicturePair()
+  assert.equal(pair.request(), 0)
+  const one = pair.take()
+  const first = pair.request()
+  assert.ok(first > 0)
+  assert.equal(pair.request(), 0)
+  pair.letGo()
+  assert.equal(await one, null)
+  const two = pair.take()
+  const next = pair.request()
+  assert.ok(next > first)
+  pair.heard(first, 'old draw')
+  pair.heard(next, 'current draw')
+  assert.equal(await two, 'current draw')
+  assert.ok(1000 / pictureGap({ large: true, running: true }) <= 12)
 })

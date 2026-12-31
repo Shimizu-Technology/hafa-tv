@@ -118,6 +118,7 @@ ${RULES}export const world = () => null, step = world, frame = world, scene = wo
     plain: [body('plain', { body: undefined }), 'bad-rules'],
     turns: [body('turns', { kind: 'turns' }), 'bad-manifest'],
     more: [body('more', { body: { sit: true, lie: true } }), 'bad-manifest'],
+    size: [body('size', { body: { sit: true, mirror: 'small' } }), 'bad-manifest'],
     words: [body('words', { options: [other] }), 'bad-manifest'],
     // A thumb has to be in all three files, or in none of them.
     padless: [body('padless', {}, { 'rules.mjs': thumbed, 'phone.js': 'bodyPhone({ hello: "Hi" })' }), 'bad-rules'],
