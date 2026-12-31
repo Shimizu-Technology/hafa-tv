@@ -124,10 +124,15 @@ const LIVE_FILES = Object.freeze({
     ['/screen/house-camera.js', liveFile('../screen/house-camera.js', 'javascript')], ['/screen/house-camera.css', liveFile('../screen/house-camera.css', 'css')]],
 })
 
+// The letters of the storybook look, for every game that has it, and their licences.
+const FONT_FILES = ['dm-sans-700.woff2', 'fraunces-900.woff2', 'fraunces-italic-800.woff2', 'OFL-DM-Sans.txt', 'OFL-Fraunces.txt'].map(file =>
+  [`/screen/storybook/${file}`, Object.freeze({ type: file.endsWith('.txt') ? 'text/plain; charset=utf-8' : 'font/woff2', bytes: readFileSync(join(MODULE_DIR, 'storybook', 'fonts', file)) })])
+
 // What a page may ask for by exact address. A game's own files are here only when game.json lists them for
 // that page, so its rules, data and tests are simply not there.
 export function addModuleFiles(assets, modules, list) {
   for (const [route, asset] of LIVE_FILES[list]) assets.set(route, asset)
+  if (list === 'tv') for (const [route, asset] of FONT_FILES) assets.set(route, asset)
   for (const { files } of modules) {
     for (const [route, asset] of files[list]) assets.set(route, asset)
   }

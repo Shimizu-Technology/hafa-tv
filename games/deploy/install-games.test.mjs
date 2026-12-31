@@ -769,7 +769,7 @@ describe('versions', base, () => {
   })
 
   // Made-up games that read their files in every way the real ones do. No import names any of these files.
-  // - modules.mjs lists games/modules/ and reads what each game.json names, two scripts for the pages, and the body games' shared part
+  // - modules.mjs lists games/modules/ and reads what each game.json names, two scripts for the pages, and the body games' shared part and look
   // - riddles.mjs reads its files when a game imports it, and goes on without one that isn't there
   function addGames(mac) {
     const put = files => { for (const [name, text] of Object.entries(files)) mac.write(join(mac.source, 'games', name), text) }
@@ -786,6 +786,7 @@ export const SAMPLES_DIR = fileURLToPath(new URL('./samples', import.meta.url))
 const page = file => readFileSync(join(MODULE_DIR, 'live', file))
 export const PAGES = [page('tap.js'), page('tap.css')]
 export const BODY = ['art.js', 'screen.js', 'phone.js', 'screen.css', 'phone.css'].map(file => readFileSync(join(MODULE_DIR, 'body', file)))
+export const STORYBOOK = ['paint.js', 'figure.js', 'stage.js', 'page.css'].map(file => readFileSync(join(MODULE_DIR, 'storybook', file)))
 export async function loadModules() {
   const rejected = []
   for (const id of readdirSync(MODULES_DIR).filter(name => !name.includes('.'))) {

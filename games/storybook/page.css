@@ -1,0 +1,378 @@
+/* The storybook look: what the page lays over the whole picture. It comes in front of the styles of a game with the look,
+ * and only counts while `data-look` is on the stage (`dress` in games/screen/screen.js). TV rules: no gap, no inset.
+ */
+.stage[data-look] {
+  background: #3b2b45;
+}
+
+.stage[data-look] .screen-root,
+.stage[data-look][data-mode="tv"] .screen-root {
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  padding: 0;
+}
+
+/* Who does what is in the picture. How to join and the way out are at the bottom left, inside what every TV shows. */
+.stage[data-look] .topbar,
+.stage[data-look][data-mode="tv"] .topbar {
+  top: auto;
+  right: auto;
+  bottom: 5vh;
+  left: 5vw;
+  height: auto;
+  padding: 0;
+}
+
+/* Two short lines, so that they end before the feet of whoever plays. */
+.stage[data-look] .topbar-right {
+  display: block;
+  width: 37vw;
+  text-align: left;
+}
+
+.stage[data-look] .topbar-right .join-line {
+  display: block;
+  margin: 0 0 1vh;
+}
+
+.stage[data-look] .brand,
+.stage[data-look] .round-pill,
+.stage[data-look][data-screen="results"] .topbar {
+  display: none;
+}
+
+.stage[data-look] .topbar-right > * {
+  margin: 0 2vw 0 0;
+}
+
+.stage[data-look] .join-line,
+.stage[data-look] .back-hint,
+.stage[data-look] .sound-btn {
+  font-family: "DM Sans", "Helvetica Neue", Helvetica, Arial, sans-serif;
+  font-size: 2.2vw;
+  font-weight: 700;
+  color: #fff2d1;
+}
+
+.stage[data-look] .join-letters {
+  color: #ffd68e;
+}
+
+.stage[data-look] .back-key {
+  border-color: rgba(255, 242, 209, 0.7);
+  color: #fff2d1;
+}
+
+.stage[data-look] .sound-btn {
+  border-color: rgba(255, 242, 209, 0.5);
+}
+
+/* The boxes that open over a game. */
+.stage[data-look] .modal-backdrop {
+  background: rgba(43, 32, 52, 0.76);
+}
+
+.stage[data-look] .modal-card {
+  border: 0.24vw solid #46313d;
+  background: #fff2d1;
+}
+
+.stage[data-look] .modal-title {
+  font-family: Fraunces, Georgia, "Times New Roman", serif;
+  color: #46313d;
+}
+
+.stage[data-look] .modal-copy {
+  font-family: "DM Sans", "Helvetica Neue", Helvetica, Arial, sans-serif;
+  color: #6b4b57;
+}
+
+.stage[data-look] .modal-btn,
+.stage[data-look] .tv-cta-btn {
+  border: 0.22vw solid #46313d;
+  background: #fff2d1;
+  color: #46313d;
+  font-family: "DM Sans", "Helvetica Neue", Helvetica, Arial, sans-serif;
+  font-weight: 700;
+}
+
+.stage[data-look] .modal-btn-primary,
+.stage[data-look] .tv-cta-primary {
+  background: #ffc873;
+}
+
+.stage[data-look] .modal-btn-danger {
+  background: #f2b3a0;
+}
+
+.stage[data-look] .round-bar {
+  border-top: 0.24vw solid #ffd68e;
+  background: rgba(59, 43, 69, 0.95);
+}
+
+.stage[data-look] .modal-btn.is-focused,
+.stage[data-look] .tv-cta-btn.is-focused {
+  box-shadow: 0 0 0 0.3vw #46313d, 0 0 0 0.66vw #ffffff;
+}
+
+.stage[data-look] .reconnect-banner {
+  background: #fff2d1;
+  color: #46313d;
+}
+
+/* The end of a game: everybody is in the picture, and the page has its buttons and the way in. */
+.stage[data-look] .results-layout {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  display: block;
+  margin: 0;
+  padding: 0;
+}
+
+.stage[data-look] .look-ending {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.stage[data-look] .results-main {
+  position: absolute;
+  right: 5vw;
+  bottom: 5vh;
+  left: 5vw;
+  z-index: 1;
+  display: block;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  box-shadow: none;
+}
+
+/* What the picture says already is still there for whoever has the page read to them. */
+.stage[data-look] .results-winner-bar,
+.stage[data-look] .results-party-sub,
+.stage[data-look] .results-note,
+.stage[data-look] .standings-list {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  overflow: hidden;
+  opacity: 0;
+}
+
+.stage[data-look] .results-actions {
+  margin: 0;
+  padding: 0;
+}
+
+.stage[data-look] .results-actions .tv-cta-btn {
+  margin: 0 1.6vw 0 0;
+  padding: 1vh 1.7vw;
+  border-radius: 1.2vw;
+  font-size: 2.35vw;
+}
+
+.stage[data-look] .tv-cta-btn[aria-disabled="true"] {
+  background: #c9b3a6;
+  color: #7b6068;
+}
+
+.stage[data-look] .results-action-notice {
+  font-family: "DM Sans", "Helvetica Neue", Helvetica, Arial, sans-serif;
+  font-size: 2vw;
+  color: #ffd68e;
+}
+
+.stage[data-look] .results-layout .qr-panel {
+  position: absolute;
+  top: 5vh;
+  right: 5vw;
+  z-index: 1;
+  width: 15.6vw;
+  margin: 0;
+  padding: 0.7vw 0.7vw 0.4vw;
+  border: 0.24vw solid #46313d;
+  border-radius: 1.2vw;
+  background: #fff2d1;
+  box-shadow: 0.3vw 0.5vw 0 rgba(38, 26, 45, 0.35);
+  text-align: center;
+}
+
+.stage[data-look] .results-layout .qr-top-row {
+  display: block;
+  margin: 0;
+}
+
+.stage[data-look] .results-layout .qr-frame-lg {
+  width: 13.6vw;
+  height: 13.6vw;
+  margin: 0 auto;
+  padding: 0;
+  border-radius: 0.5vw;
+  box-shadow: none;
+}
+
+.stage[data-look] .results-layout .qr-canvas-lg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.stage[data-look] .results-layout .qr-side-info {
+  margin: 0;
+  padding: 0;
+}
+
+.stage[data-look] .results-layout .qr-invite,
+.stage[data-look] .results-layout .room-address {
+  display: none;
+}
+
+.stage[data-look] .results-layout .room-code-lg {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  font-family: "DM Sans", "Helvetica Neue", Helvetica, Arial, sans-serif;
+  font-size: 2.7vw;
+  line-height: 1.25;
+  text-align: center;
+  text-indent: 0.14em;
+  color: #46313d;
+}
+
+/* Whoever came for the next game, in the one line beside the buttons: one with their name, and more of them as their animals,
+ * from five on a little over each other. */
+.stage[data-look] .results-newcomers {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  display: flex;
+  align-items: center;
+  height: 4.4vw;
+  margin: 0;
+}
+
+.stage[data-look] .results-newcomers[hidden] {
+  display: none;
+}
+
+/* The page's words for it are too long here, and still there for whoever has them read. */
+.stage[data-look] .results-newcomers-title {
+  flex: 0 0 auto;
+  width: 11.8vw;
+  margin: 0;
+  overflow: hidden;
+  font-size: 0;
+  color: #ffd68e;
+}
+
+.stage[data-look] .results-newcomers-title::before {
+  content: "Next game";
+  font-family: "DM Sans", "Helvetica Neue", Helvetica, Arial, sans-serif;
+  font-size: 2.2vw;
+  line-height: 1.2;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.stage[data-look] .results-newcomers-row {
+  flex-wrap: nowrap;
+  margin: 0;
+}
+
+.stage[data-look] .newcomer-chip {
+  margin: 0 0 0 0.6vw;
+  padding: 0.2vw;
+  border: 0.22vw solid #46313d;
+  background: #fff2d1;
+}
+
+.stage[data-look] .newcomer-avatar {
+  width: 3.2vw;
+  height: 3.2vw;
+  margin: 0;
+}
+
+.stage[data-look] .newcomer-name {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  opacity: 0;
+}
+
+.stage[data-look] .newcomer-chip:only-child {
+  padding: 0.2vw 1.1vw 0.2vw 0.3vw;
+}
+
+.stage[data-look] .newcomer-chip:only-child .newcomer-name {
+  position: static;
+  width: auto;
+  max-width: 11vw;
+  height: auto;
+  margin: 0 0 0 0.6vw;
+  font-family: "DM Sans", "Helvetica Neue", Helvetica, Arial, sans-serif;
+  font-size: 2.2vw;
+  line-height: 1.2;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: #46313d;
+  opacity: 1;
+}
+
+.stage[data-look] .newcomer-chip:first-child:nth-last-child(n+5) ~ .newcomer-chip {
+  margin-left: -1.1vw;
+}
+
+.stage[data-look] .newcomer-chip:first-child:nth-last-child(n+6) ~ .newcomer-chip {
+  margin-left: -1.9vw;
+}
+
+/* While the house's camera turns on, or needs somebody: games/screen/house-camera.js writes it, over the game's own place. */
+.stage[data-look] .house-cover {
+  bottom: 14vh;
+  font-family: "DM Sans", "Helvetica Neue", Helvetica, Arial, sans-serif;
+  color: #fff2d1;
+}
+
+.stage[data-look] .house-title {
+  max-width: 88vw;
+  font-family: Fraunces, Georgia, "Times New Roman", serif;
+  color: #ffd68e;
+}
+
+.stage[data-look] .house-or {
+  color: #fff2d1;
+}
+
+.stage[data-look] .house-device {
+  border-color: #46313d;
+  background: #fff2d1;
+}
+
+.stage[data-look] .house-lens {
+  background: #4f9f7e;
+}
+
+.stage[data-look] .is-asleep .house-lens,
+.stage[data-look] .is-tap .house-lens,
+.stage[data-look] .is-stuck .house-lens {
+  background: #d9525f;
+}
+
+.stage[data-look] .house-film canvas {
+  border-color: #fff2d1;
+}

@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { PEOPLE_ROW } from './body/body.mjs'
-import { MAX_FILE_BYTES, loadModules } from './modules.mjs'
+import { MAX_FILE_BYTES, MAX_SOUND_BYTES, loadModules } from './modules.mjs'
 
 const SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256"><circle cx="128" cy="128" r="90" fill="#FFD13B"/></svg>'
 const RULES = `const state = {}
@@ -109,6 +109,30 @@ test('a bad game is left out with its reason, and the others start', async t => 
   const codes = Object.fromEntries(rejected.map(({ id, code }) => [id, code]))
   for (const [id, [, , code]] of Object.entries(bad)) assert.equal(codes[id === 'Shout' ? 'unnamed' : id], code, id)
   assert.equal(rejected.length, Object.keys(bad).length)
+})
+
+test('a look is for a body game and has to be one there is, and only then there may be music', async t => {
+  const rules = `export const body = { sit: true }\n${RULES}export const world = () => null, step = world, frame = world, scene = world, over = world\n`
+  const tv = ['screen.js', 'screen.css', 'tune.mp3']
+  const game = (id, more = {}, files = {}) => ({
+    ...filesOf(id, { kind: 'live', body: { sit: true }, thumb: 'none', plays: { most: 2, how: 'at-a-time' }, options: [structuredClone(PEOPLE_ROW)], look: 'storybook', tv, ...more }),
+    'rules.mjs': rules, 'tune.mp3': 'music', ...files,
+  })
+  const { modules, rejected } = await loadModules([folder(t, {
+    fine: game('fine'),
+    unknown: game('unknown', { look: 'comic' }),
+    inherited: game('inherited', { look: 'toString' }),
+    plain: { ...filesOf('plain', { look: 'storybook' }) },
+    silent: game('silent', { look: undefined }),
+    loud: game('loud', {}, { 'tune.mp3': 'x'.repeat(MAX_SOUND_BYTES + 1) }),
+    both: game('both', { tv: [...tv, 'more.mp3'] }, { 'tune.mp3': 'x'.repeat(MAX_SOUND_BYTES / 2 + 1), 'more.mp3': 'x'.repeat(MAX_SOUND_BYTES / 2) }),
+  })])
+  assert.deepEqual(modules.map(m => m.manifest.id), ['fine'])
+  assert.deepEqual(modules[0].files.tv.get('/games/fine/tune.mp3').type, 'audio/mpeg')
+  assert.equal([...modules[0].files.phone.keys()].some(name => name.endsWith('.mp3')), false)
+  assert.match(modules[0].files.tv.get('/games/fine/screen.js').bytes.toString(), /HafaStory/)
+  const codes = Object.fromEntries(rejected.map(({ id, code }) => [id, code]))
+  assert.deepEqual(codes, { unknown: 'bad-manifest', inherited: 'bad-manifest', plain: 'bad-manifest', silent: 'bad-manifest', loud: 'too-big', both: 'too-big' })
 })
 
 test('a body game is served with the shared parts, under its own name, and has to say the same everywhere', async t => {

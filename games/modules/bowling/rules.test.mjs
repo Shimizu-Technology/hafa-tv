@@ -194,6 +194,7 @@ test('six sequential positions can use one joined phone and finish ten frames', 
   const a = helloThen(bowl)
   const tv = await pretendBodyTv(folder, { still: true })
   let maxBytes = 0, maxDraw = 0
+  const said = new Set()
   openCamera(t)
   playBodyRound(t, { a })
   let last
@@ -202,6 +203,7 @@ test('six sequential positions can use one joined phone and finish ten frames', 
     maxBytes = Math.max(maxBytes, Buffer.byteLength(round.frame(tick).json))
     if (n[4][0] !== FINISH && (n[4][0] !== REACT || tick % 5 !== 0)) return
     tv.paint(t, n)
+    tv.texts.forEach(text => said.add(text)) // The scorecard is painted when it changes, and not in every picture.
     maxDraw = Math.max(maxDraw, tv.draws)
   }
   for (let round = 0; round < 22 && t.room.getState().status === 'playing'; round++) {
@@ -213,7 +215,7 @@ test('six sequential positions can use one joined phone and finish ten frames', 
   assert.ok(last.scores.every(n => n > 0))
   assert.ok(maxBytes < MAX_FRAME_BYTES, String(maxBytes))
   assert.ok(maxDraw < 1500, String(maxDraw))
-  assert.ok(tv.texts.includes('Player 6'))
+  assert.ok(said.has('Player 6'))
   console.log(`6×10 synthetic: ${maxBytes} bytes, ${maxDraw} canvas calls`)
 })
 
@@ -506,7 +508,7 @@ test('a stalled turn teaches the swing and a moving bowler keeps the match open'
       onStep(n, tick) {
         if (coaching || tick % 30 !== 0 || n[0] !== 2) return
         tv.paint(t, n)
-        coaching = tv.texts.includes('Swing forward') && tv.texts.includes('Let your arm hang first')
+        coaching = tv.texts.includes('Arm down, then swing forward')
       },
     })
     assert.equal(result.rolls, 0)

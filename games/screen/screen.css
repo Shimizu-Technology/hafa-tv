@@ -3181,3 +3181,15 @@ body {
 .sound-words {
   margin-left: 0.6vw;
 }
+
+/* A game with a look of its own whose files are still on their way: nothing of it in this one. Only when it takes very
+   long are the words and the way back here after all. */
+.stage[data-look-comes] > .topbar,
+.stage[data-look-comes] > .screen-root {
+  animation: look-comes 5s step-end both;
+}
+
+@keyframes look-comes {
+  0% { visibility: hidden; }
+  100% { visibility: visible; }
+}

@@ -74,7 +74,7 @@ function makeSigner(originStr = ORIGIN.origin) {
   }
 }
 
-function makeHarness({ allowedPeer = peer => peer.startsWith('192.0.2.') && peer !== '192.0.2.1', packs = content.packs, howToMs, readPhoto, screenPhoto } = {}) {
+function makeHarness({ allowedPeer = peer => peer.startsWith('192.0.2.') && peer !== '192.0.2.1', packs = content.packs, howToMs, readPhoto, screenPhoto, played, report } = {}) {
   let time = 10_000
   const random = mulberry32(42)
   const sentToDaemon = []
@@ -93,7 +93,8 @@ function makeHarness({ allowedPeer = peer => peer.startsWith('192.0.2.') && peer
   })
 
   controller = createTvScreenController({
-    hub: screenPhoto ? { ...hub, screenPhoto } : hub,
+    hub: { ...hub, ...(screenPhoto && { screenPhoto }), ...(played && { getRoom: () => { const room = hub.getRoom(); return room && { ...room, getState: () => ({ ...room.getState(), ...played() }) } } }) },
+    ...(report && { report }),
     readPhoto,
     getOrigin: () => ORIGIN,
     allowedPeer,
@@ -128,6 +129,7 @@ function makeHarness({ allowedPeer = peer => peer.startsWith('192.0.2.') && peer
       host = ORIGIN.host,
       body,
       rawBody,
+      onRead, // Before its body is all here.
       headers = {},
     } = opts
     const origin = Object.hasOwn(opts, 'origin') ? opts.origin : (method === 'POST' ? ORIGIN.origin : undefined)
@@ -136,7 +138,7 @@ function makeHarness({ allowedPeer = peer => peer.startsWith('192.0.2.') && peer
       : body !== undefined
         ? Buffer.from(JSON.stringify(body), 'utf8')
         : null
-    const req = Readable.from(bodyBuf ? [bodyBuf] : [])
+    const req = Readable.from(bodyBuf ? (async function* () { onRead?.(); yield bodyBuf })() : [])
     req.method = method
     req.url = path
     req.complete = true
@@ -410,6 +412,35 @@ test('a family photo goes only to a TV that is signed in to the running game, an
   onRead = () => {}
   assert.equal(await status(), 404)
   assert.ok(tv.streamKey)
+})
+
+test('how a game went: four numbers from the signed-in TV make one line, and nobody else makes any', async () => {
+  const lines = []
+  let played = { game: { kind: 'bowling' } }
+  const h = makeHarness({ report: line => line.startsWith('gamesTvWent') && lines.push(line), played: () => played })
+  const numbers = [2964, 17, 18, 0]
+  const went = async (key, body = numbers, opts = {}) => (await h.call(`/went/${key}`, { method: 'POST', body, ...opts })).status
+  assert.equal(await went('a'.repeat(32)), 404) // No TV.
+  const { streamKey } = await h.openAndActivate(ATTEMPT_1)
+  assert.equal(await went('b'.repeat(32)), 404)
+  assert.equal(await went(streamKey, numbers, { peer: OTHER_IP }), 404)
+  assert.equal(await went(streamKey, numbers, { origin: 'https://other.example.test' }), 404)
+  assert.equal((await h.call(`/went/${streamKey}`)).status, 404)
+  for (const wrong of [null, {}, [1, 2, 3], ['Ana', 1, 2, 3], [1, 2, 3, 9], [1, 2, 3, 4, 'x'.repeat(200)]]) assert.equal(await went(streamKey, wrong), 404)
+  assert.deepEqual(lines, [])
+  assert.equal(await went(streamKey), 200)
+  assert.equal(await went(streamKey), 404) // Once a game.
+  assert.deepEqual(lines, ['gamesTvWent:bowling:frames=2964:median=17:p95=18:light=0'])
+  played = {}
+  // The numbers are of the game that was on when the TV began to say them.
+  const next = makeHarness({ report: line => line.startsWith('gamesTvWent') && lines.push(line), played: () => played })
+  const nextKey = (await next.openAndActivate(ATTEMPT_1)).streamKey
+  played = { game: { kind: 'bowling' } }
+  assert.equal((await next.call(`/went/${nextKey}`, { method: 'POST', body: numbers, onRead: () => { played = { game: { kind: 'draw' } } } })).status, 200)
+  assert.equal(lines.at(-1), 'gamesTvWent:bowling:frames=2964:median=17:p95=18:light=0')
+  played = {}
+  // It never ends anything.
+  assert.equal((await h.call(`/stream/${streamKey}`)).status, 200)
 })
 
 const begins = (h, opts = {}) => h.call('/begin', { method: 'POST', body: null, ...opts })

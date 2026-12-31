@@ -19,6 +19,7 @@ import {
   writeError,
   writeJson,
 } from './http.mjs'
+import { WENT_MAX_BYTES, createWent, gameOf } from './went.mjs'
 
 export const PARTY_BIND_HOST = '127.0.0.1'
 export const PARTY_DEFAULT_PORT = 8757
@@ -72,6 +73,7 @@ export function createPartyHandler({
   allowMissingOrigin = false,
   report = () => {},
 } = {}) {
+  const went = createWent({ report })
   return async function handle(req, res, { peer = req.socket?.remoteAddress, expect = false } = {}) {
     applySecurityHeaders(res)
     try {
@@ -105,7 +107,7 @@ export function createPartyHandler({
         return { isStream: true }
       }
 
-      if (path === '/key') {
+      if (path === '/key' || path === '/went') {
         if (req.method !== 'POST') throw new HttpError(405, 'method-denied')
         const site = req.headers['sec-fetch-site']
         if (site !== undefined && site !== 'same-origin') {
@@ -116,12 +118,20 @@ export function createPartyHandler({
           throw new HttpError(403, 'origin-denied')
         }
         if (expect) res.writeContinue?.()
+        const isWent = path === '/went' // How a game went on this screen: went.mjs.
+        const wentGame = isWent ? gameOf(hub.getRoom()) : null // Now: the next game can begin before the numbers are here.
         const data = await readJsonBody(req, {
           allowEmpty: false,
-          maxBytes: MAX_BODY_BYTES,
+          ...(isWent && { allowAnyJson: true }),
+          maxBytes: isWent ? WENT_MAX_BYTES : MAX_BODY_BYTES,
           timeoutMs: bodyTimeout,
         })
         if (res.destroyed || req.socket?.destroyed) return { isStream: false }
+        if (isWent) {
+          if (!went(wentGame, data)) throw new HttpError(400, 'invalid-numbers')
+          writeJson(res, 200, {})
+          return { isStream: false }
+        }
         for (const field of Object.keys(data)) {
           if (!KEY_FIELDS.has(field)) {
             throw new HttpError(400, 'unexpected-field', { field })

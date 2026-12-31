@@ -51,7 +51,7 @@ async function open(t) {
   await phone.run(`document.querySelector('.avatar-tile').click()`)
   await phone.until(`document.querySelector('.btn-who')?.click() || document.querySelector('.player-bar') !== null`)
   const room = () => server.getRoom().getState()
-  const run = command => assert.ok(server.hub.dispatch({ stage: room().stageNumber, ...command }).ok, command.type)
+  const run = command => assert.equal(server.hub.dispatch({ stage: room().stageNumber, ...command }).code, undefined, command.type)
   const shot = async (it, name) => { if (process.env.PICTURES) await it.shot(join(process.env.PICTURES, `${name}.png`)) }
   return {
     server, tv, phone, page, room, shot,
@@ -237,6 +237,87 @@ test('one phone alone in the house: it chooses, is the camera, and stays the pla
     await phone.until(says('Leave me under the TV'))
   }
   for (const page of [tv, phone]) assert.deepEqual(await page.run('wrong'), [])
+})
+
+// What every picture on the screen showed, from the first one of the page: the page alone, the words over a game, the game,
+// the camera's cards or the house camera's words, and "plain" where it had the page's own look.
+const LOOKS = `(() => {
+  window.seen = []
+  const look = () => {
+    const stage = document.getElementById('stage')
+    const step = document.querySelector('.house-cover:not([hidden])') ? 'house' : document.querySelector('.body-cards') ? 'cards' : document.querySelector('.game-bowling canvas') ? 'game' : stage?.dataset.screen === 'panel' && getComputedStyle(document.querySelector('.header-context')).visibility === 'visible' ? 'words' : 'page'
+    const now = step + (stage && stage.hasAttribute('data-look') ? '' : ' plain')
+    if (seen.at(-1) !== now) seen.push(now)
+    requestAnimationFrame(look)
+  }
+  requestAnimationFrame(look)
+})()`
+// Only the list of games may be plain, before the game is there.
+function staysDressed(seen, what) {
+  const from = seen.findIndex(name => name !== 'page plain')
+  assert.ok(from !== -1, `${what}: the game came`)
+  assert.deepEqual(seen.slice(from).filter(name => name.endsWith(' plain')), [], `${what}: ${seen.join(', ')}`)
+}
+
+// Coconut Bowling has a look of its own (games/storybook/). While the house's camera turns on, or needs somebody, the TV
+// already has it, and the page's own look never shows between the title and "I see you!".
+test('a game with a look of its own keeps it while the house camera turns on', { timeout: 120_000 }, async t => {
+  const all = await open(t)
+  if (!all) return
+  const { server, tv, ipad, code, room, shot, step, camera, start, end } = all
+  await tv.run(LOOKS)
+  const seen = () => tv.run('seen.splice(0, seen.length - 1)')
+  server.hub.camera.giveCode(server.hub.camera.who()?.rev ?? null)
+  const device = await ipad(code(), { apple: true })
+  await device.until(press('Allow the camera'))
+  await device.until(says('Leave me under the TV'))
+
+  // Ready under the TV: from the title to whoever stands there, by itself.
+  await seen()
+  start('bowling')
+  await until(() => step() === 'meet' && camera() === 'house', 'on by itself')
+  await tv.until(`document.querySelector('.game-bowling canvas')`)
+  await end()
+  staysDressed(await seen(), 'ready')
+
+  // Asleep: its words have the game's place behind them, and are gone as it comes back.
+  const address = await device.run('location.href')
+  await device.go('about:blank')
+  await until(() => room().house?.doing === 'asleep', 'asleep', 15_000)
+  start('bowling')
+  await until(() => step() === 'ready', 'the title')
+  server.hub.dispatch({ type: 'operator-skip', stage: room().stageNumber })
+  await tv.until(says('Open Hafa TV on the iPad'))
+  assert.deepEqual(await tv.run(`[document.getElementById('stage').hasAttribute('data-look'), document.querySelector('.game-bowling canvas').style.visibility, getComputedStyle(document.querySelector('.house-title')).fontFamily.includes('Fraunces')]`), [true, '', true])
+  await new Promise(resolve => setTimeout(resolve, 900))
+  await shot(tv, 'tv-look-asleep')
+  await device.go(address.split('#')[0])
+  await until(() => step() === 'meet' && camera() === 'house', 'on again', 20_000)
+  await tv.until(`!document.querySelector('.house-cover:not([hidden])')`)
+  await end()
+  staysDressed(await seen(), 'asleep')
+  for (const page of [tv, device]) assert.deepEqual(await page.run('wrong'), [])
+})
+
+// A slow TV gets the game's files long after the game has begun, and draws few pictures. The first one of the game has its look.
+test('a slow TV never shows a game with a look of its own in the page\u2019s look', { timeout: 120_000 }, async t => {
+  const all = await open(t)
+  if (!all) return
+  const { tv, server, room, start, shot } = all
+  await tv.send('Page.addScriptToEvaluateOnNewDocument', { source: LOOKS })
+  for (const rate of [6, 20]) {
+    await tv.send('Emulation.setCPUThrottlingRate', { rate })
+    await tv.go('about:blank')
+    await tv.go(`${server.screenUrl}/`)
+    await tv.until(`document.getElementById('stage')?.dataset.screen`, 'the page', 30_000)
+    start('bowling')
+    await tv.until(`document.querySelector('.game-bowling canvas')`, 'the game', 30_000)
+    await tv.until(`seen.at(-1).startsWith('game') && new Promise(resolve => setTimeout(() => resolve(true), 500))`, 'a picture of it', 30_000)
+    await shot(tv, `tv-look-slow-${rate}`)
+    staysDressed(await tv.run('seen'), `${rate} times slower`)
+    assert.equal(server.hub.dispatch({ type: 'operator-stop', game: 'bowling', stage: room().stageNumber }).code, undefined)
+  }
+  assert.deepEqual(await tv.run('wrong'), [])
 })
 
 // The other pages here have the party's screen. The TV has a page of its own around the same pictures (screen/tv.js).

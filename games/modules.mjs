@@ -5,7 +5,8 @@
 //     rejected: [{ id, code, reason }]   a bad game is left out and the others start
 // - loadModule(dir, id) -> one module, or throws with the reason
 //
-// A game with "body" in its game.json is played in front of a camera and gets the shared parts of games/body/ too.
+// A game with "body" in its game.json is played in front of a camera and gets the shared parts of games/body/ too, and one
+// with "look": "storybook" gets those of games/storybook/ on the TV.
 //
 // The folder belongs to root once installed and the games in it are reviewed. These checks are there to
 // keep a game simple and to catch a broken one before anybody plays it, not to cage it.
@@ -30,10 +31,11 @@ export const MAX_GOAL_LETTERS = 40
 export const MAX_DOING_LETTERS = 60
 export const MAX_FILE_BYTES = 128 * 1024
 export const MAX_MODULE_BYTES = 512 * 1024
+export const MAX_SOUND_BYTES = 1024 * 1024 // Music and sounds of one game, on top of that.
 
 const ID_RE = /^[a-z][a-z0-9-]{1,19}$/
 const KEY_RE = /^[a-z][a-z0-9-]{0,15}$/
-const FILE_RE = /^(?:[a-z0-9-]+\/)?[a-z0-9-]+\.[a-z]+$/
+const FILE_RE = /^(?:[a-z0-9-]+\/)?[a-z0-9-]+\.[a-z][a-z0-9]*$/
 const TEXT_RE = /^[^\p{C}<>&]+$/u
 const SHARED_ART_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
 const MANIFEST_KEYS = ['id', 'title', 'goal', 'group', 'order', 'players', 'icon', 'options', 'needs', 'kind', 'phone', 'tv', 'server']
@@ -48,10 +50,22 @@ const BODY_FILES = Object.freeze({
   phoneStyle: readFileSync(join(MODULE_DIR, 'body', 'phone.css'), 'utf8'),
 })
 const BODY_NAMES = ['body.js', 'body-art.js'] // On the phone. A game can't have files of these names.
+// What a game with a "look" gets on the TV, after the body's part and in front of its own. The fonts are in http.mjs.
+const LOOKS = Object.freeze({
+  storybook: Object.freeze({
+    scripts: [
+      readFileSync(join(MODULE_DIR, 'storybook', 'paint.js')),
+      readFileSync(join(MODULE_DIR, 'storybook', 'figure.js')),
+      readFileSync(join(MODULE_DIR, 'storybook', 'stage.js')),
+    ],
+    style: readFileSync(join(MODULE_DIR, 'storybook', 'page.css')),
+  }),
+})
 const TYPES = {
   js: 'text/javascript; charset=utf-8',
   css: 'text/css; charset=utf-8',
   svg: 'image/svg+xml; charset=utf-8',
+  mp3: 'audio/mpeg',
 }
 
 class Refusal extends Error {
@@ -71,8 +85,8 @@ const ending = file => file.slice(file.lastIndexOf('.') + 1)
 
 export function validateManifest(manifest, folder) {
   const check = (ok, message) => must(ok, 'bad-manifest', message)
-  const { points = true, howTo, thumb, doing, body, camera, plays, alone = false, ...rest } = isObject(manifest) ? manifest : {}
-  check(hasKeys(rest, MANIFEST_KEYS), `game.json must have exactly: ${MANIFEST_KEYS.join(', ')}. It may have howTo, doing, points if it has none, thumb, body, camera, plays and alone`)
+  const { points = true, howTo, thumb, doing, body, camera, plays, alone = false, look, ...rest } = isObject(manifest) ? manifest : {}
+  check(hasKeys(rest, MANIFEST_KEYS), `game.json must have exactly: ${MANIFEST_KEYS.join(', ')}. It may have howTo, doing, points if it has none, thumb, body, camera, plays, alone and look`)
   check(typeof points === 'boolean', 'points must be true or false')
   const { id, title, goal, group, order, players, icon, options, needs, kind } = manifest
   must(!RESERVED_IDS.includes(id), 'reserved-id', `"${id}" is taken`)
@@ -89,6 +103,7 @@ export function validateManifest(manifest, folder) {
   check(body === undefined || (kind === 'live' && typeof body?.sit === 'boolean' &&
     (hasKeys(body, ['sit']) || (hasKeys(body, ['sit', 'mirror']) && body.mirror === 'large'))),
     'body needs a live game, a boolean sit, and may ask for a large camera picture')
+  check(look === undefined || (typeof look === 'string' && Object.hasOwn(LOOKS, look) && body), `look is for a body game, and one of ${Object.keys(LOOKS).join(', ')}`)
   check(Array.isArray(options) && options.length <= 3 && new Set(options.map(row => row?.key)).size === options.length,
     'options must be at most 3 different rows')
   for (const [i, all] of options.entries()) {
@@ -108,7 +123,7 @@ export function validateManifest(manifest, folder) {
   // One or two people means the same in every body game, so it says so in the same words.
   const people = options.find(row => row.key === PEOPLE_ROW.key)
   check(!body || !people || JSON.stringify(people) === JSON.stringify(PEOPLE_ROW), 'the people row must be the PEOPLE_ROW of games/body/body.mjs')
-  const lists = { phone: ['js', 'css', 'svg'], tv: ['js', 'css', 'svg'], server: ['json', 'mjs'] }
+  const lists = { phone: ['js', 'css', 'svg'], tv: ['js', 'css', 'svg', ...(look ? ['mp3'] : [])], server: ['json', 'mjs'] }
   for (const [name, endings] of Object.entries(lists)) {
     const files = manifest[name]
     check(Array.isArray(files) && new Set(files).size === files.length &&
@@ -165,7 +180,8 @@ function listFiles(dir, prefix = '') {
     }
     must(stat.isFile(), 'unlisted-file', `${file} isn't a plain file`)
     if (file.endsWith('.test.mjs')) return []
-    must(stat.size <= MAX_FILE_BYTES, 'too-big', `${file} is over ${MAX_FILE_BYTES} bytes`)
+    const most = ending(file) === 'mp3' ? MAX_SOUND_BYTES : MAX_FILE_BYTES
+    must(stat.size <= most, 'too-big', `${file} is over ${most} bytes`)
     return [{ file, size: stat.size }]
   })
 }
@@ -183,7 +199,9 @@ export async function loadModule(dir, folder) {
   const found = listFiles(dir)
   const names = found.map(({ file }) => file)
   must(names.includes('game.json') && names.includes('rules.mjs'), 'missing-file', 'game.json and rules.mjs are needed')
-  must(found.reduce((sum, { size }) => sum + size, 0) <= MAX_MODULE_BYTES, 'too-big', `over ${MAX_MODULE_BYTES} bytes in all`)
+  const sizeOf = isSound => found.reduce((sum, { file, size }) => sum + ((ending(file) === 'mp3') === isSound ? size : 0), 0)
+  must(sizeOf(false) <= MAX_MODULE_BYTES, 'too-big', `over ${MAX_MODULE_BYTES} bytes in all`)
+  must(sizeOf(true) <= MAX_SOUND_BYTES, 'too-big', `over ${MAX_SOUND_BYTES} bytes of sound`)
   const bytes = new Map(names.map(file => [file, readFileSync(join(dir, file))]))
 
   const manifest = parseJson(bytes.get('game.json'), 'game.json')
@@ -229,7 +247,7 @@ export async function loadModule(dir, folder) {
   const web = files => new Map([...new Set([manifest.icon, ...files])].map(file =>
     [`/games/${manifest.id}/${file}`, { type: TYPES[ending(file)], bytes: bytes.get(file) }]))
   const files = { phone: web(manifest.phone), tv: web(manifest.tv) }
-  if (manifest.body) addBodyFiles(manifest.id, files)
+  if (manifest.body) addBodyFiles(manifest.id, files, LOOKS[manifest.look])
   // The manifest is the single switch for both ends. Only the camera phone learns its upload format.
   if (manifest.body?.mirror === 'large') {
     const phone = rules.phone
@@ -243,7 +261,7 @@ export async function loadModule(dir, folder) {
   return { manifest, rules, data, files }
 }
 
-function addBodyFiles(id, { phone, tv }) {
+function addBodyFiles(id, { phone, tv }, look) {
   const inFront = (files, name, ...parts) => {
     const path = `/games/${id}/${name}`
     const file = files.get(path)
@@ -251,8 +269,8 @@ function addBodyFiles(id, { phone, tv }) {
     files.set(path, { ...file, bytes: Buffer.concat([...parts, file.bytes].flatMap(part => [Buffer.from(part), between])) })
   }
   const styled = css => css.replaceAll('.game-body', `.game-${id}`)
-  inFront(tv, 'screen.js', BODY_FILES.art, BODY_FILES.screen)
-  inFront(tv, 'screen.css', styled(BODY_FILES.screenStyle))
+  inFront(tv, 'screen.js', BODY_FILES.art, BODY_FILES.screen, ...(look ? look.scripts : []))
+  inFront(tv, 'screen.css', styled(BODY_FILES.screenStyle), ...(look ? [look.style] : []))
   inFront(phone, 'phone.css', styled(BODY_FILES.phoneStyle))
   phone.set(`/games/${id}/body.js`, { type: TYPES.js, bytes: BODY_FILES.phone })
   phone.set(`/games/${id}/body-art.js`, { type: TYPES.js, bytes: BODY_FILES.art })

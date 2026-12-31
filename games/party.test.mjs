@@ -158,7 +158,14 @@ test('party screen enforces Host, Origin, security headers, fixed assets, reload
   })
 
   const sockets = new Set()
-  const server = createPartyServer({ hub, assets: makePartyAssets(), sockets })
+  const reports = []
+  let played = {} // What the room says was played last, for /went.
+  const server = createPartyServer({
+    hub: { ...hub, getRoom: () => { const now = hub.getRoom(); return now && { ...now, getState: () => ({ ...now.getState(), ...played }) } } },
+    assets: makePartyAssets(),
+    sockets,
+    report: line => reports.push(line),
+  })
   server.listen({ host: '127.0.0.1', port: 0 })
   await once(server, 'listening')
   t.after(() => closeServer(server, sockets))
@@ -188,6 +195,29 @@ test('party screen enforces Host, Origin, security headers, fixed assets, reload
   assert.equal((await sendHttp(port, '/key', { method: 'POST', origin: `https://127.0.0.1:${port}`, body: { key: 'end' } })).status, 403)
   assert.equal((await sendHttp(port, '/key', { method: 'POST', host: `localhost:${port}`, origin: `http://127.0.0.1:${port}`, body: { key: 'end' } })).status, 403)
   assert.equal((await sendHttp(port, '/key', { method: 'POST', origin: `http://127.0.0.1:${port}`, body: { key: 'other' } })).status, 400)
+
+  // How a game went: four whole numbers from this page, and only when there was a game.
+  const ownOrigin = `http://127.0.0.1:${port}`
+  const wentWith = (body, headers = { origin: ownOrigin }) => sendHttp(port, '/went', { method: 'POST', ...headers, body }).then(res => res.status)
+  assert.equal(await wentWith([100, 17, 18, 0]), 400)
+  played = { lastResult: { game: 'bowling' } }
+  assert.equal(await wentWith([100, 17, 18, 0], {}), 403)
+  assert.equal(await wentWith([100, 17, 'Ana', 0]), 400)
+  assert.equal(await wentWith([100, 17, 18, 0]), 200)
+  assert.equal((await sendHttp(port, '/went')).status, 405)
+  // Its numbers are of the game that was on when it began to say them, even if the next one starts before they're all here.
+  const slow = httpRequest({ host: '127.0.0.1', port, path: '/went', method: 'POST', headers: { Host: `127.0.0.1:${port}`, Origin: ownOrigin, 'Content-Type': 'application/json', 'Content-Length': '14' } })
+  await new Promise(resolve => setTimeout(resolve, 3_050)) // Once a game: went.mjs.
+  slow.write('[100,')
+  await new Promise(resolve => setTimeout(resolve, 100))
+  played = { game: { kind: 'draw' } }
+  slow.end('17,18,0] ')
+  const [slowly] = await once(slow, 'response')
+  slowly.resume()
+  assert.equal(slowly.statusCode, 200)
+  assert.equal(reports.filter(line => line.startsWith('gamesTvWent:draw')).length, 0)
+  assert.deepEqual(reports.filter(line => line.startsWith('gamesTvWent')), Array(2).fill('gamesTvWent:bowling:frames=100:median=17:p95=18:light=0'))
+  played = {}
 
   // Open stream, receive room + state.
   const s1 = openSSE(port)

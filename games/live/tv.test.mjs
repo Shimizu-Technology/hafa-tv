@@ -429,6 +429,27 @@ test('sounds: every name plays, one press turns them off, and the same one twice
   assert.ok(made.length < length + 20, 'only a few at once')
 })
 
+test('sounds: the bus for a game’s own music is one and the same, and under the same switch', () => {
+  const { Context } = speaker()
+  const sound = HafaSound.createSound(Context, () => 0)
+  assert.equal(sound.bus(), null, 'not before it started')
+  sound.start()
+  const { audio, out } = sound.bus()
+  assert.equal(audio, speaker.last)
+  assert.equal(sound.bus().out, out, 'the same one each time')
+  sound.press()
+  assert.deepEqual([sound.bus(), out.gain.value], [null, 0])
+  sound.press()
+  assert.deepEqual([sound.bus().out === out, out.gain.value], [true, 1])
+  audio.state = 'suspended'
+  assert.equal(sound.bus(), null, 'asleep')
+  for (const Broken of [undefined, class { constructor() { throw new Error('no') } }]) {
+    const none = HafaSound.createSound(Broken, () => 0)
+    none.start()
+    assert.equal(none.bus(), null)
+  }
+})
+
 test('sounds: a browser that says no is silent and nothing breaks', () => {
   const none = HafaSound.createSound(undefined, () => 0)
   none.start(); none.play('go'); none.press()

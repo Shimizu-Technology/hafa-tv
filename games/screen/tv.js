@@ -332,6 +332,13 @@
       if (!root.HafaGameScreen.isGameScreen(screen)) closeEndModal()
       if (!root.HafaGameScreen.isRoundScreen(screen)) closeRoundBar()
     },
+    // Beside the signed packets, which wait for nothing. An older server doesn't know the address, and nobody has to hear.
+    onWent: function (numbers) {
+      if (ended || closing || !streamKey) return
+      fetch('/went/' + streamKey, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(numbers), credentials: 'omit', cache: 'no-store'
+      }).catch(function () {})
+    },
     onLiveBehind: handleStreamDrop
   })
 
