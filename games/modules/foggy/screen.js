@@ -752,7 +752,7 @@
       g.save()
       g.translate(MIDDLE + (other ? 298 : -298), SIGN.y + ms * ms / 1500)
       g.rotate((other ? 1 : -1) * ms / 1500)
-      drawSign(g, other, 0, 0, show[ANSWER] === other ? 1 : 0, 1, false)
+      drawSign(g, other, 0, 0, 0, 1, false)
       g.restore()
     }
     var x = MIDDLE + (right ? 298 : -298) * (1 - t)
@@ -1029,7 +1029,6 @@
     drawGlass(g, now, show, passed)
     if (!shows) drawCloths(g, now, show)
     if (!shows && show[PHASE] !== WIPES) drawSigns(g, now, show)
-    if (shows && show[RIGHT] >= 0) drawAnswer(g, now, show)
     if (show[PHASE] === WIPES) kit.write(ASK[view.kind] || ASK.person, 200, 498, 50, GOLD)
     var isGood = shows && show[ANSWER] === show[RIGHT]
     var aside = shows ? (kit.still ? 1 : smooth(ms / 380)) : 0
@@ -1038,6 +1037,7 @@
       var hop = isGood && !kit.still ? Math.abs(Math.sin(ms / 130)) * 26 : 0
       drawFigure(g, one.one, one.i, now.people.length, art.mix(one.x, MIDDLE + way * 394, aside), art.mix(one.size, 0.36, aside), isGood ? 'happy' : shows && show[ANSWER] >= 0 ? 'wow' : 'happy', hop)
     })
+    if (shows && show[RIGHT] >= 0) drawAnswer(g, now, show)
     drawScore(g, show, ms)
     if (shows) drawWord(g, show, ms)
     else drawHint(g, now, show)
