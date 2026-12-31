@@ -8,7 +8,7 @@ import { helloThen, openCamera, playBodyRound } from '../../test-body.mjs'
 import { AT_HOME, GAMES } from '../../far/list.mjs'
 import { PHOTOS } from './bench.test.mjs'
 import bot from './bot.test.mjs'
-import { ASKS, SHOWS, WIPES } from './rules.mjs'
+import { ASKS, SHOWS, WIPES, photos } from './rules.mjs'
 
 const folder = new URL('.', import.meta.url)
 const a = helloThen(bot.person(0, 1))
@@ -162,6 +162,19 @@ test('a name that is only written differently is another name, for the photo of 
     assert.ok(!t.view().panel.photos.some(({ name: other }) => other === name))
     assert.ok(!JSON.stringify([t.view(), t.phone(t.players()[0])]).includes('label'))
   }
+})
+
+test('a spelling that no photo has any more is not shown either: it came from another one that is hidden now', async () => {
+  const t = await begin()
+  playBodyRound(t, { a })
+  const state = t.state()
+  const [was] = state.foggy.row
+  const own = { id: was.id, kind: was.kind, name: was.name.toUpperCase() }
+  const others = PHOTOS.filter(({ name }) => name !== was.name)
+  const before = { ...state, foggy: { ...state.foggy, row: [{ ...was, label: own.name }] } }
+  const rowWith = list => photos(before, { photos: list }).state.foggy.row.length
+  assert.equal(rowWith([{ ...own, id: 'made-up-twin', name: was.name }, own, ...others]), 1)
+  assert.equal(rowWith([own, ...others]), 0)
 })
 
 test('all photos taken away in the middle: a kind end, no photo and no name anywhere', async () => {
