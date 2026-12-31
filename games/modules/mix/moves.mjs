@@ -133,15 +133,19 @@ function freeze(lane, look, ms, base) {
     const heads = prep.map(bin => bin.filter(one => one.headX !== null)).filter(bin => bin.length > 0)
     lane.headTravel = spanOf(heads.map(bin => average(bin, one => one.headX))) * 1.3 / base.rawTorso
   }
-  const floor = [0.064, 0.126, 0.172, 0.245, 0.221, 0.245, 0.221]
+  const prepSpan = lane.wiggles.at(-1).at - lane.wiggles[0].at
+  const sparse = prepSpan > 0 && (lane.wiggles.length - 1) * 110 < prepSpan
+  // A few looks are less likely to land near the peak of a small sway or clap.
+  const floor = sparse ? [0.057, 0.112, 0.15, 0.215, 0.189, 0.215, 0.189]
+    : [0.064, 0.126, 0.172, 0.245, 0.221, 0.245, 0.221]
   const contrast = [0.028, 0.045, 0.07, 0.09, 0.07, 0.09, 0.07]
   const large = index => lane.wiggleRange[index] > Math.max(floor[index], quiet[index] * 1.34 + contrast[index])
   if (large(0) || large(1) && lane.wiggleRange[2] > 0.097 || large(2) && lane.wiggleRange[1] > 0.088) return true
   if (lane.headTravel > 0.28 && lane.wiggleRange[1] > Math.max(0.10, quiet[1] * 1.25 + 0.04)) return true
   return ARMS.some((_, i) => {
     const wrist = i * 2 + 3
-    if (large(wrist) && lane.wiggleRange[wrist + 1] > 0.155) return true
-    return large(wrist + 1) && (lane.wiggleRange[wrist] > 0.27 || !lane.wiggles.some(one => one.arms[i]?.hand))
+    if (large(wrist) && lane.wiggleRange[wrist + 1] > (sparse ? 0.125 : 0.155)) return true
+    return large(wrist + 1) && (lane.wiggleRange[wrist] > (sparse ? 0.22 : 0.27) || !lane.wiggles.some(one => one.arms[i]?.hand))
   })
 }
 
@@ -349,7 +353,7 @@ export function lookAt(lane, place, kind, ms, way) {
     const nod = now.nose === null || base.nose === null ? 0 : (now.nose - base.nose) / base.rawTorso
     const head = now.headX === null || base.headX === null ? shift : (now.headX - base.headX) * 1.3 / base.rawTorso
     const yes = kind === DUCK ? down >= 0.114 || nod >= 0.158 || down >= 0.062 && nod >= 0.098 : kind === LEAN ? (tilt * way >= 0.104 || tilt * way >= 0.056 && shift * way >= 0.115) && head * way >= 0.119
-      : (tilt * way >= 0.126 || shift * way >= 0.20) && head * way >= 0.15
+      : (tilt * way >= 0.14 || shift * way >= 0.205) && head * way >= 0.15
     lane.since = yes ? lane.since ?? now.at : null
     const confirm = kind === DUCK ? 105 : kind === DODGE ? 150 : 181
     lane.hit = lane.since !== null && now.at - lane.since >= confirm
