@@ -2137,13 +2137,18 @@
     remember('sessionStorage', 'hafa-waves', evening)
   }
 
-  // As soon as the server takes one: a second after the last, and with three on the TV once there's room.
+  // As soon as the server takes one: a second after the last, and with three on the TV once there's room. But only in
+  // the moment it was meant for: not a step later, and not over another line.
   async function sendWave(what) {
+    if (!mayWave()) return
+    const { status, stageNumber, game } = state.view
+    const meant = canWave // Another one after every question, and with every line.
+    const still = () => mayWave() && canWave === meant && state.view.status === status && state.view.stageNumber === stageNumber && state.view.game === game
     for (let tries = 0; tries < 4; tries++) {
       const wait = wavedAt + WAVE_GAP_MS - nowMono()
       wavedAt = Math.max(wavedAt + WAVE_GAP_MS, nowMono())
       if (wait > 0) await pause(wait)
-      if (!mayWave()) return
+      if (!still()) return
       const res = await sendDo({ type: 'wave', what })
       if (res.ok) buzz()
       if (errorCode(res) !== 'too-soon') return

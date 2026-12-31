@@ -3224,25 +3224,26 @@ body {
   padding: 1px 8px;
 }
 
-.far-fit-3 .room-address {
-  display: none;
-}
-
-.far-fit-4 .tv-lobby-roster {
+.far-fit-3 .tv-lobby-roster {
   padding: 3px 10px;
 }
 
-.far-fit-4 .tv-roster-chip.tv-roster-chip {
+.far-fit-3 .tv-roster-chip.tv-roster-chip {
   margin: 0;
   padding: 0 8px;
 }
 
-.far-fit-4 .tv-roster-from {
+.far-fit-3 .tv-roster-from {
   line-height: 1.05;
 }
 
-.far-fit-4 .tv-photos-btn {
+.far-fit-3 .tv-photos-btn {
   padding: 6px 12px;
+}
+
+/* The address only when a tile would be cut all the same. */
+.far-fit-4 .room-address {
+  display: none;
 }
 
 .tv-roster-place {
@@ -3321,6 +3322,51 @@ body {
   font-weight: 700;
   line-height: 1.2;
   word-break: break-word;
+}
+
+/* One row between the results and the buttons under them. Only the standings may be behind it. */
+.stage .far-hello.is-low {
+  left: 7vw;
+  right: 7vw;
+  bottom: 5vh;
+  padding: 0.8vh 2vw;
+  border-width: 0.24vw;
+  border-radius: 2vw;
+}
+
+/* Without buttons, a line alone stands at the bottom. */
+.stage .far-hello.is-over {
+  top: 12vh;
+  bottom: auto;
+}
+
+/* Only the TV's own page has buttons there. */
+.stage.tv-mode .far-hello.is-low {
+  top: auto;
+  bottom: 13vh;
+}
+
+.far-hello.is-low .far-hello-animal {
+  width: 10vh;
+  height: 10vh;
+  margin-right: 1.4vw;
+}
+
+.far-hello.is-low .far-hello-words {
+  display: flex;
+  align-items: center;
+}
+
+.far-hello.is-low .far-hello-title {
+  flex: none;
+  font-size: 3.2vw;
+}
+
+.far-hello.is-low .far-hello-place {
+  min-width: 0;
+  margin: 0 0 0 1.4vw;
+  font-size: 2.2vw;
+  line-height: 1.1;
 }
 
 @keyframes far-hello-in {

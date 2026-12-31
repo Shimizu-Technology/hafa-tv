@@ -7,6 +7,7 @@ import { startFixtureServer } from '../fixture-server.mjs'
 import { HOST, startTvServer, until } from '../live/tv-server.mjs'
 import { MODULES_DIR } from '../modules.mjs'
 import { openBrowser } from '../test-browser.mjs'
+import { openHouse } from '../test-far.mjs'
 import { createEvening } from './evening.mjs'
 
 const isThere = where => `Boolean(document.querySelector('${where}'))`
@@ -301,6 +302,8 @@ for (const [width, height] of [[1280, 720], [1920, 1080]]) {
     for (const [i, place] of ['Seattle', 'Mangotown', 'Wobblewood-on-Wombat'].entries()) {
       come({ name: ['Isa', 'Noa', 'Lea'][i], place })
       await count(3 + i)
+      // It only goes when a tile would be cut all the same, or with six in, as it always did.
+      assert.equal(await tv.run(`document.querySelector('.tv-lobby-layout .room-address').offsetParent !== null`), true, `the address with ${3 + i} in`)
     }
     for (const [i, name] of ['Quimby', 'Zuzanka', 'Wilhelmmmina'].entries()) {
       join(name)
@@ -313,43 +316,72 @@ for (const [width, height] of [[1280, 720], [1920, 1080]]) {
     evening.close()
     await tv.until(`!document.querySelector('.tv-roster-from, .far-hello, .far-wave-by')`)
     assert.doesNotMatch(await tv.run(`document.querySelector('.tv-lobby-layout').className`), /far/, 'as before the first guest')
+
+    // The whole family and one guest: the short day is for every full TV, also when the long one would just fit.
+    for (const name of ['Vashti', 'Ulyana', 'Wolfgang']) join(name)
+    evening.open()
+    come({ name: 'Noa', place: 'Mangotown' })
+    assert.deepEqual((await count(8)).times, ['Wed 1:40 PM'])
   })
 }
 
-test('the TV: over the results the hello leaves who won and the buttons to be seen', { timeout: 90_000 }, async t => {
-  const table = await open(t, { manualClock: true })
+// Each kind of results there is: a list for one to eight, a line alone, and the painted ones. With the longest name and place.
+const LONGEST = { name: 'WWWWWWWWWWWW', place: 'WWWWWWWWWWWWWWWWWWWW' }
+async function endOf(game, players) {
+  const house = await openHouse({ home: players > 1 ? players - 1 : 1, far: 0, howToMs: 0, seed: 5 })
+  await house.play(game)
+  house.addGuest()
+  const { id } = house.guests[0]
+  const view = structuredClone(house.hub.getRoom().view({ role: 'tv' }))
+  assert.deepEqual([view.status, view.players.length], ['results', Math.max(players, 2)])
+  for (const one of [...view.players, ...view.standings]) if (one.id === id) one.name = LONGEST.name
+  return { view, id }
+}
+const alone = ({ view, id }, text) => ({ id, view: { ...view, againstComputer: true, moment: { ids: [], text } } })
+
+test('the TV: over the results the hello leaves who won, why and the buttons to be seen', { timeout: 120_000 }, async t => {
+  const table = await open(t)
   if (!table) return
   const { server, page } = table
-  const bots = ['Wilhelmmmina', 'Bo', 'Quimby', 'Vashti', 'Ulyana', 'Wolfgang', 'Zuzanka'].map(name => server.addBotPlayer({ name }))
-  server.hub.dispatch({ type: 'choose', game: 'match' })
-  server.hub.dispatch({ type: 'operator-start', stage: server.getRoom().getState().stageNumber })
-  while (server.getRoom().getState().status === 'playing') {
-    const { game, stageNumber } = server.getRoom().getState()
-    if (game.stage === 'question') bots.forEach((bot, i) => server.botDispatch(bot, { type: 'answer', stage: stageNumber, choice: i % 4 }))
-    server.advanceTime(1_000)
-  }
-  const { playerId } = server.addBotPlayer({ name: 'WWWWWWWWWWWW' })
-  for (const [width, height] of [[1280, 720], [1920, 1080]]) {
-    // The TV's own renderer, with its buttons, and no stream that says anything else.
+  const [one, two, five, eight, bowling] = [await endOf('match', 1), await endOf('match', 2), await endOf('match', 5), await endOf('match', 8), await endOf('bowling', 5)]
+  const ends = { one, two, five, eight, bowling, line: alone(two, 'The family beat the computer!'), 'long line': alone(five, 'Quimby, Zuzanka, Wolfgang and Vashti beat the computer after all!') }
+  await Promise.all([[1280, 720], [1920, 1080]].flatMap(([width, height]) => [true, false].map(async isTv => {
     const tv = await page(width, height, 'about:blank')
     await tv.send('Page.addScriptToEvaluateOnNewDocument', { source: 'window.EventSource = class { addEventListener() {} close() {} }' })
-    await tv.send('Page.navigate', { url: `${server.screenUrl}/` })
-    await tv.until(`typeof HafaGameScreen === 'object' && document.readyState === 'complete'`)
-    await tv.run(`(() => {
-      const at = id => document.getElementById(id)
-      at('stage').classList.add('tv-mode')
-      at('screen-root').replaceChildren()
-      const renderer = HafaGameScreen.createScreenRenderer({ stageEl: at('stage'), screenRoot: at('screen-root'), headerContext: at('header-context'), roundPill: at('round-pill'),
-        joinLine: at('join-line'), joinLetters: at('join-letters'), backHint: at('back-hint') }, { onSignal() {}, onPhotos() {} })
-      renderer.setView(${JSON.stringify(server.getRoom().view({ role: 'tv' }))})
-      renderer.far('guests', { waves: true, hello: '${playerId}', guests: [{ id: '${playerId}', place: 'WWWWWWWWWWWWWWWWWWWW', time: null }] })
-    })()`)
-    await tv.until(isThere('.far-hello'))
-    await tv.run(`Promise.all(document.querySelector('.far-hello').getAnimations().map(({ finished }) => finished)).then(() => {})`)
-    const found = await tv.run(`${UNDER}('.results-actions button, .results-winner-title')`)
-    assert.equal(found.length, 4, JSON.stringify(found))
-    assert.deepEqual(found.filter(({ under }) => under), [])
-  }
+    for (const [name, { view, id }] of Object.entries(ends)) {
+      const at = `${name}, ${isTv ? 'tv' : 'party'}.html, ${width} x ${height}`
+      await tv.run('window.isOld = true')
+      await tv.send('Page.navigate', { url: `${server.screenUrl}/` })
+      await tv.until(`!window.isOld && typeof HafaGameScreen === 'object' && document.readyState === 'complete'`)
+      // The page's own renderer, on the TV with its buttons, and no stream that says anything else.
+      await tv.run(`(() => {
+        const at = id => document.getElementById(id)
+        at('stage').classList.toggle('tv-mode', ${isTv})
+        at('screen-root').replaceChildren()
+        const renderer = HafaGameScreen.createScreenRenderer({ stageEl: at('stage'), screenRoot: at('screen-root'), headerContext: at('header-context'), roundPill: at('round-pill'),
+          joinLine: at('join-line'), joinLetters: at('join-letters'), backHint: at('back-hint') }, ${isTv ? '{ onSignal() {}, onPhotos() {} }' : '{}'})
+        renderer.setView(${JSON.stringify(view)})
+        renderer.far('guests', { waves: true, hello: '${id}', guests: [{ id: '${id}', place: '${LONGEST.place}', time: null }] })
+      })()`)
+      const isPainted = name === 'bowling'
+      await tv.until(`${isThere('.far-hello')} && (!${isPainted} || ${isThere('.stage[data-look] .look-ending canvas')})`)
+      await tv.run(`Promise.all(document.querySelector('.far-hello').getAnimations().map(({ finished }) => finished)).then(() => {})`)
+      const found = await tv.run(`${UNDER}('.results-actions button${isPainted ? '' : ', .results-winner-title, .results-winner-reason, .results-winner-avatars'}')`)
+      assert.ok(found.length >= (isTv ? 3 : 0) + (isPainted ? 0 : 1), `${at}: ${JSON.stringify(found)}`)
+      if (!isPainted) assert.ok(found.some(({ text }) => name.includes('line') ? text.includes('beat the computer') : / won!| tied /.test(text)), `${at}: ${JSON.stringify(found)}`)
+      assert.deepEqual(found.filter(({ under }) => under), [], at)
+      const hello = await tv.run(`(() => {
+        const hello = document.querySelector('.far-hello')
+        const box = hello.getBoundingClientRect()
+        const [animal, title, place] = ['animal', 'title', 'place'].map(part => hello.querySelector('.far-hello-' + part).getBoundingClientRect())
+        const out = [...hello.querySelectorAll('*')].filter(node => { const one = node.getBoundingClientRect(); return one.left < box.left || one.right > box.right || one.top < box.top || one.bottom > box.bottom })
+        return { out: out.length, top: box.top / ${height}, bottom: box.bottom / ${height}, beside: animal.right <= title.left && title.right <= place.left }
+      })()`)
+      assert.deepEqual([hello.out, hello.beside], [0, true], at)
+      assert.ok(hello.top > 0.05 && hello.bottom < 0.96, `${at}: ${JSON.stringify(hello)}`)
+      if (isPainted) assert.ok(hello.top > 0.7, `${at}: over the picture's names`)
+    }
+  })))
 })
 
 // Where everything on a phone is, but for the button itself and what's said once under it. Which games can't be played now is no matter of place.
@@ -522,6 +554,103 @@ test('a phone waves from the "…" and in a game, a second one at once goes as s
   await phone.until(`document.getElementById('app').dataset.screen === 'match-question'`)
   await phone.until(`${waveIs(false)} && !${isThere('.wave-card')}`)
   assert.equal(await phone.run(isThere('.wave-note')), false)
+})
+
+test('a wave that had to wait only goes in the moment it was meant for', { timeout: 120_000 }, async t => {
+  const table = await open(t, { manualClock: true })
+  if (!table) return
+  const { server, evening, page, come } = table
+  const { hub } = server
+  // The clock jumps, and the phone's one line has to last: with a new one no old wave goes in any case.
+  const lines = []
+  const { openPlayerStream } = hub
+  hub.openPlayerStream = (token, req, res) => {
+    const opened = openPlayerStream(token, req, res)
+    lines.push({ token, id: opened.connectionId, cut: () => res.destroy() })
+    return opened
+  }
+  const bots = ['Bo', 'Vashti'].map(name => server.addBotPlayer({ name }))
+  const phone = await page(390, 844, `${server.guestUrl}/#${server.getCode()}`)
+  await phone.until(comeIn)
+  evening.open()
+  come()
+  const state = () => server.getRoom().getState()
+  const now = () => (state().status === 'playing' ? state().game.stage : state().status)
+  const on = () => {
+    if (now() === 'question') for (const bot of bots) server.botDispatch(bot, { type: 'answer', stage: state().stageNumber, choice: 0 })
+    hub.here(lines.at(-1).token, lines.at(-1).id)
+    server.advanceTime(1_000)
+  }
+  const goTo = where => { do on(); while (now() !== where) }
+  const start = () => {
+    hub.dispatch({ type: 'choose', game: 'match' })
+    assert.equal(hub.dispatch({ type: 'operator-start', stage: state().stageNumber }).ok, true)
+  }
+  const isAt = () => phone.until(`document.getElementById('app').dataset.screen === '${state().status === 'playing' ? `match-${now()}` : now()}'`)
+  const sent = waving(server)
+  const wave = what => `document.querySelector('.wave-btn').click(); document.querySelectorAll('.far-wave')[${what}].click();`
+  // Two at once: the first goes, and the second has a good second to wait.
+  const twoAt = async () => {
+    await isAt()
+    await phone.until(waveIs(true))
+    await new Promise(done => setTimeout(done, 1_200))
+    server.advanceTime(1_000)
+    sent.length = 0
+    await phone.run(`${wave(1)} ${wave(3)} window.waved = performance.now()`)
+    await until(() => sent.length === 1, 'the first')
+  }
+  const isDropped = async what => {
+    await isAt()
+    await phone.until(waveIs(true))
+    assert.ok(await phone.run('performance.now() - waved') < 1_000, 'in time to see it')
+    await phone.until('performance.now() - waved > 1500')
+    assert.deepEqual(sent, [['heart', 200]], what)
+    assert.deepEqual(await phone.run(`[...document.querySelectorAll('.dialog-card, .menu-card, [role=alert]')].filter(node => node.offsetParent && node.textContent).map(node => node.textContent)`), [], 'without a word')
+  }
+
+  start()
+  goTo('reveal')
+  await twoAt()
+  server.advanceTime(1_000)
+  await until(() => sent.length === 2, 'the second, in the same moment')
+  assert.equal(now(), 'reveal')
+  assert.deepEqual(sent, [['heart', 200], ['star', 200]])
+
+  goTo('question')
+  goTo('reveal')
+  await twoAt()
+  assert.equal(lines.length, 1)
+  lines[0].cut()
+  await phone.until(waveIs(false))
+  await phone.run(`dispatchEvent(new Event('online'))`)
+  await until(() => lines.length === 2, 'the new line')
+  await isDropped('the same moment, over a new line')
+
+  goTo('question')
+  goTo('reveal')
+  await twoAt()
+  goTo('question')
+  await isAt()
+  goTo('reveal')
+  await isDropped('a question in between')
+
+  let last = 0
+  while (last !== 'results') { // To the last reveal: what comes after it is the results.
+    const { questionNumber, totalQuestions } = server.getRoom().view({ role: 'tv' })
+    if (now() === 'reveal' && questionNumber === totalQuestions) break
+    on()
+    last = now()
+  }
+  assert.equal(now(), 'reveal')
+  await twoAt()
+  goTo('results')
+  await isDropped('reveal, then the results')
+
+  await twoAt()
+  start()
+  await phone.until(`document.getElementById('app').dataset.screen !== 'results'`)
+  await isDropped('the results, then the next game')
+  assert.equal(lines.length, 2)
 })
 
 test('over the network: one of the four with a line of one\'s own, and nothing beside it', async t => {

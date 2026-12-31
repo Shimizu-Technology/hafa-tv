@@ -66,7 +66,7 @@
       if (!layout) return
       var plain = layout.className.replace(/ far-fit-\d/g, '')
       var guests = (now && now.guests) || []
-      var least = guests.length > 0 && / is-crowded/.test(plain) ? 1 : 0
+      var least = guests.length > 0 && / is-(crowded|full)/.test(plain) ? 1 : 0
       for (var step = 0, classes = plain; step <= TIGHTEST; step++) {
         if (step > 0) classes += ' far-fit-' + step
         if (step < least) continue
@@ -94,7 +94,9 @@
       var player = id && page.player(id)
       if (!player) return
       var guest = guestOf(id)
-      var node = el('div', 'far-hello')
+      // Over the results it's a low one, so that who won and why stay to be seen. A line alone has no list under it to cover.
+      var ended = page.screenRoot.querySelector('.results-layout')
+      var node = el('div', 'far-hello' + (ended ? ' is-low' : '') + (ended && ended.classList.contains('is-one-line') ? ' is-over' : ''))
       node.setAttribute('role', 'status')
       node.appendChild(page.art(player.avatar, 'far-hello-animal', ''))
       var words = el('div', 'far-hello-words')
