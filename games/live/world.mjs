@@ -340,12 +340,13 @@ export function createLiveClock({
   // Who the next step is for. Whoever came and left again since the last one is in it this once, as somebody away, so a
   // world and the room's own list never disagree about who came in which place.
   function seatsNow() {
-    const { players, house } = room.getState()
+    const state = room.getState()
+    const { players, house } = state
     const came = arrivals.map(id => players.find(player => player.id === id) ?? { id, away: true })
     const seats = [...players.filter(({ id }) => !arrivals.includes(id)), ...came]
     arrivals = []
-    // The house's camera has no seat, and is heard like one.
-    return house ? [...seats, { id: HOUSE, away: house.doing === 'asleep' }] : seats
+    // The house's camera has no seat, and is heard like one: in a game in front of a camera, and nowhere else.
+    return house && liveGame(state)?.hasCamera ? [...seats, { id: HOUSE, away: house.doing === 'asleep' }] : seats
   }
 
   function step(time, livedAt) {
