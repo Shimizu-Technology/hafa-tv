@@ -12,11 +12,13 @@ import { READ_MS, createRoom } from './room.mjs'
 import { openBrowser } from './test-browser.mjs'
 import { makeKidsPack, makeWordsPack, mulberry32 } from './test-helpers.mjs'
 import { startRelay } from './try/relay.mjs'
+import { samplePhotos } from './try/photos.mjs'
 import { TV_ADDRESS, startServer } from './try/server.mjs'
 
 const Screen = createRequire(import.meta.url)('./screen/screen.js')
 const { modules } = await loadModules([MODULES_DIR])
 const LIVE = modules.filter(({ manifest }) => manifest.kind === 'live').map(({ manifest }) => manifest.id)
+const { list: photos } = await samplePhotos([MODULES_DIR]) // Made up, for a moving game that needs some.
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms))
 
 function table({ players = 3, ...more } = {}) {
@@ -26,6 +28,7 @@ function table({ players = 3, ...more } = {}) {
   const state = () => room.getState()
   const send = (n, type, fields = {}) => run({ type, tokenHash: `t${n}`, stage: state().stageNumber, ...fields })
   const join = n => assert.ok(run({ type: 'join', code: state().code, tokenHash: `t${n}`, avatar: DEFAULT_AVATARS[n - 1], connectionId: `c${n}` }).ok)
+  run({ type: 'photos', photos })
   for (let n = 1; n <= players; n++) join(n)
   return {
     state, run, send, join,
@@ -69,7 +72,6 @@ test('the same game again keeps the time its own rules give the first screen', (
 
 test('every screen of every game says who does what', () => {
   for (const { manifest } of modules) {
-    if (manifest.needs.includes('photos')) continue
     const t = table()
     t.send(1, 'start-game', { game: manifest.id })
     if (t.tv().stage === 'how-to') t.send(1, 'continue')
