@@ -338,6 +338,7 @@
     }
     // The shared part has its own units, and the game has the screen's.
     function onScreen(c, run) {
+      story.warmFigures()
       c.save()
       whole(c, light.step())
       run()
@@ -465,7 +466,12 @@
       var last = lastView()
       game.results(g, view, kit.still ? 60000 : now() - began, last)
       melt(g)
-      loop = requestAnimationFrame(draw)
+      loop = requestAnimationFrame(again)
+    }
+    function again() {
+      try { draw() } catch (error) {
+        if (ctx.broke) ctx.broke(error)
+      }
     }
     return {
       mount: function (to, tools) {

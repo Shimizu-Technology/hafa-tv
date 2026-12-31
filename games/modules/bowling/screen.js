@@ -517,7 +517,7 @@
       var y = top + i * high
       if (row.isNow) B.rect(g, -8, y, 436, high - 3, 14, 'rgba(255,236,196,0.2)')
       g.globalAlpha = row.isAway ? 0.5 : 1
-      story.figure(row.slot).head(g, 24, y + high * 0.52, Math.min(44, high))
+      if (said.hasHeads) story.figure(row.slot).head(g, 24, y + high * 0.52, Math.min(44, high))
       words(g, row.name, 60, y + high * 0.5 + 12, 34, { room: 260, colour: row.isNow ? C.gold : C.cream })
       words(g, row.score, 414, y + high * 0.5 + 14, 40, { style: 'display', align: 'right', colour: row.isNow ? C.gold : C.cream })
       g.globalAlpha = 1
@@ -548,20 +548,21 @@
     var name = all[row].name
     var mine = cards[row]
     var rolls = marksOf(mine[frameNo] || 0).length
-    var ask = phase === NEXT ? (d[6] ? 'Hold still for 3 seconds' : 'Step up and raise a hand')
+    var ask = phase === FINISH ? 'Now the scores' : phase === NEXT ? (d[6] ? 'Hold still for 3 seconds' : 'Step up and raise a hand')
       : d[6] === 2 && phase !== ROLL ? 'Arm down, then swing forward'
         : phase === SETTLE ? 'Hands down, hold still' : phase === AIM ? 'Lean to aim, then swing!' : phase === ROLL ? 'There it goes!' : ' '
     var from = clamp(frameNo - 2, 0, Math.max(0, num - 5))
     return {
-      frame: (frameNo + 1 === num ? 'LAST FRAME' : 'FRAME ' + (frameNo + 1) + ' OF ' + num) + (phase !== NEXT && phase !== REACT ? '  \u00b7  ROLL ' + (rolls + 1) : ''),
-      title: turnOf(name),
+      hasHeads: story.warmFigures(),
+      frame: (frameNo + 1 === num ? 'LAST FRAME' : 'FRAME ' + (frameNo + 1) + ' OF ' + num) + (phase !== NEXT && phase < REACT ? '  \u00b7  ROLL ' + (rolls + 1) : ''),
+      title: phase === FINISH ? 'That\u2019s it!' : turnOf(name),
       ask: ask,
-      cells: mine.slice(0, 0).concat(Array.apply(null, Array(Math.min(5, num))).map(function (_, i) {
+      cells: [0, 1, 2, 3, 4].slice(0, num).map(function (i) {
         var code = mine[from + i] || 0
         return { isNow: from + i === frameNo, marks: marksOf(code), total: code % 1000 ? String(code % 1000 - 1) : '' }
-      })),
+      }),
       rows: all.map(function (one, i) {
-        return { slot: one.slot, name: one.name, score: String(values[8][i]), isNow: i === row, isAway: one.isAway }
+        return { slot: one.slot, name: one.name, score: String(values[8][i]), isNow: i === row && phase !== FINISH, isAway: one.isAway }
       })
     }
   }
@@ -614,7 +615,7 @@
   function anew() {
     play = {
       close: 0, before: null, who: story.follower(), row: null, since: 0, hand: null, launch: null, fell: [], rack: 0, rackAt: -1e9,
-      downAt: null, side: 1, gave: null, savedAt: 0, saidAt: -1e9, phase: null, sharp: 0, fade: 1
+      downAt: null, side: 1, gave: null, savedAt: 0, saidAt: -1e9, phase: null
     }
   }
 
@@ -808,9 +809,8 @@
         play.who.forget()
       }
       if (phase === ROLL) play.launch = { at: at, from: play.hand }
-      if (phase < ROLL) { play.launch = null; play.downAt = null }
+      if (phase !== ROLL && phase !== REACT) { play.launch = null; play.downAt = null }
       if (phase === REACT) play.saidAt = at
-      if (phase === FINISH) play.finishAt = at
       play.phase = phase
       play.row = row
     }
@@ -899,13 +899,12 @@
     var isSaved = phase === ROLL && d[8] && ball[2]
     if (!isSaved) play.savedAt = 0
     var isNear = close > 0.35 || kit.still
-    var isCalled = isSaved || phase === FINISH || isNear && (strikeAge >= 0 || phase === REACT) || strikeAge >= 0 && phase === ROLL
+    var isCalled = isSaved || isNear && (strikeAge >= 0 || phase === REACT) || strikeAge >= 0 && phase === ROLL
     var words = clamp(1 - close * 2.6, 0, 1)
     if (!isCalled && words > 0 && !(phase === REACT && at - play.saidAt < 700)) column(g, sayCard(now.view, values, all), words)
     if (d[6] === 2 && (phase === SETTLE || phase === AIM)) coach(g, all[row].slot, play.who.sits, at)
     if (!isCalled) return
     if (isSaved) shout(g, 'Back in!', 'What a bounce', at - play.savedAt)
-    else if (phase === FINISH) shout(g, 'That\u2019s it!', 'Now the scores', at - play.finishAt, 'plain')
     else if (strikeAge >= 0) shout(g, 'Strike!', 'All ten pins', strikeAge)
     else call(g, cue, d[1], pinsOf(to[5], mask), to[5], marks, at - play.saidAt)
   }
@@ -971,7 +970,6 @@
   function demo(g, ms, view) {
     var at = kit.still ? 1500 : ms
     var all = bowlers(view)
-    for (var w = 0; w < all.length && story.figure(all[w].slot).warm(); w++); // One part of one of them with each picture.
     if (at < 60 || !play) anew()
     g.drawImage(art.play, 0, 0, W, H)
     alive(g, at)
@@ -1065,6 +1063,11 @@
     return list
   }
 
+  // For one to six of them: where they stand (from four on the first one, and how far apart), how large, and their drums.
+  var ROOMS = [null, [800], [694, 898], [586, 758, 930], [180, 236], [158, 207], [154, 192]]
+  var SIZES = [0, 1.12, 0.97, 0.78, 0.76, 0.66, 0.64]
+  var WIDTHS = [0, 250, 196, 162, 216, 192, 180]
+
   var end = null // The drums and names, painted once for each result.
   function results(g, view, at, last) {
     ending(g, view, at, endOf(view, last), view.moment ? view.moment.title : null, view.endMessage || '', true)
@@ -1084,10 +1087,9 @@
       var isFirst = one.score === best && !none
       var rank = 0
       while (list[rank].score !== one.score) rank++
-      var x = many === 1 ? 800 : many === 2 ? [694, 898][i] : many === 3 ? [622, 776, 926][i] : 136 + (many === 4 ? 246 : many === 5 ? 190 : 156) * i
-      var size = many === 1 ? 1.12 : many === 2 ? 0.97 : many === 3 ? 0.84 : 0.78 - (many - 4) * 0.05
-      var wide = many === 1 ? 250 : many === 2 ? 196 : many === 3 ? 146 : many === 4 ? 200 : many === 5 ? 170 : 146
-      return { one: one, isFirst: isFirst, x: x, size: size, wide: wide, y: (many === 1 ? 476 : isWide ? 484 : 478) + Math.min(rank, 4) * (isWide ? 9 : 15) }
+      var x = many < 4 ? ROOMS[many][i] : ROOMS[many][0] + ROOMS[many][1] * i
+      var y = (many === 1 ? 476 : 464) + Math.min(rank, 4) * (isWide ? 10 : 14)
+      return { one: one, isFirst: isFirst, x: x, size: SIZES[many], wide: WIDTHS[many], y: y }
     })
     var bottom = 602
     var key = JSON.stringify([list, title, note, isDone]) + story.lettersReady() + kit.still
@@ -1099,8 +1101,8 @@
       places.forEach(function (p) {
         drum(c, p.x, p.y, p.wide, bottom - p.y, p.isFirst)
         var ink = p.isFirst ? '#3b2530' : C.cream
-        kit.words(c, p.one.name, p.x, p.y + 46, 30, { align: 'center', colour: ink, room: p.wide - 16 })
-        kit.words(c, p.one.score, p.x, p.y + 46 + Math.min(58, bottom - p.y - 52), 58, { style: 'display', align: 'center', colour: ink, room: p.wide - 16 })
+        kit.words(c, p.one.name, p.x, p.y + 44, 30, { align: 'center', colour: ink, room: p.wide - 16 })
+        kit.words(c, p.one.score, p.x, bottom - 10, Math.min(60, bottom - p.y - 52), { style: 'display', align: 'center', colour: ink, room: p.wide - 16 })
       })
     }
 
@@ -1135,7 +1137,7 @@
       story.figure(p.one.slot).draw(g, pose, { face: p.isFirst ? 'cheer' : 'smile', at: kit.still ? 0 : t + i * 400 })
       g.restore()
       if (p.isFirst && isDone && many > 1) {
-        var high = p.y - 4 - 372 * p.size - (kit.still ? 0 : Math.sin(t / 380) * 4)
+        var high = p.y - 62 - 338 * p.size - (kit.still ? 0 : Math.sin(t / 380) * 4)
         g.drawImage(art.medal, p.x - 38, Math.max(isWide ? 150 : 34, high), 76, 70)
       }
     })
@@ -1161,7 +1163,7 @@
         kit.words(g, title.slice(0, cut), 64, 232, 88, { style: 'display', room: many === 3 ? 440 : 520 })
         kit.words(g, title.slice(cut + 1), 66, 336, 104, { style: 'italic', colour: C.gold, room: many === 3 ? 440 : 520 })
       }
-      kit.words(g, note || (isDone ? 'Bowling complete' : 'The card is saved'), 70, 412, 38, { colour: C.mint, room: 440 })
+      kit.words(g, note || (none ? 'Nobody has rolled yet' : isDone ? 'Bowling complete' : 'The card is saved'), 70, 412, 38, { colour: C.mint, room: 440 })
     }
     g.restore()
   }

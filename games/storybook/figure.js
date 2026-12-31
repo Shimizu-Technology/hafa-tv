@@ -353,8 +353,27 @@
     seatStool = null
   }
 
-  function part(own, name, wide, high, draw) {
-    if (!own.parts[name]) own.parts[name] = paint.layer(wide, high, draw, FINE)
+  // Each part of one animal: how wide and high its picture is, and who paints it.
+  var FACES = ['smile', 'focus', 'cheer', 'blink', 'oh']
+  var PARTS = {
+    head: [232, 236, function (g, own) {
+      g.translate(HEAD_X, HEAD_Y)
+      HEADS[own.fur.kind](g, own.fur)
+      paint.flower(g, 47, own.fur.kind === 'frog' ? -26 : -40, 0.7, 0.32, own.fur.bloom)
+    }],
+    jacket: [150, 160, function (g, own) { jacket(g, own.shirt) }],
+    sleeve: [56, 58, function (g, own) { sleeve(g, own.shirt) }],
+    hand: [48, 40, function (g, own) { hand(g, own.fur.limbs || own.fur) }],
+    foot: [60, 40, function (g, own) { foot(g, own.fur.limbs || own.fur) }],
+    tail: [184, 134, function (g, own) { if (own.fur.kind !== 'frog') tail(g, own.fur) }]
+  }
+  FACES.forEach(function (face) {
+    PARTS[face] = [232, 236, function (g, own) { g.translate(HEAD_X, HEAD_Y); features(g, own.fur, face) }]
+  })
+  var ORDER = Object.keys(PARTS)
+  function part(own, name) {
+    var how = PARTS[name]
+    if (!own.parts[name]) own.parts[name] = paint.layer(how[0], how[1], function (g) { how[2](g, own) }, FINE)
     return own.parts[name]
   }
 
@@ -414,21 +433,18 @@
   function paws(g, own, limbs, p) {
     for (var i = 0; i < 2; i++) {
       limb(g, p[7 + i], p[9 + i], p[11 + i], 16, 13, 9, own.limbFill, limbs.light, 2)
-      put(g, part(own, 'foot', 60, 40, function (c) { foot(c, limbs) }), p[11 + i][0], p[11 + i][1], (i ? 1 : -1) * 0.12, 30, 16, 60, 40)
+      put(g, part(own, 'foot'), p[11 + i][0], p[11 + i][1], (i ? 1 : -1) * 0.12, 30, 16, 60, 40)
     }
   }
 
   function arm(g, own, limbs, p, i) {
     var a = p[1 + i], b = p[3 + i], c = p[5 + i]
     limb(g, a, b, c, 14, 12.5, 9, own.limbFill, limbs.light, 2)
-    put(g, part(own, 'hand', 48, 40, function (h) { hand(h, limbs) }), c[0], c[1], Math.atan2(c[1] - b[1], c[0] - b[0]) - Math.PI / 2, 24, 14, 48, 40)
+    put(g, part(own, 'hand'), c[0], c[1], Math.atan2(c[1] - b[1], c[0] - b[0]) - Math.PI / 2, 24, 14, 48, 40)
     var far = Math.sqrt(Math.pow(b[0] - a[0], 2) + Math.pow(b[1] - a[1], 2))
-    put(g, part(own, 'sleeve', 56, 58, function (s) { sleeve(s, own.shirt) }), a[0], a[1], Math.atan2(b[1] - a[1], b[0] - a[0]) - Math.PI / 2,
+    put(g, part(own, 'sleeve'), a[0], a[1], Math.atan2(b[1] - a[1], b[0] - a[0]) - Math.PI / 2,
       28, 16, 56, 58, 1, clamp(far / 54, 0.62, 1.05))
   }
-
-  function headPart(own) { return part(own, 'head', 232, 236, function (g) { g.translate(HEAD_X, HEAD_Y); HEADS[own.fur.kind](g, own.fur); paint.flower(g, 47, own.fur.kind === 'frog' ? -26 : -40, 0.7, 0.32, own.fur.bloom) }) }
-  function facePart(own, face) { return part(own, face, 232, 236, function (g) { g.translate(HEAD_X, HEAD_Y); features(g, own.fur, face) }) }
 
   function draw(own, g, p, how) {
     var limbs = own.fur.limbs || own.fur
@@ -438,13 +454,13 @@
     var tall = clamp(Math.sqrt(Math.pow(s[0] - h[0], 2) + Math.pow(s[1] - h[1], 2)) / 89, 0.62, 1.17)
     var at = how.at || 0
     if (!own.limbFill) own.limbFill = paint.grad(g, -40, -230, 60, 0, [[0, limbs.light], [0.45, limbs.fur], [1, limbs.shade]])
-    if (own.fur.kind !== 'frog') put(g, part(own, 'tail', 184, 134, function (c) { tail(c, own.fur) }), h[0], h[1], Math.sin(at / 250) * 0.09, 162, 82, 184, 134)
+    if (own.fur.kind !== 'frog') put(g, part(own, 'tail'), h[0], h[1], Math.sin(at / 250) * 0.09, 162, 82, 184, 134)
     if (how.seat) {
       if (!seatStool) seatStool = paint.layer(132, 90, stool, FINE)
       g.drawImage(seatStool, h[0] - 66, h[1] + 11, 132, 90)
     }
     paws(g, own, limbs, p)
-    put(g, part(own, 'jacket', 150, 160, function (c) { jacket(c, own.shirt) }), s[0], s[1], turn, 75, 17, 150, 160, span, tall)
+    put(g, part(own, 'jacket'), s[0], s[1], turn, 75, 17, 150, 160, span, tall)
     // The arm that throws comes last, in front of everything.
     var last = how.front === 0 ? 0 : 1
     arm(g, own, limbs, p, 1 - last)
@@ -456,8 +472,8 @@
     g.save()
     g.translate(p[0][0], p[0][1])
     g.rotate(turn * 0.7 + look * 0.1)
-    g.drawImage(headPart(own), -HEAD_X, -HEAD_Y, 232, 236)
-    g.drawImage(facePart(own, face), -HEAD_X + look * 6, -HEAD_Y, 232, 236)
+    g.drawImage(part(own, 'head'), -HEAD_X, -HEAD_Y, 232, 236)
+    g.drawImage(part(own, face), -HEAD_X + look * 6, -HEAD_Y, 232, 236)
     g.restore()
   }
 
@@ -472,19 +488,23 @@
         draw: function (g, pose, how) { if (pose) draw(own, g, pose, how || {}) },
         head: function (g, x, y, size, face) {
           var by = size / (own.fur.kind === 'elephant' || own.fur.kind === 'lion' ? 190 : 150)
-          g.drawImage(headPart(own), x - HEAD_X * by, y - (HEAD_Y - 18) * by, 232 * by, 236 * by)
-          g.drawImage(facePart(own, face || 'smile'), x - HEAD_X * by, y - (HEAD_Y - 18) * by, 232 * by, 236 * by)
+          g.drawImage(part(own, 'head'), x - HEAD_X * by, y - (HEAD_Y - 18) * by, 232 * by, 236 * by)
+          g.drawImage(part(own, face || 'smile'), x - HEAD_X * by, y - (HEAD_Y - 18) * by, 232 * by, 236 * by)
         },
         // Paints what it needs before it's needed, one part at a time. True once it's all there.
         warm: function () {
-          var faces = ['smile', 'focus', 'cheer', 'blink', 'oh']
-          if (!own.parts.head) { headPart(own); return false }
-          for (var n = 0; n < faces.length; n++) if (!own.parts[faces[n]]) { facePart(own, faces[n]); return false }
+          for (var n = 0; n < ORDER.length; n++) if (!own.parts[ORDER[n]]) { part(own, ORDER[n]); return false }
           return true
         }
       }
     }
     return kept[i]
+  }
+
+  // For stage.js, with each picture: one more part of somebody who's going to play. True when nothing is left to paint.
+  function warmFigures() {
+    for (var i in kept) if (!kept[i].warm()) return false
+    return true
   }
 
   // --- Made-up poses ---
@@ -517,7 +537,9 @@
   var AWAY_MS = 700
 
   // What moves: a direction and a length each, so a limb that swings through never gets thin.
-  function spring() { return { x: 0, y: 0, vx: 0, vy: 0, long: 0, vl: 0, isNew: true } }
+  // `angle` is the direction it's shown in: no arm turns quicker than this, however wrong a look was.
+  var QUICKEST = 21 // Radians in a second. The quickest real throw has about 14.
+  function spring() { return { x: 0, y: 0, vx: 0, vy: 0, long: 0, vl: 0, angle: 0, isNew: true } }
   function towards(from, speed, to, time, dt) {
     var omega = 2 / time
     var x = omega * dt
@@ -533,6 +555,7 @@
       s.y = y
       s.long = long
       s.vx = s.vy = s.vl = 0
+      s.angle = Math.atan2(y, x)
       s.isNew = false
       return
     }
@@ -542,11 +565,14 @@
     s.x = a[0]; s.vx = a[1]
     s.y = b[0]; s.vy = b[1]
     s.long = c[0]; s.vl = c[1]
+    if (Math.abs(s.x) + Math.abs(s.y) > 1) {
+      var turn = Math.atan2(s.y, s.x) - s.angle
+      turn -= Math.round(turn / (Math.PI * 2)) * Math.PI * 2
+      s.angle += clamp(turn, -QUICKEST * dt, QUICKEST * dt)
+    }
   }
   function tip(s, from) {
-    var far = Math.sqrt(s.x * s.x + s.y * s.y)
-    if (far < 0.5) return [from[0], from[1] + s.long]
-    return [from[0] + s.x / far * s.long, from[1] + s.y / far * s.long]
+    return [from[0] + Math.cos(s.angle) * s.long, from[1] + Math.sin(s.angle) * s.long]
   }
 
   function isPoint(p) { return Boolean(p) && isFinite(p[0]) && isFinite(p[1]) && Math.abs(p[0]) < 5000 && Math.abs(p[1]) < 5000 }
@@ -765,6 +791,7 @@
   story.figure = figure
   story.follower = follower
   story.forgetFigures = forget
+  story.warmFigures = warmFigures
   story.poses = poses
   story.between = between
   story.swapped = swapped

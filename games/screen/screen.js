@@ -1458,17 +1458,21 @@
           mountedResults.layout.insertBefore(ending.el, mountedResults.layout.firstChild)
           panel.mount(ending.el, {
             el: el, name: playerDisplayName, reducedMotion: reducedMotion(), sound: playSound,
-            canvas: root.HafaLive && root.HafaLive.addCanvas
+            canvas: root.HafaLive && root.HafaLive.addCanvas, broke: endingBreaks
           })
         }
         panel.update(currentView)
       } catch (error) {
-        // The page's own results are still there, under it.
-        if (typeof console !== 'undefined') console.error('Results of ' + currentView.game, error)
-        endingBroke = currentView.stageNumber
-        dropEnding()
-        stageEl.removeAttribute('data-look')
+        endingBreaks(error)
       }
+    }
+
+    // The page's own results are still there, under it.
+    function endingBreaks(error) {
+      if (typeof console !== 'undefined') console.error('Results of ' + currentView.game, error)
+      endingBroke = currentView.stageNumber
+      dropEnding()
+      stageEl.removeAttribute('data-look')
     }
 
     function dropEnding() {

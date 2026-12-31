@@ -219,6 +219,8 @@ Somebody stands or sits in front of the TV, a phone under it is the camera, and 
 
 `now.people` has for each place `{ slot, here, side, crouch, jumps, moved, points, joints }`. `kit.art.drawPuppet(g, one.slot, one.points, { face, hands })` draws them as the beast of the island games with their own arms and legs. They're always from the newest frame, so hands never wait: draw them from here and never from `show`. `kit.art.standIn({ x, left, right, duck, sits })` makes points up for `demo`. Leave the middle at the top (x 320 to 640, y 0 to 60) to the time and the corner on the right (from x 785, to y 225) to the small mirror. The rest is yours, and no flashing.
 
+**`"look": "storybook"`** in `game.json` gives a body game the storybook look: the whole screen, animals in camp shirts who are the players, letters, music and results. Its `screen.js` says `HafaStory.add` in place of `HafaBody.add`, and `tv` may list `mp3` files of up to 1 MB together. [games/storybook/README.md](../storybook/README.md) has its rules.
+
 **`phone.js`** is `export default bodyPhone({ hello, cheer, thumb })`, imported from `./body.js`, and `phone.css` and `screen.css` may be empty. Every body game is all that a phone with the camera page needs: `view.body` is `{ step, role, people, sit }`.
 
 **The smallest one there is**, whole. Everybody rings a bell over their head. `games/body/body.test.mjs` makes this game from these lines and plays it, so they work as they are. Put the files into `games/modules/bell/`, and `bell: AT_HOME` into `games/far/list.mjs`.
