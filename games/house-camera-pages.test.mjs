@@ -351,6 +351,15 @@ test('a camera that can’t turn on: every screen says which device to look at, 
   const { tv, phone, ipad, code, step, camera, start, shot, server, room } = all
   const device = await ipad(code())
   await device.until(says('Allow the camera'))
+  // Letters twice as large, on the smallest phone: nothing sticks out.
+  await device.send('Emulation.setDeviceMetricsOverride', { width: 320, height: 568, deviceScaleFactor: 1, mobile: true })
+  await device.until('innerWidth === 320')
+  assert.deepEqual(await device.run(`(() => {
+    document.documentElement.style.fontSize = '200%'
+    const out = [...document.querySelectorAll('main *')].filter(node => { const [box, room] = [node, node.parentElement].map(one => one.getBoundingClientRect()); return box.width > 0 && (box.left < room.left - 0.5 || box.right > room.right + 0.5) })
+    document.documentElement.style.fontSize = ''
+    return out.map(node => node.id || node.className || node.tagName)
+  })()`), [])
   await device.run(`(() => {
     const { mediaDevices } = navigator
     const get = mediaDevices.getUserMedia

@@ -291,7 +291,10 @@ test('asleep: the game waits, says whose page to open, and it turns on as it com
   const panel = server.getRoom().view({ role: 'tv' }).panel
   assert.deepEqual([panel.step, panel.house.doing, panel.house.name, panel.soon], ['camera', 'asleep', 'iPad', false])
   await until(() => crown.line.heard.state.panel?.house?.doing === 'asleep', 'the phone says it too')
-  await ipad.says('ready')
+  for (const [doing, words] of [['tap', 'Somebody: open the camera'], ['stuck', 'Somebody: open the camera'], ['ready', 'Everybody: stand in front of the TV']]) {
+    await ipad.says(doing)
+    assert.equal(server.getRoom().view({ role: 'tv' }).doing, words, doing)
+  }
   assert.equal((await ipad.turn('soon')).status, 200)
   await ipad.turn('yes')
   assert.equal(state().step, 'meet')
