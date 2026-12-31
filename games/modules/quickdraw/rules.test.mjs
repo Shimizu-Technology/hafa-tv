@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { CENTRES, LEFT_HAND, RIGHT_HAND } from '../../body/body.mjs'
+import { CENTRES, LEFT_HAND, RIGHT_FOOT, RIGHT_HAND } from '../../body/body.mjs'
+import { mulberry32 } from '../../test-helpers.mjs'
 import { startTable } from '../../table.mjs'
 import { helloThen, jointsOf, newCamera, openCamera, playBodyRound, pretendBodyTv } from '../../test-body.mjs'
 import { movePose, person } from './bot.test.mjs'
-import { BOTH, CLAP, DUELS, HAND, HOP, STRETCH } from './moves.mjs'
+import { BOTH, CLAP, DUCK, DUELS, FISH, HAND, HOP, readPose, progress, STRETCH } from './moves.mjs'
 import { beginRound, DRAW, END, FAKE, GO, LEFT, NO_POINT, playRound, REPLAY, RIGHT, SECONDS, showRound, SLOT_MS, TV_DELAY_MS, WAIT, winner } from './rules.mjs'
 
 const folder = new URL('.', import.meta.url)
@@ -20,7 +21,7 @@ function poseAt(x, how, time) {
   }
   const scale = how.scale ?? 1
   if (how.wild) points[LEFT_HAND] = [x - 142, 76]
-  if (how.lost !== undefined) points[how.lost] = null
+  for (const joint of [how.lost].flat().filter(Number.isInteger)) points[joint] = null
   const joints = points.map((p, i) => p && [
     Math.round(x / 10 + (p[0] - x) * 0.13 * scale + (how.jitter?.(i) ?? 0)),
     Math.round(32 + (p[1] - 205) * 0.16 * scale + (how.jitter?.(i + 7) ?? 0)),
@@ -364,4 +365,107 @@ test('the rendered winner follows the winning side', async () => {
   assert.ok(words.has('RIGHT wins!'))
   assert.ok(words.has('Right wins!'))
   assert.ok(!words.has('LEFT wins!') && !words.has('Left wins!'))
+})
+
+test('an ambiguous lift is ignored and the player can settle and try again on the same cue', () => {
+  const lift = second => ({ x, t, cue }) => {
+    const since = t - cue - TV_DELAY_MS
+    if (since >= -70 && since < 260) return movePose(x, HAND, 1, 1)
+    if (second && since >= 1050) return movePose(x, HAND, 1, Math.min(1, (since - 1050) / 240))
+    return {}
+  }
+  const { results: [decision] } = play({ cast: [lift(true), lift(false)], until: SLOT_MS - STEP })
+  assert.deepEqual(decision.strikes, [0, 0])
+  assert.equal(decision.verdict, LEFT)
+  assert.equal(decision.hits[1], null)
+  assert.ok(decision.times[0] >= 105)
+})
+
+test('one visible foot can corroborate a hop and Hop versus Stretch displays the race-adjusted times', () => {
+  const one = reacts(420, { lost: RIGHT_FOOT })
+  const chair = reacts(250, { chair: true })
+  const { results, round } = play({ cast: [one, chair], until: 5 * SLOT_MS - STEP })
+  const hop = results[4]
+  assert.deepEqual(round.duel.moves, [HOP, STRETCH])
+  assert.ok(hop.hits.every(Number.isFinite), JSON.stringify(hop))
+  assert.equal(winner(...hop.hits), RIGHT)
+  assert.equal(hop.verdict, LEFT)
+  const cue = round.duel.cue + TV_DELAY_MS
+  assert.deepEqual(hop.times, [Math.round((hop.hits[0] - cue - 230) / 10), Math.round((hop.hits[1] - cue) / 10)])
+  const profile = poseAt(480, { lost: RIGHT_FOOT }, 0)
+  const quiet = readPose(profile)
+  const footOnly = { ...profile, joints: profile.joints.map((joint, i) =>
+    i === RIGHT_FOOT - 1 ? [joint[0], joint[1] - 5] : joint) }
+  assert.ok(progress(HOP, 1, readPose(footOnly), quiet) < 1)
+})
+
+test('clasped hands can open and clap but a one-wrist change does not qualify', () => {
+  const lap = (both, x, time) => {
+    const open = Math.max(0, Math.min(1, (time - 260) / 210, (805 - time) / 180))
+    return { left: [x - 8 - open * 64, 275], right: [x + 8 + (both ? open * 64 : 0), 275] }
+  }
+  const act = both => ({ x, t, cue, kind }) => kind === CLAP ? lap(both, x, t - cue - TV_DELAY_MS) : {}
+  const { results } = play({ cast: [act(true), act(false)], fps: 10 })
+  assert.equal(results[3].verdict, LEFT)
+  assert.equal(results[3].hits[1], null)
+})
+
+test('a low camera accepts a seated bow without downward nose travel and rejects getting nearer upright', () => {
+  const quiet = poseAt(480, { chair: true }, 0)
+  const rest = readPose(quiet)
+  assert.equal(rest.stands, false)
+  const closer = quiet.joints.map(([x, y], joint) => [
+    Math.round(48 + (x - 48) * 1.18),
+    joint === 0 || joint > 2 ? y : y - 3,
+  ])
+  const bowed = readPose({ ...quiet, joints: closer })
+  assert.ok(progress(DUCK, 1, bowed, rest) >= 1)
+  const upright = closer.map(([x, y], joint) => [x, joint === 0 ? y - 5 : y])
+  assert.ok(progress(DUCK, 1, readPose({ ...quiet, joints: upright }), rest) < 1)
+  assert.ok(progress(DUCK, 1, rest, rest) < 1)
+})
+
+test('a hand can emerge from behind the back to point in the displayed direction', () => {
+  const pointing = ({ x, t, cue, kind, way }) => {
+    if (kind !== FISH) return { lost: [LEFT_HAND, RIGHT_HAND] }
+    const amount = Math.max(0, Math.min(1, (t - cue - TV_DELAY_MS - 250) / 220))
+    const hidden = way < 0 ? RIGHT_HAND : LEFT_HAND
+    return movePose(x, kind, way, amount, { lost: amount < 0.4 ? [LEFT_HAND, RIGHT_HAND] : hidden })
+  }
+  const { results } = play({ cast: [pointing, constPose()], fps: 10 })
+  assert.equal(results[5].verdict, LEFT)
+})
+
+test('the second villager leaves room after a slow first move and later pacing varies', () => {
+  const { results, round } = play({ cast: [reacts(1470)], until: SLOT_MS * 2 - STEP })
+  assert.ok(results[0].times[0] >= 153)
+  assert.equal(results[1].verdict, LEFT)
+  const first = results[0].hits[0] - round.plan[0].turn - TV_DELAY_MS
+  assert.ok(round.duel.bot >= first + 160)
+  const patterns = new Set()
+  for (const seed of [3, 94, 137, 621, 1349, 2761]) {
+    const { offsets } = beginRound({ people: 1, random: mulberry32(seed) })
+    assert.ok(offsets.slice(-2).some(offset => offset > 60))
+    assert.deepEqual(offsets.slice().sort((a, b) => a - b), [-220, -145, -55, 130, 150])
+    patterns.add(offsets.join())
+  }
+  assert.ok(patterns.size > 2)
+})
+
+test('small motions and a closing twitch stay below the gesture lines', () => {
+  const rest = readPose(poseAt(480, {}, 0))
+  const shallow = readPose(poseAt(480, { right: [556, 231], duck: 0.07, jump: 0.07 }, 33))
+  for (const kind of [HAND, DUCK, HOP]) assert.ok(progress(kind, 1, shallow, rest) < 1)
+  const wrists = how => readPose(poseAt(480, { left: [480 - how, 263], right: [480 + how, 263] }, 0))
+  assert.ok(progress(CLAP, 1, wrists(21), wrists(25)) < 1)
+})
+
+test('a continuously moving body cannot establish a calm starting pose', () => {
+  let ready = false
+  play({
+    cast: [({ x, t }) => movePose(x, BOTH, 1, (1 + Math.sin(t * Math.PI / 315)) * 0.24)],
+    until: SLOT_MS - STEP,
+    onStep(round) { ready ||= round.duel.lanes[0].armed },
+  })
+  assert.equal(ready, false)
 })

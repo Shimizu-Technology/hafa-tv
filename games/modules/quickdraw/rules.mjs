@@ -2,7 +2,7 @@
 // Seven fixed slots keep a walk-out from extending a round indefinitely.
 import { bodyGame, clamp, steps } from '../../body/body.mjs'
 import { STEP_MS } from '../../live/world.mjs'
-import { already, calmPose, changedPlayer, CLAP, crossed, DUCK, DUELS, FISH, HOP, jumpedEarly, motion, openedClap, OPPOSITE, progress, readPose, STRETCH, supported } from './moves.mjs'
+import { already, calmPose, changedPlayer, CLAP, crossed, DUCK, DUELS, FISH, HOP, jumpedEarly, motion, openedClap, opensWider, OPPOSITE, progress, readPose, STRETCH, supported } from './moves.mjs'
 
 export const SLOT_MS = 9_500
 export const SECONDS = 69
@@ -22,14 +22,25 @@ const SAME_MS = 245
 const MOST_CROSS_MS = 545
 const PEEK_MS = 1_050
 const WORLD_MS = 143_000
-const PACE = [1760, 1530, 120, -145, -105, 80, -220]
+const OPENING_PACE = [1760, 1530]
+const HOP_CREDIT_MS = 230
+
+function paceOffsets(random) {
+  const bag = [150, -145, -55, 130, -220]
+  const easy = bag.splice(random() < 0.5 ? 0 : 3, 1)[0]
+  const offsets = []
+  while (bag.length) offsets.push(bag.splice(Math.floor(random() * bag.length), 1)[0])
+  offsets.splice(random() < 0.5 ? 3 : 4, 0, easy)
+  return offsets
+}
 
 function rivalTime(round, n) {
   const recent = round.pace.slice(-3).sort((a, b) => a - b)
   const middle = recent[Math.floor(recent.length / 2)]
   const aim = n < 2 || middle === undefined
-    ? (n < 2 ? PACE[n] : 1390) + (round.little ? 235 : 0)
-    : middle + PACE[n]
+    ? (OPENING_PACE[n] ?? 1390) + (round.little ? 235 : 0)
+    : middle + round.offsets[n - 2]
+  if (n === 1 && middle !== undefined) return Math.max(clamp(aim, 180, REACTION_MS), middle + 160)
   return clamp(aim, 180, REACTION_MS)
 }
 
@@ -37,7 +48,7 @@ const tick = ms => steps(ms) * STEP_MS
 const hundredths = ms => Math.round(ms / 10)
 const newTrack = () => ({ at: -Infinity, first: Infinity, gone: null, pose: null, changedAt: null, stance: null, standing: false })
 const newLane = () => ({
-  rest: null, calm: null, armed: false, strikes: 0, early: null, bad: null, last: null, candidate: null,
+  rest: null, calm: null, armed: false, retry: false, clapOpen: null, strikes: 0, early: null, bad: null, last: null, candidate: null,
   hit: null, entered: false, observedAt: -Infinity, history: [],
 })
 
@@ -51,6 +62,7 @@ export function beginRound({ people, little, random, best = null }) {
       fakeLead: tick(1160 + random() * 900),
       side: people === 1 ? [side * (i % 2 ? -1 : 1)] : [-1, 1],
     })),
+    offsets: people === 1 ? paceOffsets(random) : [],
     n: -1, at: 0, duel: null, phase: WAIT, best, wet: [0, 0], score: [0, 0], recovered: false, over: false,
   }
 }
@@ -61,7 +73,8 @@ function open(round, n, at) {
   round.n = n
   round.phase = WAIT
   round.duel = {
-    start, changed: at, kind, side: [...side], fake, bot: rivalTime(round, n), cue: start + turn, fakeAt: start + turn - fakeLead,
+    start, changed: at, kind, side: [...side], fake, bot: round.people === 1 ? rivalTime(round, n) : null,
+    cue: start + turn, fakeAt: start + turn - fakeLead,
     // A leg move is decided once, before its preview. Until then show the seated version.
     peek: false, moves: round.tracks.map(() => kind === HOP ? STRETCH : kind),
     lanes: round.tracks.map(newLane), verdict: NO_POINT, times: [-1, -1], replay: [],
@@ -126,12 +139,13 @@ function getReady(lane, now, kind, way) {
   if (already(kind, way, pose)) return
   lane.armed = true
   lane.rest = { ...anchor, pose }
+  lane.retry = false
   lane.last = null
   lane.early = null
 }
 
 function resetLane(lane) {
-  Object.assign(lane, { calm: null, armed: false, early: null, bad: null, last: null, candidate: null })
+  Object.assign(lane, { calm: null, armed: false, retry: false, clapOpen: null, early: null, bad: null, last: null, candidate: null })
 }
 
 function earlyStart(lane, now) {
@@ -167,12 +181,21 @@ function judge(lane, track, now, duel, i) {
   } else if (now.at < from && early) {
     // There's no reliable order between this move and the cue. Let them lower their hands and try again.
     resetLane(lane)
+    lane.retry = true
   }
 
-  if (now.at <= cue - AMBIGUOUS_MS) getReady(lane, now, duel.moves[i], duel.side[i])
+  if (now.at <= cue - AMBIGUOUS_MS || (lane.retry && now.at >= from && now.at < until)) {
+    getReady(lane, now, duel.moves[i], duel.side[i])
+  }
   if (!lane.entered || !lane.armed) return
   const { pose } = now
-  const value = progress(duel.moves[i], duel.side[i], pose, lane.rest.pose)
+  const kind = duel.moves[i]
+  if (kind === CLAP && !lane.candidate && opensWider(pose, (lane.clapOpen ?? lane.rest).pose)) {
+    lane.clapOpen = now
+    lane.last = null
+  }
+  const reference = lane.clapOpen ?? lane.rest
+  const value = progress(kind, duel.side[i], pose, reference.pose)
   if (value === null) return
 
   const sample = { ...now, value }
@@ -197,9 +220,8 @@ function judge(lane, track, now, duel, i) {
   const before = lane.history.find(look => look.at >= time - 270 && look.at <= last.at) ?? last
   const hit = { time, before, after: sample }
   // Body gestures already use independent landmarks. Allow a single well-supported look at a short hop or bow.
-  const kind = duel.moves[i]
   if (kind === HOP || ((kind === DUCK || kind === OPPOSITE) && value >= 1.18) ||
-    (sample.at - last.at >= 140 && supported(kind, duel.side[i], pose, lane.rest.pose))) lane.hit = hit
+    (sample.at - last.at >= 140 && supported(kind, duel.side[i], pose, reference.pose))) lane.hit = hit
   else lane.candidate = hit
 }
 
@@ -219,6 +241,7 @@ function decide(round, at, cancelled = false) {
   const { lanes, bot } = duel
   const cue = duel.cue + TV_DELAY_MS
   const hits = lanes.map(lane => lane.hit?.time ?? null)
+  let timed = hits
   const active = (lane, i) => lane.entered && fresh(round.tracks[i], at)
   const forfeits = lanes.map((lane, i) => lane.strikes >= 2 && active(lane, i))
   const awarded = lanes.map((lane, i) => lane.strikes < 2 && lane.rest && active(lane, i))
@@ -234,7 +257,9 @@ function decide(round, at, cancelled = false) {
         if (hit !== null) round.pace.push(hit - cue)
       }
     } else {
-      verdict = winner(...hits)
+      timed = hits.map((hit, i) => hit !== null && duel.moves[i] === HOP && duel.moves[1 - i] === STRETCH
+        ? Math.max(cue, hit - HOP_CREDIT_MS) : hit)
+      verdict = winner(...timed)
       if (verdict === NO_POINT && forfeits[0] !== forfeits[1]) {
         if (forfeits[0] && awarded[1]) verdict = RIGHT
         if (forfeits[1] && awarded[0]) verdict = LEFT
@@ -248,7 +273,7 @@ function decide(round, at, cancelled = false) {
 
   const moment = Math.min(...hits.filter(Number.isFinite))
   const taken = Number.isFinite(moment) ? moment : at - LAST_PICTURE_MS
-  duel.times = cancelled ? [-1, -1] : [0, 1].map(i => hits[i] == null ? -1 : hundredths(hits[i] - cue))
+  duel.times = cancelled ? [-1, -1] : [0, 1].map(i => timed[i] == null ? -1 : hundredths(timed[i] - cue))
   if (round.people === 1 && duel.times[0] >= 0) round.best = Math.min(round.best ?? Infinity, duel.times[0])
   duel.replay = lanes.map(lane => {
     const before = lane.history.findLast(look => look.at <= taken) ?? lane.history[0]

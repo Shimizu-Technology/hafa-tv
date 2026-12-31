@@ -26,20 +26,23 @@ const tremble = samples.map((joints, at) => joints.map((value, i) =>
 const mix = (before, after, how) => before + (after - before) * how
 const clamp = v => Math.max(0, Math.min(1, v))
 
-function model({ torso, hip, width, pace }, { kind, way, time, sit, rest, variation, shortHop = false, sway = 0 }) {
+function model({ torso, hip, width, pace }, { kind, way, time, sit, rest, variation, shortHop = false, sway = 0, low = false }) {
   const baseHip = sit ? hip * 0.62 : hip
   const hop = kind === HOP ? Math.sin(Math.PI * clamp(time / (shortHop ? 370 : 480))) * (0.058 + variation * 0.02) : 0
   const moving = clamp(Math.min(time / pace, (pace + 800 - time) / 330))
   const dip = [DUCK, OPPOSITE].includes(kind) ? moving * (sit ? 0.055 : 0.082) : 0
-  const top = baseHip + torso + hop - dip
+  const bendForward = low && sit ? dip / 0.055 * 0.64 : 0
+  const top = baseHip + torso * Math.cos(bendForward) + hop - (bendForward ? 0 : dip)
+  const shoulderDepth = -torso * Math.sin(bendForward)
   const hips = [-1, 1].map(side => [sway + side * width * 0.3, baseHip + hop - dip * (sit ? 0 : 0.8), 0])
-  const shoulders = [1, -1].map(side => [sway + side * width / 2, top, 0])
+  const shoulders = [1, -1].map(side => [sway + side * width / 2, top, shoulderDepth])
   const arms = shoulders.map(([x, y], i) => {
     const side = 1 - i * 2
     const second = rest === 'hidden' || rest === 'sling'
     const folded = rest === 'folded'
     const sideways = rest === 'armrests'
-    const wrists = folded ? -side * 0.18 : sideways ? x + side * torso * .33 : x + side * torso * .12
+    const wrists = rest === 'clasped' ? side * torso * .025
+      : folded ? -side * 0.18 : sideways ? x + side * torso * .33 : x + side * torso * .12
     const restX = rest === 'sling' && i === 1 ? torso * 0.12 : wrists
     const restY = folded ? 0.32 : rest === 'sling' && i === 1 ? 0.28 : sideways ? 0.57 : 0.92
     const hand = [sway + restX, y - torso * restY, folded ? -0.21 : -0.085]
@@ -63,34 +66,48 @@ function model({ torso, hip, width, pace }, { kind, way, time, sit, rest, variat
     }
     if (rest === 'hidden' && i === 1) return [null, null]
     if (rest === 'sling' && i === 1) return [bend, hand]
-    if (!target) return [bend, hand]
+    if (!target) return [bend, rest === 'behind' ? null : hand]
+    if (kind === CLAP && rest === 'clasped') {
+      const open = clamp(time / 240)
+      const shut = clamp((time - 330) / 260)
+      const opened = [sway + side * torso * .64, y - torso * .57, -0.20]
+      return [
+        target[0].map((value, k) => mix(bend[k], value, moving)),
+        opened.map((value, k) => mix(mix(hand[k], value, open), target[1][k], shut)),
+      ]
+    }
     return [bend, hand].map((joint, j) => {
       if (kind !== CLAP && j === 1 && rest === 'cropped' && moving >= .63) return null
+      if (j === 1 && rest === 'behind' && moving < .52) return null
       return joint.map((value, k) => mix(value, target[j][k], moving))
     })
   })
   const knees = hips.map(([x]) => [x, sit ? baseHip - 0.06 : hip * .52 + hop - dip * .25, sit ? -0.32 : -0.015])
   const feet = knees.map(([x]) => [x, 0.045 + hop, sit ? -0.29 : -0.02])
-  return [[sway, top + torso * .42 - dip * (sit ? .45 : .08), 0], ...shoulders, ...arms.map(pair => pair[0]),
+  const neck = torso * .42
+  return [[sway, top + neck * Math.cos(bendForward * 1.85) - (bendForward ? 0 : dip * (sit ? .45 : .08)),
+    shoulderDepth - neck * Math.sin(bendForward * 1.85)], ...shoulders, ...arms.map(pair => pair[0]),
     ...arms.map(pair => pair[1]), ...hips, ...knees, ...feet]
 }
 
-function photograph(body, distance, centre, noise, n, random) {
+function photograph(body, distance, centre, noise, n, random, height) {
   const joints = Array(33).fill(null)
   const shake = tremble[n % tremble.length]
   const index = [0, 0, 1, 2, 3, 4, 5, 2, 3, 4, 5, 4, 5]
+  const pitch = Math.atan2(0.95 - height, distance)
   body.forEach((point, i) => {
     if (!point) return
     const [x, y, z] = point
-    const depth = distance + z
+    const depth = (distance + z) * Math.cos(pitch) + (y - height) * Math.sin(pitch)
+    const up = (y - height) * Math.cos(pitch) - (distance + z) * Math.sin(pitch)
     const dx = noise * (shake[index[i] * 3] + (random() - .5) * .0032)
     const dy = noise * (shake[index[i] * 3 + 1] + (random() - .5) * .0032)
-    joints[JOINTS[i]] = [centre + x / depth + dx, 0.49 + (0.95 - y) / depth + dy, 1]
+    joints[JOINTS[i]] = [centre + x / depth + dx, 0.49 - up / depth + dy, 1]
   })
   return joints
 }
 
-function trial({ seed, body, rate, sit = false, rest = 'plain', noise = 1.5, lost = 0, late = 0, sway = false, little = false, standStill = false }) {
+function trial({ seed, body, rate, sit = false, rest = 'plain', noise = 1.5, lost = 0, late = 0, sway = false, little = false, standStill = false, height = .95 }) {
   const random = mulberry32(seed)
   const camera = createBodyMoves({ arms: true, people: 1 })
   const crowd = newCrowd({ by: 'camera', count: 1, sit: true })
@@ -113,8 +130,8 @@ function trial({ seed, body, rate, sit = false, rest = 'plain', noise = 1.5, los
       const way = round.n === duel ? round.duel.side[0] : plan.side[0]
       const time = standStill ? -100 : left - duel * SLOT_MS - plan.turn - 130 - late - body.wait - (random() - .5) * 25
       const shift = sway && time < 0 ? 0.08 * Math.sin(left / 470) : 0
-      const figure = model(body, { kind, way, time, sit, rest, variation: variance, sway: shift, shortHop: true })
-      const joints = photograph(figure, distance, WIDE / 2, noise, seed * 11 + photo, random)
+      const figure = model(body, { kind, way, time, sit, rest, variation: variance, sway: shift, shortHop: true, low: height < .65 })
+      const joints = photograph(figure, distance, WIDE / 2, noise, seed * 11 + photo, random, height)
       if (random() >= lost) {
         const [pose] = camera({ at: left + 2000, width: WIDE, bodies: [joints], dark: false, meet: left < 0 })
         photos.push({ sent: left + lag + 20 * random(), at: left, pose })
@@ -232,4 +249,25 @@ test('held-out camera positions, phases and noise meet the gesture targets', t =
     if (moves.some(hits => hits < seeds.length * (rate === 6 ? .8 : .9)) || strikes) misses.push(label + ' | ' + moves.join(', '))
   }
   assert.deepEqual(misses, [])
+})
+
+test('modelled hands open from the lap and seated players bow toward a low phone', t => {
+  const seeds = [2549, 3121, 3911, 4993, 5881, 6343, 7681, 8167]
+  for (const rate of [6, 10, 30]) {
+    let claps = 0, bows = 0, points = 0, fouls = 0
+    for (const seed of seeds) for (const body of TYPES) {
+      const clasped = trial({ seed, body, rate, sit: true, rest: 'clasped', height: .46 + (seed % 3) * .07 })
+      const behind = trial({ seed, body, rate, sit: true, rest: 'behind' })
+      claps += clasped.rounds.filter(row => row.kind === CLAP && row.hits).length
+      bows += clasped.rounds.filter(row => [DUCK, OPPOSITE].includes(row.kind) && row.hits).length
+      points += behind.rounds.filter(row => row.kind === FISH && row.hits).length
+      fouls += clasped.rounds.reduce((total, row) => total + row.strikes, 0)
+    }
+    const count = seeds.length * TYPES.length
+    t.diagnostic(`${rate}/s | hands open from lap ${claps}/${count}, low phone bows ${bows}/${count * 2}, hidden-hand pointing ${points}/${count}, ${fouls} false starts`)
+    assert.ok(claps >= count * (rate === 6 ? .8 : .9))
+    assert.ok(bows >= count * 2 * (rate === 6 ? .8 : .9))
+    assert.ok(points >= count * .66)
+    assert.equal(fouls, 0)
+  }
 })

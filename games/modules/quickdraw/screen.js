@@ -4,6 +4,7 @@
   var WAIT = 0, FAKE = 1, GO = 2, REPLAY = 3, END = 4
   var RESET = 0, EARLY = 2, TWICE = 3, OUT = 4, HIT = 5, RETURNING = 6
   var LEFT = 1, RIGHT = 2, DRAW = 3
+  var HAND = 0, BOTH = 1, CLAP = 2, DUCK = 3, HOP = 4, STRETCH = 5, FISH = 6, OPPOSITE = 7
   var INK = '#163837', CREAM = '#fff4ce', YELLOW = '#ffd274', RED = '#a8393b'
   var GREEN = '#187669', BLUE = '#55cce5', SHADOW = 'rgba(102,65,42,.24)'
   var WORDS = ['Raise!', 'Both!', 'Clap!', 'Duck!', 'Hop!', 'Stretch!', 'Point!', 'Duck!']
@@ -200,16 +201,19 @@
     var arms = [[-28, 23], [28, 23]]
     if (move === 0 || move === 1) arms[0] = [-24, -32]
     if (move === 1) arms[1] = [24, -32]
-    if (move === 2) arms = [[-3, -43], [3, -43]]
     if (move === 5 || move === 6) arms[way < 0 ? 0 : 1] = [way * 44, 0]
     if (duck) arms = [[-32, 14], [32, 14]]
     oval(g, x, top - 17, 11, 11, colour)
     line(g, [x, top, x, top + 24], colour, 9)
-    line(g, [x + arms[0][0], top + arms[0][1], x, top + 5, x + arms[1][0], top + arms[1][1]], colour, 7)
+    if (move !== CLAP) line(g, [x + arms[0][0], top + arms[0][1], x, top + 5, x + arms[1][0], top + arms[1][1]], colour, 7)
     line(g, [x - 17, top + (duck ? 34 : 50), x, top + 23, x + 17, top + (duck ? 34 : 50)], colour, 7)
-    if (move === 2) {
-      line(g, [x - 15, top - 58, x - 8, top - 50], '#e38c37', 3)
-      line(g, [x + 15, top - 58, x + 8, top - 50], '#e38c37', 3)
+    if (move === CLAP) {
+      for (var side = -1; side <= 1; side += 2) {
+        line(g, [x + side * 11, top - 3, x + side * 31, top + 15, x, top + 5], colour, 6)
+        oval(g, x + side * 7, top - 3, 8, 7, '#ffcc72', colour, 2.6)
+        line(g, [x + side * 25, top - 21, x + side * 19, top - 13], '#c27729', 3)
+        line(g, [x + side * 34, top - 9, x + side * 25, top - 6], '#c27729', 3)
+      }
     }
     if (hop) line(g, [x - 21, y + 3, x + 21, y + 3], colour, 3)
     if (move === 5 || move === 6) fish(g, x + way * 60, top - 24, way, 0.49)
@@ -245,9 +249,10 @@
     board(g, 7, 5, 230, 186, fill)
     shape(g, [30, 56, 215, 56, 220, 128, 208, 159, 32, 159, 22, 132], on ? '#c9efd1' : '#ffe7b0', INK, 3)
     if (move === 6) {
-      if (!on) fish(g, 122, 96, way === 0 ? 1 : way, way === 0 ? 0.74 : 0.91)
+      if (!on && way !== 0) fish(g, 122, 96, way, 0.91)
       ;[-1, 1].forEach(function (side) {
         if (way !== 0 && side !== way) return
+        if (!on && way === 0) fish(g, 122 + side * 37, 95, side, 0.47)
         var tip = 122 + side * 80
         var end = 122 + side * 65
         line(g, [122 + side * 51, 96, tip, 96, end, 86], INK, 5)
@@ -258,7 +263,7 @@
       line(g, [45, 79, 101, 145], RED, 8)
       line(g, [102, 79, 48, 145], RED, 8)
       figureIcon(g, 168, 123, 3, way, INK)
-    } else figureIcon(g, 122, move === 2 ? 145 : 123, move, way, INK)
+    } else figureIcon(g, 122, move === CLAP ? 137 : 123, move, way, INK)
     signWord(g, WORDS[move])
     if (on) {
       line(g, [20, 171, 30, 180, 45, 163], '#cdffc2', 6)
@@ -337,6 +342,22 @@
       if (!a || !b) return mix < 0.5 ? a : b
       return [a[0] + (b[0] - a[0]) * mix, a[1] + (b[1] - a[1]) * mix]
     })
+  }
+
+  function rivalPose(move, way, amount) {
+    var x = 707
+    var how = { x: x, sits: move === STRETCH }
+    if (move === DUCK || move === OPPOSITE) how.duck = amount * 0.67
+    if (move === HOP) how.y = 515 - amount * 52
+    if (move === BOTH || move === CLAP || move === HAND || move === STRETCH || move === FISH) {
+      for (var side = -1; side <= 1; side += 2) {
+        if (side !== way && move !== BOTH && move !== CLAP) continue
+        var near = move === CLAP ? 12 : move === STRETCH || move === FISH ? 159 : 73
+        var high = move === CLAP ? 191 : move === STRETCH || move === FISH ? 205 : 83
+        how[side < 0 ? 'left' : 'right'] = [x + side * (74 + (near - 74) * amount), 327 + (high - 327) * amount]
+      }
+    }
+    return art.standIn(how)
   }
 
   function puppet(g, slot, points, look) {
@@ -473,9 +494,9 @@
       g.restore()
     })
     if (solo) {
-      var raise = phase === REPLAY && times[1] >= 0 ? fraction : 0
-      var rival = art.standIn({ x: 707, left: [645, 327 - raise * 244] })
-      puppet(g, 6, rival, { chair: false, wet: show[6][1], villager: true, index: n })
+      var gesture = phase === REPLAY && times[1] >= 0 ? fraction : 0
+      var rival = rivalPose(show[2][0], show[3][0], gesture)
+      puppet(g, 6, rival, { chair: show[2][0] === STRETCH, wet: show[6][1], villager: true, index: n })
     }
 
     drawGecko(g, phase === GO ? 1 : phase === FAKE ? 2 : replay ? 3 : 0, ms, still)
@@ -509,13 +530,13 @@
       g.drawImage(fakeTiles[show[14] - 1], 358, 96)
     } else if (show[15] || phase === GO) {
       var move = show[2][0], way = show[3][0] + 1
-      if (move === 6 && !solo) way = 1
+      if (move === FISH && !solo) way = 1
       var active = phase === GO ? 1 : 0
-      if (!solo && show[2][1] !== move) {
+      if (!solo && (show[2][1] !== move || (move === STRETCH && show[3][0] !== show[3][1]))) {
         g.drawImage(tile(move, active, way), 350, 112, 127, 108)
         g.drawImage(tile(show[2][1], active, show[3][1] + 1), 483, 112, 127, 108)
       } else g.drawImage(tile(move, active, way), 358, 96)
-      if (move === 6 && active) jumpingFish(g, show[3], ms - show[10] * 10, still)
+      if (move === FISH && active) jumpingFish(g, show[3], ms - show[10] * 10, still)
       if (phase === WAIT) plaque(g, 'Wait…', 480, 500, 132, 26)
     } else plaque(g, 'Stay still…', 480, 187, 235, 32, '#805836')
 

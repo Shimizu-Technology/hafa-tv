@@ -66,7 +66,7 @@ export function calmPose(looks) {
   const pose = looks.at(-1).pose
   const mid = key => median(looks.map(look => look.pose[key]))
   return {
-    ...pose, top: mid('top'), hip: mid('hip'), nose: mid('nose'), torso: mid('torso'),
+    ...pose, top: mid('top'), hip: mid('hip'), nose: mid('nose'), torso: mid('torso'), span: mid('span'),
     feet: pose.feet.map((_, i) => median(looks.map(look => look.pose.feet[i]))),
     arms: pose.arms.map((arm, i) => ({
       ...arm, ...Object.fromEntries(ARM_FIELDS.map(key => [key, median(looks.map(look => look.pose.arms[i][key]))])),
@@ -112,8 +112,11 @@ function raised(arm, rest) {
 }
 
 function point(arm, rest, way) {
-  if (arm.handX === null || rest.handX === null || arm.wrist === null) return null
-  return Math.min((arm.handX - rest.handX) * way / 0.27, (arm.handX - arm.shoulderX) * way / 0.46,
+  if (arm.handX === null || arm.wrist === null) {
+    return rest.handX === null && arm.elbowX !== null && rest.elbowX !== null
+      ? Math.min(0.7, (arm.elbowX - rest.elbowX) * way / 0.27) : null
+  }
+  return Math.min((arm.handX - (rest.handX ?? arm.shoulderX)) * way / 0.27, (arm.handX - arm.shoulderX) * way / 0.46,
     (1.02 - Math.abs(arm.wrist)) / 0.25)
 }
 
@@ -138,12 +141,27 @@ export function progress(kind, way, pose, rest) {
   const top = vertical(pose, rest, 'top')
   if (kind === HOP) {
     const hip = vertical(pose, rest, 'hip')
-    const feet = pose.feet.map((foot, i) => difference(rest.feet[i], foot))
-    if (hip === null || feet.some(foot => foot === null)) return null
+    const feet = pose.feet.map((foot, i) => difference(rest.feet[i], foot)).filter(Number.isFinite)
+    if (hip === null || feet.length === 0) return null
     return Math.min(top / 0.069, hip / 0.069, ...feet.map(foot => foot / rest.torso / 0.061))
   }
   const nose = vertical(pose, rest, 'nose')
-  return nose === null ? null : Math.min(-top / (pose.stands ? 0.095 : 0.062), -nose / 0.108)
+  if (nose === null) return null
+  const down = Math.min(-top / (rest.stands ? 0.095 : 0.062), -nose / 0.108)
+  if (rest.stands || !rest.span || !pose.span || rest.top <= rest.nose) return down
+  const sunk = 1 - (pose.top - pose.nose) / pose.span / ((rest.top - rest.nose) / rest.span)
+  const near = pose.span / rest.span - 1
+  return Math.max(down, Math.min(sunk / 0.3, near / 0.07))
+}
+
+// Hands that rest together have to open before they can clap. Both must leave the middle, so one bad wrist can't do it.
+export function opensWider(now, rest) {
+  const apart = gap(now)
+  if (apart === null) return false
+  const wide = gap(rest)
+  if (apart < (wide === null ? 0.62 : wide + 0.12)) return false
+  return now.arms.every((arm, i) => rest.arms[i].handX === null ||
+    (arm.handX - rest.arms[i].handX) * Math.sign(arm.shoulderX) >= 0.06)
 }
 
 export function crossed(before, after) {
