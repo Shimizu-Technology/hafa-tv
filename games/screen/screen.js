@@ -847,6 +847,7 @@
     var onLiveBehind = typeof options.onLiveBehind === 'function' ? options.onLiveBehind : null
     var onPhotos = typeof options.onPhotos === 'function' ? options.onPhotos : null
     var onScreen = typeof options.onScreen === 'function' ? options.onScreen : null
+    var onWent = typeof options.onWent === 'function' ? options.onWent : null
     var isTvMode = Boolean(stageEl && stageEl.getAttribute('data-mode') === 'tv')
 
     function playSound(name) {
@@ -1412,7 +1413,10 @@
           }
           function loaded() {
             if (--waiting > 0 || failed) return
-            if (gamePanels[id]) resolve(gamePanels[id].draw ? livePanel(gamePanels[id]) : gamePanels[id])
+            if (gamePanels[id]) {
+              resolve(gamePanels[id].draw ? livePanel(gamePanels[id]) : gamePanels[id])
+              setTimeout(dress, 0) // Only now it's known how it wants to be shown.
+            }
             else fail('screen.js did not add ' + id)
           }
           css.rel = 'stylesheet'
@@ -1427,6 +1431,52 @@
         })
       }
       return loadingPanels[id]
+    }
+
+    // --- A game with a look of its own: games/storybook/ ---
+    // Its panel says so. It has the whole screen, the page's words lie over it, and it paints its own results.
+
+    var ending = null // What's painted behind the results: { id, el, panel }.
+    var endingBroke = null
+    function dress() {
+      var panel = currentView && gamePanels[currentView.game]
+      var isWhole = false
+      if (panel && currentScreen === 'panel') isWhole = Boolean(panel.isWhole && panel.isWhole(currentView.panel))
+      if (panel && currentScreen === 'results') isWhole = Boolean(panel.results && !resultsChoosing && endingBroke !== currentView.stageNumber)
+      if (isWhole) stageEl.setAttribute('data-look', '')
+      else stageEl.removeAttribute('data-look')
+      if (isWhole && currentScreen === 'results') showEnding(panel.results)
+      else dropEnding()
+    }
+
+    function showEnding(panel) {
+      if (!mountedResults) return
+      try {
+        if (ending && !mountedResults.layout.contains(ending.el)) dropEnding()
+        if (!ending) {
+          ending = { el: el('div', 'look-ending'), panel: panel }
+          mountedResults.layout.insertBefore(ending.el, mountedResults.layout.firstChild)
+          panel.mount(ending.el, {
+            el: el, name: playerDisplayName, reducedMotion: reducedMotion(), sound: playSound,
+            canvas: root.HafaLive && root.HafaLive.addCanvas
+          })
+        }
+        panel.update(currentView)
+      } catch (error) {
+        // The page's own results are still there, under it.
+        if (typeof console !== 'undefined') console.error('Results of ' + currentView.game, error)
+        endingBroke = currentView.stageNumber
+        dropEnding()
+        stageEl.removeAttribute('data-look')
+      }
+    }
+
+    function dropEnding() {
+      var gone = ending
+      ending = null
+      if (!gone) return
+      try { gone.panel.unmount() } catch (_) {}
+      if (gone.el.parentNode) gone.el.parentNode.removeChild(gone.el)
     }
 
     var panelHost = root.HafaPanels ? root.HafaPanels.createPanelHost({
@@ -1467,6 +1517,7 @@
           canvas: root.HafaLive && root.HafaLive.addCanvas,
           sound: function (name) { if (root.HafaSound) root.HafaSound.play(name) },
           stats: live && live.stats,
+          went: function (numbers) { if (onWent) onWent(numbers) }, // How it went on this TV, once, in whole numbers: went.mjs.
           reducedMotion: reducedMotion(),
           // Everyone with their scores along the bottom: a tick for ids in `done`, "+2" for `points`.
           strip: function (marks) {
@@ -3740,6 +3791,7 @@
         timerSync = null
         renderResults(currentView)
       }
+      dress()
     }
 
     return {
@@ -3930,6 +3982,10 @@
     endGameBtn: endGameBtn
   }, {
     onClosedRender: closeEndModal,
+    // An older server doesn't know the address, and nobody has to hear about it.
+    onWent: function (numbers) {
+      fetch('/went', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(numbers) }).catch(function () {})
+    },
     onLiveBehind: handleStreamDrop // Also when nobody looks at this page: it opens the stream again when it's seen.
   })
 

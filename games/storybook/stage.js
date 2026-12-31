@@ -1,0 +1,502 @@
+/* The storybook look: the whole screen of a game with it. Written for an old browser. README.md has the rules.
+ *
+ *   HafaStory.add(id, game)      in place of HafaBody.add, and the game draws in units of 1280 by 720, the whole screen
+ *     mount(kit)                 paint what stands still, once
+ *     back(g, at)                the place, for whatever the shared part writes over it
+ *     demo(g, ms, view), draw(g, now), rest(g, view, at)     as in any body game
+ *     frame, view, begin, unmount                            the same
+ *     results(g, view, at, last) the end of the game, under the page's buttons. `last` is the last view of the game, or null
+ *     tune                       its music: { file, from, long }, in seconds. It has to go on past both ends of that part
+ *     sounds                     its own sounds: { file, clips: { name: [from s, for s, loudness, 'the TV\'s own'] } }
+ *   kit: { still, name, words, room, light, sound, calm, change, drawn }
+ *     words(g, text, x, y, size, how)   how: { style: 'display', 'italic' or 'label', colour, align, room }
+ *     light()                    how much lighter the scene has to be on this TV: 0 to 4. The steps are below
+ *     sound(name)                one of the game's own clips, or a sound of the TV's
+ *     calm(yes)                  the music makes room for words
+ *     change()                   what's on the screen now melts into what comes next
+ */
+(function (root) {
+  'use strict'
+
+  var story = root.HafaStory
+  var paint = story.paint
+  var COLOURS = story.COLOURS
+  var clamp = story.math.clamp
+  var WIDE = 1280
+  var HIGH = 720
+  var UNIT = WIDE / 960 // The shared part of the body games has a stage of 960 by 540.
+  var FONTS = '/screen/storybook/'
+
+  function now() { return performance.now() }
+
+  // --- Letters ---
+
+  var FACES = [
+    ['Fraunces', 'normal', '900', 'fraunces-900.woff2'],
+    ['Fraunces', 'italic', '800', 'fraunces-italic-800.woff2'],
+    ['DM Sans', 'normal', '700', 'dm-sans-700.woff2']
+  ]
+  var STYLES = {
+    display: ['900 ', 'px Fraunces, Georgia, "Times New Roman", serif'],
+    italic: ['italic 800 ', 'px Fraunces, Georgia, "Times New Roman", serif'],
+    label: ['700 ', 'px "DM Sans", "Helvetica Neue", Helvetica, Arial, sans-serif']
+  }
+  var fontsAsked = false
+  var widths = {}
+  var widthCount = 0
+  var lettersCame = 0
+
+  function getBytes(address, done) {
+    if (typeof XMLHttpRequest === 'undefined') return
+    var ask = new XMLHttpRequest()
+    ask.open('GET', address)
+    ask.responseType = 'arraybuffer'
+    ask.onload = function () { if (ask.status === 200 && ask.response) done(ask.response) }
+    ask.send()
+  }
+
+  // By hand and not in a style: the page's policy lets a script ask its own server, and has no word about fonts.
+  function askForFonts() {
+    if (fontsAsked || typeof FontFace === 'undefined' || !document.fonts || !document.fonts.add) return
+    fontsAsked = true
+    FACES.forEach(function (face) {
+      getBytes(FONTS + face[3], function (bytes) {
+        try {
+          new FontFace(face[0], bytes, { style: face[1], weight: face[2] }).load().then(function (ready) {
+            document.fonts.add(ready)
+            widths = {} // What was measured was another letter's width.
+            widthCount = 0
+            lettersCame += 1
+          }, function () {})
+        } catch (_) { /* The letters every TV has stay. */ }
+      })
+    })
+  }
+
+  function widthOf(g, font, text) {
+    var key = font + text
+    if (widths[key] === undefined) {
+      if (widthCount++ > 300) { widths = {}; widthCount = 0 }
+      widths[key] = g.measureText(text).width
+    }
+    return widths[key]
+  }
+
+  // Where the letter `n` of a word begins, for letters that move by themselves.
+  function widthTo(g, text, n, size, style) {
+    var font = STYLES[style][0] + size + STYLES[style][1]
+    g.font = font
+    return n ? widthOf(g, font, text.slice(0, n + 1)) - widthOf(g, font, text.charAt(n)) : 0
+  }
+
+  // Never wider than `room`: first a little smaller, then narrower, and at the very end cut short.
+  function words(g, text, x, y, size, how) {
+    how = how || {}
+    text = String(text)
+    var style = STYLES[how.style || 'label']
+    var font = style[0] + size + style[1]
+    g.font = font
+    var wide = how.room || how.spaced ? widthOf(g, font, text) : 0
+    if (how.room && wide > how.room) {
+      var smaller = Math.max(Math.min(size, 28), Math.floor(size * Math.max(0.62, how.room / wide)))
+      if (smaller < size) {
+        font = style[0] + smaller + style[1]
+        g.font = font
+        wide = widthOf(g, font, text)
+      }
+      if (wide * 0.8 > how.room) {
+        var most = text.length
+        while (most > 1 && widthOf(g, font, text.slice(0, most) + '\u2026') * 0.8 > how.room) most--
+        text = text.slice(0, most).replace(/ +$/, '') + '\u2026'
+        wide = widthOf(g, font, text)
+      }
+    }
+    g.fillStyle = how.colour || COLOURS.cream
+    g.textBaseline = 'alphabetic'
+    g.textAlign = how.align || 'left'
+    if (how.room && wide > how.room) g.fillText(text, x, y, how.room)
+    else g.fillText(text, x, y)
+    return Math.min(wide, how.room || wide)
+  }
+
+  // --- How light the scene is ---
+  //
+  // Nobody knows beforehand how fast a TV is. The gaps between its pictures say it. When too many of them are too long for a
+  // while, the scene gets one step lighter, and it never goes back up in the same game, so nothing ever comes and goes:
+  //   0 all of it   1 no moving specks and glints   2 no second shadows and half the confetti
+  //   3 nothing moves in the scenery   4 the picture itself has fewer dots
+  // The figures, the lane, the letters and the game are the same in all of them.
+
+  var STEPS = 4
+  var TOO_LONG = 27 // ms. A TV of 60 pictures a second that misses one now and then stays under it.
+  var LOOK_AT = 60 // So many pictures are looked at together,
+  var TOO_MANY = 24 // and so many of them may be late,
+  var IN_A_ROW = 2 // so often one after the other.
+  var SETTLE_MS = 1500 // After the start, and after a step: painting anew takes a moment.
+  var NOT_A_PICTURE = 400 // The page was hidden, or the server gone: that says nothing about the TV.
+
+  function lightness(from) {
+    var step = clamp(from || 0, 0, STEPS)
+    var last = null
+    var quietUntil = null
+    var seen = 0
+    var late = 0
+    var bad = 0
+    var frames = 0
+    var gaps = [] // How many pictures came after 0, 1, 2, ... ms.
+    return {
+      step: function () { return step },
+      // With every picture that's painted. True when it has just got lighter.
+      drew: function (at) {
+        var gap = last === null ? null : at - last
+        last = at
+        if (quietUntil === null) quietUntil = at + SETTLE_MS
+        frames += 1
+        if (gap === null || !(gap >= 0) || gap > NOT_A_PICTURE) return false
+        var ms = Math.min(250, Math.round(gap))
+        gaps[ms] = (gaps[ms] || 0) + 1
+        if (at < quietUntil) return false
+        seen += 1
+        if (gap > TOO_LONG) late += 1
+        if (seen < LOOK_AT) return false
+        bad = late > TOO_MANY ? bad + 1 : 0
+        seen = late = 0
+        if (bad < IN_A_ROW || step >= STEPS) return false
+        step += 1
+        bad = 0
+        quietUntil = at + SETTLE_MS
+        return true
+      },
+      // Whole numbers only: pictures, the middle gap and the one that 95 of 100 are under, in ms, and the step.
+      went: function () {
+        var count = 0
+        gaps.forEach(function (n) { count += n })
+        function at(share) {
+          var sum = 0
+          for (var ms = 0; ms < gaps.length; ms++) {
+            sum += gaps[ms] || 0
+            if (sum >= count * share && sum > 0) return ms
+          }
+          return 0
+        }
+        return [frames, at(0.5), at(0.95), step]
+      }
+    }
+  }
+
+  // --- Music ---
+
+  var LOUD = 0.5
+  var CALM = 0.2
+  var heard = { files: {}, wanted: null, playing: null, calm: false }
+
+  function bus() { return root.HafaSound && root.HafaSound.bus ? root.HafaSound.bus() : null }
+
+  function fetchSound(address) {
+    if (!address || heard.files[address] !== undefined) return
+    heard.files[address] = null
+    getBytes(address, function (bytes) { heard.files[address] = { bytes: bytes, sound: null, asked: false } })
+  }
+  // Read once there's something to play it with, which is after somebody's first press of a key.
+  function ready(address, audio) {
+    var file = heard.files[address]
+    if (!file) return null
+    if (!file.asked) {
+      file.asked = true
+      audio.decodeAudioData(file.bytes, function (sound) { file.sound = sound; file.bytes = null }, function () {})
+    }
+    return file.sound
+  }
+
+  function followMusic() {
+    var to = bus()
+    var on = heard.playing
+    if (on && (!to || !heard.wanted || on.file !== heard.wanted.file)) {
+      heard.playing = null
+      try {
+        var t = on.audio.currentTime
+        on.gain.gain.setTargetAtTime(0, t, 0.25)
+        on.source.stop(t + 1.5)
+      } catch (_) { /* It's gone already. */ }
+    }
+    if (!to || !heard.wanted) return
+    if (!heard.playing) {
+      var sound = ready(heard.wanted.file, to.audio)
+      if (!sound) return
+      var source = to.audio.createBufferSource()
+      var gain = to.audio.createGain()
+      source.buffer = sound
+      source.loop = true
+      // The file goes on past both ends, so its seam can't be heard, however much silence a browser puts before it.
+      source.loopStart = heard.wanted.from
+      source.loopEnd = heard.wanted.from + heard.wanted.long
+      gain.gain.setValueAtTime(0.0001, to.audio.currentTime)
+      gain.gain.setTargetAtTime(heard.calm ? CALM : LOUD, to.audio.currentTime, 0.5)
+      source.connect(gain)
+      gain.connect(to.out)
+      source.start(to.audio.currentTime, source.loopStart)
+      heard.playing = { audio: to.audio, source: source, gain: gain, file: heard.wanted.file, calm: heard.calm }
+      return
+    }
+    if (heard.playing.calm !== heard.calm) {
+      heard.playing.calm = heard.calm
+      heard.playing.gain.gain.setTargetAtTime(heard.calm ? CALM : LOUD, to.audio.currentTime, 0.18)
+    }
+  }
+
+  // False when it can't be played: then the TV's own sound of that name is.
+  function clip(own, name) {
+    var part = own && own.clips[name]
+    var to = part && bus()
+    if (!to) return false
+    var sound = ready(own.file, to.audio)
+    if (!sound) return false
+    try {
+      var source = to.audio.createBufferSource()
+      var gain = to.audio.createGain()
+      gain.gain.value = part[2]
+      source.buffer = sound
+      source.connect(gain)
+      gain.connect(to.out)
+      source.start(to.audio.currentTime, part[0], part[1])
+    } catch (_) { return false }
+    return true
+  }
+
+  // --- From one moment to the next ---
+
+  var melting = null // The last picture of the moment before, and when it began to go. It outlives a panel on purpose.
+  var MELT_MS = 420
+
+  function keepPicture(g) {
+    var from = g.canvas
+    if (!from || !from.width) return
+    if (!melting) melting = { canvas: paint.layer(from.width, from.height, function () {}), at: 0 }
+    if (melting.canvas.width !== from.width) { melting.canvas.width = from.width; melting.canvas.height = from.height }
+    melting.canvas.getContext('2d').drawImage(from, 0, 0)
+    melting.at = now()
+  }
+  function melt(g) {
+    if (!melting) return
+    var t = (now() - melting.at) / MELT_MS
+    if (t >= 1) { melting = null; return }
+    g.globalAlpha = 1 - story.math.ease(t)
+    g.drawImage(melting.canvas, 0, 0, WIDE, HIGH)
+    g.globalAlpha = 1
+  }
+
+  // --- The screen ---
+
+  var lightBefore = 0 // The next game begins one step richer than this one ended.
+
+  function sizeOf(light) { return light >= 4 ? 0.75 : 1 }
+  // As a picture of 1280 by 720, or with fewer dots. What's painted on it is measured the same.
+  function setSize(g, light) {
+    var by = sizeOf(light)
+    if (g.canvas.width !== WIDE * by) {
+      g.canvas.width = WIDE * by
+      g.canvas.height = HIGH * by
+    }
+  }
+  function whole(g, light) {
+    var by = sizeOf(light)
+    if (g.setTransform) g.setTransform(by, 0, 0, by, 0, 0)
+    g.globalAlpha = 1
+    g.lineJoin = g.lineCap = 'round'
+  }
+
+  function clips(id, own) {
+    var file = own && '/games/' + id + '/' + own.file
+    fetchSound(file)
+    return own ? { file: file, clips: own.clips } : null
+  }
+
+  function kitFor(id, game, ctx, light) {
+    var own = clips(id, game.sounds)
+    return {
+      still: ctx.reducedMotion, name: ctx.name, words: words, light: light, drawn: paint.layer,
+      sound: function (name) { if (!clip(own, name)) ctx.sound(own && own.clips[name] && own.clips[name][3] || name) },
+      calm: function (yes) { heard.calm = Boolean(yes) },
+      change: null
+    }
+  }
+
+  function add(id, game) {
+    var kit, g, light, ctx
+    var lastView = null
+    var lastStep = null
+    var tune = game.tune ? { file: '/games/' + id + '/' + game.tune.file, from: game.tune.from, long: game.tune.long } : null
+
+    function lighter() { return light.step() }
+    function begins() {
+      if (light.drew(now()) && light.step() === STEPS) {
+        setSize(g, STEPS)
+        whole(g, STEPS)
+        g.scale(UNIT, UNIT)
+      }
+      followMusic()
+    }
+    // The shared part has its own units, and the game has the screen's.
+    function onScreen(c, run) {
+      c.save()
+      whole(c, light.step())
+      run()
+      if (c === g) melt(c)
+      c.restore()
+    }
+
+    function open(to, tools) {
+      g = to
+      ctx = tools
+      light = lightness(Math.max(0, lightBefore - 1))
+      setSize(g, light.step())
+      whole(g, light.step())
+      g.scale(UNIT, UNIT)
+      askForFonts()
+      fetchSound(tune && tune.file)
+      heard.wanted = tune
+      kit = kitFor(id, game, ctx, lighter)
+      kit.change = function () { keepPicture(g) }
+    }
+
+    var theirs = {
+      title: game.title,
+      hideTime: true,
+      mount: function () { game.mount(kit) },
+      begin: game.begin,
+      frame: game.frame,
+      view: function (view) {
+        if (lastStep !== null && lastStep !== view.step && view.step !== 'camera' && lastStep !== 'camera') keepPicture(g)
+        lastStep = view.step
+        lastView = view
+        return game.view ? game.view(view) : false
+      },
+      // On a small canvas of its own the shared part has made the place smaller already.
+      back: function (c, at) {
+        if (c !== g) { c.save(); c.scale(1 / UNIT, 1 / UNIT); game.back(c, at); c.restore() } else onScreen(c, function () { game.back(c, at) })
+      },
+      demo: function (c, ms, view) {
+        begins()
+        onScreen(c, function () { game.demo(c, ms, view) })
+      },
+      draw: function (c, now) {
+        begins()
+        onScreen(c, function () { game.draw(c, now) })
+      },
+      rest: function (c, view, at) {
+        begins()
+        onScreen(c, function () { game.rest(c, view, at) })
+      },
+      unmount: function () {
+        keepPicture(g)
+        lightBefore = light.step()
+        if (ctx.went) ctx.went(light.went())
+        heard.wanted = null
+        lastStep = null
+        if (game.unmount) game.unmount()
+        // In a moment the results ask for it again. If they don't come, nothing would stop it.
+        setTimeout(followMusic, 600)
+        g = ctx = null
+      },
+      look: look(open),
+      results: results(id, game, tune, function () { return lastView })
+    }
+    root.HafaBody.add(id, theirs)
+  }
+
+  // What the shared part of the body games asks for in place of its own.
+  function look(open) {
+    var FILLS = { '#ffffff': COLOURS.cream, '#ffd23f': COLOURS.gold, '#ffd13b': COLOURS.gold, '#5ff0c5': COLOURS.mint, '#ff9c8f': '#ffb39c' }
+    return {
+      open: open,
+      good: COLOURS.mint, almost: COLOURS.gold, wrong: '#f39a80', dark: '#2b2234',
+      corner: { upright: [780, 28, 132, 176], lying: [760, 28, 152, 114] }, // Inside what every TV shows.
+      write: function (g, text, x, y, size, fill, align, grow, room) {
+        var how = { style: size >= 44 ? 'display' : 'label', colour: FILLS[fill] || fill || COLOURS.cream, align: align || 'center', room: room }
+        g.save()
+        g.translate(x, y)
+        if (grow && grow !== 1) g.scale(grow, grow)
+        words(g, text, 0, size * 0.34, size, how)
+        g.restore()
+      },
+      veil: function (g) {
+        g.fillStyle = 'rgba(47,36,56,0.8)'
+        g.fillRect(-2, -2, 964, 544)
+      },
+      // The paper a picture of the camera lies on.
+      mat: function (g, box, place) {
+        var edge = place === 'corner' ? 5 : 11
+        g.fillStyle = 'rgba(38,26,45,0.35)'
+        g.fillRect(box[0] - edge + 3, box[1] - edge + 5, box[2] + edge * 2, box[3] + edge * 2)
+        paint.rect(g, box[0] - edge, box[1] - edge, box[2] + edge * 2, box[3] + edge * 2, edge, '#fff2d1', COLOURS.ink, 2)
+      },
+      // Under the small one: only the camera's light while all is well, and what to do when it isn't.
+      label: function (g, box, text, tone) {
+        var right = box[0] + box[2] + 5
+        var y = box[1] + box[3] + 12
+        if (!tone) {
+          paint.oval(g, right - 8, y + 9, 5, 5, COLOURS.mint)
+          words(g, text, right - 19, y + 15.5, 18, { align: 'right', colour: COLOURS.cream })
+          return
+        }
+        g.font = STYLES.label[0] + 25 + STYLES.label[1]
+        var wide = widthOf(g, g.font, text) + 26
+        paint.rect(g, right - wide, y, wide, 37, 12, COLOURS.cream, COLOURS.ink, 2)
+        words(g, text, right - wide / 2, y + 27, 25, { align: 'center', colour: '#7b3344' })
+      }
+    }
+  }
+
+  // The end of a game. The page's buttons lie over it.
+  function results(id, game, tune, lastView) {
+    var g, kit, loop, view, began, light, ctx
+    function draw() {
+      loop = null
+      if (!g) return
+      if (light.drew(now()) && light.step() === STEPS) setSize(g, STEPS)
+      followMusic()
+      whole(g, light.step())
+      var last = lastView()
+      game.results(g, view, kit.still ? 60000 : now() - began, last)
+      melt(g)
+      loop = requestAnimationFrame(draw)
+    }
+    return {
+      mount: function (to, tools) {
+        ctx = tools
+        g = ctx.canvas(to)
+        light = lightness(Math.max(0, lightBefore))
+        setSize(g, light.step())
+        askForFonts()
+        fetchSound(tune && tune.file)
+        kit = kitFor(id, game, ctx, function () { return light.step() })
+        kit.change = function () { keepPicture(g) }
+        heard.wanted = tune
+        heard.calm = false
+        began = now()
+        game.mount(kit)
+      },
+      update: function (next) {
+        view = next
+        if (!loop) draw()
+      },
+      unmount: function () {
+        if (loop) cancelAnimationFrame(loop)
+        loop = g = view = null
+        melting = null
+        heard.wanted = null
+        followMusic()
+        if (game.unmount) game.unmount()
+        story.forgetFigures()
+      }
+    }
+  }
+
+  story.add = add
+  story.words = words
+  story.widthTo = widthTo
+  story.lettersReady = function () { return lettersCame } // For whoever keeps a picture with words in it.
+  story.lightness = lightness
+  story.WIDE = WIDE
+  story.HIGH = HIGH
+}(typeof window !== 'undefined' ? window : this))

@@ -80,6 +80,7 @@
     var on = true
     var last = {}
     var playing = 0
+    var out = null
 
     function start() {
       if (refused) return
@@ -148,7 +149,18 @@
       },
       press: function () {
         if (!on || (audio && audio.state === 'running')) on = !on
+        if (out) out.gain.value = on ? 1 : 0
         if (on) start()
+      },
+      // For a game with music of its own: { audio, out }, and what goes to `out` is under the same switch. null while
+      // there's no sound.
+      bus: function () {
+        if (refused || !on || !audio || audio.state !== 'running') return null
+        if (!out) {
+          out = audio.createGain()
+          out.connect(audio.destination)
+        }
+        return { audio: audio, out: out }
       },
       play: function (name) {
         var parts = Object.prototype.hasOwnProperty.call(SOUNDS, name) ? SOUNDS[name] : null
@@ -212,7 +224,7 @@
     }
   }
 
-  var api = { SOUNDS: SOUNDS, createSound: createSound, play: function () {}, press: function () {}, state: function () { return 'none' }, show: function () {} }
+  var api = { SOUNDS: SOUNDS, createSound: createSound, play: function () {}, press: function () {}, state: function () { return 'none' }, bus: function () { return null }, show: function () {} }
   root.HafaSound = api
   if (typeof module === 'object' && module.exports) module.exports = api
   if (typeof document === 'undefined' || !document.getElementById) return
@@ -228,6 +240,7 @@
 
   api.play = sound.play
   api.state = sound.state
+  api.bus = sound.bus
   api.show = label.show
   var later = null
   // Starting takes a moment.

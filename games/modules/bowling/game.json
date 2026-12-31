@@ -11,6 +11,7 @@
   "points": false,
   "body": { "sit": true },
   "thumb": "none",
+  "look": "storybook",
   "doing": {
     "ready": "Everybody: pick a camera phone",
     "camera": "Everybody: pick a camera phone",

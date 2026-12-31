@@ -24,6 +24,7 @@ import {
 } from './http.mjs'
 import { readTvAddress } from './mirror-picture.mjs'
 import { PHOTO_ADDRESS } from './photo-names.mjs'
+import { WENT_MAX_BYTES, createWent, gameOf } from './went.mjs'
 
 export const TV_SCREEN_DEFAULT_PORT = 8757
 export const MAX_SCREEN_BODY_BYTES = 512
@@ -61,6 +62,7 @@ export function buildScreenSignals(games) {
 }
 
 const STREAM_PATH_RE = /^\/stream\/([0-9a-f]{32})$/
+const WENT_PATH_RE = /^\/went\/([0-9a-f]{32})$/
 const FINISH_REASONS = new Set(['tv-end-game', 'idle-timeout'])
 const MAX_TIMER_DELAY_MS = 2_147_483_647
 
@@ -118,6 +120,7 @@ export function createTvScreenController({
   report = () => {},
 } = {}) {
   const { signals: screenSignals, commands: signalCommands } = buildScreenSignals(games)
+  const went = createWent({ report })
   let attempt = null
   let timer = null
   let destroyed = false
@@ -366,6 +369,20 @@ export function createTvScreenController({
       if (!bytes) return deny(req, res)
       res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Content-Length': bytes.length })
       res.end(bytes)
+      return { isStream: false }
+    }
+
+    // How a game went on this TV: went.mjs. Whoever has the stream may say it.
+    const wentMatch = WENT_PATH_RE.exec(path)
+    if (wentMatch) {
+      const isOurs = () => attempt?.streamKey && attempt.matched && !attempt.finishing && attempt.trial?.live() && keysMatch(wentMatch[1], attempt.streamKey)
+      const site = req.headers['sec-fetch-site']
+      if (req.method !== 'POST' || (site !== undefined && site !== 'same-origin') || req.headers.origin !== origin.origin || !isOurs()) return deny(req, res)
+      if (expect) res.writeContinue?.()
+      const numbers = await readJsonBody(req, { allowEmpty: false, allowAnyJson: true, maxBytes: WENT_MAX_BYTES, timeoutMs: bodyTimeout }).catch(() => null)
+      if (!isOurs() || !went(gameOf(hub.getRoom?.()), numbers)) return deny(req, res)
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.end('{}')
       return { isStream: false }
     }
 

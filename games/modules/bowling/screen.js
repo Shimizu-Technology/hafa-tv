@@ -1,619 +1,1179 @@
+/* Coconut Bowling on the TV, in the storybook look (games/storybook/README.md). The cove, the lane and what's on it, and its
+ * moments. Everything is in units of 1280 by 720. The numbers of a frame are in `show` of rules.mjs.
+ */
 (function (root) {
   'use strict'
 
-  var kit, scenery, coconut, bamboo, lastSound
-  var INK = '#192f37', CREAM = '#fff2c8', GOLD = '#ffd16a', MINT = '#a6ead0', CORAL = '#f27d6c'
-  var WOOD = '#173d3c', EDGE = '#416259'
+  var story = root.HafaStory
+  var B = story.paint
+  var P = B.path
+  var O = B.oval
+  var G = B.grad
+  var clamp = story.math.clamp
+  var mix = story.math.mix
+  var ease = story.math.ease
+  var out = story.math.out
+  var pop = story.math.pop
+  var step = story.math.step
+  var C = story.COLOURS
+  var W = 1280
+  var H = 720
+  var INK = '#6b4246'
+
   var NEXT = 0, SETTLE = 1, AIM = 2, ROLL = 3, REACT = 4, FINISH = 5
   var STRIKE = 1, SPARE = 2, GUTTER = 3, MISS = 4
-  var COLOURS = [GOLD, MINT, CORAL, '#c8b9fb', '#ffb582', '#a2e3f4']
+  var ALL = 1023
 
-  function oval(g, x, y, rx, ry, color) {
-    g.fillStyle = color
-    g.beginPath()
-    g.ellipse(x, y, rx, ry, 0, 0, Math.PI * 2)
-    g.fill()
+  var kit
+  var art // What stands still, painted once.
+
+  // --- The lane: x is across it and z along it, as in lane.mjs ---
+
+  var HALF = 1.86
+  function laneX(f, t) { return 831 - 394 * t + (204 + 890 * t) * f }
+  function laneY(t) { return 389 + 331 * t }
+  function far(z) { return 0.2715 * Math.exp(-z / 3) + 0.4485 - 0.042 * z }
+  // Where that is on the screen, and how large things are there.
+  function project(x, z) {
+    var t = far(z)
+    return [laneX(0.5 + x / (2 * HALF), t), laneY(t), 0.62 + 0.62 * t, t]
   }
 
-  function shape(g, coords, color) {
-    g.fillStyle = color
-    g.beginPath()
-    g.moveTo(coords[0], coords[1])
-    for (var i = 2; i < coords.length; i += 2) g.lineTo(coords[i], coords[i + 1])
-    g.closePath()
-    g.fill()
-  }
+  // --- The cove ---
 
-  function line(g, x, y, a, b, weight, color) {
-    g.lineCap = 'round'
-    g.strokeStyle = color
-    g.lineWidth = weight
-    g.beginPath()
-    g.moveTo(x, y)
-    g.lineTo(a, b)
-    g.stroke()
-  }
-
-  function box(g, x, y, w, h, radius, color) {
-    g.fillStyle = color
-    g.beginPath()
-    g.moveTo(x + radius, y)
-    g.lineTo(x + w - radius, y)
-    g.quadraticCurveTo(x + w, y, x + w, y + radius)
-    g.lineTo(x + w, y + h - radius)
-    g.quadraticCurveTo(x + w, y + h, x + w - radius, y + h)
-    g.lineTo(x + radius, y + h)
-    g.quadraticCurveTo(x, y + h, x, y + h - radius)
-    g.lineTo(x, y + radius)
-    g.quadraticCurveTo(x, y, x + radius, y)
-    g.fill()
-  }
-
-  function label(g, words, x, y, size, color, room, align) {
-    g.fillStyle = color
-    g.textAlign = align || 'left'
-    g.textBaseline = 'middle'
-    g.font = '800 ' + size + 'px "Helvetica Neue", Helvetica, Arial, sans-serif'
-    g.fillText(String(words), x, y, room || 900)
-  }
-
-  function palm(g, x, y, size, way) {
+  function cloud(g, x, y, s, base, rim) {
     g.save()
     g.translate(x, y)
-    g.scale(way * size, size)
-    g.fillStyle = '#755745'
-    g.beginPath()
-    g.moveTo(-9, 0)
-    g.quadraticCurveTo(2, -72, 29, -117)
-    g.lineTo(39, -116)
-    g.quadraticCurveTo(16, -57, 7, 0)
-    g.fill()
-    for (var i = 0; i < 5; i++) line(g, i * 4 - 2, -18 * i - 9, i * 4 + 7, -18 * i - 8, 2, '#b68464')
-    var ends = [[-58,-116,-29,-161], [-39,-154,-12,-176], [29,-169,18,-172], [106,-141,77,-169], [113,-100,85,-145], [66,-67,79,-122], [-11,-82,-20,-133]]
-    ends.forEach(function (frond, n) {
-      g.fillStyle = n % 2 ? '#317b65' : '#245d59'
-      g.beginPath()
-      g.moveTo(33, -116)
-      g.quadraticCurveTo(frond[2], frond[3], frond[0], frond[1])
-      g.quadraticCurveTo(frond[2] + 11, frond[3] + 17, 33, -116)
-      g.fill()
-    })
-    oval(g, 29, -113, 8, 7, '#554139')
-    oval(g, 40, -113, 7, 6, '#6e4e34')
+    g.scale(s, s)
+    P(g, [[0, 10], [49, 4, 60, -4, 76, -8], [99, -22, 129, -4, 154, -5], [188, -5, 210, -25, 240, -21], [263, -20, 277, -8, 288, -5],
+      [340, 0, 376, 9, 402, 12], [330, 24, 234, 18, 174, 18], [107, 17, 60, 20, 0, 10], []], base)
+    P(g, [[33, 12], [102, 10, 129, 12, 166, 11], [239, 9, 262, 3, 309, 8], [310, 12, 351, 13], [252, 18, 190, 17, 149, 17], [81, 18, 33, 12], []], rim)
     g.restore()
   }
 
-  function project(x, z) {
-    return [633 - z * 7 + x * 129 / (1 + z * 0.145), 521 - z * 15 - 132 * (1 - Math.exp(-z * 0.55)), 1 / (1 + z * 0.145)]
-  }
-
-  function laneBand(g, a, b, near, far, color) {
-    var p = [project(a, near), project(a, far), project(b, far), project(b, near)]
-    shape(g, [p[0][0],p[0][1],p[1][0],p[1][1],p[2][0],p[2][1],p[3][0],p[3][1]], color)
-  }
-
-  function beach(g) {
-    var sky = g.createLinearGradient(0, 0, 0, 194)
-    sky.addColorStop(0, '#5bb4b6')
-    sky.addColorStop(0.58, '#ffad8a')
-    sky.addColorStop(1, '#ffdda0')
-    g.fillStyle = sky
-    g.fillRect(0, 0, 960, 215)
-    oval(g, 651, 113, 86, 86, '#ffd78c')
-    oval(g, 651, 113, 64, 64, '#fff1ae')
-    for (var i = 0; i < 8; i++) oval(g, 66 + i * 126, 45 + (i % 3) * 29, 57 - i % 4 * 7, 4, '#ffe8bb')
-
-    var water = g.createLinearGradient(0, 173, 0, 320)
-    water.addColorStop(0, '#457e83')
-    water.addColorStop(1, '#68bca6')
-    g.fillStyle = water
-    g.fillRect(0, 174, 960, 170)
-    shape(g, [0,175,29,160,70,161,106,142,141,136,185,147,210,162,265,175], '#547371')
-    shape(g, [0,178,25,172,102,168,151,157,209,165,266,178], '#5d8681')
-    shape(g, [748,176,792,162,844,157,868,143,923,144,960,127,960,177], '#537773')
-    for (i = 0; i < 46; i++) {
-      var x = (i * 221 + 31) % 960, y = 181 + i * 37 % 115
-      line(g, x, y, x + 13 + i * 9 % 71, y, 1 + i % 3, i % 3 === 0 ? '#a8dbc4' : '#73aea9')
-    }
-    for (i = 0; i < 7; i++) oval(g, 640 - i * 3, 181 + i * 6, 46 - i * 3, 2, '#fbd09b')
-
-    g.fillStyle = '#fae9ba'
-    g.beginPath()
-    g.moveTo(0, 250)
-    g.bezierCurveTo(255, 326, 383, 223, 582, 232)
-    g.bezierCurveTo(799, 239, 841, 295, 960, 246)
-    g.lineTo(960, 540)
-    g.lineTo(0, 540)
-    g.fill()
-    g.fillStyle = '#eeb881'
-    g.beginPath()
-    g.moveTo(0, 264)
-    g.bezierCurveTo(255, 342, 381, 234, 581, 245)
-    g.bezierCurveTo(789, 250, 841, 308, 960, 257)
-    g.lineTo(960, 540)
-    g.lineTo(0, 540)
-    g.fill()
-    for (i = 0; i < 135; i++) {
-      var sandX = i * 191 % 960, sandY = 295 + i * 47 % 250
-      oval(g, sandX, sandY, 1.5 + i % 4, 0.7 + i % 2, i % 3 === 0 ? '#fbd19c' : '#d7a678')
-    }
-
-    // The lane is raked sand with raised wooden edges and two shallow channels.
-    laneBand(g, -2.75, 2.80, -0.18, 11.1, '#a37557')
-    laneBand(g, -2.48, 2.48, -0.18, 11.1, '#4e756f')
-    laneBand(g, -2.28, 2.28, -0.18, 11.1, '#77a492')
-    laneBand(g, -1.94, 1.94, -0.18, 11.1, '#e7a973')
-    laneBand(g, -1.76, 1.76, -0.18, 11.1, '#f3c98f')
-    for (i = -3; i <= 3; i++) laneBand(g, i * 0.47, i * 0.47 + 0.018, -0.18, 11, '#e9b983')
-    for (i = 0; i < 78; i++) {
-      var grain = project(i * 0.881 % 3.4 - 1.7, 0.31 + i * 0.571 % 10.5)
-      oval(g, grain[0], grain[1], grain[2] * (3 + i % 3), grain[2], i % 3 === 0 ? '#f8d39c' : '#eab983')
-    }
-    laneBand(g, -1.95, 1.95, 8.09, 8.14, '#c39464')
-    laneBand(g, -1.95, 1.95, 0.32, 0.39, '#b9815e')
-    for (i = -2; i <= 2; i++) {
-      var mark = project(i * 0.58, 3.2 - Math.abs(i) * 0.36)
-      shape(g, [mark[0],mark[1]-8,mark[0]-5,mark[1]+4,mark[0]+5,mark[1]+4], '#a77d5e')
-    }
-
-    // Bamboo sweep rail, distant pandanus and palms around the edge of the beach.
-    var a = project(-2.15, 11.25), b = project(2.15, 11.25)
-    line(g, a[0], a[1] - 40, a[0], a[1], 9, '#624936')
-    line(g, b[0], b[1] - 40, b[0], b[1], 9, '#624936')
-    line(g, a[0] - 7, a[1] - 37, b[0] + 7, b[1] - 37, 13, '#634c3d')
-    line(g, a[0] - 7, a[1] - 40, b[0] + 7, b[1] - 40, 8, '#c69255')
-    for (i = 0; i < 7; i++) {
-      var slat = a[0] + 15 + i * 32
-      line(g, slat, a[1] - 42, slat + 1, a[1] - 33, 2, '#685340')
-    }
-    palm(g, 74, 303, 1.34, 1)
-    palm(g, 10, 344, 1.78, -1)
-    palm(g, 915, 285, 1.03, -1)
-    palm(g, 958, 309, 1.46, -1)
-    oval(g, 875, 353, 26, 8, '#bb946d')
-    oval(g, 875, 348, 24, 10, '#b57862')
-    oval(g, 820, 292, 15, 6, '#c59977')
-  }
-
-  function paintCoconut(g) {
-    oval(g, 48, 48, 42, 41, INK)
-    oval(g, 48, 47, 37, 36, '#925331')
-    oval(g, 42, 39, 28, 26, '#b66c3b')
-    g.strokeStyle = '#de9251'
-    g.lineWidth = 4
-    g.beginPath()
-    g.arc(47, 46, 26, 3.39, 4.79)
-    g.stroke()
-    g.strokeStyle = '#754329'
-    g.beginPath()
-    g.arc(50, 50, 27, 3.8 + Math.PI, Math.PI * 2 + 0.5)
-    g.stroke()
-    oval(g, 61, 38, 4.2, 4.2, '#492f29')
-    oval(g, 70, 47, 4.2, 4.2, '#492f29')
-    oval(g, 58, 51, 4.2, 4.2, '#492f29')
-  }
-
-  function paintBamboo(g) {
-    g.lineJoin = 'round'
-    g.beginPath()
-    g.moveTo(24, 139)
-    g.bezierCurveTo(13, 130, 13, 101, 24, 78)
-    g.bezierCurveTo(34, 55, 29, 36, 28, 17)
-    g.bezierCurveTo(28, 3, 52, 3, 52, 17)
-    g.bezierCurveTo(51, 37, 46, 56, 56, 78)
-    g.bezierCurveTo(67, 101, 67, 130, 57, 139)
-    g.quadraticCurveTo(41, 144, 24, 139)
-    g.closePath()
-    g.strokeStyle = INK; g.lineWidth = 8; g.stroke()
-    var cane = g.createLinearGradient(17, 0, 64, 0)
-    cane.addColorStop(0, '#96a75b'); cane.addColorStop(0.36, '#f7efad'); cane.addColorStop(1, '#a7bb6d')
-    g.fillStyle = cane; g.fill()
+  function surf(g, shift, fill, ink) {
     g.save()
-    g.clip()
-    g.fillStyle = '#b5513d'; g.fillRect(21, 46, 39, 16)
-    g.fillStyle = '#e58258'; g.fillRect(21, 48, 39, 6)
-    line(g, 18, 111, 64, 111, 3, '#7e965c')
-    line(g, 23, 112, 58, 112, 1, '#ebdf9c')
-    line(g, 34, 16, 34, 42, 2, '#fff6ce')
-    line(g, 29, 84, 26, 101, 2, '#fff6ce')
-    g.restore()
-    oval(g, 40, 13, 9, 4, '#83935b')
-    oval(g, 40, 13, 5, 2, '#4f684d')
-  }
-
-  function back(g) {
-    g.drawImage(scenery, 0, 0)
-  }
-
-  function drawPin(g, x, z, lean, angle) {
-    if (z > 11.9 || Math.abs(x) > 3.75) return
-    var p = project(x, z), s = p[2] * 0.87
-    oval(g, p[0] + 3, p[1] + 1, (18 + lean * 29) * s, 7 * s, 'rgba(88,56,37,.27)')
-    g.save()
-    g.translate(p[0], p[1])
-    var f = Math.cos(angle), d = Math.sin(angle)
-    g.rotate(lean * f * 1.52)
-    g.scale(s, s * (1 - 0.72 * lean * Math.abs(d)))
-    g.drawImage(bamboo, -40, -139 + 25 * d * lean)
+    g.translate(0, shift)
+    P(g, [[0, 438], [142, 405, 307, 500, 464, 462], [627, 416, 784, 381, 922, 413], [1068, 447, 1145, 390, 1280, 415], [1280, 720], [0, 720], []], fill, ink, 3)
     g.restore()
   }
 
-  function drawBall(g, x, z, way, spin, release, tick) {
-    if (z > 11.65) return
-    var p = project(x, z), s = Math.max(0.19, p[2] * 0.66) * (way === -1 || way === 1 ? 0.72 : 1)
-    var y = p[1] - 37 * s
-    var launch = release && release.length && tick < 9 && !kit.still
-    if (launch) {
-      var hand = frontPoint(release)
-      var t = tick / 9
-      p[0] = hand[0] + (p[0] - hand[0]) * t
-      y = hand[1] + (y - hand[1]) * t - 13 * Math.sin(t * Math.PI)
-      s = 0.36 + (s - 0.36) * t
-    } else oval(g, p[0] + 4, p[1] + 2, 43 * s, 13 * s, 'rgba(88,56,37,.32)')
+  function palm(g, x, y, s, flip, dark, light, bark) {
     g.save()
-    g.translate(p[0], y)
-    if (!kit.still) g.rotate(spin)
-    g.drawImage(coconut, -48 * s, -48 * s, 96 * s, 96 * s)
-    g.restore()
-  }
-
-  function marker(g, at) {
-    var x = at * 0.01
-    for (var i = 1; i < 8; i++) {
-      var z = i * 0.95
-      var p = project(x * (0.42 + 0.46 * z / 8), z)
-      oval(g, p[0], p[1], p[2] * 8, p[2] * 4, i % 2 ? '#fff4cb' : '#c98150')
+    g.translate(x, y)
+    g.scale(flip * s, s)
+    P(g, [[-12, 0], [-7, -122, 19, -222, 58, -324], [75, -330], [40, -208, 28, -96, 28, 6], [7, 11, -12, 0], []], bark, dark, 2)
+    for (var j = 0; j < 10; j++) {
+      var t = j / 11
+      var h = -14 - j * 28
+      var xx = -9 + 66 * t * t
+      P(g, [[xx, h], [14 + xx, h + 10, 29 + xx - t * 12, h + 3]], null, dark, 2.2 - t)
+      P(g, [[xx + 2, h - 1], [11 + xx, h + 4, 18 + xx, h + 3]], null, light, 0.8)
     }
-    var tip = project(x * 0.90, 7.32)
-    shape(g, [tip[0],tip[1]-15,tip[0]-15,tip[1],tip[0],tip[1]+8,tip[0]+15,tip[1]], INK)
-    shape(g, [tip[0],tip[1]-10,tip[0]-10,tip[1],tip[0],tip[1]+5,tip[0]+10,tip[1]], GOLD)
-  }
-
-  var FRONT_X = 455, FRONT_Y = 524, FRONT_SCALE = 0.51
-  function frontPoint(point) {
-    return [FRONT_X + (point[0] - 480) * FRONT_SCALE, FRONT_Y + (point[1] - 516) * FRONT_SCALE]
-  }
-
-  function bowler(g, one, hand, holding) {
-    if (!one || !one.here || !one.points) return
-    g.save()
-    g.translate(FRONT_X, FRONT_Y)
-    g.scale(FRONT_SCALE, FRONT_SCALE)
-    g.translate(-480, -516)
-    var p = one.points
-    if (!p[9] && !p[10] && p[1] && p[2]) {
-      var x = (p[1][0] + p[2][0]) / 2
-      var hip = p[7] && p[8] ? (p[7][1] + p[8][1]) / 2 : 333
-      var seat = Math.min(394, Math.max(291, hip + 20))
-      oval(g, x, 512, 68, 9, 'rgba(79,58,40,.27)')
-      line(g, x - 42, seat, x - 55, 509, 17, '#784c39')
-      line(g, x + 42, seat, x + 55, 509, 17, '#784c39')
-      line(g, x - 48, seat + (509 - seat) * 0.6, x + 48, seat + (509 - seat) * 0.6, 11, '#a97149')
-      box(g, x - 62, seat - 7, 124, 22, 8, '#d19758')
-    }
-    kit.art.drawPuppet(g, one.slot, p)
-    g.restore()
-    var wrist = one.points[5 + hand]
-    if (holding && hand >= 0 && wrist) {
-      var grip = frontPoint(wrist)
-      g.drawImage(coconut, grip[0] - 17, grip[1] - 17, 34, 34)
-    }
-  }
-
-  function octopus(g, cheering, at) {
-    var t = kit.still ? 1 : at / (cheering ? 62 : 550)
-    var height = cheering ? 1 + 4 * Math.abs(Math.sin(t / 2)) : Math.sin(t) * 2
-    g.save()
-    g.translate(875, 336 - height)
-    g.scale(cheering ? 1.31 : 0.91, cheering ? 1.31 : 0.91)
-    oval(g, 1, 44 + height, 58, 11, 'rgba(100,65,40,.26)')
-    for (var i = 0; i < 8; i++) {
-      var side = i < 4 ? -1 : 1, j = i % 4
-      var x = side * (31 + j * 10), y = 44 - 4 * j
-      if (cheering && j > 1) {
-        y = -35 - j * 6
-        x = side * (j === 3 ? 10 + 25 * (1 - Math.cos(t)) / 2 : 34 + 11 * Math.sin(t + j))
+    g.translate(64, -326)
+    ;[[-242, -52, -0.30], [-214, 54, -0.1], [-157, 115, 0.12], [-94, -147, 0.18], [77, -143, -0.15], [218, -67, -0.12], [204, 57, 0.03], [143, 99, 0.2]].forEach(function (frond, i) {
+      var a = frond[0], b = frond[1], k = frond[2], high = 64 + Math.abs(a) * 0.16
+      var blade = [[0, 0], [a * 0.26, b * 0.65 - high, a * 0.78, b * 0.78 - 46, a, b], [a * 0.82, b - 18, a * 0.68, b - 6, a * 0.58, b - 7],
+        [a * 0.52, b + 1, a * 0.47, b - 15, a * 0.37, b - 9], [a * 0.2, b * 0.24 + k * 31, 0, 0], []]
+      P(g, blade, i % 3 ? light : dark, dark, 1.25)
+      g.save()
+      P(g, blade)
+      g.clip()
+      P(g, [[0, 0], [a * 0.39, b * 0.55 - high * 0.58, a * 0.77, b - 29, a, b]], null, dark, 1.3)
+      for (var n = 1; n < 6; n++) {
+        var q = n / 7
+        var yy = b * q - Math.sin(q * Math.PI) * high * 0.46
+        P(g, [[a * q, yy], [a * (q + 0.04), yy + 12, a * (q + 0.07), yy + 20]], null, dark, 0.85)
       }
-      g.beginPath()
-      g.moveTo(side * (10 + j * 4), 18)
-      g.quadraticCurveTo(side * (19 + j * 13), 58 - j * 6, x, y)
-      g.strokeStyle = INK; g.lineCap = 'round'; g.lineWidth = 15; g.stroke()
-      g.strokeStyle = i % 2 ? '#d7809b' : '#ac658c'; g.lineWidth = 10; g.stroke()
-      oval(g, x, y - 1, 2.8, 2.8, '#ffc0b1')
-    }
-    oval(g, 0, 2, 41, 34, INK)
-    oval(g, 0, 0, 37, 30, '#ce7899')
-    oval(g, -10, -15, 20, 10, '#eab0b7')
-    oval(g, -13, 1, 4, 7, INK)
-    oval(g, 13, 1, 4, 7, INK)
-    oval(g, -23, 10, 6, 3, CORAL)
-    oval(g, 23, 10, 6, 3, CORAL)
-    g.beginPath()
-    g.arc(0, 10, cheering ? 8 : 5, 0, Math.PI)
-    g.strokeStyle = INK; g.lineWidth = 3; g.stroke()
+      g.restore()
+    })
+    O(g, -10, 12, 15, 20, bark, dark, 2.5)
+    O(g, 11, 10, 16, 12, bark, dark, 2.5)
+    P(g, [[2, 4], [13, -1, 21, 7]], null, light, 2)
     g.restore()
   }
 
-  function sandBurst(g, tick, saved, strike) {
-    if (kit.still || !saved && !strike) return
-    var count = strike ? 23 : 8
-    for (var i = 0; i < count; i++) {
-      var t = (tick + (i % 4) * 4) % 52 / 52
-      var drift = Math.sin(i * 159) * (strike ? 160 : 22)
-      var x = (strike ? 590 : project(saved * 2.08, 7.4)[0]) + drift * (0.4 + t)
-      var y = (strike ? 235 : 268) - 183 * t + 173 * t * t - i % 4 * 8
-      oval(g, x, y, 2 + i % 4, 2 + i % 3, COLOURS[i % COLOURS.length])
-    }
+  function lantern(g, x, y, size) {
+    g.save()
+    g.translate(x, y)
+    g.scale(size, size)
+    g.fillStyle = B.glow(g, 0, 18, 78, [[0, 'rgba(255,218,150,0.7)'], [1, 'rgba(255,194,107,0)']])
+    g.fillRect(-78, -60, 156, 156)
+    P(g, [[-17, 5], [-8, -2], [8, -2], [17, 5], []], '#403144', '#382839', 2)
+    B.rect(g, -13, 6, 26, 29, 5, G(g, -13, 9, 11, 25, [[0, '#d98a5b'], [0.4, '#fff6c8'], [1, '#ffbf6e']]), '#63414c', 2)
+    P(g, [[-4, 7], [-8, 20, -4, 35]], null, '#ad7054', 1.5)
+    P(g, [[4, 7], [8, 20, 4, 35]], null, '#ad7054', 1.5)
+    B.rect(g, -15, 34, 30, 5, 2, '#5e3f48')
+    g.restore()
   }
 
-  function name(view, i) {
-    var id = view.roster && view.roster[i], players = view.players || []
-    for (var j = 0; id && j < players.length; j++) {
-      if (players[j].id === id) return kit.name(players[j]) || 'Player ' + (i + 1)
+  function cove(g) {
+    var rand = B.random(263)
+    g.fillStyle = G(g, 588, 0, 770, 380, [[0, '#5d4674'], [0.4, '#c97a76'], [0.74, '#f7ab84'], [1, '#ffd7a0']])
+    g.fillRect(0, 0, W, H)
+    g.fillStyle = B.glow(g, 936, 229, 390, [[0, 'rgba(255,238,176,0.9)'], [0.5, 'rgba(255,218,158,0.46)'], [1, 'rgba(255,196,150,0)']])
+    g.fillRect(480, 0, 800, 480)
+    cloud(g, 411, 144, 0.72, '#f0a48e', '#fbbb9c')
+    cloud(g, 711, 66, 1.08, '#a87179', '#d99384')
+    cloud(g, 905, 170, 1.12, '#fbbb95', '#ffd6a6')
+    cloud(g, 117, 225, 0.85, '#de9382', '#f1a991')
+    cloud(g, 630, 245, 0.72, '#ffb091', '#ffdfab')
+    O(g, 945, 220, 90, 90, G(g, 945, 130, 945, 310, [[0, '#fff0bd'], [0.68, '#ffdc98'], [1, '#f8b680']]))
+    cloud(g, 838, 266, 0.48, '#fbbd8d', '#ffe8b2')
+    cloud(g, 1012, 108, 0.63, '#d7918a', '#ebac9b')
+    P(g, [[0, 328], [85, 325, 132, 309, 186, 294], [222, 292, 245, 277, 267, 273], [306, 267, 340, 296, 384, 293], [456, 309, 484, 326, 583, 338], [0, 363], []], '#6f5a78')
+    P(g, [[1061, 326], [1108, 321, 1161, 300, 1214, 285], [1248, 283, 1261, 285, 1280, 277], [1280, 346], [1061, 342], []], '#6c5f7c')
+    g.fillStyle = G(g, 0, 330, 0, 488, [[0, '#7d6276'], [0.2, '#567f88'], [0.58, '#4b9793'], [1, '#6fb8a7']])
+    g.fillRect(0, 330, W, 206)
+    for (var i = 0; i < 248; i++) {
+      var y = 331 + rand() * 167, x = rand() * W, z = (y - 330) / 170
+      var isSun = Math.abs(x - 945 + 13 * Math.sin(y)) < 72 + z * 85
+      var long = 2 + rand() * (14 + 83 * z)
+      g.globalAlpha = (isSun ? 0.7 : 0.36) * (0.3 + rand() * 0.7)
+      P(g, [[x, y], [x + long * 0.62, y - 0.8, x + long, y + 0.3]], null, isSun ? '#ffe3ac' : i % 3 ? '#b2d0b0' : '#457181', 0.7 + z * 2.2)
     }
-    return view.names && view.names[i] || 'Player ' + (i + 1)
+    g.globalAlpha = 1
+    surf(g, -16, '#ced8b1', '#d7dfb3')
+    surf(g, -8, '#92b8a2', '#f0dcb0')
+    surf(g, 0, G(g, 0, 414, 0, H, [[0, '#f2c092'], [0.52, '#cf9174'], [1, '#8d6069']]), '#ffdcab')
+    P(g, [[0, 456], [142, 419, 316, 511, 478, 467], [694, 398, 795, 397, 915, 428], [1086, 463, 1182, 394, 1280, 428]], null, '#ffe1b3', 1.8)
+    for (i = 0; i < 170; i++) {
+      x = rand() * W
+      y = 471 + rand() * 249
+      var r = 0.65 + rand() * 3
+      O(g, x, y, r * 1.9, r * 0.5, i % 3 ? 'rgba(244,205,164,0.34)' : 'rgba(113,70,86,0.38)')
+    }
+    palm(g, 1228, 490, 0.73, -1, '#3f5a5a', '#6a8470', '#b98370')
+    palm(g, 92, 571, 0.94, 1, '#3a4d57', '#57796b', '#946665')
+    palm(g, 56, 715, 1.64, 1, '#3a344d', '#456561', '#7f5d66')
+    palm(g, 1385, 680, 1.32, -1, '#385058', '#507262', '#966664')
+    for (var j = 0; j < 9; j++) {
+      x = 425 + j * 87
+      y = 419 + Math.sin(j * 1.42) * 20
+      P(g, [[x, y], [x + 9, y - 3, x + 17, y - 1], [x + 32, y - 4, x + 54, y + 1]], null, 'rgba(255,236,192,.6)', 1.3)
+    }
+    deck(g, rand)
+    B.grain(g, 0, 0, W, H, rand)
   }
 
-  function cells(code) {
+  function edge(g, left, right, colour) {
+    P(g, [[laneX(left, 0), 389], [laneX(right, 0), 389], [laneX(right, 1), H], [laneX(left, 1), H], []], colour)
+  }
+
+  function deck(g, rand) {
+    P(g, [[796, 399], [1080, 397], [1600, H], [330, H], []], 'rgba(66,54,71,0.45)')
+    // Two gutters between the rails and the boards.
+    edge(g, -0.125, 1.125, '#65424c')
+    edge(g, -0.108, 1.108, '#f7bd86')
+    edge(g, -0.09, 1.09, '#9a644f')
+    edge(g, -0.082, 1.082, G(g, 0, 389, 0, H, [[0, '#7c5450'], [1, '#573a48']]))
+    edge(g, -0.03, 1.03, '#6a4549')
+    edge(g, -0.012, 1.012, '#ffd99b')
+    edge(g, 0.003, 0.997, G(g, 0, 389, 0, H, [[0, '#ffd195'], [0.34, '#fbc081'], [0.72, '#e09a65'], [1, '#b06d57']]))
+    for (var i = 0; i < 13; i++) {
+      var f = i / 13, k = f + 1 / 13
+      if (i % 3) edge(g, f, k, i % 3 === 1 ? 'rgba(255,240,190,0.15)' : 'rgba(89,67,73,0.075)')
+      if (i) P(g, [[laneX(f, 0), laneY(0)], [laneX(f, 1), laneY(1)]], null, 'rgba(150,92,72,0.5)', 1.25)
+      for (var j = 0; j < 3; j++) {
+        var t = (j + rand()) / 3
+        P(g, [[laneX(f, t), laneY(t)], [laneX(k, t), laneY(t)]], null, 'rgba(120,80,80,0.34)', 0.9)
+      }
+    }
+    for (i = 0; i < 290; i++) {
+      f = 0.008 + rand() * 0.984
+      var z = rand() * 0.99, len = rand() * (1 - z) * 0.12
+      var side = (f - 0.5) * 0.009
+      P(g, [[laneX(f, z), laneY(z)], [laneX(f + side * 0.3, z + len * 0.5), laneY(z + len * 0.5), laneX(f, z + len), laneY(z + len)]],
+        null, i % 4 ? 'rgba(160,92,78,0.24)' : 'rgba(255,238,192,0.5)', 0.35 + z * 1.1)
+    }
+    // The last light lies along the middle of the boards, from the sun to the feet.
+    g.save()
+    P(g, [[laneX(0.003, 0), 389], [laneX(0.997, 0), 389], [laneX(0.997, 1), H], [laneX(0.003, 1), H], []])
+    g.clip()
+    g.fillStyle = B.glow(g, 936, 398, 330, [[0, 'rgba(255,246,206,0.62)'], [0.45, 'rgba(255,230,170,0.26)'], [1, 'rgba(255,220,160,0)']])
+    g.fillRect(500, 380, 780, 340)
+    g.restore()
+    P(g, [[laneX(0.006, 0.72), laneY(0.72)], [laneX(0.993, 0.72), laneY(0.72)]], null, '#7d4c50', 4)
+    P(g, [[laneX(0.006, 0.728), laneY(0.728)], [laneX(0.993, 0.728), laneY(0.728)]], null, '#ffe9b4', 1.6)
+    for (i = -2; i <= 2; i++) {
+      var mark = project(i * 0.4, 2.7 - Math.abs(i) * 0.3)
+      P(g, [[mark[0], mark[1] - 11], [mark[0] + 7, mark[1] + 5], [mark[0], mark[1] + 2], [mark[0] - 7, mark[1] + 5], []], '#94595a')
+    }
+    // The rail behind the pins, with its lashings. The light stays behind the pins.
+    for (i = 0; i < 4; i++) {
+      var x = 794 + i * 95
+      B.rect(g, x, 346, 12, 64 - i % 2 * 6, 4, '#7d5050', '#64454a', 1.5)
+      B.rect(g, x + 1, 352, 3, 46, 1, '#d6976a')
+    }
+    B.rect(g, 780, 350, 316, 14, 5, '#a96b52', '#68434a', 2)
+    P(g, [[787, 352], [1088, 352]], null, '#f8c08a', 2)
+    for (i = 0; i < 4; i++) {
+      x = 800 + i * 95
+      for (j = 0; j < 4; j++) P(g, [[x - 6 + j * 2.8, 349], [x + j * 2.8, 366]], null, '#ecc08f', 1.7)
+    }
+    lantern(g, 796, 316, 0.74)
+    lantern(g, 1080, 316, 0.74)
+  }
+
+  // Over the left, where the words are, and along the bottom. The lane keeps its light.
+  function dusk(g) {
+    g.fillStyle = G(g, 0, 300, 690, 330, [[0, 'rgba(43,34,62,0.9)'], [0.55, 'rgba(46,36,64,0.66)'], [1, 'rgba(46,36,64,0)']])
+    g.fillRect(0, 0, 700, H)
+    g.fillStyle = G(g, 0, 640, 0, H, [[0, 'rgba(43,34,58,0)'], [1, 'rgba(43,34,58,0.5)']])
+    g.fillRect(0, 640, W, 80)
+  }
+
+  function evening(g) {
+    g.fillStyle = 'rgba(52,38,70,0.6)'
+    g.fillRect(0, 0, W, H)
+    g.fillStyle = B.glow(g, 800, 430, 560, [[0, 'rgba(255,200,136,0.62)'], [0.45, 'rgba(214,138,120,0.42)'], [1, 'rgba(72,46,86,0)']])
+    g.fillRect(200, 0, W - 200, H)
+    g.fillStyle = G(g, 0, 600, 0, H, [[0, 'rgba(43,34,58,0)'], [1, 'rgba(43,34,58,0.7)']])
+    g.fillRect(0, 600, W, 120)
+  }
+
+  // The plants in front, in a picture of their own: 340 by 190.
+  function plants(g) {
+    var rand = B.random(46)
+    g.translate(-960, -530)
+    P(g, [[1000, 720], [1035, 664, 1133, 659, 1166, 624], [1228, 611, 1272, 643, 1300, 631], [1300, 720], []], '#412e3e')
+    for (var i = 0; i < 34; i++) {
+      var s = 0.5 + rand() * 0.7, x = 1000 + rand() * 320, y = 672 + rand() * 100
+      var flip = i % 2 ? -1 : 1
+      g.save()
+      g.translate(x, y)
+      g.rotate(flip * rand())
+      g.scale(s * flip, s)
+      P(g, [[0, 30], [-41, 12, -83, -35, -76, -73], [-49, -67, -33, -36, -24, -20], [-17, -49, -12, -6, 0, 30], []], i % 3 ? '#325a55' : '#487565', '#293b44', 1.3)
+      P(g, [[0, 30], [-49, -30, -76, -73]], null, '#82a083', 1)
+      g.restore()
+    }
+    B.flower(g, 1190, 645, 0.91, 0.21, '#f08d85')
+    B.flower(g, 1242, 679, 1.45, 0.32, '#e66c79')
+    B.flower(g, 1128, 685, 0.57, -0.2, '#f9a48c')
+  }
+
+  // --- What's on the lane ---
+
+  function pinArt(g) { // 68 by 114, standing at 34, 109
+    g.translate(34, 108)
+    var line = [[-17, -4], [-30, -16, -19, -37, -11, -52], [-1, -69, -10, -86, -10, -98], [-9, -108, 9, -110, 11, -99], [13, -87, 6, -73, 13, -54],
+      [19, -39, 31, -19, 19, -6], [12, 2, -10, 2, -17, -4], []]
+    P(g, line, G(g, -21, -60, 32, -51, [[0, '#d9a488'], [0.22, '#fffde2'], [0.6, '#fff0c4'], [1, '#cf9079']]), INK, 3.4)
+    g.save()
+    P(g, line)
+    g.clip()
+    P(g, [[-12, -85], [3, -80, 13, -86], [12, -74], [3, -70, -12, -75], []], '#b84757')
+    P(g, [[-12, -69], [3, -64, 13, -70], [15, -65], [3, -59, -12, -64], []], '#df6d63')
+    P(g, [[2, -39], [5, -30], [12, -27], [6, -24], [2, -16], [-1, -24], [-8, -27], [-1, -30], []], '#d16f54')
+    P(g, [[-13, -34], [-19, -22, -15, -15]], null, '#fffdf0', 3.8)
+    for (var i = 0; i < 4; i++) P(g, [[-16 + i * 8, -9], [-13 + i * 8, -17]], null, 'rgba(154,102,89,0.4)', 1.2)
+    g.restore()
+    O(g, 1, -97, 5, 2.8, '#fff0bd')
+  }
+
+  function coconutArt(g) { // 106 by 106
+    g.translate(53, 53)
+    var rand = B.random(230)
+    O(g, 0, 0, 49, 48, B.glow(g, -13, -20, 72, [[0, '#f6c08a'], [0.41, '#cc8354'], [0.8, '#8a544c'], [1, '#5f3d47']]), '#532f3a', 5)
+    g.save()
+    g.beginPath()
+    g.arc(0, 0, 46, 0, Math.PI * 2)
+    g.clip()
+    for (var i = 0; i < 60; i++) {
+      var x = rand() * 110 - 55, y = rand() * 110 - 55
+      P(g, [[x - 9, y + 13], [x + 2, y + 7, x + 9 + rand() * 11, y - 8]], null, i % 3 ? 'rgba(94,53,74,0.44)' : 'rgba(255,234,184,0.55)', 0.75 + rand() * 1.5)
+    }
+    g.restore()
+    P(g, [[-37, -15], [-31, -34, -16, -42, -2, -43]], null, '#ffe7b0', 3.4)
+    O(g, 12, -6, 7, 6, '#4b2d38', '#e6a573', 1.5)
+    O(g, 26, -1, 5.6, 5.2, '#4b2d38', '#bf7f5d', 1.5)
+    O(g, 17, 10, 6.4, 5.6, '#53343d', '#bf7f5d', 1.5)
+  }
+
+  function octopusArt(g, cheer) { // 122 by 122
+    g.translate(61, 59)
+    var skin = G(g, -38, -35, 38, 29, [[0, '#ffc0aa'], [0.43, '#e58991'], [1, '#b06481']])
+    var ink = C.ink
+    for (var i = 0; i < 8; i++) {
+      var way = i > 3 ? 1 : -1, j = i % 4, x = way * (23 + j * 8)
+      var y = cheer && j > 1 ? -25 - j * 4 : 19 + j * 3
+      P(g, [[way * 12, 6], [way * 24, 15, x, y + 15, x, y], [x + way * 7, y - 15, x + way * 16, y - 7, x + way * 14, y + 3],
+        [x + way * 13, y + 16, way * 29, y + 28, way * 10, 19], []], skin, ink, 2.4)
+      O(g, x + way * 5, y + 5, 2, 2, '#ffe0c0')
+    }
+    P(g, [[-35, 0], [-43, -16, -27, -45, -2, -47], [24, -48, 40, -25, 38, -3], [35, 19, 13, 21, -5, 24], [-20, 23, -32, 14, -35, 0], []], skin, ink, 3)
+    P(g, [[-32, -17], [-30, -27, -18, -40, -8, -41]], null, '#ffdcc2', 2.5)
+    if (cheer) {
+      P(g, [[-21, -7], [-14, -17, -7, -9]], null, ink, 3.2)
+      P(g, [[7, -9], [14, -17, 21, -7]], null, ink, 3.2)
+      O(g, 0, 5, 7, 8, ink)
+      O(g, 0, 9, 3.5, 2.2, '#ffa2a0')
+    } else {
+      O(g, -13, -8, 4.4, 6.8, ink)
+      O(g, 13, -8, 4.4, 6.8, ink)
+      O(g, -11.6, -10.6, 1.5, 1.8, '#fff6e4')
+      O(g, 14.4, -10.6, 1.5, 1.8, '#fff6e4')
+      P(g, [[-7, 4], [-1, 11, 6, 4]], null, ink, 2.8)
+    }
+    O(g, -25, 0, 5, 3, '#f2a297')
+    O(g, 25, 0, 5, 3, '#f2a297')
+  }
+
+  function medalArt(g) { // 76 by 70
+    g.translate(38, 35)
+    O(g, 0, 0, 29, 28, '#b47153', '#ffe0a4', 2.8)
+    O(g, 0, 0, 24, 23, G(g, -19, -18, 12, 25, [[0, '#fff0bb'], [0.5, '#f6c27a'], [1, '#cf8a5e']]))
+    P(g, [[-12, -11], [-15, 2, -9, 10, 0, 10], [9, 10, 15, 2, 12, -11], []], '#8c5148')
+    P(g, [[-10, -8], [-20, -9, -19, 3, -11, 5]], null, '#8c5148', 2.6)
+    P(g, [[10, -8], [20, -9, 19, 3, 11, 5]], null, '#8c5148', 2.6)
+    P(g, [[0, 7], [0, 16], [-7, 16], [7, 16]], null, '#8c5148', 3)
+    B.star(g, 0, -3, 6, '#ffeab4')
+  }
+
+  var CLOSE = 1.7 // How near the camera goes to the pins, and where to.
+  var CLOSE_X = -765
+  var CLOSE_Y = -262
+
+  function build() {
+    if (art) return
+    var place = B.layer(W, H, cove)
+    var near = B.layer(W, H, function (g) {
+      g.save()
+      g.translate(CLOSE_X, CLOSE_Y)
+      g.scale(CLOSE, CLOSE)
+      cove(g)
+      g.restore()
+      dusk(g)
+    })
+    art = {
+      cove: place, near: near,
+      play: B.layer(W, H, function (g) { g.drawImage(place, 0, 0); dusk(g) }),
+      dusk: B.layer(W / 2, H / 2, function (g) { g.scale(0.5, 0.5); dusk(g) }),
+      end: B.layer(W, H, function (g) { g.drawImage(place, 0, 0); evening(g) }),
+      plants: B.layer(340, 190, plants),
+      pin: B.layer(68, 114, pinArt, 1.6), ball: B.layer(106, 106, coconutArt), medal: B.layer(76, 70, medalArt, 1.4),
+      octopus: [B.layer(122, 122, function (g) { octopusArt(g, false) }, 1.4), B.layer(122, 122, function (g) { octopusArt(g, true) }, 1.4)],
+      twigs: B.layer(338, 91, B.laurels),
+      shadow: B.layer(128, 32, function (g) {
+        g.scale(1, 0.25)
+        g.fillStyle = B.glow(g, 64, 64, 64, [[0, 'rgba(62,30,44,0.62)'], [0.6, 'rgba(62,30,44,0.4)'], [1, 'rgba(62,30,44,0)']])
+        g.fillRect(0, 0, 128, 128)
+      }),
+      dust: B.layer(192, 192, function (g) {
+        g.fillStyle = B.glow(g, 96, 96, 96, [[0, '#ffe7b0'], [0.24, 'rgba(255,214,146,0.5)'], [1, 'rgba(255,198,115,0)']])
+        g.fillRect(0, 0, 192, 192)
+      })
+    }
+    var rand = B.random(37)
+    art.flecks = []
+    for (var i = 0; i < 47; i++) art.flecks.push([rand(), rand(), rand(), rand(), rand()])
+  }
+
+  function shadow(g, x, y, wide, high) { g.drawImage(art.shadow, x - wide, y - high, wide * 2, high * 2) }
+
+  // --- What moves in the scenery. The first things to go on a slow TV ---
+
+  function alive(g, at) {
+    if (kit.still || kit.light() >= 3) return
+    var t = at / 1000
+    // The lanterns' flames, never both alike.
+    g.globalAlpha = 0.3 + 0.16 * Math.sin(t * 5.1) + 0.1 * Math.sin(t * 11.7)
+    g.drawImage(art.dust, 740, 272, 112, 112)
+    g.globalAlpha = 0.3 + 0.16 * Math.sin(t * 4.3 + 2) + 0.1 * Math.sin(t * 12.9)
+    g.drawImage(art.dust, 1024, 272, 112, 112)
+    // The edge of the water comes and goes on the sand.
+    g.globalAlpha = 0.55
+    var up = Math.sin(t * 0.9) * 4
+    P(g, [[0, 447 + up], [142, 412 + up, 307, 506 + up, 464, 466 + up * 0.6], [540, 446 + up * 0.4, 600, 432, 660, 421]], null, '#fff0cf', 3)
+    // Three birds.
+    g.globalAlpha = 0.8
+    for (var i = 0; i < 3; i++) {
+      var x = (t * 13 + 330 + i * 47) % 900 + 260
+      var y = 176 + i * 15 - i * i * 6 + Math.sin(t * 0.7 + i) * 7
+      var s = 1 - i * 0.2
+      var flap = 5 + 4 * Math.sin(t * 6 + i * 2)
+      P(g, [[x - 15 * s, y - flap * s], [x - 8 * s, y - 8 * s, x, y], [x + 5 * s, y - 9 * s, x + 13 * s, y - (flap + 1) * s]], null, '#77536a', 2.3 * s)
+    }
+    g.globalAlpha = 1
+    if (kit.light() >= 1) return
+    g.globalAlpha = 0.6
+    for (i = 1; i < 10; i++) {
+      var wave = (t * 0.57 + i * 2.94) % 8
+      var f = Math.sin(wave * 0.39)
+      g.fillStyle = i % 2 ? '#fff6c9' : '#ffcf9e'
+      g.fillRect(930 + Math.sin(i * 5) * 95 + wave * 3, 334 + i * 1.6, (6 + i * 2.5) * f, 0.9 + f)
+    }
+    g.globalAlpha = 1
+  }
+
+  // The nearest things: plants that sway, and warm specks in the air.
+  function front(g, at, sink) {
+    var t = kit.still || kit.light() >= 3 ? 0 : at / 1000
+    g.save()
+    g.translate(1280, 720 + (sink || 0))
+    g.rotate(Math.sin(t * 0.8) * 0.012)
+    g.drawImage(art.plants, -320, -190, 340, 190)
+    g.restore()
+    if (kit.still || kit.light() >= 1) return
+    for (var i = 0; i < 24; i++) {
+      var p = art.flecks[i]
+      var x = p[0] * W + Math.sin(t + p[1] * 8) * 10
+      var y = 90 + p[1] * 555 - Math.sin(t * 0.5 + p[0] * 7) * 9
+      g.globalAlpha = 0.2 + p[3] * 0.4
+      g.fillStyle = '#fff0bc'
+      g.fillRect(x, y, 1.6 + p[4] * 1.6, 1.6 + p[4] * 1.6)
+    }
+    g.globalAlpha = 1
+  }
+
+  function octopus(g, at, isGlad) {
+    var hop = kit.still ? 0 : isGlad ? Math.abs(Math.sin(at / 130)) * 15 : Math.sin(at / 520) * 1.6 + 1.6
+    shadow(g, 1160, 452, 42 - hop, 8)
+    g.drawImage(art.octopus[isGlad ? 1 : 0], 1115, 376 - hop, 90, 90)
+  }
+
+  function coconut(g, x, y, r, spin) {
+    g.save()
+    g.translate(x, y)
+    g.rotate(kit.still ? 0 : spin)
+    g.drawImage(art.ball, -r, -r, r * 2, r * 2)
+    g.restore()
+  }
+
+  function pinAt(g, x, y, size, turn, squash) {
+    g.save()
+    g.translate(x, y)
+    if (turn) g.rotate(turn)
+    g.scale(size, size * squash)
+    g.drawImage(art.pin, -34, -109, 68, 114)
+    g.restore()
+  }
+
+  // --- Who bowls: each their own animal, by the colour of their seat ---
+
+  var known = {} // The seats of whoever has been in this game, for when they leave.
+  function bowlers(view) {
+    var players = view.players || []
+    var ids = view.roster || []
+    var taken = {}
+    var all = ids.map(function (id, i) {
+      var player = null
+      for (var n = 0; id && n < players.length; n++) if (players[n].id === id) player = players[n]
+      if (player && player.colorSlot >= 0) known[id] = player.colorSlot % 8
+      var slot = id && known[id] !== undefined ? known[id] : null
+      if (slot !== null) taken[slot] = true
+      return {
+        slot: slot, isAway: Boolean(id) && !player,
+        name: player && kit.name(player) || view.names && view.names[i] || 'Player ' + (i + 1)
+      }
+    })
+    all.forEach(function (one) {
+      for (var n = 0; one.slot === null && n < 8; n++) if (!taken[n]) { one.slot = n; taken[n] = true }
+      if (one.slot === null) one.slot = 0
+    })
+    return all
+  }
+
+  // --- The scorecard ---
+
+  function marksOf(code) {
     var number = Math.floor(code / 1000), rolls = []
     for (var i = 0; number > 0 && i < 3; i++) {
       var n = number % 13
-      rolls.push(n === 12 ? 'X' : n === 11 ? '/' : n === 1 ? '–' : String(n - 1))
+      rolls.push(n === 12 ? 'X' : n === 11 ? '/' : n === 1 ? '\u2013' : String(n - 1))
       number = Math.floor(number / 13)
     }
     return rolls
   }
 
-  function total(card) {
-    for (var i = card.length - 1; i >= 0; i--) if (card[i] % 1000) return card[i] % 1000 - 1
-    return 0
-  }
+  function turnOf(name) { return name + (/s$/i.test(name) ? '\u2019' : '\u2019s') + ' turn' }
 
-  function cell(g, code, x, y, width, active) {
-    g.fillStyle = active ? '#536e56' : '#28504a'
-    g.fillRect(x, y, width, 43)
-    line(g, x + 3, y + 20, x + width - 3, y + 20, 1, '#749283')
-    var rolls = cells(code)
-    rolls.forEach(function (mark, i) {
-      label(g, mark, x + (i + 0.5) * width / 3, y + 11, 20, mark === 'X' || mark === '/' ? GOLD : CREAM, width / 3, 'center')
+  // Everything on the left that says whose turn it is. It's painted when it changes, and else it's one picture.
+  var CARD_W = 460
+  var CARD_H = 560
+  function drawCard(g, said) {
+    var words = kit.words
+    words(g, said.frame, 2, 34, 28, { colour: C.gold, room: 430 })
+    words(g, said.title, 0, 100, 64, { style: 'display', room: 440 })
+    words(g, said.ask, 2, 154, 38, { colour: C.mint, room: 440 })
+    var top = 182
+    var many = said.cells.length
+    var wide = 420 / many
+    said.cells.forEach(function (cell, i) {
+      var x = i * wide
+      var isNow = cell.isNow
+      B.rect(g, x + 2, top, wide - 8, 86, 12, isNow ? '#ffd68e' : '#fff2d1', '#46313d', 2.4)
+      P(g, [[x + 12, top + 43], [x + wide - 18, top + 43]], null, 'rgba(70,49,61,0.35)', 1.6)
+      var room = (wide - 14) / Math.max(2, cell.marks.length)
+      cell.marks.forEach(function (mark, j) {
+        words(g, mark, x + wide / 2 - 2 + (j - (cell.marks.length - 1) / 2) * room, top + 34, 32, { align: 'center', colour: mark === 'X' || mark === '/' ? '#b23a4b' : '#46313d' })
+      })
+      if (cell.total) words(g, cell.total, x + wide / 2 - 2, top + 76, 31, { align: 'center', colour: '#46313d', room: wide - 14 })
     })
-    if (code % 1000) label(g, code % 1000 - 1, x + width / 2, y + 33, 20, CREAM, width - 4, 'center')
-  }
-
-  function board(g, view, cards, raw, bowler, frameNo, num, phase) {
-    box(g, 24, 97, 303, 415, 18, '#784e3a')
-    box(g, 28, 98, 295, 407, 15, '#e5b578')
-    box(g, 34, 104, 283, 395, 10, WOOD)
-    oval(g, 42, 112, 2.4, 2.4, GOLD)
-    oval(g, 309, 112, 2.4, 2.4, GOLD)
-    var color = COLOURS[bowler]
-    label(g, 'COCONUT BOWLING', 53, 129, 17, MINT, 247)
-    line(g, 52, 148, 298, 148, 1, EDGE)
-    label(g, phase === NEXT ? 'NEXT UP' : 'AT THE LANE', 53, 173, 16, color)
-    label(g, name(view, bowler), 53, 208, 40, CREAM, 240)
-    var card = cards[bowler]
-    var sub = 'Frame ' + (frameNo + 1) + ' of ' + num
-    if (phase !== REACT) sub += '  ·  Roll ' + (cells(card[frameNo] || 0).length + 1)
-    label(g, sub, 53, 244, 19, '#bbd1ba', 242)
-    var start = Math.max(0, Math.min(frameNo - 2, num - 5))
-    for (var i = start; i < Math.min(start + 5, num); i++) {
-      var x = 52 + (i - start) * 50
-      label(g, i + 1, x + 23, 276, 15, frameNo === i ? GOLD : '#b9d5c7', 41, 'center')
-      cell(g, card[i] || 0, x, 288, 45, frameNo === i)
-    }
-    line(g, 52, 350, 298, 350, 1, EDGE)
-    for (i = 0; i < cards.length; i++) {
-      var y = 369 + i * 22
-      oval(g, 57, y, 4, 4, COLOURS[i])
-      label(g, name(view, i), 69, y, 19, i === bowler ? GOLD : CREAM, 147)
-      var pending = cards[i].some(function (code) { return code % 1000 === 0 })
-      label(g, pending ? 'So far ' + raw[i] : total(cards[i]), 298, y, 22, pending ? MINT : CREAM, 84, 'right')
-    }
-  }
-
-  function finalBoard(g, view, cards, num, done, scores) {
-    var width = Math.min(92, Math.floor(495 / num))
-    var right = 244 + width * num
-    var height = 137 + cards.length * 45
-    var top = 88 + (6 - cards.length) * 15
-    box(g, 32, top, right + 24 - 32, height + 7, 22, '#784e3a')
-    box(g, 38, top + 1, right + 18 - 38, height, 17, '#e5b578')
-    box(g, 45, top + 8, right + 11 - 45, height - 14, 13, WOOD)
-    label(g, 'SCORECARD', 66, top + 35, 17, MINT)
-    label(g, done === false ? 'Score so far' : 'Bowling complete!', 66, top + 70, 34, CREAM)
-    for (var j = 0; j < num; j++) label(g, j + 1, 199 + j * width + (width - 4) / 2, top + 107, 15, MINT, width, 'center')
-    label(g, 'Total', right, top + 107, 16, MINT, 48, 'right')
-    cards.forEach(function (card, i) {
-      var y = top + 122 + i * 45
-      oval(g, 72, y + 20, 4, 4, COLOURS[i])
-      label(g, name(view, i), 84, y + 20, 18, CREAM, 106)
-      for (var j = 0; j < num; j++) cell(g, card[j] || 0, 199 + j * width, y, width - 4, false)
-      label(g, scores ? scores[i] : total(card), right, y + 20, 27, GOLD, 40, 'right')
+    top += 110
+    var high = Math.min(60, 262 / said.rows.length)
+    said.rows.forEach(function (row, i) {
+      var y = top + i * high
+      if (row.isNow) B.rect(g, -8, y, 436, high - 3, 14, 'rgba(255,236,196,0.2)')
+      g.globalAlpha = row.isAway ? 0.5 : 1
+      story.figure(row.slot).head(g, 26, y + high * 0.54, Math.min(46, high))
+      words(g, row.name, 60, y + high * 0.5 + 12, 34, { room: 260, colour: row.isNow ? C.gold : C.cream })
+      words(g, row.score, 414, y + high * 0.5 + 14, 40, { style: 'display', align: 'right', colour: row.isNow ? C.gold : C.cream })
+      g.globalAlpha = 1
     })
   }
 
-  function callout(g, main, sub, color, x, y) {
-    x = x || 554
-    y = y || 78
-    var height = sub ? 86 : 62
-    box(g, x - 168, y, 336, height + 3, 19, '#564334')
-    box(g, x - 166, y - 3, 332, height, 17, INK)
-    label(g, main, x, y + (sub ? 25 : 28), 40, color, 302, 'center')
-    if (sub) label(g, sub, x, y + 60, 24, CREAM, 302, 'center')
-  }
-
-  function swingCoach(g, person, at) {
-    var p = person && person.points
-    var seated = p && (!p[9] && !p[10] || [0, 1].every(function (side) {
-      var shoulder = p[1 + side], hip = p[7 + side], knee = p[9 + side]
-      return shoulder && hip && knee && knee[1] - hip[1] < (hip[1] - shoulder[1]) * 0.4
-    }))
-    var reach = kit.still ? 1 : smooth((at % 2100 - 420) / 620)
-    var angle = -0.25 + reach * 1.47
-    var x = 839, y = 207
-    box(g, 771, 164, 163, 140, 16, INK)
-    if (seated) {
-      line(g, x - 18, y + 51, x - 22, y + 83, 6, '#d19758')
-      line(g, x + 15, y + 51, x + 15, y + 83, 6, '#d19758')
-      line(g, x - 20, y + 51, x + 16, y + 51, 8, '#f1be76')
+  var card = null
+  function column(g, said, alpha) {
+    var key = JSON.stringify(said) + story.lettersReady()
+    if (!card || card.key !== key) {
+      if (!card) card = { canvas: B.layer(CARD_W, CARD_H, function () {}) }
+      card.key = key
+      var c = card.canvas.getContext('2d')
+      c.clearRect(0, 0, CARD_W, CARD_H)
+      c.save()
+      c.translate(10, 0)
+      drawCard(c, said)
+      c.restore()
     }
-    var knee = seated ? x + 29 : x + 11
-    line(g, x, y + 43, knee, y + (seated ? 49 : 65), 11, MINT)
-    line(g, knee, y + (seated ? 49 : 65), knee - (seated ? 1 : -3), y + 79, 9, MINT)
-    line(g, x, y + 2, x, y + 44, 19, MINT)
-    oval(g, x + 2, y - 15, 13, 13, CREAM)
-    // The arrow gives a direction even with motion reduced.
-    g.beginPath()
-    g.arc(x, y, 58, 0.04, 1.52)
-    g.strokeStyle = '#638d89'
-    g.lineWidth = 3
-    g.stroke()
-    shape(g, [x+58,y-6,x+51,y+8,x+65,y+8], '#638d89')
-    var handX = x + Math.sin(angle) * 49
-    var handY = y + Math.cos(angle) * 49
-    line(g, x, y, handX, handY, 9, GOLD)
-    oval(g, handX, handY, 7, 7, CREAM)
+    g.globalAlpha = alpha
+    g.drawImage(card.canvas, 54 - 30 * (1 - alpha), 38)
+    g.globalAlpha = 1
   }
 
-  function lane(g, values, from, mix, tick) {
-    var detail = values[3], ball = values[4], pins = values[5], beforePins = from[5]
-    var list = []
-    for (var i = 0; i < pins.length; i += 4) {
-      var p = pins.slice(i, i + 4)
-      if (!kit.still && beforePins && beforePins.length === pins.length && from[3][3] === detail[3]) {
-        p = p.map(function (v, j) { return j === 3 ? v : beforePins[i + j] + (v - beforePins[i + j]) * mix })
+  function sayCard(view, values, all) {
+    var phase = values[0], row = values[1], frameNo = values[2], d = values[3], cards = values[6]
+    var num = d[10]
+    var name = all[row].name
+    var mine = cards[row]
+    var rolls = marksOf(mine[frameNo] || 0).length
+    var ask = phase === NEXT ? (d[6] ? 'Hold still for 3 seconds' : 'Step up and raise a hand')
+      : d[6] === 2 && phase !== ROLL ? 'Arm down, then swing forward'
+        : phase === SETTLE ? 'Hands down, hold still' : phase === AIM ? 'Lean to aim, then swing!' : ' '
+    var from = clamp(frameNo - 2, 0, Math.max(0, num - 5))
+    return {
+      frame: (frameNo + 1 === num ? 'LAST FRAME' : 'FRAME ' + (frameNo + 1) + ' OF ' + num) + (phase !== NEXT && phase !== REACT ? '  \u00b7  ROLL ' + (rolls + 1) : ''),
+      title: phase === NEXT || name.length <= 9 ? turnOf(name) : name,
+      ask: ask,
+      cells: mine.slice(0, 0).concat(Array.apply(null, Array(Math.min(5, num))).map(function (_, i) {
+        var code = mine[from + i] || 0
+        return { isNow: from + i === frameNo, marks: marksOf(code), total: code % 1000 ? String(code % 1000 - 1) : '' }
+      })),
+      rows: all.map(function (one, i) {
+        return { slot: one.slot, name: one.name, score: String(values[8][i]), isNow: i === row, isAway: one.isAway }
+      })
+    }
+  }
+
+  // --- Big words on the left, while the camera is at the pins ---
+
+  function shout(g, main, sub, age, style) {
+    var t = kit.still ? 1 : clamp(age / 260, 0, 1)
+    g.save()
+    g.globalAlpha = clamp(t * 1.6, 0, 1)
+    g.translate(80, 330)
+    var s = kit.still ? 1 : 0.72 + 0.28 * pop(t)
+    g.scale(s, s)
+    if (style !== 'plain') g.drawImage(art.twigs, -4, -176, 170, 46)
+    kit.words(g, main, -4, 0, style === 'plain' ? 104 : 142, { style: style === 'plain' ? 'display' : 'italic', colour: style === 'plain' ? C.cream : C.gold, room: 560 })
+    if (sub) kit.words(g, sub, 4, 62, 40, { room: 520 })
+    g.restore()
+  }
+
+  // A row of paper bits and stars that fly from the pins.
+  function burst(g, age, x, y, wide, count) {
+    if (kit.still || age < 0 || age > 1900) return
+    var t = age / 1000
+    var many = kit.light() >= 2 ? count / 2 : count
+    g.globalAlpha = clamp(1 - (t - 0.05) / 0.55, 0, 1) * 0.8
+    if (t < 0.6) g.drawImage(art.dust, x - wide * (0.55 + t * 0.6), y - wide * (0.36 + t * 0.4), wide * (1.1 + t * 1.2), wide * (0.6 + t * 0.9))
+    for (var i = 0; i < many; i++) {
+      var p = art.flecks[i % 47]
+      var angle = -0.2 - p[0] * Math.PI * 0.85
+      var spread = Math.min(1, t * 2.2) * wide * (0.2 + p[1])
+      var px = x + Math.cos(angle) * spread
+      var py = y + Math.sin(angle) * spread + t * t * 120
+      g.globalAlpha = clamp(1 - t / (0.95 + p[2] * 0.9), 0, 1)
+      if (i % 5 === 0) B.star(g, px, py, 7 + p[1] * 12, C.cream)
+      else {
+        g.save()
+        g.translate(px, py)
+        g.rotate(i + t * 6)
+        g.fillStyle = [C.cream, '#f59c88', '#ffe0a2', '#bfe6d2'][i % 4]
+        g.fillRect(-4, -2, p[1] * 11 + 5, 3 + p[2] * 3)
+        g.restore()
       }
-      list.push(p)
     }
-    if (ball.length) {
-      var a = from[4]
-      var share = !kit.still && a && a.length && from[3][3] === detail[3] ? mix : 1
-      list.push([share === 1 ? ball[0] : a[0] + (ball[0] - a[0]) * share, share === 1 ? ball[1] : a[1] + (ball[1] - a[1]) * share, 0, ball[2], 1])
+    g.globalAlpha = 1
+  }
+
+  // --- The game as it goes ---
+
+  var play // What this page remembers between two pictures. The numbers of the game are in every frame.
+  function anew() {
+    play = {
+      close: 0, before: null, who: story.follower(), row: null, since: 0, hand: null, launch: null, fell: [], rack: 0, rackAt: -1e9,
+      downAt: null, saidAt: -1e9, phase: null, sharp: 0, fade: 1
     }
-    list.sort(function (a, b) { return b[1] - a[1] })
-    list.forEach(function (p) {
-      if (p[4]) drawBall(g, p[0] / 100, p[1] / 100, p[3], p[1] * 0.017, values[7], tick)
-      else drawPin(g, p[0] / 100, p[1] / 100, p[2] / 100, p[3] / 100)
+  }
+
+  function isSplit(mask) {
+    if (mask & 1) return false
+    // Which stand beside or right behind each other.
+    var near = [[1, 2], [0, 2, 3, 4], [0, 1, 4, 5], [1, 4, 6, 7], [1, 2, 3, 5, 7, 8], [2, 4, 8, 9], [3, 7], [3, 4, 6, 8], [4, 5, 7, 9], [5, 8]]
+    var left = []
+    for (var i = 0; i < 10; i++) if (mask & (1 << i)) left.push(i)
+    if (left.length < 2) return false
+    var found = [left[0]]
+    for (var n = 0; n < found.length; n++) near[found[n]].forEach(function (j) { if (left.indexOf(j) >= 0 && found.indexOf(j) < 0) found.push(j) })
+    return found.length < left.length
+  }
+
+  // Which of the ten each four numbers are: only those of this rack are sent.
+  function pinsOf(flat, mask) {
+    var list = []
+    for (var i = 0, n = 0; i < 10; i++) if (mask & (1 << i)) list.push({ i: i, at: 4 * n++ })
+    return list.filter(function (pin) { return pin.at + 3 < flat.length })
+  }
+
+  // A pin that's hit flies, turns over and lies down. Where it stands and lies is the game's.
+  function drawPin(g, i, x, z, tilt, angle, at, strikeAge, gone) {
+    var p = project(x, z)
+    var way = Math.cos(angle) >= 0 ? 1 : -1
+    if (tilt <= 0) {
+      play.fell[i] = null
+      var drop = kit.still ? 1 : clamp((at - play.rackAt - i * 34) / 330, 0, 1)
+      if (drop <= 0) return
+      var lift = (1 - drop) * (1 - drop) * 150
+      shadow(g, p[0] + 5, p[1], 25 * drop, 7 * drop)
+      pinAt(g, p[0], p[1] - lift, p[2] * 1.02, 0, drop < 1 ? 1 : 1 + 0.07 * Math.max(0, 1 - (at - play.rackAt - i * 34 - 330) / 140) * -1)
+      return
+    }
+    if (gone >= 1) return
+    if (!play.fell[i]) play.fell[i] = tilt > 0.9 ? at - 5000 : at
+    var r = art.flecks[i + 3]
+    var age = (at - play.fell[i]) / 1000
+    var long = 0.62 + r[0] * 0.3
+    var u = kit.still ? 1 : clamp(age / long, 0, 1)
+    var high = (54 + r[1] * 78) * (1 + 0.7 * ease(strikeAge / 220))
+    var air = 4 * high * u * (1 - u)
+    if (u >= 1 && age < long + 0.24 && !kit.still) {
+      var b = (age - long) / 0.24
+      air = 4 * 11 * b * (1 - b)
+    }
+    var px = p[0] + way * (10 + 46 * r[2]) * out(u)
+    var turn = way * (1.5 + (r[3] > 0.35 ? Math.PI * 2 : 0)) * (u < 1 ? out(u * 0.92) / out(0.92) : 1)
+    g.globalAlpha = 1 - gone
+    shadow(g, px + 4, p[1], 26 + 12 * (1 - air / 220), 7)
+    pinAt(g, px, p[1] - air - 6 * u, p[2] * 1.02, turn, 1)
+    g.globalAlpha = 1
+  }
+
+  function aimDots(g, aim, at) {
+    var x = aim / 100
+    var t = kit.still ? 0 : at / 260
+    for (var i = 1; i < 9; i++) {
+      var z = i * 0.92
+      var p = project(x * (0.42 + 0.48 * z / 8.4), z)
+      var isLit = Math.floor(t) % 8 === 8 - i
+      O(g, p[0], p[1], (isLit ? 13 : 10) * p[2], (isLit ? 6 : 4.6) * p[2], isLit ? '#ffffff' : '#fff6cf', '#a4604f', 2)
+    }
+    var tip = project(x * 0.9, 7.9)
+    P(g, [[tip[0], tip[1] - 17], [tip[0] + 17, tip[1] + 5], [tip[0], tip[1] - 1], [tip[0] - 17, tip[1] + 5], []], '#ffe08f', '#8c4a45', 2.6)
+  }
+
+  // For somebody who has waited for a while: a small one shows how.
+  function coach(g, slot, sits, at) {
+    var x = 1100, y = 540
+    B.rect(g, x - 104, y - 168, 208, 236, 26, 'rgba(255,242,209,0.96)', C.ink, 3)
+    var t = kit.still ? 0.8 : at % 2300 / 2300
+    var poses = story.poses
+    var base = sits ? poses.sit : poses.stand
+    var back = sits ? withArm(poses.sit, [88, -138], [98, -92]) : withArm(poses.stand, [84, -134], [92, -86])
+    var up = withArm(sits ? poses.sit : poses.stand, [92, -196], [72, -236])
+    var pose = t < 0.25 ? story.between(base, back, ease(t * 4)) : t < 0.42 ? story.between(back, up, out((t - 0.25) / 0.17)) : t < 0.7 ? up : story.between(up, base, ease((t - 0.7) / 0.3))
+    g.save()
+    g.translate(x - 6, y + 44)
+    g.scale(0.62, 0.62)
+    story.figure(slot).draw(g, pose, { face: 'smile', seat: sits, front: 1 })
+    g.restore()
+    P(g, [[x + 78, y - 34], [x + 98, y - 74, x + 78, y - 118]], null, '#c4574f', 6)
+    P(g, [[x + 64, y - 108], [x + 74, y - 128], [x + 92, y - 113], []], '#c4574f', '#c4574f', 3)
+  }
+  function withArm(pose, elbow, palm) {
+    var p = pose.slice()
+    p[4] = elbow
+    p[6] = palm
+    return p
+  }
+
+  var STAND_X = 660
+  var STAND_Y = 648
+  var STAND = 1.14
+
+  // Whoever is in front of the camera, and where their throwing hand is. Null when nobody is there.
+  function bowler(g, one, slot, phase, d, at, enter, alpha, face) {
+    var person = one && one.here ? one.points : null
+    var pose = play.who.see(person, at)
+    if (!pose || alpha <= 0) return null
+    var hand = d[11]
+    if (hand < 0) hand = pose[5][1] > pose[6][1] + 6 ? 0 : pose[6][1] > pose[5][1] + 6 ? 1 : play.side || 1
+    play.side = hand
+    var x = STAND_X - 330 * (1 - enter)
+    var size = STAND
+    // A throw goes through the whole body. The arms stay the player's own.
+    var lunge = play.launch && !kit.still ? Math.sin(clamp((at - play.launch.at) / 620, 0, 1) * Math.PI) : 0
+    if (lunge > 0 && !play.who.sits) pose = lunged(pose, lunge)
+    shadow(g, x + 8, STAND_Y + 2, 108 * size, 17)
+    if (kit.light() < 2) shadow(g, x + 10, STAND_Y + 1, 66 * size, 9)
+    g.save()
+    g.globalAlpha = alpha
+    g.translate(x, STAND_Y)
+    g.scale(size, size)
+    story.figure(slot).draw(g, pose, { face: face, at: kit.still ? 0 : at, seat: play.who.sits, look: play.who.look, front: hand })
+    g.restore()
+    var palm = pose[5 + hand]
+    var elbow = pose[3 + hand]
+    var angle = Math.atan2(palm[1] - elbow[1], palm[0] - elbow[0])
+    return [x + (palm[0] + Math.cos(angle) * 20) * size, STAND_Y + (palm[1] + Math.sin(angle) * 20) * size]
+  }
+  function lunged(pose, much) {
+    return pose.map(function (p, i) {
+      if (i === 9) return [p[0] - 20 * much, p[1] + 7 * much]
+      if (i === 11) return [p[0] - 44 * much, p[1]]
+      if (i === 10) return [p[0] + 22 * much, p[1]]
+      if (i === 12) return [p[0] + 38 * much, p[1]]
+      if (i === 7 || i === 8) return [p[0] + 4 * much, p[1] + 9 * much]
+      return [p[0] + 16 * much, p[1] + 11 * much]
     })
   }
 
-  function smooth(n) {
-    n = Math.max(0, Math.min(1, n))
-    return n * n * (3 - 2 * n)
+  function scene(g, close, at) {
+    if (close <= 0) g.drawImage(art.play, 0, 0, W, H)
+    else if (close >= 1) g.drawImage(art.near, 0, 0, W, H)
+    else {
+      g.drawImage(art.cove, CLOSE_X * close, CLOSE_Y * close, W * (1 + (CLOSE - 1) * close), H * (1 + (CLOSE - 1) * close))
+      g.drawImage(art.dusk, 0, 0, W, H)
+    }
   }
 
   function draw(g, now) {
-    var values = now.newest, phase = values[0], row = values[1], frameNo = values[2], d = values[3], cards = values[6]
-    if (!d || !cards || !cards[row]) { back(g); return }
-    var view = now.view
-    var pins = d[1], cue = d[2]
-    var strike = phase === REACT && cue === STRIKE
-    var before = now.from.length ? now.from : values
+    var values = now.newest, phase = values[0], row = values[1], d = values[3], cards = values[6]
+    var at = now.at
+    if (!d || !cards || !cards[row]) { scene(g, 0, at); alive(g, at); front(g, at); return }
+    if (!play) anew()
+    var all = bowlers(now.view)
+    var dt = clamp(at - (play.before === null ? at : play.before), 0, 100)
+    play.before = at
+    var from = now.from.length ? now.from : values
     var to = now.to[0] === phase && now.to[3][3] === d[3] ? now.to : values
-    var share = !kit.still && before[0] === phase && before[3][3] === d[3] ? now.mix : 1
-    var tick = share === 1 ? to[3][0] : before[3][0] + (to[3][0] - before[3][0]) * share
-    var close = 0
-    if (phase === ROLL && to[4].length) {
-      var z = share === 1 ? to[4][1] : before[4][1] + (to[4][1] - before[4][1]) * share
-      close = smooth((z - 545) / 175)
+    var same = !kit.still && from[3] && from[3][3] === d[3] && from[0] >= ROLL === to[0] >= ROLL
+    var share = same ? now.mix : 1
+    var tick = from[0] === phase && same ? mix(from[3][0], to[3][0], share) : to[3][0]
+    var cue = d[2]
+    var isStrike = phase === REACT && cue === STRIKE
+
+    if (play.phase !== phase || play.row !== row) {
+      if (play.row !== row) { play.since = at; play.who.forget() }
+      if (phase === ROLL) play.launch = { at: at, from: play.hand }
+      if (phase < ROLL) { play.launch = null; play.downAt = null }
+      if (phase === REACT) play.saidAt = at
+      play.phase = phase
+      play.row = row
     }
-    if (phase === REACT) close = 1 - smooth((tick - 8) / 23)
-    if (kit.still) close = close >= 0.5 ? 1 : 0
+    // A full rack after a smaller one comes down onto the lane.
+    var mask = to[3][4]
+    var standing = phase < ROLL ? mask : 0
+    if (phase < ROLL && standing !== play.rack) {
+      if (standing === ALL && play.rack !== 0) play.rackAt = at
+      if (play.rack === 0) play.rackAt = at - 5000
+      play.rack = standing
+    }
+
+    // All that stood are down, and it was the first of its rack: that's a strike before the game has said so.
+    var marks = marksOf(cards[row][values[2]] || 0)
+    var last = marks[marks.length - 1]
+    var isFresh = mask === ALL && (marks.length === 0 || last === 'X' || last === '/')
+    if (phase === ROLL && d[7] === 10 && isFresh && play.downAt === null) { play.downAt = at; kit.sound('strike') }
+    if (isStrike && play.downAt === null) play.downAt = at
+    var strikeAge = play.downAt === null ? -1 : at - play.downAt
+
+    var ball = to[4]
+    var bx = 0, bz = 0
+    if (ball.length) {
+      var was = same && from[4] && from[4].length ? from[4] : ball
+      bx = mix(was[0], ball[0], share) / 100
+      bz = mix(was[1], ball[1], share) / 100
+    }
+    var aim = 0
+    if (phase === ROLL && bz > 4.6) aim = 1
+    if (phase === REACT && (isStrike ? tick < 48 : tick < 27)) aim = 1
+    if (kit.still) play.close = 0
+    else {
+      play.close += (aim - play.close) * (1 - Math.exp(-dt / (aim ? 150 : 190)))
+      if (Math.abs(aim - play.close) < 0.004) play.close = aim
+    }
+    var close = play.close
+    var shake = kit.still || strikeAge < 0 || strikeAge > 260 ? 0 : Math.sin(strikeAge * 0.075) * (1 - strikeAge / 260) * 5
+
+    scene(g, close, at)
     g.save()
-    g.translate(575 + close * 24, 252 + close * 73)
-    g.scale(1 + close, 1 + close)
-    g.translate(-575, -252)
-    back(g)
-    lane(g, to, before, now.mix, tick)
-    if (!now.isStill && (phase === AIM || phase === NEXT || phase === SETTLE || phase === ROLL && tick < 24)) {
-      var hand = d[11], person = now.people[0]
-      if (hand < 0 && person && person.points) {
-        var left = person.points[5], right = person.points[6]
-        hand = left && (!right || left[1] > right[1]) ? 0 : right ? 1 : -1
-      }
-      bowler(g, person, hand, phase === AIM || phase === SETTLE)
+    g.translate(CLOSE_X * close, CLOSE_Y * close + shake)
+    g.scale(1 + (CLOSE - 1) * close, 1 + (CLOSE - 1) * close)
+    alive(g, at)
+    if (strikeAge >= 0 && strikeAge < 500 && !kit.still) {
+      var ring = out(strikeAge / 460)
+      g.globalAlpha = 0.8 * (1 - strikeAge / 500)
+      O(g, 938, 420, 50 + ring * 210, 12 + ring * 46, null, '#fff3c4', 3)
+      O(g, 938, 420, 30 + ring * 140, 8 + ring * 31, null, '#ffcf94', 2)
+      g.globalAlpha = 1
     }
-    if (phase === AIM && !now.isStill) marker(g, d[5])
+    octopus(g, at, isStrike || strikeAge > 200 || phase === REACT && cue === SPARE)
+
+    var gone = phase === REACT && !kit.still ? clamp((tick - (isStrike ? 54 : cue === SPARE ? 46 : 38)) / 9, 0, 1) : 0
+    var list = pinsOf(to[5], mask).map(function (pin) {
+      var a = pin.at
+      var p = to[5].slice(a, a + 4)
+      if (same && from[5] && from[5].length === to[5].length) p = p.map(function (v, j) { return j === 3 ? v : mix(from[5][a + j], v, share) })
+      return { z: p[1] / 100, draw: function () { drawPin(g, pin.i, p[0] / 100, p[1] / 100, p[2] / 100, p[3] / 100, at, strikeAge, gone) } }
+    })
+    if (ball.length && phase === ROLL && bz < 11.3) list.push({ z: bz, draw: function () { rolling(g, bx, bz, ball[2], at) } })
+    list.sort(function (a, b) { return b.z - a.z })
+    list.forEach(function (one) { one.draw() })
+    if (phase === AIM && !now.isStill) aimDots(g, d[5], at)
+
+    // Whoever bowls steps up from the left, throws, and makes room for the pins.
+    var enter = kit.still ? 1 : out((at - play.since) / 620)
+    var seen = clamp(1 - close * 4, 0, 1)
+    var face = isStrike || phase === REACT && cue === SPARE || phase === FINISH ? 'cheer' : phase === REACT && (cue === GUTTER || cue === MISS) ? 'oh' : phase === AIM || phase === ROLL ? 'focus' : 'smile'
+    var hand = bowler(g, now.people[0], all[row].slot, phase, d, at, enter, seen, face)
+    if (hand && phase < ROLL) {
+      play.hand = hand
+      if (phase !== NEXT) coconut(g, hand[0], hand[1], 31, Math.sin(at / 700) * 0.2 - 0.4)
+    }
     g.restore()
 
-    octopus(g, strike || phase === FINISH, now.at)
-    if (phase === FINISH) {
-      finalBoard(g, view, cards, d[10])
-      return
-    }
-    board(g, view, cards, values[8], row, frameNo, d[10], phase)
-    if (now.ms < 0 || now.isStill) return
-    if (phase === NEXT) callout(g, d[6] ? 'Hold still' : 'Raise a hand', d[6] ? 'Stay in view for 3 seconds' : 'Step up for your turn', GOLD)
-    else if (d[6] === 2 && (phase === SETTLE || phase === AIM)) {
-      callout(g, 'Swing forward', 'Let your arm hang first', MINT)
-      swingCoach(g, now.people[0], now.at)
-    } else if (phase === SETTLE) callout(g, 'Get set', 'Hands down. Hold still.', CREAM)
-    else if (phase === AIM) callout(g, 'Lean to aim.', 'Then swing!', MINT)
-    else if (phase === ROLL && d[8]) {
-      sandBurst(g, tick, tick < 103 ? d[8] : 0, false)
-      callout(g, 'Back in!', '', GOLD)
-    } else if (phase === REACT) {
-      sandBurst(g, tick, false, strike)
-      if (strike) callout(g, 'Strike!', '', GOLD)
-      else if (cue === SPARE) callout(g, 'Spare!', '', MINT)
-      else if (cue === GUTTER) callout(g, 'In the gutter!', '', CORAL)
-      else if (cue === MISS) callout(g, 'Still standing', '', CREAM)
-      else callout(g, pins + (pins === 1 ? ' pin!' : ' pins!'), '', GOLD)
+    if (phase === ROLL && d[8] && ball[2]) splash(g, d[8], at)
+    if (strikeAge >= 0) burst(g, strikeAge, 830, 430, 330, 47)
+    else if (phase === REACT && cue === SPARE) burst(g, at - play.saidAt, 830, 430, 250, 30)
+
+    front(g, at, 70 * close)
+    if (now.ms < 0) return
+    var words = clamp(1 - close * 2.6, 0, 1) * (phase === FINISH ? 0 : 1)
+    if (words > 0 && !(phase === REACT && at - play.saidAt < 700)) column(g, sayCard(now.view, values, all), words)
+    if (!now.isStill && d[6] === 2 && (phase === SETTLE || phase === AIM)) coach(g, all[row].slot, play.who.sits, at)
+    if (phase === ROLL && d[8] && ball[2]) return shout(g, 'Back in!', 'What a bounce', at - (play.savedAt || (play.savedAt = at)))
+    play.savedAt = 0
+    if (strikeAge >= 0 && (phase === ROLL || close > 0.35 || kit.still)) return shout(g, 'Strike!', 'All ten pins', strikeAge)
+    if (phase === REACT && (close > 0.35 || kit.still)) call(g, cue, d[1], to[3][7], pinsOf(to[5], mask), to[5], marks, at - play.saidAt)
+  }
+
+  function call(g, cue, count, down, pins, flat, marks, age) {
+    var left = 0
+    pins.forEach(function (pin) { if (flat[pin.at + 2] === 0) left |= 1 << pin.i })
+    if (cue === SPARE) shout(g, 'Spare!', 'All of them, in two', age)
+    else if (cue === GUTTER) shout(g, 'Gutter!', 'The next one will roll', age, 'plain')
+    else if (cue === MISS) shout(g, 'So close!', 'They\u2019re still standing', age, 'plain')
+    else if (cue !== STRIKE) {
+      var first = marks.length === 1 && isSplit(left)
+      shout(g, count === 1 ? '1 pin' : count + ' pins', first ? 'A split! Two in one?' : left && marks.length === 1 ? 'One more roll' : 'Nice rolling', age, 'plain')
     }
   }
 
-  function rest(g, view, at) {
-    octopus(g, Boolean(view.result && view.result.done), at)
-    if (view.card && view.result) finalBoard(g, view, view.card, view.result.frames, view.result.done, view.result.scores)
+  function rolling(g, x, z, way, at) {
+    var p = project(x, z)
+    var inGutter = way === 1 || way === -1
+    var r = (15 + 27 * p[3]) * (inGutter ? 0.86 : 1)
+    var y = p[1] - r * (inGutter ? 0.55 : 0.92)
+    var px = p[0]
+    var fly = play.launch && play.launch.from && !kit.still ? clamp((at - play.launch.at) / 330, 0, 1) : 1
+    shadow(g, px + 5, p[1] + 1, r * 1.15 * (0.5 + fly / 2), r * 0.3)
+    if (fly < 1) {
+      var t = ease(fly)
+      px = mix(play.launch.from[0], px, t)
+      y = mix(play.launch.from[1], y, t * t) - 26 * Math.sin(fly * Math.PI)
+      r = mix(31, r, t)
+    }
+    coconut(g, px, y, r, z * 3.1)
+  }
+
+  function splash(g, side, at) {
+    if (kit.still) return
+    var x = side > 0 ? 1060 : 610
+    var t = (at - (play.savedAt || at)) / 1000
+    if (t > 0.9) return
+    for (var i = 0; i < 9; i++) {
+      var p = art.flecks[i]
+      g.globalAlpha = clamp(1 - t / 0.9, 0, 1)
+      O(g, x + (p[0] - 0.5) * 190 * t * 1.6, 430 - 210 * t * (0.6 + p[1]) + 330 * t * t, 4 + p[2] * 5, 4 + p[2] * 5, i % 2 ? '#ffe3ac' : '#f6b98a')
+    }
+    g.globalAlpha = 1
+  }
+
+  // --- The first thing they see ---
+
+  var TITLE = [['Coconut', 'display', 131, 283, C.cream], ['Bowling', 'italic', 148, 420, C.gold]]
+
+  function letters(g, text, style, size, x, y, colour, at, from) {
+    var probe = { style: style, colour: colour }
+    for (var i = 0; i < text.length; i++) {
+      var t = kit.still ? 1 : clamp((at - from - i * 42) / 420, 0, 1)
+      if (t <= 0) continue
+      var dy = kit.still ? 0 : (1 - pop(t)) * 70 + Math.sin(at / 560 + i * 0.55) * 3.2
+      g.globalAlpha = clamp(t * 2.4, 0, 1)
+      kit.words(g, text.charAt(i), x + story.widthTo(g, text, i, size, style), y + dy, size, probe)
+    }
+    g.globalAlpha = 1
   }
 
   function demo(g, ms, view) {
-    back(g)
-    var time = ms % 4400
-    var swing = Math.max(0, Math.min(1, (time - 640) / 680))
-    var shot = Math.max(0, Math.min(1, (time - 1270) / 1680))
-    var tip = Math.max(0, Math.min(1, (shot - 0.72) * 4))
-    for (var i = 3; i >= 0; i--) {
-      for (var j = 0; j <= i; j++) drawPin(g, (j - i / 2) * 0.76 + tip * (j - i / 2) * 0.4, 8.4 + i * 0.67 + tip * 0.42, tip, j % 2 ? 0.3 : 2.8)
+    var at = kit.still ? 1500 : ms
+    var all = bowlers(view)
+    if (at < 60 || !play) anew()
+    g.drawImage(art.play, 0, 0, W, H)
+    alive(g, at)
+    // The pins hop into their places while the letters land.
+    for (var r = 3; r >= 0; r--) {
+      for (var c = 0; c <= r; c++) {
+        var i = r * (r + 1) / 2 + c
+        var p = project((c - r / 2) * 0.76, 8.4 + r * 0.67)
+        var t = kit.still ? 1 : clamp((at - 260 - i * 45) / 380, 0, 1)
+        if (t <= 0) continue
+        shadow(g, p[0] + 5, p[1], 25 * t, 7 * t)
+        pinAt(g, p[0], p[1] - (1 - pop(t)) * 90, p[2] * 1.02, 0, 1)
+      }
     }
-    drawBall(g, shot * 0.23, shot * 11.3, 0, shot * 18)
-    octopus(g, tip > 0.75, ms)
-    box(g, 32, 96, 344, 398, 19, WOOD)
-    label(g, 'COCONUT', 59, 139, 43, CREAM, 285)
-    label(g, 'BOWLING', 59, 187, 49, GOLD, 285)
-    label(g, 'Swing an arm to roll', 61, 237, 23, MINT, 279)
+    octopus(g, at, at % 5200 > 3900)
+
+    // The first bowler throws a coconut from hand to hand and can't wait.
+    var poses = story.poses
+    var beat = at % 2600 / 2600
+    var up = Math.sin(clamp((beat - 0.2) / 0.42, 0, 1) * Math.PI)
+    var dip = Math.sin(clamp((beat - 0.02) / 0.24, 0, 1) * Math.PI)
+    var pose = story.between(poses.lean, poses.hold, 0.35 + 0.3 * Math.sin(at / 640))
+    if (kit.still) up = dip = 0
+    pose = pose.map(function (q, n) { return [q[0], q[1] + (n < 9 ? dip * 7 : 0)] })
+    var palm = [-92, -126 + dip * 20 - up * 16]
+    pose[3] = [-76, -138 + dip * 10]
+    pose[5] = palm
+    var wave = Math.sin(at / 170) * 14
+    pose[4] = [98, -178]
+    pose[6] = [122 + (kit.still ? 0 : wave), -226]
+    var x = 918 + 40 * (kit.still ? 0 : 1 - out(at / 520)) * 5
+    var size = 1.34
+    shadow(g, x + 10, 648, 128, 19)
     g.save()
-    g.translate(204, 477)
-    g.scale(0.49, 0.49)
-    g.translate(-480, -516)
-    kit.art.drawPuppet(g, view.slots[0], kit.art.standIn({ x: 480, right: [556 + 22 * swing, 317 - 190 * swing] }))
+    g.translate(x, 646)
+    g.scale(size, size)
+    story.figure(all.length ? all[0].slot : view.slots[0]).draw(g, pose, { face: up > 0.4 ? 'cheer' : 'smile', at: kit.still ? 0 : at, look: -0.5 + up * 0.3, front: 0 })
     g.restore()
+    coconut(g, x + (palm[0] - 2) * size, 646 + (palm[1] - 30) * size - up * 128, 40, at / 420)
+
+    front(g, at)
+    var show = kit.still ? 1 : clamp(at / 300, 0, 1)
+    g.globalAlpha = show
+    g.drawImage(art.twigs, 72, 112, 176, 47)
+    B.star(g, 160, 138, 13 + (kit.still ? 0 : Math.sin(at / 300) * 2), C.gold)
+    g.globalAlpha = 1
+    TITLE.forEach(function (line, n) { letters(g, line[0], line[1], line[2], n ? 74 : 72, line[3], line[4], at, n * 170) })
+    var under = kit.still ? 1 : ease((at - 520) / 420)
+    if (under > 0) {
+      g.globalAlpha = under
+      P(g, [[86, 466], [86 + 110 * under, 471, 86 + 240 * under, 470, 86 + 366 * under, 465]], null, '#eab27d', 2.4)
+      B.star(g, 86 + 384 * under, 465, 9, C.gold)
+      kit.words(g, 'Swing an arm to roll', 84, 522, 42, { colour: C.mint })
+      kit.words(g, 'Starts by itself. Ready now? Press OK.', 84, 580, 28, { room: 520 })
+      g.globalAlpha = 1
+    }
   }
 
+  // --- The end, with everybody on the lane ---
+
+  function drum(g, x, y, wide, high, isFirst) {
+    var body = isFirst ? '#d9925f' : '#a08593'
+    shadow(g, x + 5, y + high + 10, wide * 0.66, 17)
+    P(g, [[x - wide / 2, y], [x + wide / 2, y], [x + wide * 0.49, y + high], [x + wide * 0.28, y + high + 12, x - wide * 0.25, y + high + 13, x - wide * 0.49, y + high], []],
+      G(g, x - wide / 2, y, x + wide / 2, y + high, [[0, body], [0.43, body], [1, isFirst ? '#a5614e' : '#6f5a72']]), '#603f4c', 3)
+    O(g, x, y, wide / 2, 14, isFirst ? '#ffd09a' : '#d9b6ba', '#603f4c', 3)
+  }
+
+  // Best first. The last view of the game knows it all. Without one, on a page that came later, the line of the results does.
+  function endOf(view, last) {
+    var from = last && last.result ? last : view.result ? view : null
+    var list
+    if (from) {
+      list = bowlers(from).map(function (one, i) { return { name: one.name, slot: one.slot, score: from.result.scores[i] || 0 } })
+    } else {
+      var seats = view.standings || []
+      var taken = {}
+      list = String(view.moment && view.moment.text || '').split(/\s+\u00b7\s+/).map(function (part) {
+        var found = /^(.*) (\d+)$/.exec(part)
+        if (!found) return null
+        var slot = null
+        seats.forEach(function (seat) { if (kit.name(seat) === found[1] && seat.colorSlot >= 0) slot = seat.colorSlot % 8 })
+        if (slot !== null) taken[slot] = true
+        return { name: found[1], score: Number(found[2]), slot: slot }
+      }).filter(Boolean)
+      list.forEach(function (one) {
+        for (var n = 0; one.slot === null && n < 8; n++) if (!taken[n]) { one.slot = n; taken[n] = true }
+      })
+    }
+    list = list.map(function (one, i) { one.n = i; return one }).sort(function (a, b) { return b.score - a.score || a.n - b.n }).slice(0, 6)
+    return list
+  }
+
+  var end = null // The drums and names, painted once for each result.
+  function results(g, view, at, last) {
+    ending(g, view, at, endOf(view, last), view.moment ? view.moment.title : null, view.endMessage || '', true)
+  }
+
+  function ending(g, view, at, list, title, note, hasButtons) {
+    var many = list.length
+    var best = many ? list[0].score : 0
+    var tie = many > 1 && list[1].score === best
+    var none = !best && !(view.result && view.result.rolls)
+    var isDone = !view.result || view.result.done !== false
+    if (!title) title = !isDone ? 'Score so far' : none ? 'See you at the lane!' : tie ? 'Tie for first!' : list[0].name + ' wins!'
+    var isWin = / wins!$/.test(title)
+    var isWide = many > 3
+    // Up to three stand beside the title, and more have the whole width under it.
+    var places = list.map(function (one, i) {
+      var isFirst = one.score === best && !none
+      var rank = 0
+      while (list[rank].score !== one.score) rank++
+      var x = many === 1 ? 800 : many === 2 ? [710, 920][i] : many === 3 ? [622, 776, 926][i] : 136 + (many === 4 ? 246 : many === 5 ? 190 : 156) * i
+      var size = many === 1 ? 1.12 : many === 2 ? 1 - i * 0.05 : many === 3 ? 0.84 : 0.78 - (many - 4) * 0.05
+      var wide = many === 1 ? 250 : many === 2 ? 196 : many === 3 ? 146 : many === 4 ? 200 : many === 5 ? 170 : 146
+      return { one: one, isFirst: isFirst, x: x, size: size, wide: wide, y: (many === 1 ? 476 : isWide ? 484 : 478) + Math.min(rank, 4) * (isWide ? 9 : 15) }
+    })
+    var bottom = 602
+    var key = JSON.stringify([list, title, note, isDone]) + story.lettersReady() + kit.still
+    if (!end || end.key !== key) {
+      if (!end) end = { canvas: B.layer(W, H, function () {}) }
+      end.key = key
+      var c = end.canvas.getContext('2d')
+      c.clearRect(0, 0, W, H)
+      places.forEach(function (p) {
+        drum(c, p.x, p.y, p.wide, bottom - p.y, p.isFirst)
+        var ink = p.isFirst ? '#3b2530' : C.cream
+        kit.words(c, p.one.name, p.x, p.y + 46, 30, { align: 'center', colour: ink, room: p.wide - 16 })
+        kit.words(c, p.one.score, p.x, p.y + 46 + Math.min(58, bottom - p.y - 52), 58, { style: 'display', align: 'center', colour: ink, room: p.wide - 16 })
+      })
+    }
+
+    g.drawImage(art.end, 0, 0, W, H)
+    var t = kit.still ? 9000 : at
+    if (!kit.still && kit.light() < 1) {
+      for (var i = 0; i < 16; i++) {
+        var f = art.flecks[i]
+        g.globalAlpha = 0.45 + 0.45 * Math.sin(t / 420 + i * 1.7)
+        B.star(g, 470 + f[0] * 560, 70 + f[1] * 380, 3 + f[2] * 7, i % 2 ? C.gold : C.mint)
+      }
+      g.globalAlpha = 1
+    }
+    var rise = kit.still ? 1 : out(t / 620)
+    g.globalAlpha = rise
+    g.drawImage(end.canvas, 0, 40 * (1 - rise), W, H)
+    g.globalAlpha = 1
+    places.forEach(function (p, i) {
+      var come = kit.still ? 1 : clamp((t - 180 - i * 110) / 420, 0, 1)
+      if (come <= 0) return
+      var beat = t / 1000 * (p.isFirst ? 2.1 : 1.5) + i * 0.9
+      var hop = kit.still || none ? 0 : p.isFirst ? Math.max(0, Math.sin(beat * Math.PI)) * 15 : 0
+      var poses = story.poses
+      var swing = kit.still ? 0.5 : 0.5 + 0.5 * Math.sin(beat * Math.PI)
+      var pose = p.isFirst ? story.between(poses.stand, poses.cheer, 0.8 + 0.2 * swing)
+        : i % 3 === 1 ? story.between(poses.stand, i % 2 ? poses.lean : story.swapped(poses.lean), 0.35 + 0.4 * swing)
+          : story.between(poses.clap, clapped(poses.clap), swing)
+      g.save()
+      g.globalAlpha = clamp(come * 2, 0, 1)
+      g.translate(p.x + 4, p.y - 4 - (1 - pop(come)) * 60 - hop)
+      g.scale(p.size, p.size)
+      story.figure(p.one.slot).draw(g, pose, { face: p.isFirst ? 'cheer' : 'smile', at: kit.still ? 0 : t + i * 400 })
+      g.restore()
+      if (p.isFirst && isDone && many > 1) {
+        var high = p.y - 4 - 372 * p.size - (kit.still ? 0 : Math.sin(t / 380) * 4)
+        g.drawImage(art.medal, p.x - 38, Math.max(isWide ? 150 : 34, high), 76, 70)
+      }
+    })
+    front(g, t, hasButtons ? 60 : 20)
+
+    var said = kit.still ? 1 : ease((t - 120) / 420)
+    g.save()
+    g.globalAlpha = said
+    g.translate(0, 26 * (1 - said))
+    if (isWide) {
+      kit.words(g, title, 66, 128, 92, { style: 'italic', colour: C.gold, room: hasButtons ? 900 : 760 })
+      if (note) kit.words(g, note, 70, 176, 30, { room: 880 })
+    } else {
+      g.drawImage(art.twigs, 62, 84, 176, 47)
+      if (isWin) {
+        kit.words(g, title.replace(/ wins!$/, ''), 64, 232, 92, { style: 'display', room: many === 3 ? 440 : 520 })
+        kit.words(g, 'wins!', 66, 344, 118, { style: 'italic', colour: C.gold })
+      } else {
+        var cut = title.lastIndexOf(' ', Math.ceil(title.length * 0.62))
+        kit.words(g, title.slice(0, cut), 64, 232, 88, { style: 'display', room: many === 3 ? 440 : 520 })
+        kit.words(g, title.slice(cut + 1), 66, 336, 104, { style: 'italic', colour: C.gold, room: many === 3 ? 440 : 520 })
+      }
+      kit.words(g, note || (isDone ? 'Bowling complete' : 'The card is saved'), 70, 412, 38, { colour: C.mint, room: 440 })
+    }
+    g.restore()
+  }
+  function clapped(pose) {
+    var p = pose.slice()
+    p[5] = [pose[5][0] - 26, pose[5][1] + 4]
+    p[6] = [pose[6][0] + 26, pose[6][1] + 4]
+    return p
+  }
+
+  var restFrom = null
+  function rest(g, view, at) {
+    if (restFrom === null) restFrom = at
+    ending(g, view, at - restFrom, endOf(view, null), null, view.lost ? 'The camera is away. Look at your phones.' : '', false)
+  }
+
+  // --- What's heard ---
+
+  var before = null
   function frame(values) {
     var d = values[3]
     if (!d) return
     var phase = values[0]
-    if (lastSound) {
-      if (phase === AIM && lastSound[0] !== AIM) kit.sound('go')
-      if (phase === ROLL && lastSound[0] === AIM) kit.sound('dash')
-      if (phase === ROLL && d[8] && !lastSound[2]) kit.sound('splash')
-      if (phase === ROLL && d[7] > lastSound[1]) kit.sound('bump')
-      if (phase === REACT && lastSound[0] !== REACT) kit.sound(d[2] === STRIKE ? 'win' : d[2] === SPARE ? 'gold' : d[1] ? 'good' : 'blop')
+    restFrom = null
+    if (before) {
+      if (phase !== before[0]) {
+        if (phase === NEXT) kit.sound('turn')
+        if (phase === AIM) kit.sound('aim')
+        if (phase === ROLL) kit.sound('throw')
+        if (phase === REACT && d[2] === SPARE) kit.sound('spare')
+        if (phase === REACT && (d[2] === GUTTER || d[2] === MISS)) kit.sound('gutter')
+      }
+      if (phase === ROLL && d[8] && !before[2]) kit.sound('splash')
+      if (phase === ROLL && d[7] > before[1]) kit.sound(before[1] === 0 ? 'crash' : 'pin')
     }
-    lastSound = [phase, d[7], d[8]]
+    kit.calm(phase === NEXT || phase === SETTLE || phase === AIM)
+    before = [phase, d[7], d[8]]
   }
 
-  root.HafaBody.add('bowling', {
+  story.add('bowling', {
     title: 'Coconut Bowling',
-    hideTime: true, rest: rest,
+    tune: { file: 'tune.mp3', from: 1, long: 38.4 },
+    sounds: { file: 'sounds.mp3', clips: {} },
     mount: function (tools) {
       kit = tools
-      scenery = kit.drawn(960, 540, beach)
-      coconut = kit.drawn(96, 96, paintCoconut)
-      bamboo = kit.drawn(80, 148, paintBamboo)
+      build()
+      card = end = null
+      restFrom = null
     },
-    begin: function () { lastSound = null },
-    back: back, demo: demo, draw: draw, frame: frame
+    begin: function () { before = null; play = null; restFrom = null },
+    view: function (view) {
+      var all = bowlers(view)
+      all.forEach(function (one) { story.figure(one.slot) })
+      return false
+    },
+    back: function (g, at) { g.drawImage(art.play, 0, 0, W, H) },
+    demo: demo, draw: draw, frame: frame, rest: rest, results: results,
+    unmount: function () { play = null }
   })
 }(typeof window !== 'undefined' ? window : this))

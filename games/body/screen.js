@@ -29,6 +29,7 @@
   var film // The picture in it, when the phone sends one.
   var told // What has been said already, so a scene never says it twice.
   var drew = null // The last frame on the stage, to paint it once more.
+  var look = null // What a game with a look of its own paints in place of this file: games/storybook/stage.js.
   var nobodySince // When it began to say that it sees nobody, or null.
   var NOBODY_LONG = 2500 // It says so once it's been so for half a second: 3 s in all.
 
@@ -106,6 +107,7 @@
   }
 
   function write(text, x, y, size, fill, align, grow) {
+    if (look) return look.write(g, text, x, y, size, fill, align, grow)
     var picture = words(text, size, fill || '#ffffff')
     var by = grow || 1
     var wide = picture.width * by
@@ -115,6 +117,7 @@
 
   // The same, but never wider than `room`.
   function fit(text, x, y, size, room, fill, align) {
+    if (look) return look.write(g, text, x, y, size, fill, align, 1, room)
     write(text, x, y, size, fill, align, Math.min(1, room / words(text, size, fill || '#ffffff').width))
   }
 
@@ -424,9 +427,10 @@
     var unit = Math.min(wide, high) / 345 // 1 when it's large.
     var line = Math.max(2.5, 6 * unit)
     var there = playing().filter(function (one) { return one.joints })
+    if (look) look.mat(g, box, place)
     g.save()
     rounded(g, x, y, wide, high, 6 + 10 * unit)
-    g.fillStyle = '#13242f'
+    g.fillStyle = look ? look.dark : '#13242f'
     g.fill()
     g.clip()
     painted = picture ? box : null
@@ -529,6 +533,7 @@
     sign = trueSign(sign)
     var box = drawMirror(sign, 'corner')
     var text = (view.sit && SITTING[sign]) || SHORT[sign] || 'Camera on'
+    if (look) return look.label(g, box, text, sign ? toneOf(sign) : null)
     var wide = Math.max(132, Math.round(box[2]))
     var key = 'label' + text + toneOf(sign) + wide
     if (!wordCache[key]) {
@@ -555,8 +560,11 @@
   // Everything stands still, and the mirror is larger, beside the words.
   function drawStop(sign) {
     sign = trueSign(sign)
-    g.fillStyle = 'rgba(8,19,28,0.8)'
-    g.fillRect(0, 92, WIDTH, 360)
+    if (look) look.veil(g)
+    else {
+      g.fillStyle = 'rgba(8,19,28,0.8)'
+      g.fillRect(0, 92, WIDTH, 360)
+    }
     if (!view.camera) return writeAsk(sign, null, 272, 84)
     var box = drawMirror(sign, 'beside')
     writeAsk(sign, box[0] + box[2] + 44, 272, 80)
@@ -598,6 +606,7 @@
     var hello = head[0] === 1
     var sign = trueSign(hello && signOf(true) === 0 ? 0 : signOf(false))
     g.clearRect(0, 0, WIDTH, HEIGHT) // The page behind it is dark and quiet.
+    if (look) { game.back(g, at); look.veil(g) }
     var box = drawMirror(sign, 'large')
     var x = box[0] + box[2] + 48
     var room = WIDTH - 24 - x
@@ -972,6 +981,14 @@
     stage = ctx.el('div', 'body-stage')
     to.appendChild(stage)
     g = ctx.canvas(stage)
+    look = game.look || null
+    if (look) {
+      MINT = look.good
+      AMBER = look.almost
+      RED = look.wrong
+      PLACES.corner = look.corner
+      look.open(g, ctx)
+    }
     cover = ctx.el('div', 'body-cover')
     cover.hidden = true
     stage.appendChild(cover)
@@ -1038,7 +1055,11 @@
   root.HafaBody = {
     add: function (id, theirs) {
       game = theirs
-      root.HafaGames.add(id, { mount: mount, update: update, scene: scene, frame: frame, draw: draw, mirror: mirror, unmount: unmount })
+      root.HafaGames.add(id, {
+        mount: mount, update: update, scene: scene, frame: frame, draw: draw, mirror: mirror, unmount: unmount,
+        // The page gives a game with a look of its own the whole screen, but not while a camera is being chosen.
+        isWhole: theirs.look && function (view) { return view.step !== 'camera' }, results: theirs.results
+      })
     }
   }
 }(typeof window !== 'undefined' ? window : this))

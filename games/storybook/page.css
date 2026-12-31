@@ -1,0 +1,236 @@
+/* The storybook look: what the page lays over the whole picture. It comes in front of the styles of a game with the look,
+ * and only counts while `data-look` is on the stage (`dress` in games/screen/screen.js). TV rules: no gap, no inset.
+ */
+.stage[data-look] {
+  background: #3b2b45;
+}
+
+.stage[data-look] .screen-root,
+.stage.tv-mode[data-look] .screen-root {
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  padding: 0;
+}
+
+/* Who does what is in the picture. How to join and the way out are at the bottom left, inside what every TV shows. */
+.stage[data-look] .topbar,
+.stage.tv-mode[data-look] .topbar {
+  top: auto;
+  right: auto;
+  bottom: 5vh;
+  left: 5vw;
+  height: 5vh;
+  padding: 0;
+}
+
+.stage[data-look] .brand,
+.stage[data-look] .round-pill,
+.stage[data-look][data-screen="results"] .topbar {
+  display: none;
+}
+
+.stage[data-look] .topbar-right > * {
+  margin: 0 2vw 0 0;
+}
+
+.stage[data-look] .join-line,
+.stage[data-look] .back-hint,
+.stage[data-look] .sound-btn {
+  font-family: "DM Sans", "Helvetica Neue", Helvetica, Arial, sans-serif;
+  font-size: 1.9vw;
+  font-weight: 700;
+  color: #fff2d1;
+}
+
+.stage[data-look] .join-letters {
+  color: #ffd68e;
+}
+
+.stage[data-look] .back-key {
+  border-color: rgba(255, 242, 209, 0.7);
+  color: #fff2d1;
+}
+
+.stage[data-look] .sound-btn {
+  border-color: rgba(255, 242, 209, 0.5);
+}
+
+/* The boxes that open over a game. */
+.stage[data-look] .modal-backdrop {
+  background: rgba(43, 32, 52, 0.76);
+}
+
+.stage[data-look] .modal-card {
+  border: 0.24vw solid #46313d;
+  background: #fff2d1;
+}
+
+.stage[data-look] .modal-title {
+  font-family: Fraunces, Georgia, "Times New Roman", serif;
+  color: #46313d;
+}
+
+.stage[data-look] .modal-copy {
+  font-family: "DM Sans", "Helvetica Neue", Helvetica, Arial, sans-serif;
+  color: #6b4b57;
+}
+
+.stage[data-look] .modal-btn,
+.stage[data-look] .tv-cta-btn {
+  border: 0.22vw solid #46313d;
+  background: #fff2d1;
+  color: #46313d;
+  font-family: "DM Sans", "Helvetica Neue", Helvetica, Arial, sans-serif;
+  font-weight: 700;
+}
+
+.stage[data-look] .modal-btn-primary,
+.stage[data-look] .tv-cta-primary {
+  background: #ffc873;
+}
+
+.stage[data-look] .modal-btn-danger {
+  background: #f2b3a0;
+}
+
+.stage[data-look] .round-bar {
+  border-top: 0.24vw solid #ffd68e;
+  background: rgba(59, 43, 69, 0.95);
+}
+
+.stage[data-look] .modal-btn.is-focused,
+.stage[data-look] .tv-cta-btn.is-focused {
+  box-shadow: 0 0 0 0.3vw #46313d, 0 0 0 0.66vw #ffffff;
+}
+
+.stage[data-look] .reconnect-banner {
+  background: #fff2d1;
+  color: #46313d;
+}
+
+/* The end of a game: everybody is in the picture, and the page has its buttons and the way in. */
+.stage[data-look] .results-layout {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  display: block;
+  margin: 0;
+  padding: 0;
+}
+
+.stage[data-look] .look-ending {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.stage[data-look] .results-main {
+  position: absolute;
+  right: 5vw;
+  bottom: 5vh;
+  left: 5vw;
+  display: block;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  box-shadow: none;
+}
+
+/* What the picture says already is still there for whoever has the page read to them. */
+.stage[data-look] .results-winner-bar,
+.stage[data-look] .results-party-sub,
+.stage[data-look] .results-note,
+.stage[data-look] .standings-list,
+.stage[data-look] .results-newcomers {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  overflow: hidden;
+  opacity: 0;
+}
+
+.stage[data-look] .results-actions {
+  margin: 0;
+  padding: 0;
+}
+
+.stage[data-look] .results-actions .tv-cta-btn {
+  margin: 0 1.6vw 0 0;
+  padding: 1vh 1.7vw;
+  border-radius: 1.2vw;
+  font-size: 2.35vw;
+}
+
+.stage[data-look] .tv-cta-btn[aria-disabled="true"] {
+  background: #c9b3a6;
+  color: #7b6068;
+}
+
+.stage[data-look] .results-action-notice {
+  font-family: "DM Sans", "Helvetica Neue", Helvetica, Arial, sans-serif;
+  font-size: 2vw;
+  color: #ffd68e;
+}
+
+.stage[data-look] .results-layout .qr-panel {
+  position: absolute;
+  top: 5vh;
+  right: 5vw;
+  width: 15.6vw;
+  margin: 0;
+  padding: 0.7vw 0.7vw 0.4vw;
+  border: 0.24vw solid #46313d;
+  border-radius: 1.2vw;
+  background: #fff2d1;
+  text-align: center;
+}
+
+.stage[data-look] .results-layout .qr-top-row {
+  display: block;
+  margin: 0;
+}
+
+.stage[data-look] .results-layout .qr-frame-lg {
+  width: 13.6vw;
+  height: 13.6vw;
+  margin: 0 auto;
+  padding: 0;
+  border-radius: 0.5vw;
+}
+
+.stage[data-look] .results-layout .qr-canvas-lg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.stage[data-look] .results-layout .qr-side-info {
+  margin: 0;
+  padding: 0;
+}
+
+.stage[data-look] .results-layout .qr-invite,
+.stage[data-look] .results-layout .room-address {
+  display: none;
+}
+
+.stage[data-look] .results-layout .room-code-lg {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  font-family: "DM Sans", "Helvetica Neue", Helvetica, Arial, sans-serif;
+  font-size: 2.7vw;
+  line-height: 1.25;
+  color: #46313d;
+}
