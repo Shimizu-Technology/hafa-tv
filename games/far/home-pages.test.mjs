@@ -556,6 +556,45 @@ test('a phone waves from the "…" and in a game, a second one at once goes as s
   assert.equal(await phone.run(isThere('.wave-note')), false)
 })
 
+// Waits and answers of the phone in the test's hand, so that how fast this machine is makes no difference.
+const IN_HAND = `(() => {
+  const [later, ask] = [window.setTimeout, window.fetch]
+  const soon = () => new Promise(done => later(done))
+  let timers = null
+  let answer = null
+  window.waves = 0
+  window.setTimeout = (run, ms, ...more) => {
+    if (ms === 9000) return 0 // It gives up a silent line, and this server only speaks when its clock jumps.
+    if (timers) return -timers.push({ run, ms })
+    return later(run, ms, ...more)
+  }
+  window.fetch = async (path, options) => {
+    if (path === '/api/do' && JSON.parse(options.body).type === 'wave') waves++
+    const res = await ask(path, options)
+    if (path !== '/api/session' || !window.isHeld) return res
+    const said = await res.json()
+    return new Promise(done => { answer = () => done({ ok: res.ok, status: res.status, json: async () => said, text: async () => JSON.stringify(said) }) })
+  }
+  // Two at once: the first goes, and the second has a good second to wait, until waveGoes().
+  window.twoWaves = () => {
+    timers = []
+    for (const what of [1, 3]) {
+      document.querySelector('.wave-btn').click()
+      document.querySelectorAll('.far-wave')[what].click()
+    }
+    const all = timers
+    timers = null
+    const waits = all.filter(({ ms }) => ms > 900 && ms <= 1100)
+    for (const one of all) if (!waits.includes(one)) later(one.run, one.ms)
+    window.waveGoes = async () => { waves = 0; waits[0].run(); await soon(); return waves }
+    window.wavedAt = performance.now()
+    return waits.length
+  }
+  window.hasAnswer = () => answer !== null
+  // What the page wants to do later because of the answer.
+  window.answerNow = async () => { timers = []; answer(); await soon(); const all = timers; timers = null; return all.map(({ ms }) => ms) }
+})()`
+
 test('a wave that had to wait only goes in the moment it was meant for', { timeout: 120_000 }, async t => {
   const table = await open(t, { manualClock: true })
   if (!table) return
@@ -572,6 +611,7 @@ test('a wave that had to wait only goes in the moment it was meant for', { timeo
   const bots = ['Bo', 'Vashti'].map(name => server.addBotPlayer({ name }))
   const phone = await page(390, 844, `${server.guestUrl}/#${server.getCode()}`)
   await phone.until(comeIn)
+  await phone.run(IN_HAND)
   evening.open()
   come()
   const state = () => server.getRoom().getState()
@@ -588,22 +628,20 @@ test('a wave that had to wait only goes in the moment it was meant for', { timeo
   }
   const isAt = () => phone.until(`document.getElementById('app').dataset.screen === '${state().status === 'playing' ? `match-${now()}` : now()}'`)
   const sent = waving(server)
-  const wave = what => `document.querySelector('.wave-btn').click(); document.querySelectorAll('.far-wave')[${what}].click();`
-  // Two at once: the first goes, and the second has a good second to wait.
   const twoAt = async () => {
     await isAt()
     await phone.until(waveIs(true))
-    await new Promise(done => setTimeout(done, 1_200))
+    await phone.until('!window.wavedAt || performance.now() - wavedAt > 2300') // The one before had its second, too.
     server.advanceTime(1_000)
     sent.length = 0
-    await phone.run(`${wave(1)} ${wave(3)} window.waved = performance.now()`)
+    assert.equal(await phone.run('twoWaves()'), 1, 'the second waits')
     await until(() => sent.length === 1, 'the first')
   }
   const isDropped = async what => {
     await isAt()
     await phone.until(waveIs(true))
-    assert.ok(await phone.run('performance.now() - waved') < 1_000, 'in time to see it')
-    await phone.until('performance.now() - waved > 1500')
+    server.advanceTime(1_000) // The server would take it.
+    assert.equal(await phone.run('waveGoes()'), 0, what)
     assert.deepEqual(sent, [['heart', 200]], what)
     assert.deepEqual(await phone.run(`[...document.querySelectorAll('.dialog-card, .menu-card, [role=alert]')].filter(node => node.offsetParent && node.textContent).map(node => node.textContent)`), [], 'without a word')
   }
@@ -612,6 +650,7 @@ test('a wave that had to wait only goes in the moment it was meant for', { timeo
   goTo('reveal')
   await twoAt()
   server.advanceTime(1_000)
+  assert.equal(await phone.run('waveGoes()'), 1)
   await until(() => sent.length === 2, 'the second, in the same moment')
   assert.equal(now(), 'reveal')
   assert.deepEqual(sent, [['heart', 200], ['star', 200]])
@@ -620,10 +659,14 @@ test('a wave that had to wait only goes in the moment it was meant for', { timeo
   goTo('reveal')
   await twoAt()
   assert.equal(lines.length, 1)
+  await phone.run('window.isHeld = true')
   lines[0].cut()
-  await phone.until(waveIs(false))
+  await phone.until(`${waveIs(false)} && hasAnswer()`)
   await phone.run(`dispatchEvent(new Event('online'))`)
   await until(() => lines.length === 2, 'the new line')
+  await phone.until(waveIs(true))
+  // It asked whether it's still in when the old line went. The answer comes last, and the new line stays.
+  assert.deepEqual(await phone.run('window.isHeld = false; answerNow()'), [])
   await isDropped('the same moment, over a new line')
 
   goTo('question')

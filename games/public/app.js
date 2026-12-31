@@ -1530,7 +1530,8 @@
       }
     }
 
-    if (document.hidden || state.terminal) return
+    // A new line can be there before the answer: the Wi-Fi came back, or the phone was picked up. That one stays.
+    if (stream || document.hidden || state.terminal) return
     scheduleReconnect()
   }
 
