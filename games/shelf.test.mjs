@@ -115,7 +115,7 @@ test('eighteen games on the TV: the remote reaches each one, and it is whole on 
       await press('Down')
     }
     assert.deepEqual(seen, EIGHTEEN)
-    assert.equal(await page.run(more), false)
+    await page.until(`!(${more})`, `${width}: nothing more below`, 5_000) // The mark goes once the wall has come to rest.
 
     // Chosen on a phone: the wall goes there, and nothing takes the remote's place away.
     await page.run(`show(${JSON.stringify({ ...view, setup: { ...view.setup, chosen: 'coconut' } })})`)
