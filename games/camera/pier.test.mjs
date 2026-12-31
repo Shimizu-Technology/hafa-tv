@@ -501,7 +501,7 @@ test('the mirror sends only its live seat’s game numbers and outline, and turn
       assert.ok(body.type === 'act' && ['camera', 'again'].includes(body.action))
       assert.deepEqual(Object.keys(body).sort(), ['action', 'connection', 'fields', 'stage', 'type'])
       assert.deepEqual(Object.keys(body.fields), body.action === 'camera' ? ['on'] : [])
-    } else if (path === '/api/session') assert.deepEqual(body, {})
+    } else if (path === '/api/session' || path === '/api/camera/session') assert.deepEqual(body, {})
     else if (path === '/api/here') assert.deepEqual(Object.keys(body), ['connection'])
     else assert.fail('unexpected POST ' + path)
   }
