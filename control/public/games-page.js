@@ -1,3 +1,4 @@
+import { cameraRow } from './camera-row.js'
 import { farRow } from './far-evening.js'
 import { icon, initial, listCard, listRow, meButton, segments } from './parts.js'
 import { can } from './rights.js'
@@ -972,6 +973,8 @@ export function gamesScreen({
     farWaits = false
     render()
   }, GAMES_FAR_WAIT_MS)
+  // The house's camera, in the same way.
+  const camera = cameraRow({ api, awake, viewer, openModal, closeModal, onAccessLost, onChange: () => { if (farWaits) render() } })
   function renderFar() {
     const wanted = farRow(news().far, viewer)
     const key = JSON.stringify(wanted)
@@ -1443,7 +1446,7 @@ export function gamesScreen({
 
   function render() {
     flow.question?.checkExpiry()
-    if (news().far !== undefined) farWaits = false
+    if (news().far !== undefined && camera.isKnown()) farWaits = false
     const state = view.configured && !farWaits ? currentState() : null
     // A look that's on its way says more in a moment, so what's there stays until it fails.
     const waiting = !state && view.configured && !view.failed
@@ -1467,6 +1470,7 @@ export function gamesScreen({
       renderContent(state)
     })
     renderFar()
+    camera.show(!content.hidden)
     guard.syncAll()
   }
 
@@ -1560,7 +1564,7 @@ export function gamesScreen({
   }
   window.addEventListener?.('pageshow', onPageShow)
 
-  main.replaceChildren(header, checking, notice, farPlace, content)
+  main.replaceChildren(header, checking, notice, farPlace, camera.place, content)
   enterScreen(heading)
   render()
   void refreshGames()
@@ -1571,6 +1575,7 @@ export function gamesScreen({
     refresh() {
       render() // What's known has grown old meanwhile.
       void refreshGames()
+      camera.refresh()
       if (needsTv()) void refreshTv()
     },
     onHashChange() {
@@ -1588,6 +1593,7 @@ export function gamesScreen({
     stop() {
       view.active = false
       clearTimeout(farTimer)
+      camera.stop()
       stopEntering()
       window.removeEventListener?.('pageshow', onPageShow)
       small?.removeEventListener('change', onSize)

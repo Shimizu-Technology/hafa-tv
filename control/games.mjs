@@ -176,6 +176,19 @@ export function parseFar(value) {
   return { phase, msLeft, names, hasLink, linkNo, noLinkMs, doorIsFull, knocks: somebody(value.knocks), guests: somebody(value.guests), ended }
 }
 
+// The house's one camera. `off` is a game server without the camera's page, or one from before it.
+const CAMERA_NAMES = ['iPad', 'iPhone', 'tablet', 'phone']
+const CAMERA_DOINGS = ['ready', 'tap', 'on', 'asleep']
+const cameraOff = Object.freeze({ off: true })
+export function parseCamera(value) {
+  if (value?.off === true) return cameraOff
+  must(hasExactKeys(value, ['off', 'name', 'doing', 'wanted']) && value.off === false && typeof value.wanted === 'boolean', 'camera')
+  const { name, doing, wanted } = value
+  must(name === null ? doing === null : CAMERA_NAMES.includes(name) && CAMERA_DOINGS.includes(doing), 'camera')
+  return { off: false, name, doing, wanted }
+}
+const CAMERA_CODE = /^[A-Za-z0-9_-]{12}$/
+
 // Where guests go is a setting of this server's own, so a game server that's been taken over can't send the family
 // elsewhere. https and a name, the same rule as in both installers. http only on this computer, for games/try/.
 const MESSENGER = /^(?:https:\/\/[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+|http:\/\/127\.0\.0\.1:\d{1,5})$/
@@ -405,6 +418,22 @@ export function createGamesClient(config = {}, {
     onDown: () => {} // The state says so already.
   })
 
+  let askCameraAt = -Infinity
+  const camera = sharedState({
+    async read() {
+      if (clock() < askCameraAt) return cameraOff
+      try {
+        return await callSocket('GET', '/camera', undefined, { parse: parseCamera })
+      } catch (error) {
+        if (!error.unknown) throw error
+        askCameraAt = clock() + PASSES_RETRY_MS
+        return cameraOff
+      }
+    },
+    clock, pollMs, watchTtlMs, maxAgeMs: STATE_MAX_AGE_MS,
+    onDown: () => {}
+  })
+
   async function callFar(run) {
     if (!messenger) throw new ControlError(409, 'not-set-up')
     return run()
@@ -458,6 +487,22 @@ export function createGamesClient(config = {}, {
       callFar(() => sendFor(evening, '/far/' + command, payload, { ...options, parse: parseFar, refusals: FAR_REFUSALS })),
     // For this answer only, like a pass: nothing keeps it or writes it down.
     farLink: (payload, options) => callFar(() => farLink(payload, options)),
+    prepareCamera: data => prepared(data, []),
+    async readCamera(options) {
+      if (!configured) return cameraOff
+      const latest = closed ? null : await camera.latest(options)
+      if (!latest) throw unavailable()
+      return latest.state.off ? cameraOff : { ...latest.state, url: guestUrl + 'camera' }
+    },
+    // The address that makes one device the camera, for this answer only. The code is all that comes from the game server.
+    cameraCode: options => callSocket('POST', '/camera/code', {}, {
+      ...options,
+      parse(value) {
+        must(hasExactKeys(value, ['code']) && matches(value.code, CAMERA_CODE), 'camera-code')
+        return { url: guestUrl + 'camera#' + value.code }
+      }
+    }),
+    removeCamera: options => sendFor(camera, '/camera/remove', {}, { ...options, parse: parseCamera }).then(state => ({ ...state, url: guestUrl + 'camera' })),
     // Everything about the evening. What somebody may see of it is up to the route.
     async readFar(options) {
       if (!configured || !messenger) return farOff
@@ -484,6 +529,7 @@ export function createGamesClient(config = {}, {
       closed = true
       shared.close()
       evening.close()
+      camera.close()
       socket.close()
     }
   }

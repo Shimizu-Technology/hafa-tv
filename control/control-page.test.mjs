@@ -21,7 +21,7 @@ const pageStyle = name => readFileSync(new URL('./public/' + name + '.css', impo
 const albumsScript = pageFile('albums')
 const reviewScript = pageFile('rights') + pageFile('dates') + pageFile('review')
 const script = [
-  'rights', 'dates', 'people', 'parts', 'live', 'screen-height', 'screen-settings', 'settings-page', 'tv-now', 'photos-page', 'people-page', 'entry', 'sign-back', 'tap-guard', 'tv-shared', 'albums', 'albums-look', 'far-evening', 'games-page', 'game-photos', 'photo-date', 'photo-changes', 'photo-select', 'photo-grid', 'photo-icons', 'photo-list', 'photo-viewer', 'check-page', 'qr', 'review', 'remote', 'show-now', 'played-page', 'tv-page', 'upload-pictures', 'dropped-photos', 'upload-page', 'away', 'updates', 'control'
+  'rights', 'dates', 'people', 'parts', 'live', 'screen-height', 'screen-settings', 'settings-page', 'tv-now', 'photos-page', 'people-page', 'entry', 'sign-back', 'tap-guard', 'tv-shared', 'albums', 'albums-look', 'far-evening', 'camera-row', 'games-page', 'game-photos', 'photo-date', 'photo-changes', 'photo-select', 'photo-grid', 'photo-icons', 'photo-list', 'photo-viewer', 'check-page', 'qr', 'review', 'remote', 'show-now', 'played-page', 'tv-page', 'upload-pictures', 'dropped-photos', 'upload-page', 'away', 'updates', 'control'
 ].map(pageFile).join('\n')
 const owner = { id: 'owner', name: 'Test owner', role: 'owner', state: 'active' }
 const tablet = { id: 'tablet', name: 'Test tablet', role: 'member', rights: ['tv-apps'], lastSeen: 0 }
@@ -316,9 +316,11 @@ function page(path, respond, storage = new Map(), env = {}) {
       if (lost.has(number)) throw lost.get(number)
       // A house that isn't set up for family off island, unless a test is about that.
       const isFar = path.startsWith('/api/games/far')
-      if (!isFar || env.far) calls.push({ path, data })
+      // One without the camera's page, unless a test is about that.
+      const isCamera = path.startsWith('/api/games/camera')
+      if (!(isFar && !env.far) && !(isCamera && !env.camera)) calls.push({ path, data })
       let result
-      try { result = isFar ? await (env.far?.(path, data) ?? { phase: 'off', msLeft: null }) : await respond(path, data, number) } catch (error) {
+      try { result = isCamera ? await (env.camera?.(path, data) ?? { off: true }) : isFar ? await (env.far?.(path, data) ?? { phase: 'off', msLeft: null }) : await respond(path, data, number) } catch (error) {
         if (number && !env.repeats) lost.set(number, error)
         throw error
       }

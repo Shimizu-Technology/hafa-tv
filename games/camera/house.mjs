@@ -11,7 +11,7 @@ export function readHash(hash) {
   let back = null
   try {
     const url = new URL(decodeURIComponent(home))
-    if (url.protocol === 'https:') back = `${url.origin}/`
+    if (url.protocol === 'https:') back = `${url.origin}/games#camera` // The family page's games, which lead back here (control/public/camera-row.js).
   } catch {}
   return { code: code ?? null, home: back }
 }

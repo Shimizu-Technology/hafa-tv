@@ -109,16 +109,17 @@ export class GamesMac extends FakeMac {
 
   // A root-owned copy of the real game server. The last line says which version it is
   // and what the pretend launchd sees it do: works, crashes, or stays silent.
-  // With control=true, configFromEnv reads HAFA_GAMES_CONTROL (the newer game server). The same with photos.
+  // With control=true, configFromEnv reads HAFA_GAMES_CONTROL (the newer game server). The same with photos and the house camera.
   // Without `whole`, the repo's own games stay behind, and what only they or a tool use. They're many files,
   // and one test installs all of them.
-  release(version, { games = 'works', control = true, photos = true, whole = false } = {}) {
+  release(version, { games = 'works', control = true, photos = true, house = true, whole = false } = {}) {
     super.release(version)
     const dir = this.source
     for (const name of readdirSync(repo)) {
       if (/^[a-z-]+\.[mc]js$/.test(name)) this.write(join(dir, name), readFileSync(join(repo, name)))
     }
     rmSync(join(dir, 'games'), { recursive: true, force: true }) // What the control page's release has there.
+    this.write(join(dir, 'control/public/qr.js'), readFileSync(join(repo, 'control/public/qr.js'))) // Draws the code that adds a camera.
     cpSync(join(repo, 'games'), join(dir, 'games'), {
       recursive: true,
       filter: path => !/\.test\.mjs$/.test(path) && relative(repo, path) !== 'games/camera/files' && (whole || !onlyForGames(path))
@@ -132,6 +133,7 @@ export class GamesMac extends FakeMac {
       server = server.replace(/^.*HAFA_GAMES_CONTROL.*\n?/gm, '')
     }
     if (!photos) server = server.replace(/^.*HAFA_GAMES_PHOTOS.*\n?/gm, '')
+    if (!house) server = server.replace(/^.*HAFA_GAMES_STATE.*\n?/gm, '')
     this.write(join(dir, 'games/server.mjs'), server + `\n// ${version} ${games}`)
     this.sweep()
     this.owners.set(this.key(join(dir, 'games/art/dog.svg')), { uid: 0, gid: 20 }) // As in a folder of root's that belongs to staff.

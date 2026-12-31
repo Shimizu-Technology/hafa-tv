@@ -295,7 +295,8 @@ export function farAnswer(far, path, body) {
 }
 
 // The house's camera (house-camera.mjs), for a page that may run games: the control server is who makes sure of that.
-// Not in ROUTES: no room has to be open for it. `off` is a server without the camera's page. The code is in the one
+// Not in ROUTES: no room has to be open for it. `off` is a server without the camera's page, `wanted` a camera game
+// that waits for one. The code is in the one
 // answer to whoever asked for it, and in no other.
 const CAMERA_ROUTES = new Map([
   ['/camera/code', { fields: {}, run: camera => ({ code: camera.giveCode().code }) }],
@@ -304,7 +305,7 @@ const CAMERA_ROUTES = new Map([
 function cameraState(camera) {
   if (!camera) return { off: true }
   const who = camera.who()
-  return { off: false, name: who?.name ?? null, doing: who?.doing ?? null }
+  return { off: false, name: who?.name ?? null, doing: who?.doing ?? null, wanted: camera.isWanted() }
 }
 
 const fits = ({ fields }, body) =>

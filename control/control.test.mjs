@@ -216,6 +216,7 @@ test('every address across every kind of person: signed out, waiting, removed, e
     '/qr.js': { method: 'GET', who: 'public', status: [200] },
     '/albums.js': { method: 'GET', who: 'public', status: [200] },
     '/albums-look.js': { method: 'GET', who: 'public', status: [200] },
+    '/camera-row.js': { method: 'GET', who: 'public', status: [200] },
     '/far-evening.js': { method: 'GET', who: 'public', status: [200] },
     '/games-page.js': { method: 'GET', who: 'public', status: [200] },
     '/tap-guard.js': { method: 'GET', who: 'public', status: [200] },
@@ -303,6 +304,9 @@ test('every address across every kind of person: signed out, waiting, removed, e
     '/api/games/end': { method: 'POST', body: { room: 'r1' }, who: 'games', status: [503] },
     '/api/games/room': { method: 'GET', who: 'member', status: [200] },
     '/api/games/pass': { method: 'POST', body: { room: 'r1', guest: false }, who: 'member', status: [503] },
+    '/api/games/camera': { method: 'GET', who: 'games', status: [200] },
+    '/api/games/camera/code': { method: 'POST', body: {}, who: 'games', status: [503] },
+    '/api/games/camera/remove': { method: 'POST', body: {}, who: 'games', status: [503] },
     '/api/games/far': { method: 'GET', who: 'games', status: [200] },
     '/api/games/far/open': { method: 'POST', body: { names: false }, who: 'owner', status: [409] },
     '/api/games/far/close': { method: 'POST', body: {}, who: 'owner', status: [409] },
@@ -1158,8 +1162,8 @@ test('every change on the page can be repeated, and a new one can too without do
     if (done.get(path) === 2) runsAgain.push(path)
     else assert.deepEqual(replies[1].data, replies[0].data, path)
   }
-  // A pass and the link for a guest are secrets that nothing keeps, so a repeat asks again.
-  assert.deepEqual(runsAgain, ['/api/key', '/api/come-back', '/api/cross-preview', '/api/join-cookie', '/api/join-preview', '/api/games/pass', '/api/games/far/link'], 'only what changes nothing may run again')
+  // A pass, the code for a camera and the link for a guest are secrets that nothing keeps, so a repeat asks again.
+  assert.deepEqual(runsAgain, ['/api/key', '/api/come-back', '/api/cross-preview', '/api/join-cookie', '/api/join-preview', '/api/games/pass', '/api/games/camera/code', '/api/games/far/link'], 'only what changes nothing may run again')
 })
 
 test('answers are forgotten after a while, and a busy device only pushes out its own', { timeout: 60_000 }, async t => {
@@ -2326,7 +2330,7 @@ test('a browser may keep the page code but checks it each time, and nothing else
   const f = await fixture(t)
   const code = ['/control.js', '/qr.js', '/albums.js', '/albums-look.js', '/review.js', '/remote.js', '/tv-page.js', '/upload-page.js', '/upload-pictures.js', '/dropped-photos.js', '/base.css',
     '/parts.js', '/dates.js', '/photo-date.js', '/live.js', '/tv-now.js', '/screen-settings.js', '/settings-page.js', '/photos-page.js', '/people-page.js', '/entry.js', '/entry.css', '/photos.css',
-    '/albums.css', '/check.css', '/tv.css', '/games.css', '/people.css', '/games-page.js', '/far-evening.js', '/tap-guard.js', '/sign-back.js', '/screen-height.js', '/tv-shared.js', '/game-icons/match.svg', '/game-photos.js', '/photo-changes.js', '/photo-select.js',
+    '/albums.css', '/check.css', '/tv.css', '/games.css', '/people.css', '/games-page.js', '/camera-row.js', '/far-evening.js', '/tap-guard.js', '/sign-back.js', '/screen-height.js', '/tv-shared.js', '/game-icons/match.svg', '/game-photos.js', '/photo-changes.js', '/photo-select.js',
     '/photo-grid.js', '/photo-icons.js', '/photo-list.js', '/photo-viewer.js', '/show-now.js', '/check-page.js', '/played-page.js']
   const tags = new Set()
   for (const path of code) {

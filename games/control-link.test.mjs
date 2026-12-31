@@ -34,6 +34,7 @@ import {
   verifyControlDirectory,
 } from './control-link.mjs'
 import { DRAW_READY_MS, DRAW_REVEAL_MS, DRAW_WATCH_MS } from './draw.mjs'
+import { createHouseCamera } from './house-camera.mjs'
 import { hashToken } from './http.mjs'
 import { MATCH_GET_READY_MS, MATCH_REVEAL_MS } from './match.mjs'
 import { SAMPLES_DIR, loadModule } from './modules.mjs'
@@ -209,13 +210,13 @@ const change = hub => ({ game, key, value }) =>
   hub.dispatch(key === undefined ? { type: 'choose', game } : { type: 'set-up', game, key, value })
 
 // A room, its hub and a real control socket, on a clock the test holds.
-async function openLink(t, { players = 0, getFar, ...options } = {}) {
+async function openLink(t, { players = 0, getFar, hubOptions, ...options } = {}) {
   let now = 50_000
   const make = id => createRoom({
     now, id, random: mulberry32(314), packs: [makeKidsPack(), makeWordsPack()], ...options,
   })
   let room = make('room-1')
-  const hub = createRoomHub({ room, now: () => now, random: mulberry32(315), autoTimer: false })
+  const hub = createRoomHub({ room, now: () => now, random: mulberry32(315), autoTimer: false, ...hubOptions })
   t.after(() => hub.destroy())
   const link = await startControlLink({
     controlDir: makeControlDir(),
@@ -1421,6 +1422,24 @@ test('control socket: /far tells everything but the link, which has a request of
   assert.deepEqual((await call('/far/link', {})).data, { error: 'not-now' })
   assert.equal((await call('/far')).data.hasLink, false)
   assert.deepEqual(state(), before, 'the state of the games is another answer')
+})
+
+test('control socket: /camera tells which device it is and what it does, and the code only to whoever asks for one', async t => {
+  const none = await openLink(t)
+  assert.deepEqual((await none.call('/camera')).data, { off: true })
+  for (const path of ['/camera/code', '/camera/remove']) assert.equal((await none.call(path, {})).status, 409, path)
+
+  const houseCamera = createHouseCamera({ now: () => 0, newCode: () => 'c'.repeat(12) })
+  const { call } = await openLink(t, { hubOptions: { houseCamera } })
+  const nobody = { off: false, name: null, doing: null, wanted: false }
+  assert.deepEqual((await call('/camera')).data, nobody)
+  assert.deepEqual((await call('/camera/code', {})).data, { code: 'c'.repeat(12) })
+  assert.deepEqual((await call('/camera')).data, nobody, 'the code is no part of the state')
+  assert.equal(houseCamera.add('a'.repeat(64), 'c'.repeat(12), 'iPad'), null)
+  assert.deepEqual((await call('/camera')).data, { off: false, name: 'iPad', doing: 'asleep', wanted: false })
+  for (const path of ['/camera/code', '/camera/remove']) assert.equal((await call(path, { extra: 1 })).status, 400, path)
+  assert.deepEqual((await call('/camera/remove', {})).data, nobody)
+  assert.equal(houseCamera.who(), null)
 })
 
 test('control socket: the fullest evening there can be fits in an answer', () => {

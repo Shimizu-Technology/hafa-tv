@@ -1068,6 +1068,7 @@ export function createRoomHub({
   const ofCamera = {
     isMine: digest => houseCamera.isMine(digest),
     who: () => houseCamera.who(),
+    isWanted: () => waitsForCamera(),
     add: addCamera,
     code: cameraCode,
     removeFrom: removeCameraFrom,
