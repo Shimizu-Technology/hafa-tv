@@ -57,7 +57,7 @@
 //
 // A game with `"body"` is played in front of a camera. games/body/body.mjs makes everything it exports, `body` too.
 //
-// A live game (kind "live") also exports world, step, frame, scene and over, and may export note: games/modules/README.md. When a
+// A live game (kind "live") also exports world, step, frame, scene and over, and may export note, or tell and told: games/modules/README.md. When a
 // round's world is over, `advance` is called with its `outcome` as well, and a new stage always begins.
 // A game with `"points": false` in game.json has no points and no places: returning either is an error, every
 // `score` and `place` that leaves the server is null, and the results show the notes in the order people sit.
@@ -105,7 +105,7 @@ export const RULE_FUNCTIONS = Object.freeze([
 ])
 
 export const PHOTO_FUNCTIONS = Object.freeze(['checkPhotos', 'photosNeeded', 'photos'])
-export const LIVE_FUNCTIONS = Object.freeze(['world', 'step', 'frame', 'scene', 'over']) // and `note`, if it has one
+export const LIVE_FUNCTIONS = Object.freeze(['world', 'step', 'frame', 'scene', 'over']) // and `note`, or `tell` and `told`, if it has them
 
 const RESULT_KEYS = new Set(['state', 'points', 'window', 'reply', 'used', 'keep'])
 const SHELL_KEYS = ['players', 'you', 'timeLeftMs', 'stageNumber', 'photo']
@@ -414,11 +414,15 @@ export function moduleGame({ manifest, rules, data = {}, year = yearNow }) {
     live: manifest.kind !== 'live' ? null : Object.freeze({
       ...Object.fromEntries(LIVE_FUNCTIONS.map(name => [name, rules[name]])),
       note: rules.note ?? null,
+      tell: rules.tell ?? null,
       world: (state, random) => rules.world(state.game.state, { seats: seatsOf(state), random }),
     }),
     worldOver: (state, outcome, now, random, events) => apply(state,
       rules.advance(state.game.state, { seats: seatsOf(state), now, random, outcome: plain(outcome, `${id}: outcome`) }),
       now, events, { fresh: true }),
+    // In the middle of a round, which goes on: its stage stays.
+    worldTold: (state, told, now, random, events) => apply(state,
+      rules.told(state.game.state, { seats: seatsOf(state), now, random, told }), now, events),
 
     act(state, player, { stage, action: name, fields: given = {} }, now, random, events) {
       const refuse = (status, code) => ({ ok: false, status, code })

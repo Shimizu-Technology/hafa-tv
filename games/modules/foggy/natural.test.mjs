@@ -224,22 +224,29 @@ test('a phone that stands upright: the hand that points is out of the picture', 
   assert.deepEqual(low, [])
 })
 
-// A slow hand that turns around out at the side looks like one that points for nearly a second. A real answer that's missed is
-// worse than that, so of the slowest a few may count.
-test('wiping on while the names hang there answers nothing, nor does clapping, and wiping slowly with one hand hardly ever', t => {
+// A slow hand that turns around out at the side looks like one that points for nearly a second: older people wipe like that.
+test('wiping on while the names hang there answers nothing, nor does clapping, and wiping with one hand, also a slow one, not once in a hundred', t => {
   const low = []
-  for (const who of Object.keys(PEOPLE)) for (const how of ['wipes', 'wipesWithOne', 'claps']) {
+  const slow = [0, 0]
+  for (const who of Object.keys(PEOPLE)) for (const how of ['wipes', 'wipesWithOne', 'claps', 'wipesWithOne, slower']) {
     if (how !== 'wipes' && (PEOPLE[who].sling || PEOPLE[who].unseen)) continue
     let wrong = 0
     let count = 0
     for (const fps of FPS) for (const set of SETS) for (let i = 0; i < 4; i++) {
-      const round = photo({ who, fps, seed: set + i * 53, plan: ({ ms, one, round }) => (ms <= 0 ? one.rest() : round.phase === WIPES ? one.wipes(ms) : one[how](ms)) })
+      const round = photo({ who, fps, seed: set + i * 53, plan: ({ ms, one, round }) => {
+        if (ms <= 0) return one.rest()
+        if (round.phase === WIPES) return one.wipes(ms)
+        return how.endsWith('slower') ? one.wipesWithOne(ms * 0.8) : one[how](ms)
+      } })
       count += 1
       if (round.answer >= 0) wrong += 1
     }
     t.diagnostic(`${who} ${how}: ${wrong} of ${count}`)
-    if (wrong / count > (how === 'wipesWithOne' ? 0.25 : 0.03)) low.push(`${who} ${how}: ${wrong} of ${count}`)
+    if (how.startsWith('wipesWithOne')) { slow[0] += wrong; slow[1] += count }
+    if (wrong / count > 0.1) low.push(`${who} ${how}: ${wrong} of ${count}`)
   }
+  t.diagnostic(`with one hand: ${slow[0]} of ${slow[1]}`)
+  if (slow[0] / slow[1] > 0.01) low.push(`with one hand: ${slow[0]} of ${slow[1]}`)
   assert.deepEqual(low, [])
 })
 

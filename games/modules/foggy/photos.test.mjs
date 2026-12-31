@@ -8,7 +8,7 @@ import { helloThen, openCamera, playBodyRound } from '../../test-body.mjs'
 import { AT_HOME, GAMES } from '../../far/list.mjs'
 import { PHOTOS } from './bench.test.mjs'
 import bot from './bot.test.mjs'
-import { SHOWS } from './rules.mjs'
+import { ASKS, SHOWS, WIPES } from './rules.mjs'
 
 const folder = new URL('.', import.meta.url)
 const a = helloThen(bot.person(0, 1))
@@ -49,14 +49,26 @@ test('the TV has one photo at a time, only while it is played, and never says wh
     assert.deepEqual(panel.photos.map(({ name }) => name), row.map(({ name }) => name))
     assert.ok(!JSON.stringify(panel).includes('made-up') || JSON.stringify(panel).split('made-up').length === 2, 'one id, and none of the row')
     if (photo) {
-      assert.deepEqual(Object.keys(panel).filter(key => /name|answer|right/i.test(key)), [])
-      assert.equal(panel.choices.length, 2)
-      assert.equal(new Set(panel.choices).size, 2)
-      assert.ok(panel.choices.includes(photo.name))
-      firsts += panel.choices[0] === photo.name ? 1 : 0
+      assert.deepEqual(Object.keys(panel).filter(key => /name|answer|right|choice/i.test(key)), [])
+      assert.ok(!JSON.stringify({ ...panel, photos: [] }).includes(photo.name))
       assert.ok(!row.some(({ id }) => id === photo.id), 'never the same one twice')
     }
-    playBodyRound(t, { a, seed: n + 1 })
+    let views = 0
+    let was = JSON.stringify(panel)
+    playBodyRound(t, { a, seed: n + 1, onStep([, , , , show]) {
+      if (!photo) return
+      const { panel: now } = t.view()
+      if (JSON.stringify(now) !== was) { views += 1; was = JSON.stringify(now) }
+      if (show[0] === WIPES) return assert.equal(now.choices, undefined, 'the two names come with the signs')
+      if (!now.choices) return assert.equal(show[0], ASKS)
+      assert.deepEqual(Object.keys(now).filter(key => /name|answer|right/i.test(key)), [])
+      assert.equal(new Set(now.choices).size, 2)
+      assert.ok(now.choices.includes(photo.name))
+      if (show[0] === SHOWS) return
+      assert.equal(now.photoId, photo.id, 'the same photo, and the same round')
+    } })
+    if (photo) assert.equal(views, 1, 'one more view for each photo')
+    firsts += photo?.choices[0] === photo?.name && photo ? 1 : 0
   }
   assert.ok(firsts > 0 && firsts < 6, `on both sides: ${firsts}`)
   assert.equal(t.tv().photoId, undefined, 'and none in the rest')
@@ -100,6 +112,38 @@ test('a new name for the person on it, or for the wrong answer, takes it away to
   t.photos(PHOTOS.map(photo => (photo.name === wrong ? { ...photo, name: 'Somebody Else' } : photo)))
   assert.equal(t.view().panel.photoId, undefined)
   assert.ok(!JSON.stringify(t.view()).includes(wrong) && id)
+})
+
+test('a photo that gets another name, or is of something else now, is gone, also when another one has the name it had', async () => {
+  for (const change of [{ name: 'Somebody Else' }, { kind: 'place' }]) for (const during of [WIPES, ASKS]) {
+    const t = await begin()
+    const { id, name, kind } = t.state().foggy.photo
+    const twin = { ...PHOTOS[0], id: 'made-up-twin', name, kind }
+    t.photos([...PHOTOS, twin])
+    assert.equal(t.view().panel.photoId, id, 'another one of the same person changes nothing')
+    let isDone = false
+    playBodyRound(t, { a, onStep([, , , , show]) {
+      if (isDone || show[0] !== during || (during === ASKS && !t.view().panel.choices)) return
+      isDone = true
+      t.photos([...PHOTOS.map(photo => (photo.id === id ? { ...photo, ...change } : photo)), twin])
+      const { panel } = t.view()
+      assert.deepEqual([panel.photoId, panel.choices], [undefined, undefined], JSON.stringify(change))
+    } })
+    assert.ok(isDone)
+    assert.notEqual(t.state().foggy.photo.id, id)
+    assert.equal(t.state().foggy.part, 0)
+  }
+})
+
+test('a photo in the row that gets another name is out of it, also when another one has the name it had', async () => {
+  const t = await begin()
+  playBodyRound(t, { a })
+  const [{ id, name, kind }] = t.state().foggy.row
+  const twin = { ...PHOTOS[0], id: 'made-up-twin', name, kind }
+  t.photos([...PHOTOS, twin])
+  assert.equal(t.view().panel.photos.length, 1)
+  t.photos([...PHOTOS.map(photo => (photo.id === id ? { ...photo, name: 'Somebody Else' } : photo)), twin])
+  assert.deepEqual(t.view().panel.photos, [])
 })
 
 test('all photos taken away in the middle: a kind end, no photo and no name anywhere', async () => {

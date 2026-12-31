@@ -102,6 +102,12 @@ export function openRound(roomState, seed) {
     scene,
     // What this player's phone may know of the round right now, as JSON: 'null' or a few numbers. Throws on anything else.
     note: id => (live.note ? noteText(live.note(world, id)) : 'null'),
+    // What the room has to hear now, in the middle of the round: a whole number, or null for nothing.
+    tell() {
+      const told = live.tell ? live.tell(world) : null
+      if (told !== null && !Number.isInteger(told)) throw new TypeError('what a live round tells the room is null or a whole number')
+      return told
+    },
   }
 }
 
@@ -174,7 +180,7 @@ const processorMs = () => {
 // tv:     { here(), unsent(), send(event, json), drop() }   the one TV stream. unsent() is bytes still waiting here
 // others: { here(), send(event, json) }   whoever watches besides the TV, all of them at once. No round waits for them
 // phones: { send(id, json) }   a note for one player's phone. False when it can't be written now
-// finish: takes the room's `world` command
+// finish: takes the room's `world` command, at the end and when a game's tell() has something new
 // noteProblem(game, error)     a game's note() threw or was no note: said once for each game, and the round goes on
 export function createLiveClock({
   now, processorTime = processorMs, random, tv, others = { here: () => false }, phones = { send: () => false }, finish, noteProblem = () => {}, autoTimer = true,
@@ -190,6 +196,7 @@ export function createLiveClock({
   let lost = 0
   let lastTickAt = 0
   let heavySteps = 0
+  let told = null // What the room has heard of this round so far.
   let waited = 0
   let farFramesDue = 0
   let shown = null // The step the TV has seen. null: it needs a scene.
@@ -313,6 +320,7 @@ export function createLiveClock({
       lost = 0
       lastTickAt = time
       heavySteps = 0
+      told = null
       waited = 0
       farFramesDue = 0
       shown = null
@@ -367,6 +375,7 @@ export function createLiveClock({
     const time = now()
     const { stage: playing } = round ?? {}
     let ending = null
+    let news = null
     if (round) {
       const livedAt = lived(time)
       // The TV's stream is gone: the round waits for it, for so long in all, and then goes on without it.
@@ -379,6 +388,7 @@ export function createLiveClock({
         guard(() => {
           const outcome = step(time, livedAt)
           if (outcome !== null) ending = { type: 'world', stage: playing, outcome }
+          else news = round.tell()
         })
       }
     }
@@ -389,7 +399,13 @@ export function createLiveClock({
     if (ending) {
       round = null
       finish(ending)
-    } else tellPhones(time)
+    } else {
+      if (news !== null && news !== told) {
+        told = news
+        finish({ type: 'world', stage: playing, told: news })
+      }
+      tellPhones(time)
+    }
     schedule()
   }
 

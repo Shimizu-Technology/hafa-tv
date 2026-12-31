@@ -200,6 +200,7 @@ export function simulateOne({ id, module, bot, photos = [] }, { players, seed, s
     let picture = JSON.parse(round.scene().json)
     let shown = 0
     let outcome = null
+    let told = null
     const scan = json => {
       const sent = readView(JSON.parse(json))
       for (const secret of secretsNow()) {
@@ -232,6 +233,12 @@ export function simulateOne({ id, module, bot, photos = [] }, { players, seed, s
         const { s = picture.s, f } = JSON.parse(next.json)
         picture = { s, f }
         shown = round.tick
+      }
+      const news = outcome === null ? round.tell() : null
+      if (news !== null && news !== told) {
+        told = news
+        const heard = step({ type: 'world', stage: round.stage, told })
+        if (!heard.ok) throw new Error(`what the round told was refused with "${heard.code}"`)
       }
       somethingElse()
       if (state().status !== 'playing' || state().stageNumber !== round.stage) return

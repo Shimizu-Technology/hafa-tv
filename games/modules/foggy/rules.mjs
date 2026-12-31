@@ -8,9 +8,11 @@
 // Every photo is a live round of its own, because only the room knows photos and it says which one may be on the TV. So the
 // room's state keeps step 'play' for all of them, and `foggy` in it says how far they are. What must hold:
 // - Only the TV's view has a `photoId`, never more than the one of now, and only while it's played.
-// - Names are in the TV's view only: the two to choose from, and those that have been shown. Which of the two is right is
-//   not in it. A frame says that with a 0 or a 1, once it's been answered. A frame, a world and a phone never have a name.
-// - A photo that's taken away is out of the view at once, also from the row at the end, and the round goes on with another.
+// - Names are in the TV's view only: the two to choose from, once it's time to, and those that have been shown. Which of the
+//   two is right is not in it. A frame says that with a 0 or a 1, once it's been answered. A frame, a world and a phone never
+//   have a name.
+// - A photo that's taken away or called something else is out of the view at once, also from the row at the end, and the
+//   round goes on with another.
 
 import { CENTRES, bodyGame, follow } from '../../body/body.mjs'
 import { gameNameKey } from '../../../game-names.mjs'
@@ -44,8 +46,10 @@ const newTally = () => ({ score: 0, each: [0, 0], shown: 0, known: 0, quick: 0 }
 const newPerson = () => ({
   seenAt: -Infinity, joints: null, same: 0, torsos: [], torso: 0,
   from: [], // Where each of WIPERS was when it last wiped.
-  hasAll: false, hands: [], bodies: [], home: [0, 0], free: [0, 0, 0], space: [null, null], aim: 0,
-  spots: [null, null], over: [-Infinity, -Infinity], // When they were last over to the left and to the right.
+  hasAll: false, hands: [], ways: [], arm: null, held: null, bodies: [], home: [0, 0], free: [0, 0, 0], space: [null, null], aim: 0,
+  // `ways`: how far over each hand was in every picture so far. `arm`: the hand they answer with, or null for a lean,
+  // and `held`: since when.
+  over: [-Infinity, -Infinity], // When they were last over to the left and to the right.
 })
 
 // `right` is where the right name hangs, 0 or 1. The names themselves stay in the room.
@@ -85,6 +89,7 @@ function look(round, one, i, place) {
   const hands = [0, 1].map(side => own(handOf(place.points, side, torso)))
   const elbows = [3, 4].map(joint => own(place.points[joint]))
   one.hands = [...one.hands.filter(([at]) => at > place.seenAt - OTHER[0]), [place.seenAt, ...hands]]
+  one.ways.push([place.seenAt, ...[1, 2].map(n => calmed(one.hands.slice(-3).map(at => at[n]).filter(Boolean))[0])])
   one.bodies = [...one.bodies.filter(([at]) => at > place.seenAt - TREND_MS), [place.seenAt, overOf(place)[0]]]
   return { ms, points: place.points, shoulders, torso, hands, elbows }
 }
@@ -108,13 +113,18 @@ const ACROSS = [42, 26] // or so far on the other side of it,
 const LEVEL = [-110, 140] // about as high as they are. The names hang low, so many point down.
 const STILL = [48, 75] // And still, and to stay an answer. A hand that wipes isn't.
 const OTHER = [900, 45] // Nor is it an answer while the other one still wipes, however slowly.
-// It stays in one spot, so large and for so many ms: a slow hand that wipes only passes by. Larger for one that trembles.
-const SPOT = { size: 26, least: 32, most: 60, ms: 170 }
 const TREMBLES = 14 // Most hands do, so much. STILL and OTHER are for those, and 1.2 times larger for every bit more.
 const RESTS = 85 // As low as this it rests, and may tremble as it likes.
 const HANGS = [0.85, 0.65] // Less far out than this for how low it is, and it only hangs.
 const MOVED = 60
-const BUSY = 110 // So far in TREND_MS: that arm wipes.
+const BUSY = 110 // So far in TREND_MS: that arm wipes. Or as slowly as in OTHER.
+// A slow hand turns around at the side for as long as one that points stays there. So one that's no further out than it was
+// so many ms before has to be really still at the end, and fills more slowly the slower it was: at full speed from so far
+// in a second.
+const FURTHER = { by: 45, before: 700, for: 700 }
+const FIRM = { ms: 900, by: 30, lapse: 500 }
+const SLOW = { ms: 2_500, each: 240, pace: 130, least: 0.5 }
+const ALMOST = 0.95 // So full it waits for that.
 const TURN = [[27, 23], [62, 60]] // A lean and a step together, and a lean, more than before. Whoever is wiping has to mean it more.
 const SWAY = [300, 42] // And held: who sways more than this in so many ms doesn't mean anything yet.
 const BACK = 1_200 // Nor does somebody who was over on the other side so shortly ago: they sway.
@@ -156,17 +166,6 @@ function trembleOf(hands, n) {
 
 const moreFor = (one, n) => (trembleOf(one.hands, n) - TREMBLES) * 1.2
 
-// Whether a hand stays where it is, its trembling left out.
-function isInSpot(one, n, hand) {
-  const was = one.spots[n]
-  const share = was ? 1 - Math.exp(-(one.seenAt - was.at) / 400) : 1
-  const now = was ? was.now.map((by, k) => by + (hand[k] - by) * share) : hand
-  const box = was ? [Math.min(was.box[0], now[0]), Math.min(was.box[1], now[1]), Math.max(was.box[2], now[0]), Math.max(was.box[3], now[1])] : []
-  const stays = was && Math.hypot(box[2] - box[0], box[3] - box[1]) <= Math.max(SPOT.least, Math.min(SPOT.most, SPOT.size + trembleOf(one.hands, n)))
-  one.spots[n] = { at: one.seenAt, now, box: stays ? box : [...now, ...now], since: stays ? was.since : one.seenAt }
-  return one.seenAt - one.spots[n].since >= SPOT.ms
-}
-
 // Whether that arm still wipes, however slowly.
 function isBusy(one, n) {
   const seen = one.hands.map(at => at[1 + n]).filter(Boolean)
@@ -178,6 +177,7 @@ const isLikeOther = (hand, other, own) => Boolean(other) && other[1] < RESTS && 
 
 function pointsTo(round, one, i, seen, body) {
   const { elbows } = seen
+  const isAlone = round.people === 1 || one.hasAll
   const hands = seen.hands.map((hand, side) => hand && calmed(one.hands.slice(-3).map(at => at[1 + side]).filter(Boolean)))
   // An arm that only hangs is beside whoever leans the other way.
   const isOut = hands.map((hand, side) => {
@@ -189,15 +189,15 @@ function pointsTo(round, one, i, seen, body) {
     if (!hand) return 0
     const own = side * 2 - 1
     const moved = hasMoved(one, side, hand)
-    const isThere = isInSpot(one, side, hand)
     const isLevel = hand[1] >= LEVEL[0] && hand[1] <= LEVEL[1]
     // Over their own chest, for somebody with one arm. Next to somebody nobody reaches there, and an arm in a sling goes
     // along with whoever leans.
-    const isAcross = isLevel && round.people === 1 && body === 0 && hand[0] * own <= -ACROSS[one.aim === -own ? 1 : 0] && elbows[side] && elbows[side][0] * own <= 30
+    const isAcross = isLevel && isAlone && body === 0 && hand[0] * own <= -ACROSS[one.aim === -own ? 1 : 0] && elbows[side] && elbows[side][0] * own <= 30
     const way = fresh(one, side, isLevel && isOut[side] ? own : isAcross ? -own : 0)
-    return moved && isThere && travel(one.hands, side) <= STILL[way !== 0 && one.aim === way ? 1 : 0] + moreFor(one, side) && !isBusy(one, 1 - side) && !(isOut[side] && isLikeOther(hand, hands[1 - side], own)) ? way : 0
+    return moved && travel(one.hands, side) <= STILL[way !== 0 && one.aim === way ? 1 : 0] + moreFor(one, side) && !isBusy(one, 1 - side) && !(isOut[side] && isLikeOther(hand, hands[1 - side], own)) ? way : 0
   })
-  if (round.people === 2) return ways[i] === i * 2 - 1 && !isOut[1 - i] ? ways[i] : 0
+  one.arm = isAlone ? (ways[0] !== 0 ? 0 : 1) : i
+  if (!isAlone) return ways[i] === i * 2 - 1 && !isOut[1 - i] ? ways[i] : 0
   return isOut[0] && isOut[1] ? 0 : ways[0] + ways[1] === 0 ? 0 : ways[0] || ways[1]
 }
 
@@ -206,7 +206,7 @@ function pointsTo(round, one, i, seen, body) {
 const overOf = ({ side, lean }) => [side + lean / 2, lean]
 
 function leansTo(one, place) {
-  const isWiping = [0, 1].some(n => travel(one.hands, n) > BUSY)
+  const isWiping = [0, 1].some(n => travel(one.hands, n) > BUSY || isBusy(one, n))
   const [over, lean] = overOf(place).map((by, k) => (by - one.home[k]) / TURN[isWiping ? 1 : 0][k])
   const most = Math.abs(over) >= Math.abs(lean) ? over : lean
   const way = fresh(one, 2, Math.abs(most) >= 1 ? Math.sign(most) : 0)
@@ -222,10 +222,13 @@ const nearLine = (round, place) => {
 }
 
 function aimOf(round, one, i, place, seen) {
-  const isNear = nearLine(round, place)
+  const isNear = !one.hasAll && nearLine(round, place)
   const body = leansTo(one, place)
   const way = pointsTo(round, one, i, seen, body)
   const aim = isNear || (way !== 0 && body !== 0 && way !== body) ? 0 : way || body
+  if (way === 0 || body !== 0) one.arm = null
+  else if (one.held?.arm === one.arm && one.held.way === way && one.seenAt - one.held.at <= FIRM.lapse) one.held.at = one.seenAt
+  else one.held = { arm: one.arm, way, from: one.seenAt, at: one.seenAt }
   // Where they stand anyway is no answer, as long as it isn't far from the middle. Once the names hang there it's learnt
   // slowly, or a small lean would be where they stand before it's an answer.
   if (round.phase === WIPES || aim === 0) {
@@ -234,6 +237,35 @@ function aimOf(round, one, i, place, seen) {
     one.home = overOf(place).map((by, k) => Math.max(-HOME, Math.min(HOME, one.home[k] + (by - one.home[k]) * share)))
   }
   return round.phase === ASKS && seen.at >= round.since ? aim : 0
+}
+
+// Whether the hand they point with has been further out lately than it ever was while it wiped.
+function isFurther({ arm, aim, ways, held, seenAt }) {
+  const outs = ways.filter(at => !Number.isNaN(at[1 + arm])).map(at => [at[0], at[1 + arm] * aim])
+  const before = outs.filter(([at]) => at < held.from - FURTHER.before).map(([, x]) => x)
+  const now = outs.filter(([at]) => at > seenAt - FURTHER.for).map(([, x]) => x)
+  return before.length > 0 && now.reduce((sum, x) => sum + x, 0) / now.length > Math.max(...before) + FURTHER.by
+}
+
+// Or whether it has hardly moved: each third of that time in the same place.
+function isStill(one) {
+  const seen = one.hands.filter(([at]) => at > one.seenAt - FIRM.ms).map(at => at[1 + one.arm]).filter(Boolean)
+  if (seen.length < 3) return false
+  const parts = [0, 1, 2].map(k => calmed(seen.slice(Math.floor(k * seen.length / 3), Math.floor((k + 1) * seen.length / 3))))
+  const size = k => Math.max(...parts.map(at => at[k])) - Math.min(...parts.map(at => at[k]))
+  return Math.hypot(size(0), size(1)) <= FIRM.by
+}
+
+// And how fast it was before it was there, on the way over and back, as a share. A look now and then, or trembling would count.
+function paceOf({ arm, ways, held }) {
+  const end = held.from
+  const seen = []
+  for (const [at, ...x] of ways) {
+    if (at < end - SLOW.ms || at > end || Number.isNaN(x[arm]) || at - (seen.at(-1)?.[0] ?? -Infinity) < SLOW.each) continue
+    seen.push([at, x[arm]])
+  }
+  const all = seen.slice(1).reduce((sum, [, x], k) => sum + Math.abs(x - seen[k][1]), 0)
+  return seen.length < 2 ? SLOW.least : Math.max(SLOW.least, Math.min(1, all / (seen.at(-1)[0] - seen[0][0]) * 1_000 / SLOW.pace))
 }
 
 // It fills while they hold it and runs out while they don't, so a picture or two that are wrong decide nothing. Two of them:
@@ -249,7 +281,9 @@ function fill(round, places) {
   const toZero = by => { round.meter = Math.sign(round.meter) * Math.max(0, Math.abs(round.meter) - by) || 0 }
   if (!isOne) return toZero(ms)
   if (round.meter * ways[0] < 0) return toZero(ms * 2)
-  round.meter += ways[0] * ms * (ways.length === here.length ? 1 : 0.5)
+  const unsure = here.filter(one => one.aim !== 0 && one.arm !== null && !isFurther(one))
+  round.meter += ways[0] * ms * (ways.length === here.length ? 1 : 0.5) * Math.min(1, ...unsure.map(paceOf))
+  if (!unsure.every(isStill)) round.meter = ways[0] * Math.min(Math.abs(round.meter), HOLD_MS * ALMOST)
 }
 
 // ---------------------------------------------------------------- step by step
@@ -340,18 +374,18 @@ const game = bodyGame({
 export const checkPhotos = hasEnough
 export const photosNeeded = whatIsMissing
 
-// Only while it's played, and only what's in the list now.
+// Only while it's played, and only what's in the list now. The two names come when the signs for them do.
 function ofPhotos({ step, foggy }) {
   if (step !== 'play') return { photos: [] }
-  const { photo, serial, part, total, row } = foggy
+  const { photo, asks, serial, part, total, row } = foggy
   return {
-    ...(photo ? { photoId: photo.id, photoStep: 4, kind: photo.kind, choices: photo.choices } : {}),
+    ...(photo ? { photoId: photo.id, photoStep: 4, kind: photo.kind, ...(asks ? { choices: photo.choices } : {}) } : {}),
     serial, part, total,
     photos: row.map(({ serial: n, name, known }) => ({ serial: n, name, known })),
   }
 }
 
-const start0 = { total: 0, part: 0, serial: 0, photo: null, gone: false, going: false, spent: 0, tally: newTally(), sizes: null, usedIds: [], lowKindUsed: [], row: [] }
+const start0 = { total: 0, part: 0, serial: 0, photo: null, asks: false, gone: false, going: false, spent: 0, tally: newTally(), sizes: null, usedIds: [], lowKindUsed: [], row: [] }
 
 // The next photo, or null. Photo Reveal's own choice of the answer and of the one wrong name for two.
 function deal(foggy, random) {
@@ -359,7 +393,7 @@ function deal(foggy, random) {
   if (!drawn) return null
   const { id, kind, name } = drawn.photo
   const next = {
-    ...foggy, serial: foggy.serial + 1, gone: false,
+    ...foggy, serial: foggy.serial + 1, asks: false, gone: false,
     photo: { id, kind, name, choices: drawn.littleChoices },
     usedIds: [...foggy.usedIds, id], lowKindUsed: drawn.nextLowKindUsed,
     eveningUsed: [...foggy.eveningUsed.filter(other => other !== id), id],
@@ -394,7 +428,7 @@ export function advance(state, args) {
   const tally = outcome.result ?? foggy.tally
   // A photo that nobody was shown the name of is played again, with another one.
   const isRow = part === null
-  const row = judged && foggy.photo ? [...foggy.row, { serial: foggy.serial, id: foggy.photo.id, name: foggy.photo.name, known: tally.known > foggy.tally.known }] : foggy.row
+  const row = judged && foggy.photo ? [...foggy.row, { serial: foggy.serial, id: foggy.photo.id, kind: foggy.photo.kind, name: foggy.photo.name, known: tally.known > foggy.tally.known }] : foggy.row
   const next = { ...foggy, photo: null, gone: false, row, tally, sizes, spent, going: foggy.going || going, part: foggy.part + (judged ? 1 : 0) }
   // A line that's down just now is no reason to stop: the next photo waits for them as this one would have.
   const goesOn = ['done', 'time'].includes(outcome.why) && !state.closed && seats.some(({ id }) => id === state.camera)
@@ -424,14 +458,20 @@ export function photos(state, { photos: list }) {
   if (state.step === 'over') return { state }
   const pool = normalizePhotos(list)
   const { photo, row } = state.foggy
+  // Still there, and still the same one: another photo may have the name this one had.
+  const isSame = was => pool.some(({ id, kind, name }) => id === was.id && kind === was.kind && gameNameKey(name) === gameNameKey(was.name))
   const names = new Set(photo ? pool.filter(({ kind }) => kind === photo.kind).map(({ name }) => gameNameKey(name)) : [])
-  const isGone = photo !== null && (!pool.some(({ id }) => id === photo.id) || !photo.choices.every(name => names.has(gameNameKey(name))))
+  const isGone = photo !== null && (!isSame(photo) || !photo.choices.every(name => names.has(gameNameKey(name))))
   const next = {
     ...state,
-    foggy: { ...state.foggy, pool, row: row.filter(({ id }) => pool.some(other => other.id === id)), ...(isGone ? { photo: null, gone: true } : {}) },
+    foggy: { ...state.foggy, pool, row: row.filter(isSame), ...(isGone ? { photo: null, gone: true } : {}) },
   }
   return { state: state.step === 'play' || hasEnough(list).ok ? next : toEnd(next) }
 }
+
+// It's time to choose: the round says so, and only then the two names go to the TV.
+export const tell = state => (state.kind === 'play' && state.round.phase === ASKS ? 1 : null)
+export const told = state => ({ state: state.step === 'play' && state.foggy.photo ? { ...state, foggy: { ...state.foggy, asks: true } } : state })
 
 export function finished(state, args) {
   const end = game.finished(state, args)

@@ -139,6 +139,33 @@ test('two of them: together in one second, one alone in two, against each other 
   assert.ok(alone > 900 && alone < 1_500, `${alone}: nobody waits for one who isn't there`)
 })
 
+test('whoever is left alone points to either name, with either hand, from where they stand, and has the whole window', () => {
+  for (const i of [0, 1]) for (const way of [-1, 1]) for (const across of [false, true]) {
+    const centre = CENTRES[2][i]
+    const both = how => (i === 0 ? [how, null] : [null, how])
+    const { round, go } = table({ people: 2, right: way > 0 ? 1 : 0 })
+    go(1_000, {}, {})
+    while (round.phase === WIPES) go(STEP_MS, ...both({}))
+    go(300, ...both({}))
+    assert.ok(round.each[i].hasAll)
+    const out = across ? 80 : 165
+    const hand = [centre + way * out, 200]
+    const side = across ? -way : way // Over their own chest it's the hand of the other side.
+    go(HOLD_MS + 1_400, ...both({
+      [side < 0 ? 'left' : 'right']: hand,
+      ...(across ? { elbows: side < 0 ? [[centre - 25, 255]] : [undefined, [centre + 25, 255]] } : {}),
+    }))
+    assert.deepEqual([round.phase, round.answer], [SHOWS, way > 0 ? 1 : 0], `place ${i}, ${way}, ${across ? 'across' : 'out'}`)
+  }
+})
+
+test('next to somebody else an arm that points inwards says nothing, for it may only reach over', () => {
+  const { round, go, asked } = table({ people: 2 })
+  asked()
+  go(3_000, { right: [270 + 165, 200] }, {})
+  assert.equal(round.meter, 0)
+})
+
 test('the less is wiped the more it is worth, and who has seen nothing gets one', () => {
   assert.deepEqual([0, 0.19, 0.25, 0.45, 0.5, 0.7, 0.9].map(starsFor), [1, 1, 5, 5, 4, 3, 2])
 })

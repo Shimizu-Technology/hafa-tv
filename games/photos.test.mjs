@@ -246,7 +246,7 @@ test('Foggy Photo, played in front of a camera: one photo for the TV alone, two 
   const { photo, panel } = house.screen.view
   assert.deepEqual([panel.photoId, photo.step], [photo.id, 4])
   assert.equal(String((await house.picture(photo.src)).bytes), String(pictureOf(first.id, 4)))
-  assert.equal(panel.choices.length, 2)
+  assert.equal(panel.choices, undefined, 'and no names yet')
   assert.ok(!/"(name|answer|right)"/.test(JSON.stringify(panel)), 'which of the two it is, the TV is not told')
   // The phone's own door has no pictures.
   assert.equal((await call(house.games.origin, photo.src, { method: 'GET', headers: { Cookie: house.phone.cookie } })).status, 404)

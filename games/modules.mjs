@@ -201,6 +201,7 @@ export async function loadModule(dir, folder) {
   ]
   for (const name of needed) must(typeof rules[name] === 'function', 'bad-rules', `rules.mjs must export ${name}()`)
   must(manifest.kind !== 'live' || ['undefined', 'function'].includes(typeof rules.note), 'bad-rules', 'note must be a function')
+  must(manifest.kind !== 'live' || (typeof rules.tell === typeof rules.told && ['undefined', 'function'].includes(typeof rules.tell)), 'bad-rules', 'tell and told must both be functions, or neither')
   must(rules.body?.sit === manifest.body?.sit, 'bad-rules', 'game.json and the bodyGame() of rules.mjs must say the same about sitting, and rules.mjs must export body')
   if (manifest.body) {
     const code = file => String(bytes.get(file)).replace(/\/\*[^]*?\*\/|(?<!:)\/\/.*/g, '') // What's in a comment sets nothing up.
