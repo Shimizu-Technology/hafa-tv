@@ -4,7 +4,7 @@
 import { randomBytes } from 'node:crypto'
 import { isFar } from './far/seat.mjs'
 import { createLiveClock } from './live/world.mjs'
-import { cameraSeat, createMirror } from './mirror-picture.mjs'
+import { cameraSeat, createMirror, takesLargePicture } from './mirror-picture.mjs'
 import { createPasses } from './passes.mjs'
 import { createPhotoNames } from './photo-names.mjs'
 
@@ -855,14 +855,21 @@ export function createRoomHub({
   }
 
   // The camera's picture, or without `bytes` only whether it would be taken.
-  function takeMirror(tokenHash, ask, bytes = null) {
+  function takeMirror(tokenHash, ask, bytes = null, pose = null) {
     if (!room) return { ok: false, status: 410, code: 'room-closed' }
     const check = checkPlayerConnection(tokenHash, ask.connection)
     if (!check.ok) return check
-    const code = mirror.refuse(room.getState(), check.player, ask)
+    const state = room.getState()
+    const code = mirror.refuse(state, check.player, ask)
     if (code) return { ok: false, status: 409, code }
-    if (bytes) mirror.keep(check.player, ask, bytes)
-    return { ok: true, status: 200 }
+    const large = takesLargePicture(state)
+    if (bytes && large !== Boolean(pose)) return { ok: false, status: 409, code: 'old-round' }
+    if (large) {
+      mirror.check(state)
+      if (mirror.waiting()) return { ok: false, status: 429, code: 'picture-wait' }
+    }
+    if (bytes) mirror.keep(check.player, ask, bytes, pose)
+    return { ok: true, status: 200, large }
   }
 
   function mirrorOff(tokenHash, ask) {

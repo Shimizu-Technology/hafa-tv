@@ -7,11 +7,12 @@ import test from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { startFixtureServer } from './fixture-server.mjs'
 import { HOST, call, startTvServer, until } from './live/tv-server.mjs'
-import { MIRROR_MAX_BYTES, MIRROR_PER_SEC_LIMIT, MIRROR_QUIET_MS, cleanPicture, createMirror, readSendAddress, readTvAddress } from './mirror-picture.mjs'
+import { LARGE_PICTURE_MAX_BYTES, MIRROR_MAX_BYTES, MIRROR_PER_SEC_LIMIT, MIRROR_QUIET_MS, cleanPicture, createMirror, readPicturePose, readSendAddress, readTvAddress } from './mirror-picture.mjs'
 import { MODULES_DIR, SAMPLES_DIR } from './modules.mjs'
 import { DEFAULT_AVATARS } from './packs.mjs'
 import { createTvScreenController } from './screen.mjs'
 import { openBrowser } from './test-browser.mjs'
+import { newCamera, PEOPLE } from './test-body.mjs'
 import { makePicture, part } from './test-pictures.mjs'
 
 const ELSEWHERE = '192.0.2.1' // Where phones over Tailscale would come from. In these tests every phone is at home.
@@ -327,6 +328,128 @@ test('a body game has the same camera: its seat sends the picture and the long n
   assert.deepEqual([await code(camera.picture()), await numbers(camera)], [[409, 'not-camera'], [409, 'not-camera']])
 })
 
+const largePose = [133, 50, ...newCamera()(PEOPLE.stand()).slice(10, 36), ...Array(26).fill(-1)]
+const largeHeaders = { 'X-Hafa-Pose': largePose.join(',') }
+const codeOf = async reply => { const { status, data } = await reply; return [status, data?.error] }
+
+test('only a declared game takes a large JPEG, with a bounded same-capture outline', LIMIT, async t => {
+  const house = await openHouse(t, { game: 'reach' })
+  const wide = makePicture({ width: 640, height: 480 })
+  const tall = makePicture({ width: 480, height: 640 })
+  assert.ok(wide.length < MIRROR_MAX_BYTES, 'test the dimensions apart from the byte limit')
+  for (const jpeg of [wide, tall]) {
+    assert.equal(cleanPicture(jpeg), null)
+    assert.deepEqual(cleanPicture(jpeg, true), jpeg)
+    assert.deepEqual(await codeOf(house.camera.picture(jpeg, { headers: largeHeaders })), [400, 'invalid-picture'])
+  }
+  assert.equal(cleanPicture(makePicture(), true), null)
+  const middle = makePicture({ beside: [part(0xfe, Buffer.alloc(MIRROR_MAX_BYTES))] })
+  assert.deepEqual(await codeOf(house.camera.picture(middle)), [413, 'body-too-large'])
+  await house.show()
+  for (const header of [undefined, '1,2,3', largePose.with(0, 0).join(','), largePose.with(1, 751).join(','),
+    largePose.with(3, -1).join(','), largePose.with(3, 101).join(','), largePose.with(2, '80.1').join(',')]) {
+    assert.equal(readPicturePose(header), null)
+  }
+  assert.deepEqual(readPicturePose(largeHeaders['X-Hafa-Pose']), { wide: 133, age: 50, joints: largePose.slice(2) })
+})
+
+test('large pictures stay with the signed TV, on the exact pose and the current camera connection', LIMIT, async t => {
+  const house = await openHouse(t, { game: 'silly' })
+  const { camera, other, tv, games, state } = house
+  const far = []
+  games.hub.letFarIn({ watching: () => true, picture: (event, json) => far.push(event, json), note: () => false, published() {}, newRoom() {} })
+  const sized = (shade, beside) => makePicture({ width: 640, height: 480, shade, beside })
+  const first = sized(75, [part(0xe1, 'Exif: synthetic words')])
+  assert.deepEqual(await codeOf(camera.picture(first, { headers: largeHeaders })), [409, 'old-round'], 'setup has no large feed')
+  assert.equal((await camera.act('camera', { on: 'yes' })).status, 200)
+  assert.deepEqual(await codeOf(camera.picture(first, { headers: largeHeaders })), [409, 'old-round'], 'calibration has no large feed')
+  assert.equal((await camera.command({ type: 'skip', stage: state().stageNumber })).status, 200)
+  let input = 0
+  const push = newCamera()
+  const timer = setInterval(() => void camera.post('/api/input', { connection: camera.connection, round: state().stageNumber, n: ++input,
+    button: 0, x: null, y: null, more: push(PEOPLE.stand()) }).catch(() => {}), 55)
+  t.after(() => clearInterval(timer))
+  assert.equal(state().game.state.step, 'play')
+  await until(() => camera.view.panel?.body?.picture === 'large', 'camera capability')
+  assert.equal(other.view.panel?.body?.picture, undefined)
+  assert.deepEqual(await codeOf(other.picture(first, { headers: largeHeaders })), [409, 'not-camera'])
+  assert.deepEqual(await codeOf(other.picture(first, { connection: camera.connection, headers: largeHeaders })), [409, 'replaced'])
+  assert.deepEqual(await codeOf(camera.picture(first)), [400, 'invalid-picture'])
+  assert.deepEqual(await codeOf(camera.picture(Buffer.alloc(LARGE_PICTURE_MAX_BYTES + 1), { headers: largeHeaders })), [413, 'body-too-large'])
+
+  const localCamera = state().players.find(player => player.id === camera.id)
+  assert.deepEqual(games.hub.mirror(localCamera.tokenHash, { connection: camera.connection, round: state().stageNumber, n: 1000 }, first),
+    { ok: false, status: 409, code: 'old-round' }, 'the hub must not commit large bytes without their matching capture')
+
+  const show = async (jpeg, pose = largeHeaders) => {
+    const heard = tv.heard.length
+    assert.equal((await camera.picture(jpeg, { headers: pose })).status, 200)
+    await until(() => tv.heard.length > heard && tv.heard.at(-1).src, 'large picture for this TV')
+    return tv.heard.at(-1)
+  }
+  const one = await show(first)
+  assert.deepEqual(one.joints, largePose.slice(2))
+  assert.equal(one.round, state().stageNumber)
+  assert.equal(one.wide, 133)
+  assert.ok(one.age >= 50)
+  const got = await house.get(one.src)
+  assert.deepEqual(got.bytes, sized(75), 'nothing beside the pixels survives')
+  assert.equal(got.headers['cache-control'], 'no-store')
+  for (const phone of [camera, other]) assert.equal((await call(games.origin, one.src, { method: 'GET', headers: { Cookie: phone.cookie } })).status, 404)
+  assert.equal((await house.get(one.src, { headers: { 'Sec-Fetch-Site': 'cross-site' } })).status, 404)
+
+  const revised = largePose.with(2, 37)
+  const two = await show(sized(140), { 'X-Hafa-Pose': revised.join(',') })
+  const probe = phone => phone.picture(Buffer.alloc(0), { headers: { 'X-Hafa-Picture-Check': '1' } })
+  assert.deepEqual(await codeOf(probe(other)), [409, 'not-camera'])
+  assert.deepEqual(await codeOf(probe(camera)), [429, 'picture-wait'])
+  assert.deepEqual(await codeOf(camera.picture(sized(190), { headers: largeHeaders })), [429, 'picture-wait'])
+
+  await house.isGone(one.src, 'a new JPEG must never be paired with the previous outline')
+  assert.deepEqual(two.joints, revised.slice(2))
+  const nonce = two.src.split('/')[2]
+  for (const text of [camera.sent.join(''), other.sent.join(''), far.join(''), JSON.stringify(house.reports),
+    JSON.stringify(tv.view), JSON.stringify(state(), (_, value) => value instanceof Map ? [...value] : value)]) {
+    assert.doesNotMatch(text, /mirror|Exif: synthetic words|"type":"Buffer"/)
+    assert.ok(!text.includes(nonce))
+  }
+
+  assert.equal((await house.get(two.src)).status, 200)
+  assert.deepEqual(await codeOf(probe(camera)), [200, undefined])
+  assert.deepEqual(await codeOf(camera.picture(sized(90), { headers: { 'X-Hafa-Picture-Check': '1' } })), [400, 'invalid-picture'],
+    'the readiness check cannot carry bytes even when the camera may send a picture')
+  assert.deepEqual(await codeOf(camera.picture(Buffer.alloc(0), {
+    round: state().stageNumber - 1, headers: { 'X-Hafa-Picture-Check': '1' },
+  })), [409, 'old-round'])
+  assert.equal((await house.get(two.src)).status, 200, 'a readiness check does not clear the picture')
+  for (const ms of [50, 150, 300]) {
+    const shot = sized(ms % 127)
+    const waiting = await show(shot)
+    await delay(ms)
+    assert.deepEqual((await house.get(waiting.src)).bytes, shot, `the signed TV gets the picture after ${ms} ms`)
+  }
+  assert.equal((await camera.picture(Buffer.alloc(0))).status, 200, 'Outline only')
+  await house.isGone(two.src, 'the newest went away')
+  await until(() => tv.heard.at(-1).n === 0, 'outline only on the TV')
+  const three = await show(sized(45))
+  assert.equal((await camera.command({ type: 'skip', stage: state().stageNumber })).status, 200)
+  await house.isGone(three.src, 'results have no JPEG')
+  assert.deepEqual(await codeOf(camera.picture(first, { headers: largeHeaders })), [409, 'old-round'])
+})
+
+test('the large picture takes nothing from a shared or unknown network', LIMIT, async t => {
+  for (const sharedPeer of ['127.0.0.1', null]) {
+    const { camera, tv, state } = await openHouse(t, { game: 'silly', sharedPeer })
+    assert.equal((await camera.act('camera', { on: 'yes' })).status, 200)
+    assert.equal((await camera.command({ type: 'skip', stage: state().stageNumber })).status, 200)
+    assert.equal(state().game.state.step, 'play')
+    assert.deepEqual(await codeOf(camera.picture(Buffer.alloc(0), { headers: { 'X-Hafa-Picture-Check': '1' } })), [403, 'home-only'])
+    assert.deepEqual(await codeOf(camera.picture(Buffer.alloc(0))), [403, 'home-only'])
+    assert.deepEqual(await codeOf(camera.picture(makePicture({ width: 640, height: 480 }), { headers: largeHeaders })), [403, 'home-only'])
+    assert.deepEqual(tv.heard, [])
+  }
+})
+
 test('without Pier Run, and in it before anybody is the camera, no phone may send one', LIMIT, async t => {
   const house = await openHouse(t, { begin: false })
   const { camera } = house
@@ -624,8 +747,46 @@ test('a player from far away is never the one who sends it, whatever the game sa
   const mirror = createMirror({ now: () => 0, here: () => true, changed() {}, autoTimer: false })
   assert.equal(mirror.refuse(STATE, PLAYER, ASK), null)
   assert.equal(mirror.refuse(STATE, { ...PLAYER, far: true }, ASK), 'not-camera')
+  const game = { kind: 'silly', state: { camera: PLAYER.id, on: true, step: 'play' } }
+  const large = { ...STATE, game, games: new Map([['silly', { body: { sit: true, mirror: 'large' } }]]) }
+  assert.equal(mirror.refuse(large, PLAYER, ASK), null)
+  assert.equal(mirror.refuse(large, { ...PLAYER, far: true }, ASK), 'not-camera')
+  assert.equal(mirror.off(large, { ...PLAYER, far: true }, ASK), 'not-camera')
   assert.equal(mirror.refuse({ ...STATE, game: { ...STATE.game, kind: 'dots' } }, PLAYER, ASK), 'not-camera')
   assert.equal(mirror.refuse({ ...STATE, status: 'results' }, PLAYER, ASK), 'not-camera')
+})
+
+test('large pictures wait for their exact TV fetch, or 400 ms if the TV misses them', () => {
+  const pose = readPicturePose(largeHeaders['X-Hafa-Pose'])
+  const game = { kind: 'silly', state: { camera: PLAYER.id, on: true, step: 'play' } }
+  const state = { ...STATE, game, games: new Map([['silly', { body: { mirror: 'large' } }]]) }
+  let at = 0
+  const mirror = createMirror({ now: () => at, here: () => true, changed() {}, autoTimer: false, newName: () => 'a' })
+  for (const wait of [50, 150, 300, 400]) {
+    for (let i = 1; i <= 4; i++) {
+      const jpeg = makePicture({ width: 640, height: 480, shade: i * 41 })
+      mirror.keep(PLAYER, { ...ASK, n: i }, jpeg, pose)
+      const { n } = mirror.news()
+      assert.ok(mirror.waiting())
+      assert.equal(mirror.find({ name: 'wrong', number: n }), null)
+      assert.equal(mirror.find({ name: 'a', number: n - 1 }), null)
+      at += wait - 1
+      assert.ok(mirror.waiting())
+      at++
+      if (wait < 400) assert.deepEqual(mirror.find({ name: 'a', number: n }), jpeg)
+      assert.equal(mirror.waiting(), false)
+    }
+    for (const field of ['closed', 'turning']) {
+      const changed = { ...state, game: { ...game, state: { ...game.state, [field]: true } } }
+      mirror.keep(PLAYER, ASK, makePicture(), pose)
+      assert.equal(mirror.refuse(changed, PLAYER, { ...ASK, n: 9 }), 'old-round')
+      mirror.check(changed)
+      assert.equal(mirror.has(), false, field)
+    }
+    mirror.keep(PLAYER, ASK, makePicture(), pose)
+    mirror.check({ ...state, players: [{ ...PLAYER, connectionId: 'replacement' }] })
+    assert.equal(mirror.has(), false, 'a replacement connection clears the JPEG')
+  }
 })
 
 test('every look at the room drops a picture that isn’t the camera’s any more, and after 2 s it goes by itself', t => {
@@ -637,7 +798,7 @@ test('every look at the room drops a picture that isn’t the camera’s any mor
   mirror.keep(PLAYER, ASK, makePicture())
   mirror.check(STATE)
   assert.ok(isThere())
-  t.mock.timers.tick(MIRROR_QUIET_MS - 1)
+  t.mock.timers.tick(1_999)
   assert.ok(isThere())
   t.mock.timers.tick(1)
   assert.ok(!isThere())
@@ -654,7 +815,7 @@ test('every look at the room drops a picture that isn’t the camera’s any mor
   }
   // With a clock that jumped while no timer ran.
   mirror.keep(PLAYER, ASK, makePicture())
-  time += MIRROR_QUIET_MS
+  time += 2_000
   mirror.check(STATE)
   assert.ok(!isThere())
 })
