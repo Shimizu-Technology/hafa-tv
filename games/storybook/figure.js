@@ -471,7 +471,7 @@
         kind: ANIMALS[i].kind,
         draw: function (g, pose, how) { if (pose) draw(own, g, pose, how || {}) },
         head: function (g, x, y, size, face) {
-          var by = size / 150
+          var by = size / (own.fur.kind === 'elephant' || own.fur.kind === 'lion' ? 190 : 150)
           g.drawImage(headPart(own), x - HEAD_X * by, y - (HEAD_Y - 18) * by, 232 * by, 236 * by)
           g.drawImage(facePart(own, face || 'smile'), x - HEAD_X * by, y - (HEAD_Y - 18) * by, 232 * by, 236 * by)
         },

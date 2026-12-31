@@ -8,7 +8,7 @@
  *     results(g, view, at, last) the end of the game, under the page's buttons. `last` is the last view of the game, or null
  *     tune                       its music: { file, from, long }, in seconds. It has to go on past both ends of that part
  *     sounds                     its own sounds: { file, clips: { name: [from s, for s, loudness, 'the TV\'s own'] } }
- *   kit: { still, name, words, room, light, sound, calm, change, drawn }
+ *   kit: { still, name, words, light, sound, calm, change, drawn }
  *     words(g, text, x, y, size, how)   how: { style: 'display', 'italic' or 'label', colour, align, room }
  *     light()                    how much lighter the scene has to be on this TV: 0 to 4. The steps are below
  *     sound(name)                one of the game's own clips, or a sound of the TV's
@@ -404,6 +404,8 @@
     root.HafaBody.add(id, theirs)
   }
 
+  var LABEL = 29
+
   // What the shared part of the body games asks for in place of its own.
   function look(open) {
     var FILLS = { '#ffffff': COLOURS.cream, '#ffd23f': COLOURS.gold, '#ffd13b': COLOURS.gold, '#5ff0c5': COLOURS.mint, '#ff9c8f': '#ffb39c' }
@@ -423,26 +425,30 @@
         g.fillStyle = 'rgba(47,36,56,0.8)'
         g.fillRect(-2, -2, 964, 544)
       },
-      // The paper a picture of the camera lies on.
+      // The paper a picture of the camera lies on. The small one has room under it for what the camera has to say.
       mat: function (g, box, place) {
         var edge = place === 'corner' ? 5 : 11
+        var under = place === 'corner' ? LABEL : edge
         g.fillStyle = 'rgba(38,26,45,0.35)'
-        g.fillRect(box[0] - edge + 3, box[1] - edge + 5, box[2] + edge * 2, box[3] + edge * 2)
-        paint.rect(g, box[0] - edge, box[1] - edge, box[2] + edge * 2, box[3] + edge * 2, edge, '#fff2d1', COLOURS.ink, 2)
+        g.fillRect(box[0] - edge + 3, box[1] - edge + 5, box[2] + edge * 2, box[3] + edge + under)
+        paint.rect(g, box[0] - edge, box[1] - edge, box[2] + edge * 2, box[3] + edge + under, edge, '#fff2d1', COLOURS.ink, 2)
       },
-      // Under the small one: only the camera's light while all is well, and what to do when it isn't.
+      // Only the camera's light while all is well, and what to do in a word or two, larger, when it isn't.
       label: function (g, box, text, tone) {
-        var right = box[0] + box[2] + 5
-        var y = box[1] + box[3] + 12
+        var middle = box[0] + box[2] / 2
+        var y = box[1] + box[3]
         if (!tone) {
-          paint.oval(g, right - 8, y + 9, 5, 5, COLOURS.mint)
-          words(g, text, right - 19, y + 15.5, 18, { align: 'right', colour: COLOURS.cream })
+          g.font = STYLES.label[0] + 18 + STYLES.label[1]
+          var half = widthOf(g, g.font, text) / 2
+          paint.oval(g, middle - half - 3, y + 15, 4.5, 4.5, '#4f9f7e')
+          words(g, text, middle + 7, y + 21, 18, { align: 'center', colour: COLOURS.ink, room: box[2] - 16 })
           return
         }
         g.font = STYLES.label[0] + 25 + STYLES.label[1]
-        var wide = widthOf(g, g.font, text) + 26
-        paint.rect(g, right - wide, y, wide, 37, 12, COLOURS.cream, COLOURS.ink, 2)
-        words(g, text, right - wide / 2, y + 27, 25, { align: 'center', colour: '#7b3344' })
+        var wide = Math.max(widthOf(g, g.font, text) + 26, box[2] + 10)
+        var right = box[0] + box[2] + 5
+        paint.rect(g, right - wide, y + 4, wide, 38, 9, COLOURS.gold, COLOURS.ink, 2)
+        words(g, text, right - wide / 2, y + 32, 25, { align: 'center', colour: '#7b3344' })
       }
     }
   }

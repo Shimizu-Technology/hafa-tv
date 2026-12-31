@@ -128,6 +128,7 @@
   right: 0;
   bottom: 0;
   left: 0;
+  z-index: 0;
   display: flex;
   flex-direction: column;
 }
@@ -137,6 +138,7 @@
   right: 5vw;
   bottom: 5vh;
   left: 5vw;
+  z-index: 1;
   display: block;
   margin: 0;
   padding: 0;
@@ -186,12 +188,14 @@
   position: absolute;
   top: 5vh;
   right: 5vw;
+  z-index: 1;
   width: 15.6vw;
   margin: 0;
   padding: 0.7vw 0.7vw 0.4vw;
   border: 0.24vw solid #46313d;
   border-radius: 1.2vw;
   background: #fff2d1;
+  box-shadow: 0.3vw 0.5vw 0 rgba(38, 26, 45, 0.35);
   text-align: center;
 }
 
@@ -206,6 +210,7 @@
   margin: 0 auto;
   padding: 0;
   border-radius: 0.5vw;
+  box-shadow: none;
 }
 
 .stage[data-look] .results-layout .qr-canvas-lg {
@@ -232,5 +237,7 @@
   font-family: "DM Sans", "Helvetica Neue", Helvetica, Arial, sans-serif;
   font-size: 2.7vw;
   line-height: 1.25;
+  text-align: center;
+  text-indent: 0.14em;
   color: #46313d;
 }

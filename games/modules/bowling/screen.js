@@ -232,10 +232,10 @@
     g.fillRect(0, 600, W, 120)
   }
 
-  // The plants in front, in a picture of their own: 340 by 190.
+  // The plants in front, in a picture of their own: 440 by 190.
   function plants(g) {
     var rand = B.random(46)
-    g.translate(-960, -530)
+    g.translate(-860, -530)
     P(g, [[1000, 720], [1035, 664, 1133, 659, 1166, 624], [1228, 611, 1272, 643, 1300, 631], [1300, 720], []], '#412e3e')
     for (var i = 0; i < 34; i++) {
       var s = 0.5 + rand() * 0.7, x = 1000 + rand() * 320, y = 672 + rand() * 100
@@ -332,7 +332,7 @@
   }
 
   var CLOSE = 1.7 // How near the camera goes to the pins, and where to.
-  var CLOSE_X = -765
+  var CLOSE_X = -766
   var CLOSE_Y = -262
 
   function build() {
@@ -351,7 +351,7 @@
       play: B.layer(W, H, function (g) { g.drawImage(place, 0, 0); dusk(g) }),
       dusk: B.layer(W / 2, H / 2, function (g) { g.scale(0.5, 0.5); dusk(g) }),
       end: B.layer(W, H, function (g) { g.drawImage(place, 0, 0); evening(g) }),
-      plants: B.layer(340, 190, plants),
+      plants: B.layer(440, 190, plants),
       pin: B.layer(68, 114, pinArt, 1.6), ball: B.layer(106, 106, coconutArt), medal: B.layer(76, 70, medalArt, 1.4),
       octopus: [B.layer(122, 122, function (g) { octopusArt(g, false) }, 1.4), B.layer(122, 122, function (g) { octopusArt(g, true) }, 1.4)],
       twigs: B.layer(338, 91, B.laurels),
@@ -383,9 +383,9 @@
     g.globalAlpha = 0.3 + 0.16 * Math.sin(t * 4.3 + 2) + 0.1 * Math.sin(t * 12.9)
     g.drawImage(art.dust, 1024, 272, 112, 112)
     // The edge of the water comes and goes on the sand.
-    g.globalAlpha = 0.55
+    g.globalAlpha = 0.4
     var up = Math.sin(t * 0.9) * 4
-    P(g, [[0, 447 + up], [142, 412 + up, 307, 506 + up, 464, 466 + up * 0.6], [540, 446 + up * 0.4, 600, 432, 660, 421]], null, '#fff0cf', 3)
+    P(g, [[-20, 440 + up], [142, 412 + up, 307, 506 + up, 464, 466 + up], [565, 437 + up * 0.8, 664, 412 + up * 0.4, 742, 404]], null, '#fff0cf', 2.4)
     // Three birds.
     g.globalAlpha = 0.8
     for (var i = 0; i < 3; i++) {
@@ -413,7 +413,7 @@
     g.save()
     g.translate(1280, 720 + (sink || 0))
     g.rotate(Math.sin(t * 0.8) * 0.012)
-    g.drawImage(art.plants, -320, -190, 340, 190)
+    g.drawImage(art.plants, -420, -190, 440, 190)
     g.restore()
     if (kit.still || kit.light() >= 1) return
     for (var i = 0; i < 24; i++) {
@@ -429,8 +429,8 @@
 
   function octopus(g, at, isGlad) {
     var hop = kit.still ? 0 : isGlad ? Math.abs(Math.sin(at / 130)) * 15 : Math.sin(at / 520) * 1.6 + 1.6
-    shadow(g, 1160, 452, 42 - hop, 8)
-    g.drawImage(art.octopus[isGlad ? 1 : 0], 1115, 376 - hop, 90, 90)
+    shadow(g, 1148, 474, 42 - hop, 8)
+    g.drawImage(art.octopus[isGlad ? 1 : 0], 1102, 397 - hop, 92, 92)
   }
 
   function coconut(g, x, y, r, spin) {
@@ -517,7 +517,7 @@
       var y = top + i * high
       if (row.isNow) B.rect(g, -8, y, 436, high - 3, 14, 'rgba(255,236,196,0.2)')
       g.globalAlpha = row.isAway ? 0.5 : 1
-      story.figure(row.slot).head(g, 26, y + high * 0.54, Math.min(46, high))
+      story.figure(row.slot).head(g, 24, y + high * 0.52, Math.min(44, high))
       words(g, row.name, 60, y + high * 0.5 + 12, 34, { room: 260, colour: row.isNow ? C.gold : C.cream })
       words(g, row.score, 414, y + high * 0.5 + 14, 40, { style: 'display', align: 'right', colour: row.isNow ? C.gold : C.cream })
       g.globalAlpha = 1
@@ -550,11 +550,11 @@
     var rolls = marksOf(mine[frameNo] || 0).length
     var ask = phase === NEXT ? (d[6] ? 'Hold still for 3 seconds' : 'Step up and raise a hand')
       : d[6] === 2 && phase !== ROLL ? 'Arm down, then swing forward'
-        : phase === SETTLE ? 'Hands down, hold still' : phase === AIM ? 'Lean to aim, then swing!' : ' '
+        : phase === SETTLE ? 'Hands down, hold still' : phase === AIM ? 'Lean to aim, then swing!' : phase === ROLL ? 'There it goes!' : ' '
     var from = clamp(frameNo - 2, 0, Math.max(0, num - 5))
     return {
       frame: (frameNo + 1 === num ? 'LAST FRAME' : 'FRAME ' + (frameNo + 1) + ' OF ' + num) + (phase !== NEXT && phase !== REACT ? '  \u00b7  ROLL ' + (rolls + 1) : ''),
-      title: phase === NEXT || name.length <= 9 ? turnOf(name) : name,
+      title: turnOf(name),
       ask: ask,
       cells: mine.slice(0, 0).concat(Array.apply(null, Array(Math.min(5, num))).map(function (_, i) {
         var code = mine[from + i] || 0
@@ -576,7 +576,7 @@
     var s = kit.still ? 1 : 0.72 + 0.28 * pop(t)
     g.scale(s, s)
     if (style !== 'plain') g.drawImage(art.twigs, -4, -176, 170, 46)
-    kit.words(g, main, -4, 0, style === 'plain' ? 104 : 142, { style: style === 'plain' ? 'display' : 'italic', colour: style === 'plain' ? C.cream : C.gold, room: 560 })
+    kit.words(g, main, -4, 0, style === 'plain' ? 104 : 142, { style: style === 'plain' ? 'display' : 'italic', colour: style === 'plain' ? C.cream : C.gold, room: 478 })
     if (sub) kit.words(g, sub, 4, 62, 40, { room: 520 })
     g.restore()
   }
@@ -614,7 +614,7 @@
   function anew() {
     play = {
       close: 0, before: null, who: story.follower(), row: null, since: 0, hand: null, launch: null, fell: [], rack: 0, rackAt: -1e9,
-      downAt: null, saidAt: -1e9, phase: null, sharp: 0, fade: 1
+      downAt: null, side: 1, gave: null, savedAt: 0, saidAt: -1e9, phase: null, sharp: 0, fade: 1
     }
   }
 
@@ -637,10 +637,12 @@
     return list.filter(function (pin) { return pin.at + 3 < flat.length })
   }
 
+  // Each falls to its own side of the lane, so ten of them fan out and don't lie in one heap.
+  var FALLS = [1, -1, 1, -1, -1, 1, -1, -1, 1, 1]
   // A pin that's hit flies, turns over and lies down. Where it stands and lies is the game's.
-  function drawPin(g, i, x, z, tilt, angle, at, strikeAge, gone) {
+  function drawPin(g, i, x, z, tilt, at, strikeAge, gone) {
     var p = project(x, z)
-    var way = Math.cos(angle) >= 0 ? 1 : -1
+    var way = FALLS[i]
     if (tilt <= 0) {
       play.fell[i] = null
       var drop = kit.still ? 1 : clamp((at - play.rackAt - i * 34) / 330, 0, 1)
@@ -656,13 +658,13 @@
     var age = (at - play.fell[i]) / 1000
     var long = 0.62 + r[0] * 0.3
     var u = kit.still ? 1 : clamp(age / long, 0, 1)
-    var high = (54 + r[1] * 78) * (1 + 0.7 * ease(strikeAge / 220))
+    var high = (42 + r[1] * 56) * (way > 0 ? 0.8 : 1) * (1 + 0.65 * ease(strikeAge / 220))
     var air = 4 * high * u * (1 - u)
     if (u >= 1 && age < long + 0.24 && !kit.still) {
       var b = (age - long) / 0.24
       air = 4 * 11 * b * (1 - b)
     }
-    var px = p[0] + way * (10 + 46 * r[2]) * out(u)
+    var px = clamp(p[0] + way * (10 + 46 * r[2]) * out(u), 838, 1012)
     var turn = way * (1.5 + (r[3] > 0.35 ? Math.PI * 2 : 0)) * (u < 1 ? out(u * 0.92) / out(0.92) : 1)
     g.globalAlpha = 1 - gone
     shadow(g, px + 4, p[1], 26 + 12 * (1 - air / 220), 7)
@@ -685,8 +687,8 @@
 
   // For somebody who has waited for a while: a small one shows how.
   function coach(g, slot, sits, at) {
-    var x = 1100, y = 540
-    B.rect(g, x - 104, y - 168, 208, 236, 26, 'rgba(255,242,209,0.96)', C.ink, 3)
+    var x = 1120, y = 566
+    B.rect(g, x - 98, y - 160, 196, 224, 26, 'rgba(255,242,209,0.96)', C.ink, 3)
     var t = kit.still ? 0.8 : at % 2300 / 2300
     var poses = story.poses
     var base = sits ? poses.sit : poses.stand
@@ -713,18 +715,19 @@
   var STAND = 1.14
 
   // Whoever is in front of the camera, and where their throwing hand is. Null when nobody is there.
-  function bowler(g, one, slot, phase, d, at, enter, alpha, face) {
+  function bowler(g, one, slot, d, at, enter, alpha, face) {
     var person = one && one.here ? one.points : null
     var pose = play.who.see(person, at)
     if (!pose || alpha <= 0) return null
-    var hand = d[11]
-    if (hand < 0) hand = pose[5][1] > pose[6][1] + 6 ? 0 : pose[6][1] > pose[5][1] + 6 ? 1 : play.side || 1
-    play.side = hand
+    // It stays in the hand that threw last until the other one swings. Both arms move in a swing, and the higher one is it.
+    if (d[11] >= 0 && d[11] !== play.side && pose[5 + d[11]][1] < pose[6 - d[11]][1] - 14) { play.side = d[11]; play.gave = at }
+    var hand = play.side
     var x = STAND_X - 330 * (1 - enter)
     var size = STAND
     // A throw goes through the whole body. The arms stay the player's own.
-    var lunge = play.launch && !kit.still ? Math.sin(clamp((at - play.launch.at) / 620, 0, 1) * Math.PI) : 0
+    var lunge = play.launch && !kit.still ? lungeAt(at - play.launch.at) : 0
     if (lunge > 0 && !play.who.sits) pose = lunged(pose, lunge)
+    if (enter > 0 && enter < 1 && play.phase < ROLL && !play.who.sits) pose = walking(pose, at, 1 - enter)
     shadow(g, x + 8, STAND_Y + 2, 108 * size, 17)
     if (kit.light() < 2) shadow(g, x + 10, STAND_Y + 1, 66 * size, 9)
     g.save()
@@ -733,19 +736,43 @@
     g.scale(size, size)
     story.figure(slot).draw(g, pose, { face: face, at: kit.still ? 0 : at, seat: play.who.sits, look: play.who.look, front: hand })
     g.restore()
+    var in1 = held(pose, hand)
+    if (play.gave && at - play.gave < 160) {
+      var in0 = held(pose, 1 - hand)
+      var t = ease((at - play.gave) / 160)
+      in1 = [mix(in0[0], in1[0], t), mix(in0[1], in1[1], t)]
+    }
+    return [x + in1[0] * size, STAND_Y + in1[1] * size]
+  }
+  function held(pose, hand) {
     var palm = pose[5 + hand]
     var elbow = pose[3 + hand]
     var angle = Math.atan2(palm[1] - elbow[1], palm[0] - elbow[0])
-    return [x + (palm[0] + Math.cos(angle) * 20) * size, STAND_Y + (palm[1] + Math.sin(angle) * 20) * size]
+    return [palm[0] + Math.cos(angle) * 20, palm[1] + Math.sin(angle) * 20]
   }
+  function lungeAt(ms) { return ms < 420 ? ease(ms / 150) : 1 - ease((ms - 420) / 520) }
+  // Towards the lane, whichever arm it was. That arm goes on in the way it was thrown, and the other one stays theirs.
   function lunged(pose, much) {
+    var to = story.poses.fling
+    var over = [mix(pose[1][0], to[1][0], much) - pose[1][0], mix(pose[1][1], to[1][1], much) - pose[1][1]]
     return pose.map(function (p, i) {
-      if (i === 9) return [p[0] - 20 * much, p[1] + 7 * much]
-      if (i === 11) return [p[0] - 44 * much, p[1]]
-      if (i === 10) return [p[0] + 22 * much, p[1]]
-      if (i === 12) return [p[0] + 38 * much, p[1]]
-      if (i === 7 || i === 8) return [p[0] + 4 * much, p[1] + 9 * much]
-      return [p[0] + 16 * much, p[1] + 11 * much]
+      if (i >= 3 && i <= 6) {
+        var free = [p[0] + over[0], p[1] + over[1]]
+        var by = i % 2 === (play.side ? 0 : 1) ? much * 0.85 : much * 0.3
+        return [mix(free[0], to[i][0], by), mix(free[1], to[i][1], by)]
+      }
+      return [mix(p[0], to[i][0], much), mix(p[1], to[i][1], much)]
+    })
+  }
+  // Steps for the way up to the line. The camera's feet are wherever the player waits.
+  function walking(pose, at, much) {
+    var a = Math.sin(at / 78)
+    var strong = Math.min(1, much * 3)
+    var bob = -Math.abs(a) * 5 * strong
+    return pose.map(function (p, i) {
+      if (i < 9) return [p[0] + 5 * strong, p[1] + bob]
+      var lift = Math.max(0, i % 2 ? a : -a) * strong
+      return i < 11 ? [p[0] + lift * 12, p[1] - lift * 10] : [p[0] + lift * 14, p[1] - lift * 20]
     })
   }
 
@@ -775,10 +802,15 @@
     var isStrike = phase === REACT && cue === STRIKE
 
     if (play.phase !== phase || play.row !== row) {
-      if (play.row !== row) { play.since = at; play.who.forget() }
+      if (play.row !== row) {
+        if (play.row !== null) kit.change()
+        play.since = at
+        play.who.forget()
+      }
       if (phase === ROLL) play.launch = { at: at, from: play.hand }
       if (phase < ROLL) { play.launch = null; play.downAt = null }
       if (phase === REACT) play.saidAt = at
+      if (phase === FINISH) play.finishAt = at
       play.phase = phase
       play.row = row
     }
@@ -831,12 +863,12 @@
     }
     octopus(g, at, isStrike || strikeAge > 200 || phase === REACT && cue === SPARE)
 
-    var gone = phase === REACT && !kit.still ? clamp((tick - (isStrike ? 54 : cue === SPARE ? 46 : 38)) / 9, 0, 1) : 0
+    var gone = phase === FINISH ? 1 : phase === REACT && !kit.still ? clamp((tick - (isStrike ? 54 : cue === SPARE ? 46 : 38)) / 9, 0, 1) : 0
     var list = pinsOf(to[5], mask).map(function (pin) {
       var a = pin.at
       var p = to[5].slice(a, a + 4)
-      if (same && from[5] && from[5].length === to[5].length) p = p.map(function (v, j) { return j === 3 ? v : mix(from[5][a + j], v, share) })
-      return { z: p[1] / 100, draw: function () { drawPin(g, pin.i, p[0] / 100, p[1] / 100, p[2] / 100, p[3] / 100, at, strikeAge, gone) } }
+      if (same && from[5] && from[5].length === to[5].length) p = p.map(function (v, j) { return mix(from[5][a + j], v, share) })
+      return { z: p[1] / 100, draw: function () { drawPin(g, pin.i, p[0] / 100, p[1] / 100, p[2] / 100, at, strikeAge, gone) } }
     })
     if (ball.length && phase === ROLL && bz < 11.3) list.push({ z: bz, draw: function () { rolling(g, bx, bz, ball[2], at) } })
     list.sort(function (a, b) { return b.z - a.z })
@@ -845,36 +877,45 @@
 
     // Whoever bowls steps up from the left, throws, and makes room for the pins.
     var enter = kit.still ? 1 : out((at - play.since) / 620)
-    var seen = clamp(1 - close * 4, 0, 1)
+    var seen = clamp(1.6 - close * 5, 0, 1)
     var face = isStrike || phase === REACT && cue === SPARE || phase === FINISH ? 'cheer' : phase === REACT && (cue === GUTTER || cue === MISS) ? 'oh' : phase === AIM || phase === ROLL ? 'focus' : 'smile'
-    var hand = bowler(g, now.people[0], all[row].slot, phase, d, at, enter, seen, face)
+    var hand = bowler(g, now.people[0], all[row].slot, d, at, enter - 1.1 * ease(close * 3), seen, face)
     if (hand && phase < ROLL) {
       play.hand = hand
       if (phase !== NEXT) coconut(g, hand[0], hand[1], 31, Math.sin(at / 700) * 0.2 - 0.4)
     }
     g.restore()
 
-    if (phase === ROLL && d[8] && ball[2]) splash(g, d[8], at)
+    if (phase === ROLL && d[8] && ball[2]) {
+      if (!play.savedAt) play.savedAt = at
+      splash(g, d[8], at)
+    }
     if (strikeAge >= 0) burst(g, strikeAge, 830, 430, 330, 47)
     else if (phase === REACT && cue === SPARE) burst(g, at - play.saidAt, 830, 430, 250, 30)
 
     front(g, at, 70 * close)
     if (now.ms < 0) return
-    var words = clamp(1 - close * 2.6, 0, 1) * (phase === FINISH ? 0 : 1)
-    if (words > 0 && !(phase === REACT && at - play.saidAt < 700)) column(g, sayCard(now.view, values, all), words)
-    if (!now.isStill && d[6] === 2 && (phase === SETTLE || phase === AIM)) coach(g, all[row].slot, play.who.sits, at)
-    if (phase === ROLL && d[8] && ball[2]) return shout(g, 'Back in!', 'What a bounce', at - (play.savedAt || (play.savedAt = at)))
-    play.savedAt = 0
-    if (strikeAge >= 0 && (phase === ROLL || close > 0.35 || kit.still)) return shout(g, 'Strike!', 'All ten pins', strikeAge)
-    if (phase === REACT && (close > 0.35 || kit.still)) call(g, cue, d[1], to[3][7], pinsOf(to[5], mask), to[5], marks, at - play.saidAt)
+    if (now.isStill) return // The camera has something to say, in the middle of the picture.
+    var isSaved = phase === ROLL && d[8] && ball[2]
+    if (!isSaved) play.savedAt = 0
+    var isNear = close > 0.35 || kit.still
+    var isCalled = isSaved || phase === FINISH || isNear && (strikeAge >= 0 || phase === REACT) || strikeAge >= 0 && phase === ROLL
+    var words = clamp(1 - close * 2.6, 0, 1)
+    if (!isCalled && words > 0 && !(phase === REACT && at - play.saidAt < 700)) column(g, sayCard(now.view, values, all), words)
+    if (d[6] === 2 && (phase === SETTLE || phase === AIM)) coach(g, all[row].slot, play.who.sits, at)
+    if (!isCalled) return
+    if (isSaved) shout(g, 'Back in!', 'What a bounce', at - play.savedAt)
+    else if (phase === FINISH) shout(g, 'That\u2019s it!', 'Now the scores', at - play.finishAt, 'plain')
+    else if (strikeAge >= 0) shout(g, 'Strike!', 'All ten pins', strikeAge)
+    else call(g, cue, d[1], pinsOf(to[5], mask), to[5], marks, at - play.saidAt)
   }
 
-  function call(g, cue, count, down, pins, flat, marks, age) {
+  function call(g, cue, count, pins, flat, marks, age) {
     var left = 0
     pins.forEach(function (pin) { if (flat[pin.at + 2] === 0) left |= 1 << pin.i })
     if (cue === SPARE) shout(g, 'Spare!', 'All of them, in two', age)
     else if (cue === GUTTER) shout(g, 'Gutter!', 'The next one will roll', age, 'plain')
-    else if (cue === MISS) shout(g, 'So close!', 'They\u2019re still standing', age, 'plain')
+    else if (cue === MISS) shout(g, 'So close!', (left & (left - 1)) ? 'They\u2019re still standing' : 'It\u2019s still standing', age, 'plain')
     else if (cue !== STRIKE) {
       var first = marks.length === 1 && isSplit(left)
       shout(g, count === 1 ? '1 pin' : count + ' pins', first ? 'A split! Two in one?' : left && marks.length === 1 ? 'One more roll' : 'Nice rolling', age, 'plain')
@@ -930,6 +971,7 @@
   function demo(g, ms, view) {
     var at = kit.still ? 1500 : ms
     var all = bowlers(view)
+    for (var w = 0; w < all.length && story.figure(all[w].slot).warm(); w++); // One part of one of them with each picture.
     if (at < 60 || !play) anew()
     g.drawImage(art.play, 0, 0, W, H)
     alive(g, at)
@@ -983,7 +1025,7 @@
       P(g, [[86, 466], [86 + 110 * under, 471, 86 + 240 * under, 470, 86 + 366 * under, 465]], null, '#eab27d', 2.4)
       B.star(g, 86 + 384 * under, 465, 9, C.gold)
       kit.words(g, 'Swing an arm to roll', 84, 522, 42, { colour: C.mint })
-      kit.words(g, 'Starts by itself. Ready now? Press OK.', 84, 580, 28, { room: 520 })
+      kit.words(g, 'Press OK to start now', 84, 576, 30, { room: 400 })
       g.globalAlpha = 1
     }
   }
@@ -1042,8 +1084,8 @@
       var isFirst = one.score === best && !none
       var rank = 0
       while (list[rank].score !== one.score) rank++
-      var x = many === 1 ? 800 : many === 2 ? [710, 920][i] : many === 3 ? [622, 776, 926][i] : 136 + (many === 4 ? 246 : many === 5 ? 190 : 156) * i
-      var size = many === 1 ? 1.12 : many === 2 ? 1 - i * 0.05 : many === 3 ? 0.84 : 0.78 - (many - 4) * 0.05
+      var x = many === 1 ? 800 : many === 2 ? [694, 898][i] : many === 3 ? [622, 776, 926][i] : 136 + (many === 4 ? 246 : many === 5 ? 190 : 156) * i
+      var size = many === 1 ? 1.12 : many === 2 ? 0.97 : many === 3 ? 0.84 : 0.78 - (many - 4) * 0.05
       var wide = many === 1 ? 250 : many === 2 ? 196 : many === 3 ? 146 : many === 4 ? 200 : many === 5 ? 170 : 146
       return { one: one, isFirst: isFirst, x: x, size: size, wide: wide, y: (many === 1 ? 476 : isWide ? 484 : 478) + Math.min(rank, 4) * (isWide ? 9 : 15) }
     })
@@ -1108,7 +1150,10 @@
       if (note) kit.words(g, note, 70, 176, 30, { room: 880 })
     } else {
       g.drawImage(art.twigs, 62, 84, 176, 47)
-      if (isWin) {
+      if (isWin && many === 1) {
+        kit.words(g, 'Well bowled,', 64, 226, 74, { style: 'display' })
+        kit.words(g, list[0].name + '!', 66, 330, 108, { style: 'italic', colour: C.gold, room: 520 })
+      } else if (isWin) {
         kit.words(g, title.replace(/ wins!$/, ''), 64, 232, 92, { style: 'display', room: many === 3 ? 440 : 520 })
         kit.words(g, 'wins!', 66, 344, 118, { style: 'italic', colour: C.gold })
       } else {
