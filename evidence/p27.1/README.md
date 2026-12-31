@@ -14,7 +14,7 @@ Made with the real servers on one computer and made-up players (Tasi, Kiko, Some
 | 844 x 390 | [before](before/phone-844x390.png) | [after](after/phone-844x390.png) |
 | 1280 x 800 | [before](before/phone-1280x800.png) | [after](after/phone-1280x800.png) |
 | 390 x 844, text at 200 % | [before](before/phone-390x844-text200.png) | [after](after/phone-390x844-text200.png) |
-| The TV, 1280 x 720 | [before](before/tv-1280.png) | [all](after/tv-1280.png), [on the filters](after/tv-1280-filters.png), [Phones](after/tv-1280-phones.png), [with Play and Settings](after/tv-1280-play-and-settings.png) |
+| The TV, 1280 x 720 | [before](before/tv-1280.png) | [all](after/tv-1280.png), [on the filters](after/tv-1280-filters.png), [Phones](after/tv-1280-phones.png), [with Play and Settings](after/tv-1280-play-and-settings.png), [Teens and adults, while a phone chose Canoe Race](after/tv-1280-grown.png), [filters with letters twice as big](after/tv-1280-filters-text200.png) |
 
 ## Presses on the TV's remote
 
