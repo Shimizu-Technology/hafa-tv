@@ -45,6 +45,7 @@ const newPerson = () => ({
   seenAt: -Infinity, joints: null, same: 0, torsos: [], torso: 0,
   from: [], // Where each of WIPERS was when it last wiped.
   hasAll: false, hands: [], bodies: [], home: [0, 0], free: [0, 0, 0], space: [null, null], aim: 0,
+  spots: [null, null], over: [-Infinity, -Infinity], // When they were last over to the left and to the right.
 })
 
 // `right` is where the right name hangs, 0 or 1. The names themselves stay in the room.
@@ -107,12 +108,16 @@ const ACROSS = [42, 26] // or so far on the other side of it,
 const LEVEL = [-110, 140] // about as high as they are. The names hang low, so many point down.
 const STILL = [48, 75] // And still, and to stay an answer. A hand that wipes isn't.
 const OTHER = [900, 45] // Nor is it an answer while the other one still wipes, however slowly.
+// It stays in one spot, so large and for so many ms: a slow hand that wipes only passes by. Larger for one that trembles.
+const SPOT = { size: 26, least: 32, most: 60, ms: 170 }
+const TREMBLES = 14 // Most hands do, so much. STILL and OTHER are for those, and 1.2 times larger for every bit more.
 const RESTS = 85 // As low as this it rests, and may tremble as it likes.
 const HANGS = [0.85, 0.65] // Less far out than this for how low it is, and it only hangs.
 const MOVED = 60
 const BUSY = 110 // So far in TREND_MS: that arm wipes.
 const TURN = [[27, 23], [62, 60]] // A lean and a step together, and a lean, more than before. Whoever is wiping has to mean it more.
 const SWAY = [300, 42] // And held: who sways more than this in so many ms doesn't mean anything yet.
+const BACK = 1_200 // Nor does somebody who was over on the other side so shortly ago: they sway.
 const HOME = 45 // So far beside the middle somebody may stand or sit crookedly.
 const LINE = 6 // Two of them share the picture: nobody answers from where the other half begins, in % of it.
 
@@ -142,11 +147,34 @@ function hasMoved(one, n, hand) {
   return Math.max(hand[0] - left, right - hand[0], hand[1] - top, low - hand[1]) >= MOVED
 }
 
+// How much a hand trembles: how far each picture is from where the two before it were going.
+function trembleOf(hands, n) {
+  const seen = hands.map(at => at[1 + n]).filter(Boolean)
+  const off = seen.slice(2).map((at, k) => Math.hypot(at[0] - 2 * seen[k + 1][0] + seen[k][0], at[1] - 2 * seen[k + 1][1] + seen[k][1]))
+  return off.reduce((sum, by) => sum + by, 0) / Math.max(1, off.length)
+}
+
+const moreFor = (one, n) => (trembleOf(one.hands, n) - TREMBLES) * 1.2
+
+// Whether a hand stays where it is, its trembling left out.
+function isInSpot(one, n, hand) {
+  const was = one.spots[n]
+  const share = was ? 1 - Math.exp(-(one.seenAt - was.at) / 400) : 1
+  const now = was ? was.now.map((by, k) => by + (hand[k] - by) * share) : hand
+  const box = was ? [Math.min(was.box[0], now[0]), Math.min(was.box[1], now[1]), Math.max(was.box[2], now[0]), Math.max(was.box[3], now[1])] : []
+  const stays = was && Math.hypot(box[2] - box[0], box[3] - box[1]) <= Math.max(SPOT.least, Math.min(SPOT.most, SPOT.size + trembleOf(one.hands, n)))
+  one.spots[n] = { at: one.seenAt, now, box: stays ? box : [...now, ...now], since: stays ? was.since : one.seenAt }
+  return one.seenAt - one.spots[n].since >= SPOT.ms
+}
+
 // Whether that arm still wipes, however slowly.
 function isBusy(one, n) {
   const seen = one.hands.map(at => at[1 + n]).filter(Boolean)
-  return seen.length > 0 && calmed(seen)[1] < RESTS && travel(one.hands, n, OTHER[0]) > OTHER[1]
+  return seen.length > 0 && calmed(seen)[1] < RESTS && travel(one.hands, n, OTHER[0]) > OTHER[1] + moreFor(one, n)
 }
+
+// Both hands the same way out: whoever claps or folds them, and doesn't point.
+const isLikeOther = (hand, other, own) => Boolean(other) && other[1] < RESTS && Math.abs(hand[0] * own + other[0] * own) < 45
 
 function pointsTo(round, one, i, seen, body) {
   const { elbows } = seen
@@ -161,12 +189,13 @@ function pointsTo(round, one, i, seen, body) {
     if (!hand) return 0
     const own = side * 2 - 1
     const moved = hasMoved(one, side, hand)
+    const isThere = isInSpot(one, side, hand)
     const isLevel = hand[1] >= LEVEL[0] && hand[1] <= LEVEL[1]
     // Over their own chest, for somebody with one arm. Next to somebody nobody reaches there, and an arm in a sling goes
     // along with whoever leans.
     const isAcross = isLevel && round.people === 1 && body === 0 && hand[0] * own <= -ACROSS[one.aim === -own ? 1 : 0] && elbows[side] && elbows[side][0] * own <= 30
     const way = fresh(one, side, isLevel && isOut[side] ? own : isAcross ? -own : 0)
-    return moved && travel(one.hands, side) <= STILL[way !== 0 && one.aim === way ? 1 : 0] && !isBusy(one, 1 - side) ? way : 0
+    return moved && isThere && travel(one.hands, side) <= STILL[way !== 0 && one.aim === way ? 1 : 0] + moreFor(one, side) && !isBusy(one, 1 - side) && !(isOut[side] && isLikeOther(hand, hands[1 - side], own)) ? way : 0
   })
   if (round.people === 2) return ways[i] === i * 2 - 1 && !isOut[1 - i] ? ways[i] : 0
   return isOut[0] && isOut[1] ? 0 : ways[0] + ways[1] === 0 ? 0 : ways[0] || ways[1]
@@ -181,6 +210,8 @@ function leansTo(one, place) {
   const [over, lean] = overOf(place).map((by, k) => (by - one.home[k]) / TURN[isWiping ? 1 : 0][k])
   const most = Math.abs(over) >= Math.abs(lean) ? over : lean
   const way = fresh(one, 2, Math.abs(most) >= 1 ? Math.sign(most) : 0)
+  if (way !== 0) one.over[way > 0 ? 1 : 0] = one.seenAt
+  if (way !== 0 && one.seenAt - one.over[way > 0 ? 0 : 1] < BACK) return 0
   const recent = one.bodies.filter(([at]) => at > one.seenAt - SWAY[0]).map(([, by]) => by)
   return Math.max(...recent) - Math.min(...recent) > SWAY[1] ? 0 : way
 }
@@ -198,7 +229,8 @@ function aimOf(round, one, i, place, seen) {
   // Where they stand anyway is no answer, as long as it isn't far from the middle. Once the names hang there it's learnt
   // slowly, or a small lean would be where they stand before it's an answer.
   if (round.phase === WIPES || aim === 0) {
-    const share = 1 - Math.exp(-seen.ms / (round.phase === WIPES ? 2_000 : 10_000))
+    const slow = round.phase !== WIPES ? 10_000 : one.seenAt - round.from < 1_000 ? 500 : 2_000
+    const share = 1 - Math.exp(-seen.ms / slow)
     one.home = overOf(place).map((by, k) => Math.max(-HOME, Math.min(HOME, one.home[k] + (by - one.home[k]) * share)))
   }
   return round.phase === ASKS && seen.at >= round.since ? aim : 0

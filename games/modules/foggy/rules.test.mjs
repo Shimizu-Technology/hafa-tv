@@ -43,9 +43,9 @@ function table({ people = 1, right = 1 } = {}) {
     return round
   }
   // Somebody stands there until the names hang.
-  function asked(...more) {
-    while (round.phase === WIPES) go(STEP_MS, ...Array(people).fill({}), ...more)
-    go(300, ...Array(people).fill({}))
+  function asked(how = {}) {
+    while (round.phase === WIPES) go(STEP_MS, ...Array(people).fill(how))
+    go(300, ...Array(people).fill(how))
     return round
   }
   return { round, go, asked }
@@ -72,7 +72,9 @@ test('whoever lets go or changes their mind before that has said nothing', () =>
   go(900, {})
   assert.equal(round.meter, 0)
   go(1_000, LEFT)
-  go(1_900, RIGHT)
+  go(1_100, RIGHT)
+  assert.equal(round.phase, ASKS, 'whoever was over on the other side a moment ago may only be swaying')
+  go(1_700, RIGHT)
   assert.equal(round.answer, 1)
 })
 
@@ -85,7 +87,7 @@ test('a step, a lean or an arm that points, to either side, and across the chest
   for (const [name, how] of Object.entries(ways)) for (const way of [-1, 1]) {
     const { round, go, asked } = table()
     asked()
-    go(HOLD_MS + 500, how(way))
+    go(HOLD_MS + (name === 'step' || name === 'lean' ? 500 : 1_100), how(way)) // A hand also has to be still first.
     assert.deepEqual([round.phase, round.answer], [SHOWS, way > 0 ? 1 : 0], `${name} ${way}`)
   }
 })
@@ -116,8 +118,7 @@ test('whoever knew it before the names hung there answers at once, and whoever h
 
 test('where somebody stands or how they sit is no answer', () => {
   const { round, go, asked } = table()
-  go(2_000, { side: 0.3, lean: 0.15 })
-  asked()
+  asked({ side: 0.3, lean: 0.15 })
   go(5_000, { side: 0.38, lean: 0.2 })
   assert.equal(round.meter, 0)
 })
