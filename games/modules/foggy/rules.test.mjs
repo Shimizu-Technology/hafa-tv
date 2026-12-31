@@ -183,6 +183,12 @@ test('the less is wiped the more it is worth, and who has seen nothing gets one'
   assert.deepEqual([0, 0.19, 0.25, 0.45, 0.5, 0.7, 0.9].map(starsFor), [1, 1, 5, 5, 4, 3, 2])
 })
 
+test('what the TV says a photo is worth is what an answer gets: five while the names are not there yet, and one for who has seen nothing', () => {
+  const round = beginPhoto({ people: 1, random: () => 0.5 })
+  const worth = phase => showPhoto(Object.assign(round, { phase }))[3]
+  assert.deepEqual([worth(WIPES), worth(ASKS)], [5, starsFor(0)])
+})
+
 // ---------------------------------------------------------------- the glass
 
 const reach = (how, centre, people, i) => {

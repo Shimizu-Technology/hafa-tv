@@ -247,6 +247,25 @@ test('one of the row that is hidden takes only itself away: the photo of now is 
   }
 })
 
+test('a TV that was away while a new game began keeps nothing of the one before, and takes the new photo', async () => {
+  const { all, a } = await atFirstPhoto()
+  playOn(all, { a })
+  const [{ address: before }] = all.tv.images
+  assert.ok(tracesOf(all.tv, before).length > 0)
+  // The TV hears nothing of all this: the first photo is taken away, the game ends and another one begins.
+  const [{ id }] = all.room.state().foggy.row
+  all.room.photos(PHOTOS.filter(photo => photo.id !== id))
+  while (all.room.room.getState().status === 'playing') all.room.skip()
+  all.room.wait(1_000)
+  all.room.again()
+  openCamera(all.room)
+  while (all.room.state().step === 'meet') playBodyRound(all.room, { a })
+  const loaded = all.tv.images.length
+  all.tv.paint(all.room)
+  assert.equal(tracesOf(all.tv, before).length, 0)
+  assert.equal(all.tv.images.length, loaded + 1, 'the new photo is asked for')
+})
+
 test('a picture that comes after its photo was hidden, or half of it, is never painted', async () => {
   // How far it was: still loading, still being unpacked, or some of its parts are made already.
   for (const far of ['loading', 'unpacking', 1, 2, 3]) {
@@ -284,9 +303,10 @@ test('a picture that comes after its photo was hidden, or half of it, is never p
 
 test('a photo is made ready in parts, one for each picture of the stage, and it is there before the count is over', async () => {
   const { all, a } = await atFirstPhoto()
+  const address = `/photos/${all.room.state().foggy.serial}`
   const seen = []
   playOn(all, { a, each([, [clock]]) {
-    const { length } = tracesOf(all.tv, '/photos/1')
+    const { length } = tracesOf(all.tv, address)
     if (length > 0 && seen.at(-1)?.[0] !== length) seen.push([length, clock])
   } })
   assert.ok(seen.length >= 4 && seen[3][1] < 0, JSON.stringify(seen))

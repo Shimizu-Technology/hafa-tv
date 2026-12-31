@@ -350,7 +350,7 @@ export function showPhoto(round) {
   const { phase, part, since, tally, glass, answer, right, each } = round
   const isShown = phase === SHOWS
   return [
-    phase, part ?? 0, Math.round(since / 10), isShown ? round.stars : phase === ROW ? 0 : starsFor(Math.max(SEEN, shareOf(glass))), tally.score,
+    phase, part ?? 0, Math.round(since / 10), isShown ? round.stars : phase === ROW ? 0 : starsFor(phase === WIPES ? Math.max(SEEN, shareOf(glass)) : shareOf(glass)), tally.score,
     Math.round(round.meter / HOLD_MS * 100), answer, isShown ? right : -1, tally.known, round.doodle,
     each.map(({ torso, aim, hasAll }) => [Math.round(torso), aim, hasAll ? 1 : 0]), phase === ROW ? [] : bitsOf(glass),
   ]
@@ -431,7 +431,9 @@ function goOn(before, result, random) {
 
 export function start(args) {
   const { state } = game.start(args)
-  const foggy = { ...start0, pool: poolOf(args.photos), eveningUsed: (args.used ?? []).filter(id => typeof id === 'string') }
+  // No two games count their photos from the same number: a TV that was away while a new one began would take the new
+  // photo for the one it still has.
+  const foggy = { ...start0, serial: Math.floor(args.now), pool: poolOf(args.photos), eveningUsed: (args.used ?? []).filter(id => typeof id === 'string') }
   const next = { ...state, foggy }
   return { state: hasEnough(args.photos).ok ? next : toEnd(next) }
 }
