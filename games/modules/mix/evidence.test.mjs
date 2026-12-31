@@ -134,9 +134,17 @@ test('1280×720 cue, move and reactions for all 14 cards, alone and together', {
   let maxCalls = 0
   for (const people of [1, 2]) {
     for (const [kind, name] of MOVES.entries()) {
+      if (process.env.MIX_CUES_ONLY && (people !== 2 || !['Lean!', 'Dodge!'].includes(name))) continue
       const dir = join(out, people === 1 ? 'one' : 'two', name.toLowerCase().replace('!', ''))
       mkdirSync(dir, { recursive: true })
       const honest = frames(people, 187, { kind })
+      if (process.env.MIX_CUES_ONLY) {
+        const calls = await tv.run(`newTV(2); paint(${JSON.stringify(honest.word)})`)
+        maxCalls = Math.max(maxCalls, calls)
+        assert.ok(calls < 1500, calls)
+        await tv.shot(join(dir, 'word.png'))
+        continue
+      }
       const still = frames(people, 187, { kind, mode: 'still' })
       const pictures = { word: honest.word, doing: honest.doing, hit: honest.hit, miss: still.miss }
       for (const [label, data] of Object.entries(pictures)) {

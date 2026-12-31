@@ -1,7 +1,7 @@
 // The stage outline puts every body at much the same scale. Raw shoulder
 // height is kept separately, since the stage slowly recentres a bent body.
 import {
-  LEFT_ELBOW, LEFT_HAND, LEFT_HIP, LEFT_SHOULDER, RIGHT_ELBOW, RIGHT_HAND, RIGHT_HIP, RIGHT_SHOULDER,
+  LEFT_ELBOW, LEFT_HAND, LEFT_HIP, LEFT_SHOULDER, NOSE, RIGHT_ELBOW, RIGHT_HAND, RIGHT_HIP, RIGHT_SHOULDER,
 } from '../../body/people.mjs'
 
 export const [DUCK, FREEZE, POP, CATCH, SAVE, DODGE, FLAP, WIPE, CLAP, STAR, HOLD, SWING, WAVE, LEAN] = Array.from({ length: 14 }, (_, i) => i)
@@ -14,12 +14,13 @@ const PAIR_MS = 55
 const ARMS = [[LEFT_SHOULDER, LEFT_ELBOW, LEFT_HAND], [RIGHT_SHOULDER, RIGHT_ELBOW, RIGHT_HAND]]
 
 const mean = (a, b) => (a + b) / 2
+const average = (items, read) => items.reduce((sum, item) => sum + read(item), 0) / items.length
 const mid = (points, a, b) => points[a] && points[b] && [mean(points[a][0], points[b][0]), mean(points[a][1], points[b][1])]
 const emptyArm = () => ({ low: -Infinity, high: Infinity, left: Infinity, right: -Infinity, topAt: 0, set: null })
 
 export function fresh() {
   return { at: -Infinity, anchor: null, raw: null, before: [], span: 0, last: null, arms: ARMS.map(() => [emptyArm(), emptyArm()]),
-    since: null, calm: [], stirred: false, eligible: false, progress: 0, hit: false }
+    since: null, hole: 0, lastMs: CUE_MS, calm: [], calmHands: [[], []], stirred: false, eligible: false, progress: 0, hit: false }
 }
 
 function sample({ points, joints, at }) {
@@ -40,23 +41,23 @@ function sample({ points, joints, at }) {
     return { x: (p[0] - shoulders[0]) / torso, y: (p[1] - shoulders[1]) / torso, hand: Boolean(points[h]),
       elbow: points[e] && { x: (points[e][0] - shoulders[0]) / torso, y: (points[e][1] - shoulders[1]) / torso, hand: false } }
   })
-  return { at, torso, rawTorso, shoulders, rawShoulders, trunk, arms }
+  return { at, torso, rawTorso, shoulders, rawShoulders, trunk, arms, nose: joints[NOSE]?.[1] ?? null, hip: rawHips?.[1] ?? null }
 }
 
 function smooth(a, b) {
   if (!a || b.at - a.at > 220) return b
   const blend = (p, q) => q.map((n, i) => mean(p[i], n))
   return { ...b, rawShoulders: blend(a.rawShoulders, b.rawShoulders), shoulders: blend(a.shoulders, b.shoulders),
-    trunk: mean(a.trunk, b.trunk), arms: b.arms.map((arm, i) => {
+    trunk: mean(a.trunk, b.trunk), hip: a.hip === null || b.hip === null ? b.hip : mean(a.hip, b.hip), nose: a.nose === null || b.nose === null ? b.nose : mean(a.nose, b.nose), arms: b.arms.map((arm, i) => {
       const was = a.arms[i]
       return !arm || !was || was.hand !== arm.hand ? arm : { ...arm, x: mean(was.x, arm.x), y: mean(was.y, arm.y) }
     }) }
 }
 
-function steady(track, yes, at, ms = PAIR_MS, x = 0, y = 0) {
+function steady(track, yes, at, ms, x, y, radius = 0.26) {
   const was = track.set
   if (!yes) track.set = null
-  else if (!was || at - was.last > GAP_MS || Math.hypot(x - was.x, y - was.y) > 0.26) track.set = { at, last: at, x, y }
+  else if (!was || at - was.last > GAP_MS || Math.hypot(x - was.x, y - was.y) > radius) track.set = { at, last: at, x, y }
   else was.last = at
   return !!track.set && at - track.set.at >= ms
 }
@@ -69,23 +70,49 @@ function freeze(lane, look, ms, base) {
       if (!arm || !before) return false
       const hands = arm.hand && before.hand
       const [a, b] = hands ? [arm, before] : [arm.elbow, before.elbow]
-      return a && b && Math.hypot(a.x - b.x, a.y - b.y) > (hands ? 0.39 : 0.28)
+      if (!a || !b) return false
+      const shift = Math.hypot(a.x - b.x, a.y - b.y)
+      const elbow = arm.elbow && before.elbow && Math.hypot(arm.elbow.x - before.elbow.x, arm.elbow.y - before.elbow.y)
+      return hands ? shift > 0.39 || shift > 0.25 && elbow > 0.09 : shift > 0.22
     })
-    lane.stirSince = moved ? lane.stirSince ?? at : null
-    lane.stirred ||= lane.stirSince !== null && at - lane.stirSince >= PAIR_MS
+    // Swaying or bouncing also gets the crab’s attention.
+    const motion = lane.motion ??= []
+    motion.push(look)
+    while (motion.length > 1 && at - motion[0].at > 205) motion.shift()
+    const centre = read => average(motion, read)
+    const now = [centre(one => one.shoulders[0]) / base.torso, centre(one => one.trunk),
+      centre(one => (one.rawShoulders[1] + (one.hip ?? one.rawShoulders[1])) / 2) / base.rawTorso]
+    lane.sway = now.map((n, i) => [Math.min(n, lane.sway?.[i][0] ?? n), Math.max(n, lane.sway?.[i][1] ?? n)])
+    const body = lane.sway.some(([low, high], i) => high - low > [0.20, 0.115, 0.087][i])
+    lane.stirSince = moved || body ? lane.stirSince ?? at : null
+    lane.stirred ||= lane.stirSince !== null && at - lane.stirSince >= 85
     return false
   }
-  if (ms < WAKE_MS + 1_480) return false
+  if (ms < WAKE_MS + 1_320) return false
   lane.eligible = true
-  const first = lane.calm[0] ?? look
-  const armsMove = first.arms.some((arm, i) => {
-    const now = look.arms[i]
-    return arm && now && arm.hand === now.hand && Math.hypot(now.x - arm.x, now.y - arm.y) > 0.34
-  })
-  const bodyMoves = Math.abs(look.rawShoulders[1] - first.rawShoulders[1]) / first.rawTorso > 0.19 ||
-    Math.abs(look.trunk - first.trunk) > 0.18
-  if (armsMove || bodyMoves || !lane.calm.length) lane.calm = [look]
-  return lane.stirred && at - lane.calm[0].at >= 740
+  lane.calm.push(look)
+  while (lane.calm.length > 1 && at - lane.calm[1].at >= 880) lane.calm.shift()
+  if (!lane.stirred || at - lane.calm[0].at < 880) return false
+
+  const spread = values => Math.max(...values) - Math.min(...values)
+  // Use short time bins so a fast stream with extra trembling does not need
+  // perfect individual frames. A hop still moves the head, hips and shoulders together.
+  const buckets = []
+  for (const one of lane.calm) {
+    const i = Math.floor((one.at - lane.calm[0].at) / 130)
+    ;(buckets[i] ??= []).push(one)
+  }
+  const bins = buckets.filter(Boolean)
+  const height = one => (2 * one.rawShoulders[1] + (one.hip ?? one.rawShoulders[1]) + (one.nose ?? one.rawShoulders[1])) / 4
+  if (spread(bins.map(bin => average(bin, height))) > Math.max(1.13, base.rawTorso * 0.086)) return false
+  if (spread(bins.map(bin => average(bin, one => one.trunk))) > 0.15 ||
+      spread(bins.map(bin => average(bin, one => one.shoulders[0]))) / base.torso > 0.19) return false
+  return [0, 1].every(i => [true, false].every(hand => {
+    const present = bins.map(bin => bin.map(one => hand ? one.arms[i] : one.arms[i]?.elbow)
+      .filter(arm => arm?.hand === hand)).filter(bin => bin.length > 0)
+    const spreadOf = key => spread(present.map(bin => average(bin, arm => arm[key])))
+    return present.length < 2 || Math.hypot(spreadOf('x'), spreadOf('y')) <= (hand ? 0.46 : 0.35)
+  }))
 }
 
 function armMove(kind, lane, look, i, arm) {
@@ -107,48 +134,64 @@ function armMove(kind, lane, look, i, arm) {
   track.right = Math.max(track.right, x)
   const lift = hand ? 1 : 0.68
   const lowStart = Math.max(start.y, track.low)
+  // A hand can start at any height. Compare it with the same joint during the cue.
+  const rest = lane.calmHands[i][hand ? 0 : 1] ?? (lane.quick || kind === STAR || kind === HOLD ? base : null)
+  const calm = rest?.hand === hand
+  const went = calm ? Math.hypot(x - rest.x, y - rest.y) : 0
   const startsLow = lowStart >= 0.43 * lift
   let yes
   switch (kind) {
     case POP: {
       const height = startsLow && y < 0.53 * lift ? rise / lift : 0
       if (height >= 0.18) lane.progress = Math.max(lane.progress, height >= 0.48 ? 3 : height >= 0.32 ? 2 : 1)
-      yes = height >= 0.48
+      yes = height >= 0.48 || (went >= 0.30 * lift && y < 0.53 * lift)
+      if (yes) lane.progress = 3
       break
     }
     case CATCH: // Scoop with a hand at the belly or higher.
-      yes = startsLow && y >= -0.20 && y <= 0.61 * lift && rise >= 0.28 * lift && Math.abs(x) < 0.94
-      return steady(track, yes, at, 170, x, y)
+      yes = y <= 0.70 * lift && Math.abs(x) < 1.1 && (startsLow && rise >= 0.24 * lift && y >= -0.20 || went >= 0.22 * lift && y >= -0.98)
+      return steady(track, yes, at, 135, x, y)
     case SAVE: // A palm out. An elbow moving out also works if the wrist is cropped.
-      yes = startsLow && y <= 0.53 * lift && Math.abs(x) >= 0.43 && stretch >= 0.14 * lift
+      yes = startsLow && y <= 0.53 * lift && Math.abs(x) >= 0.43 && stretch >= 0.14 * lift ||
+        y <= 0.80 * lift && went >= 0.27 * lift && (y <= 0.48 * lift || stretch >= 0.25 * lift)
       break
     case FLAP:
-      yes = y >= 0.18 * lift && y - track.high >= 0.27 * lift && at - track.topAt < 1_650 && track.high < 0.39 && Math.abs(x) > 0.37 &&
+      // Chicken wings can move at the elbows while the wrists stay in front.
+      yes = !hand && y - track.high >= 0.20 && at - track.topAt < 1_450 &&
+        track.high < 0.44 && Math.abs(x) > 0.35
+      yes ||= calm && start.y < 0.05 && y - start.y >= 0.36 * lift && Math.abs(x) >= 0.34
+      yes ||= y >= 0.18 * lift && y - track.high >= 0.27 * lift && at - track.topAt < 1_650 && track.high < 0.39 && Math.abs(x) > 0.37 &&
         track.low - track.high >= 0.47 * lift
       break
     case WIPE:
-      yes = y >= -0.10 && y <= 0.47 * lift && swept >= 0.37 * lift && Math.abs(x - start.x) >= 0.20 * lift
+      yes = y >= -0.10 && y <= 0.47 * lift && swept >= 0.37 * lift && Math.abs(x - start.x) >= 0.20 * lift ||
+        calm && y >= -0.91 && y <= 0.62 * lift && track.right - track.left >= 0.21 * lift && went >= 0.15
       break
     case CLAP:
-      yes = toward >= 0.155 * lift && Math.abs(x) <= (hand ? 0.50 : 0.49) && y > 0.18 * lift && y < 0.94
+      yes = toward >= 0.205 * lift && Math.abs(x) <= (hand ? 0.50 : 0.49) && y > 0.18 * lift && y < 0.94
       break
     case STAR:
-      yes = startsLow && y <= -0.24 * lift && rise >= 0.33 * lift && Math.abs(x) > 0.30
+      yes = startsLow && y <= -0.24 * lift && rise >= 0.33 * lift && Math.abs(x) > 0.30 ||
+        went >= (hand ? 0.18 : 0.155) && (y <= -0.15 * lift && Math.abs(x) > 0.30 || y <= 0.37 * lift && Math.abs(x) >= 0.84 * lift)
       break
     case HOLD:
-      yes = startsLow && y < 0.48 * lift && y > -0.20 && rise >= 0.23 * lift && Math.abs(x) >= 0.42
-      return steady(track, yes, at, 620, x, y)
+      yes = startsLow && y < 0.48 * lift && y > -0.20 && rise >= 0.23 * lift && Math.abs(x) >= 0.42 ||
+        went >= (hand ? 0.17 : 0.145) && y < 0.72 * lift && y > -0.96
+      return steady(track, yes, at, 460, x, y, 0.18)
     case SWING:
-      yes = startsLow && y <= 0.54 * lift && rise >= 0.49 * lift && y > -0.48
+      yes = startsLow && y <= 0.54 * lift && rise >= 0.49 * lift && y > -0.48 ||
+        calm && y <= 0.87 * lift && (rise >= 0.195 * lift || swept >= 0.35 * lift && went >= 0.27 * lift) ||
+        calm && y >= 0.13 && y <= 0.88 * lift && y - start.y >= 0.30 * lift
       break
     case WAVE: {
       // Look for a return stroke high in the lane. A permanently raised arm
       // has neither a stroke nor a reversal.
-      if (y > 0.23) { track.wave = null; return false }
-      const wave = track.wave ??= { x, furthest: x, way: 0 }
-      if (!wave.way && Math.abs(x - wave.x) > 0.18 * lift) wave.way = Math.sign(x - wave.x)
+      if (y > 0.47) { track.wave = null; return false }
+      if (!track.wave || at - track.wave.at > 1_380) track.wave = { x, furthest: x, way: 0, at }
+      const wave = track.wave
+      if (!wave.way && Math.abs(x - wave.x) > 0.088 * lift) wave.way = Math.sign(x - wave.x)
       if (wave.way && (x - wave.furthest) * wave.way > 0) wave.furthest = x
-      return wave.way !== 0 && (wave.furthest - x) * wave.way >= 0.15 * lift
+      return wave.way !== 0 && (wave.furthest - x) * wave.way >= 0.068 * lift
     }
     default:
       return false
@@ -160,35 +203,66 @@ function armMove(kind, lane, look, i, arm) {
   return track.again != null && at - track.again >= PAIR_MS
 }
 
+// Closing the distance between the hands works at any height.
+function together({ arms: [a, b], at }, lane) {
+  if (!a?.hand || !b?.hand) return false
+  const gap = Math.hypot(a.x - b.x, a.y - b.y)
+  if (!lane.clap || at - lane.clap.at > 1_400 || gap > lane.clap.gap) lane.clap = { gap, at }
+  return gap <= 0.42 && lane.clap.gap - gap >= 0.27
+}
+
+// A quiet stretch provides a reference even when the wrist starts high.
+function rested(before, i, hand) {
+  const seen = before.map(look => hand ? look.arms[i] : look.arms[i]?.elbow).filter(arm => arm?.hand === hand)
+  const spread = k => Math.max(...seen.map(arm => arm[k])) - Math.min(...seen.map(arm => arm[k]))
+  const middle = k => average(seen, arm => arm[k])
+  return seen.length >= 2 && spread('x') < 0.30 && spread('y') < 0.30
+    ? { hand, x: middle('x'), y: middle('y') } : null
+}
+
 export function lookAt(lane, place, kind, ms, way) {
   if (lane.hit || !place?.here || !place.points || !place.joints || place.seenAt <= lane.at) return
   const raw = sample({ ...place, at: place.seenAt })
   if (!raw) return
-  if (raw.at - lane.at > GAP_MS) {
+  const activeGap = ms >= CUE_MS ? ms - Math.max(CUE_MS, lane.lastMs) : 0
+  lane.hole = Math.max(lane.hole, activeGap)
+  // Sparse cameras can miss two packets during an otherwise good quiet beat.
+  if (raw.at - lane.at > (kind === FREEZE ? 610 : GAP_MS)) {
     lane.calm = []
     lane.since = null
     lane.span = 0
     lane.last = null
     lane.arms = ARMS.map(() => [emptyArm(), emptyArm()])
+    lane.clap = null
     lane.raw = null
     if (raw.at - lane.at > 900) {
       lane.anchor = null
       lane.before = []
       lane.stirred = false
       lane.stirSince = null
+      lane.sway = null
+      lane.motion = null
+      lane.calmHands = [[], []]
     }
   }
   const now = smooth(lane.raw, raw)
   Object.assign(lane, { at: now.at, raw })
   if (ms < CUE_MS) {
     lane.before.push(now)
-    if (lane.before.length > 16) lane.before.shift()
-    // The middle of the cue gives a natural body reference. One poor
-    // detection right before the start cannot spoil the rest of the move.
-    lane.anchor = lane.before[Math.floor(lane.before.length / 2)]
+    if (lane.before.length > 36) lane.before.shift()
+    // Use the early cue frames to capture posture before the player reacts.
+    const early = lane.before.filter(look => look.at - lane.before[0].at <= 550)
+    const middle = early[Math.floor(early.length / 2)]
+    const nose = early.filter(look => look.nose !== null)
+    lane.anchor = { ...middle, shoulders: [0, 1].map(i => average(early, look => look.shoulders[i])),
+      rawShoulders: [0, 1].map(i => average(early, look => look.rawShoulders[i])),
+      trunk: average(early, look => look.trunk), nose: nose.length ? average(nose, look => look.nose) : null }
+    const quiet = early.slice(-Math.ceil(early.length * 0.67))
+    lane.calmHands = [0, 1].map(i => [rested(quiet, i, true), rested(quiet, i, false)])
     return
   }
   const base = lane.anchor ??= now
+  lane.lastMs = ms
   // Count coverage only with fresh evidence. One late glimpse cannot crack a coconut.
   const step = lane.last === null ? 0 : now.at - lane.last
   lane.last = now.at
@@ -203,14 +277,16 @@ export function lookAt(lane, place, kind, ms, way) {
     const down = (now.rawShoulders[1] - base.rawShoulders[1]) / base.rawTorso
     const tilt = now.trunk - base.trunk
     const shift = (now.shoulders[0] - base.shoulders[0]) / base.torso
-    const yes = kind === DUCK ? down >= 0.105 : kind === LEAN ? tilt * way >= 0.095
+    const nod = now.nose === null || base.nose === null ? 0 : (now.nose - base.nose) / base.rawTorso
+    const yes = kind === DUCK ? down >= 0.103 || nod >= 0.135 || down >= 0.055 && nod >= 0.091 : kind === LEAN ? tilt * way >= 0.135 || tilt * way >= 0.060 && shift * way >= 0.12
       : tilt * way >= 0.13 || shift * way >= 0.19
     lane.since = yes ? lane.since ?? now.at : null
-    lane.hit = lane.since !== null && now.at - lane.since >= PAIR_MS
+    lane.hit = lane.since !== null && now.at - lane.since >= (kind === DUCK ? 90 : 115)
   } else {
-    lane.hit = now.arms.map((arm, i) => {
+    lane.hit = kind === CLAP && together(now, lane) || now.arms.map((arm, i) => {
       const hit = armMove(kind, lane, now, i, arm)
-      return kind === FLAP && arm?.hand ? armMove(kind, lane, now, i, arm.elbow) || hit : hit
+      const elbowHelps = kind === FLAP || kind === HOLD || kind === STAR
+      return elbowHelps && arm?.hand ? armMove(kind, lane, now, i, arm.elbow) || hit : hit
     }).some(Boolean)
   }
 }

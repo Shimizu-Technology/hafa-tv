@@ -600,9 +600,19 @@
     g.save()
     g.font = '900 ' + Math.round((data[1] === BOSS ? 76 : 104) - 55 * shrink) + 'px sans-serif'
     g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillStyle = INK
-    g.fillText(word, x + width * 0.37, lineY, width * 0.65)
+    var paired = view.people === 2 && (n === 5 || n === 13)
+    g.fillText(word, x + width * (paired ? 0.28 : 0.37), lineY, width * (paired ? 0.50 : 0.65))
     g.restore()
     var figure = x + width * 0.80
+    if (paired) {
+      // Each leans to their own side, so the card shows both.
+      for (var i = 0; i < 2; i++) {
+        var side = i === 0 ? -1 : 1, spot = x + width * 0.76 + side * width * 0.103
+        model(g, n, spot, lineY - 72 * size, side, pulse, view.slots[i], size * 0.8)
+        arrow(g, spot, y + 24 * size, side > 0 ? 0 : Math.PI, size * 0.92)
+      }
+      return
+    }
     model(g, n, figure, lineY - 90 * size, way, pulse, view.slots[0], size)
     if (data[1] !== BOSS && (n === 0 || n === 2 || n === 7 || n === 13)) {
       arrow(g, figure - 82 * size, lineY + 41 * size, n === 0 ? Math.PI / 2 : n === 2 ? -Math.PI / 2 : way === 1 ? 0 : Math.PI, size * 0.75)

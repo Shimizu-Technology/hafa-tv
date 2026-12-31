@@ -31,6 +31,21 @@ const targets = {
   [WAVE]: [0.46, -0.31, 0.40],
 }
 
+// Changes of reach and follow-through in the live bench. The same player
+// can do the small motion from a chair, or take a larger swipe standing.
+const alternatives = {
+  [POP]: [[0.16, 0.07, 0.91], [0.42, -0.46, 0.40], [0.26, 0.31, 0.79]],
+  [CATCH]: [[-0.16, -0.42, 0.55], [0.32, 0.24, 0.54], [-0.13, 0.51, 0.69]],
+  [SAVE]: [[0.03, 0.16, 0.98], [0.49, -0.28, 0.48], [0.75, 0.39, 0.61]],
+  [FLAP]: [[0.58, 0.14, 0.15], [0.80, 0.20, 0.08], [0.47, -0.18, 0.31]],
+  [WIPE]: [[-0.49, -0.3, 0.65], [-0.38, 0.27, 0.64], [-0.61, 0.10, 0.45]],
+  [CLAP]: [[-0.34, -0.51, 0.44], [-0.34, 0.32, 0.72], [-0.40, -0.18, 0.6]],
+  [STAR]: [[0.94, 0.10, 0.04], [0.75, -0.25, 0.12], [0.52, -0.68, 0.12]],
+  [HOLD]: [[0.42, -0.32, 0.73], [0.17, 0.19, 0.92], [0.74, 0.32, 0.47]],
+  [SWING]: [[0.06, 0.35, 0.84], [-0.33, 0.24, 0.66], [0.26, 0.65, 0.70]],
+  [WAVE]: [[0.47, -0.23, 0.35], [0.62, 0.06, 0.46], [0.27, -0.57, 0.53]],
+}
+
 export function player(seed, profile, place = 0, count = 1, latency = 300) {
   const random = mulberry32(seed)
   const vary = (base, radius) => base + (random() * 2 - 1) * radius
@@ -54,7 +69,7 @@ export function player(seed, profile, place = 0, count = 1, latency = 300) {
   const elbowSide = vary(0.56, 0.14)
   const handShape = Array.from({ length: 3 }, () => vary(1, 0.07))
 
-  return ({ kind = -1, since = 0, way = -1, mode = 'honest' } = {}) => {
+  return ({ kind = -1, since = 0, way = -1, mode = 'honest', style = 0, raised = false } = {}) => {
     const moving = ease((since - 1000 - pause) / duration)
     const later = (since - 1000 - pause - duration)
     const beat = (since - 300 - pause) / 560
@@ -62,9 +77,13 @@ export function player(seed, profile, place = 0, count = 1, latency = 300) {
     const jig = since < freezesAt ? Math.sin(2 * Math.PI * beat) : Math.sin(2 * Math.PI * (freezesAt - 300 - pause) / 560)
     const dance = kind === FREEZE && since > 300 + pause
     const honest = mode === 'honest'
-    const bobs = mode === 'jump' ? hop * Math.max(0, Math.cos(since / 155)) : 0
-    const down = honest && kind === DUCK ? dip * moving : 0
-    const tilt = honest && (kind === DODGE || kind === LEAN) ? -way * turn * moving : 0
+    const dancing = honest && dance ? jig * ease((since - 300 - pause) / 330) : 0
+    const bobs = mode === 'jump' ? hop * Math.max(0, Math.cos(since / 155))
+      : style === 2 && !profile.sits ? dancing * 0.043 : 0
+    const down = honest && kind === DUCK ? dip * moving * [1, 0.65, 1.25, 0.86][style] : 0
+    const nod = honest && kind === DUCK && style === 1 ? 0.085 * moving : 0
+    const tilt = honest && (kind === DODGE || kind === LEAN) ? -way * turn * moving * [1, 0.77, 1.22, 0.91][style]
+      : (style === 1 || style === 2 && profile.sits) ? dancing * 0.19 : 0
     const travel = honest && kind === DODGE && !profile.sits ? -way * moving * 0.085 : 0
     const joints = []
     const put = (i, x, y, z = 0) => {
@@ -73,20 +92,29 @@ export function player(seed, profile, place = 0, count = 1, latency = 300) {
       joints[i] = [WIDE / 2 + (xx + bodyX + travel) * lens / (depth - zz), 0.52 + (cameraY - y) * lens / (depth - zz), 1]
     }
     const up = shoulder - down + bobs
-    put(0, Math.sin(tilt) * trunk * 1.43, up + trunk * 0.49)
+    put(0, Math.sin(tilt) * trunk * 1.43, up + trunk * 0.49 - nod, nod * 0.9)
     for (const [side, joint] of [[1, 11], [-1, 12]]) {
       const sx = side * trunk * 0.34 + Math.sin(tilt) * trunk
       const sy = up + side * trunk * Math.sin(tilt) * 0.34
-      const neutral = profile.rest === 'armrest' ? [0.33, 0.69, 0.47] : profile.rest === 'thigh'
+      const neutral = raised ? [0.22, -0.72, 0.22] : profile.rest === 'armrest' ? [0.33, 0.69, 0.47] : profile.rest === 'thigh'
         ? [0.06, 1.03, 0.48] : [0.13, 1.13, 0.07]
-      let end = honest && (side === active || !profile.one && (kind === FLAP || kind === CLAP)) && targets[kind]
+      const reach = style && !(profile.one && kind === CLAP) ? alternatives[kind]?.[style - 1] : targets[kind]
+      const both = kind === FLAP || kind === CLAP || kind === STAR && style === 1 || kind === SAVE && style === 1
+      let end = honest && (side === active || !profile.one && both) && reach
       let amount = moving
-      if (end && kind === FLAP && later > 0) amount = 1 - 0.64 * ease(later / (duration * 1.15))
+      if (end && kind === FLAP && later > 0) {
+        end = style ? [end[0] - 0.15, end[1] + 0.58 * ease(later / duration), end[2]] : end
+        if (!style) amount = 1 - 0.64 * ease(later / (duration * 1.15))
+      }
+      if (end && kind === SWING && style === 3 && later < -duration / 2) end = [0.21, 1.04, -0.2]
+      if (end && kind === CLAP && style && !profile.one && later < 0) {
+        end = [end[0] + 0.43 * (1 - ease((later + duration * 0.6) / (duration * 0.6))), end[1], end[2]]
+      }
       if (end && kind === WAVE) {
-        const wave = later < 0 ? 0 : 0.32 * Math.sin(later / 188)
+        const wave = later < 0 ? 0 : [0.32, 0.095, 0.21, 0.26][style] * Math.sin(later / 162)
         end = [end[0] + wave, end[1], end[2]]
       }
-      if (honest && dance && (side === active || !profile.one)) {
+      if (honest && dance && style !== 1 && style !== 2 && (side === active || !profile.one)) {
         end = [0.29 + 0.32 * jig, 0.25 - 0.37 * jig, 0.37]
         amount = ease((since - 300 - pause) / 360)
       }

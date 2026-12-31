@@ -4,7 +4,7 @@ import { createLiveClock, MAX_FRAME_BYTES, STEP_MS } from '../../live/world.mjs'
 import { startTable } from '../../table.mjs'
 import { newCamera, openCamera, playBodyRound, pretendBodyTv } from '../../test-body.mjs'
 import { mulberry32 } from '../../test-helpers.mjs'
-import { FREEZE, MOVES } from './moves.mjs'
+import { DODGE, DUCK, FREEZE, LEAN, MOVES, POP, lookAt } from './moves.mjs'
 import { AWAY, BOSS, BOSS_AT, HIT, MAX_TURNS, MIN_TURNS, MISS, PARADE, PARADE_AT, PAYOFF_MS, SECONDS, WIPE_MS,
   begin, play, show } from './rules.mjs'
 
@@ -238,4 +238,111 @@ test('many separate camera gaps still reach the base’s hard limit without a ru
   assert.equal(outcome.why, 'time')
   assert.ok(tick <= SECONDS * 30)
   assert.ok(outcome.result)
+})
+
+function duckPlace(seenAt, lower = 0) {
+  const points = Array(13).fill(null)
+  const joints = Array(13).fill(null)
+  for (const [i, x, y] of [[0, 50, 27], [1, 44, 35], [2, 56, 35], [7, 46, 55], [8, 54, 55]]) {
+    points[i] = [480 + (x - 50) * 7, 200 + (y - 35) * 6 + lower * 6]
+    joints[i] = [x, y + lower]
+  }
+  return { here: true, seenAt, points, joints }
+}
+
+function duckRound(people = 1) {
+  const round = begin({ people, random: mulberry32(441) })
+  Object.assign(round.current, { kind: DUCK, until: 2700, contact: 1600 })
+  for (let at = 100; at <= 1500; at += 100) play(round, Array(people).fill(duckPlace(at)), { at })
+  return round
+}
+
+test('late looks belong to their captured window and the next card cannot borrow them', () => {
+  const good = duckRound()
+  for (let at = 1700; at <= 2300; at += 200) play(good, [duckPlace(at)], { at })
+  play(good, [], { at: 2820 })
+  assert.equal(good.current.resolved, null)
+  play(good, [duckPlace(2520, 5)], { at: 3020 })
+  play(good, [duckPlace(2640, 5)], { at: 3140 })
+  assert.equal(good.current.outcome, HIT)
+  const first = good.current
+  play(good, [duckPlace(2640, 5)], { at: first.resolved + PAYOFF_MS + WIPE_MS })
+  assert.notEqual(good.current, first)
+  assert.equal(good.current.lanes[0].at, -Infinity)
+
+  const expired = duckRound()
+  for (let at = 1700; at <= 2600; at += 150) play(expired, [duckPlace(at)], { at })
+  play(expired, [duckPlace(2710, 5)], { at: 3100 })
+  play(expired, [duckPlace(2840, 5)], { at: 3220 })
+  play(expired, [], { at: 3350 })
+  assert.equal(expired.score, 0)
+  assert.equal(expired.current.lanes[0].at, 2600)
+})
+
+test('a few glimpses or a lost second of the move cannot crack a coconut', () => {
+  const scarce = duckRound()
+  for (const at of [1980, 2460, 2670]) play(scarce, [duckPlace(at)], { at })
+  play(scarce, [], { at: 3350 })
+  assert.equal(scarce.current.lanes[0].outcome, AWAY)
+  assert.equal(scarce.shells, 5)
+
+  const gone = duckRound()
+  gone.current.until = 4000
+  for (let at = 2700; at <= 4000; at += 100) play(gone, [duckPlace(at)], { at })
+  play(gone, [], { at: 4650 })
+  assert.equal(gone.current.lanes[0].outcome, AWAY)
+  assert.equal(gone.shells, 5)
+})
+
+test('a known pose needs fresh confirmation after a gap and a paused card reads anew', () => {
+  const round = duckRound()
+  const lane = round.current.lanes[0]
+  lookAt(lane, duckPlace(1600, 6), DUCK, 1600, 1)
+  assert.equal(lane.hit, false)
+  lookAt(lane, duckPlace(2130, 6), DUCK, 2130, 1)
+  assert.equal(lane.hit, false)
+  round.paused = true
+  play(round, [duckPlace(2300)], { at: 2400 })
+  assert.notEqual(round.current.lanes[0], lane)
+  assert.equal(round.current.lanes[0].hit, false)
+  assert.equal(round.current.lanes[0].anchor.rawShoulders[1], 35)
+})
+
+test('a golden Pop scores three for one good lane even when the other lane misses', () => {
+  const round = duckRound(2)
+  const card = round.current
+  Object.assign(card, { kind: POP, variant: 1 })
+  card.lanes[0].hit = true
+  Object.assign(card.lanes[1], { eligible: true, span: 1400, at: card.until })
+  play(round, [], { at: card.until + 650 })
+  assert.equal(card.outcome, HIT)
+  assert.deepEqual(card.lanes.map(lane => lane.outcome), [HIT, MISS])
+  assert.equal(round.shells, 5)
+  assert.equal(round.score, 3)
+  assert.deepEqual(round.each, [3, 0])
+})
+
+test('the TV paints outward arrows on the two-person cue and a crack on the lost coconut', async () => {
+  const table = await ready(2)
+  const page = await pretendBodyTv(folder)
+  const ctx = page.root.querySelector('.body-stage').children.find(node => node.tag === 'canvas').getContext()
+  let x, y
+  const arrows = [], cracks = []
+  ctx.translate = (nextX, nextY) => { x = nextX; y = nextY }
+  ctx.rotate = angle => { if (y > 145 && y < 168 && x > 420) arrows.push([x, angle]) }
+  ctx.fill = () => { if (ctx.fillStyle === '#a87360') cracks.push(x) }
+  for (const kind of [DODGE, LEAN]) {
+    const round = begin({ people: 2, random: mulberry32(8) })
+    round.current.kind = kind
+    const packet = data => [2, [16, 0, 2700, 0], [[0, 4, 0, 0, 0, 0], [0, 4, 0, 0, 0, 0]], [], data]
+    page.paint(table, packet(show(round)))
+    assert.deepEqual(arrows.splice(0).map(([, angle]) => angle), [Math.PI, 0])
+    assert.equal(cracks.length, 0)
+    round.shells = 4
+    page.paint(table, packet(show(round)))
+    assert.equal(cracks.length, 1)
+    cracks.length = 0
+    arrows.length = 0
+  }
+  page.panel.unmount()
 })

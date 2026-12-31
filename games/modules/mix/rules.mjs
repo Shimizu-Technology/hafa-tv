@@ -53,7 +53,7 @@ function newCard(round, { kind, n, since, until, retry = false, boss = false, co
   const visit = round.visits[kind]++
   const variant = (round.variants[kind] + visit) % 2
   return { kind, n, since, until, retry, boss, variant, contact, way: round.random() < 0.5 ? -1 : 1,
-    phase: boss ? BOSS : DEMO, outcome: OPEN, resolved: null, lanes: Array.from({ length: round.people }, fresh) }
+    phase: boss ? BOSS : DEMO, outcome: OPEN, resolved: null, lanes: Array.from({ length: round.people }, () => ({ ...fresh(), quick: boss })) }
 }
 
 function next(round, since) {
@@ -104,7 +104,7 @@ export function begin({ people, little, random }) {
 function finish(round, card, at) {
   card.resolved = at
   if (!card.boss) card.phase = REACT
-  const lanes = card.lanes.map(lane => lane.hit ? HIT : lane.eligible && lane.span >= 600 && card.until - lane.at <= 440 ? MISS : AWAY)
+  const lanes = card.lanes.map(lane => lane.hit ? HIT : lane.eligible && lane.span >= 600 && lane.hole <= 700 && card.until - lane.at <= 440 ? MISS : AWAY)
   const value = card.kind === POP && card.variant && !card.boss ? 3 : 1
   card.lanes.forEach((lane, i) => {
     lane.outcome = lanes[i]
@@ -119,12 +119,12 @@ function finish(round, card, at) {
       }
     }
   })
-  if (lanes.includes(MISS)) {
-    card.outcome = MISS
-    round.shells = Math.max(0, round.shells - 1)
-  } else if (lanes.includes(HIT)) {
+  if (lanes.includes(HIT)) {
     card.outcome = HIT
     round.score += value
+  } else if (lanes.includes(MISS)) {
+    card.outcome = MISS
+    round.shells = Math.max(0, round.shells - 1)
   } else card.outcome = AWAY
 }
 
@@ -158,7 +158,7 @@ function startBoss(round) {
   }
   return chosen.map((kind, i) => {
     const since = BOSS_AT + i * BOSS_BEAT
-    return newCard(round, { kind, n: MAX_TURNS + i, since, until: Math.min(PARADE_AT - LATE, since + BOSS_BEAT + 95), boss: true })
+    return newCard(round, { kind, n: MAX_TURNS + i, since, until: Math.min(PARADE_AT - LATE, since + BOSS_BEAT + 300), boss: true })
   })
 }
 
@@ -169,7 +169,7 @@ export function play(round, places, { at }) {
   if (round.paused) {
     const cards = round.boss ?? [round.current]
     for (const card of cards) {
-      if (card?.resolved === null) card.lanes = card.lanes.map(lane => lane.hit ? lane : fresh())
+      if (card?.resolved === null) card.lanes = card.lanes.map(lane => lane.hit ? lane : { ...fresh(), hole: Infinity, quick: card.boss })
     }
     round.paused = false
   }
