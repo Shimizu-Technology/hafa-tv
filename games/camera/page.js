@@ -65,6 +65,7 @@ const STUCK = {
   busy: ['The camera didn’t turn on', 'Maybe something else is using it. Close that, then try again.'],
   none: ['No camera here', 'Use another phone or iPad.'],
 }
+const whyStuck = name => name === 'NotAllowedError' ? 'refused' : name === 'NotFoundError' ? 'none' : 'busy'
 const permission = createPermission({ changed: () => render() })
 const awake = createAwake({ changed: () => render() })
 const seat = createSeat()
@@ -679,7 +680,7 @@ const capture = createCamera({
       // Some browsers need the next attempt inside the tap itself.
       tapNeeded = true
       message = 'Tap to allow the camera.'
-    } else if (house && options?.permission) stuck = 'refused'
+    } else if (house && options?.error && !attempt?.previousLens) stuck = whyStuck(options.error)
     if (attempt?.switching && attempt.previousLens) {
       facing = attempt.previousLens
       attempt.previousLens = attempt.requestedLens = null
@@ -836,13 +837,14 @@ function stop(message, { release = true, keep = false } = {}) {
   const mine = attempt
   if (!mine) return
   attempt = null
-  const track = house && keep && !document.hidden ? $('video').srcObject?.getVideoTracks()[0]?.clone() : null
+  const keeps = house && keep && !document.hidden
+  const track = keeps ? $('video').srcObject?.getVideoTracks()[0]?.clone() : null
   if (house && message) halted = !document.hidden
   pictures.stop()
   pauseInput(mine)
   mine.pose = null
   report.capture(capture.stop())
-  permission.closed(track)
+  permission.closed(track, keeps)
   outline.clear()
   report.expect(now(), false)
   report.endLook(now())
@@ -903,6 +905,7 @@ function lensFailed(mine) {
 }
 
 function maybeStart() {
+  if (house && view?.panel?.cameraId) return // A player's was first. When it turns off, it's this one's turn.
   if (!(autoStart || (house && !halted && stuck !== 'refused' && !isStanding())) || !canStart() || !synced || !connection || document.hidden || closing) return
   autoStart = false
   if (house && ++autoTries > AUTO_TRIES) {
@@ -934,7 +937,10 @@ async function start(automatic = false) {
   if (!answer.ok) {
     if (answer.data?.error === 'already') {
       stop('', { release: false })
-      if (house) return // A thumb was quicker.
+      if (house) { // Somebody was quicker, which is no failure.
+        if (automatic) autoTries--
+        return
+      }
       terminal = 'Another camera is on'
       closeStream()
       render()
@@ -1000,7 +1006,7 @@ async function allow() {
     why = ''
   } catch (error) {
     if (!house || document.hidden) return
-    stuck = error?.name === 'NotAllowedError' ? 'refused' : error?.name === 'NotFoundError' ? 'none' : 'busy'
+    stuck = whyStuck(error?.name)
   }
   render()
 }

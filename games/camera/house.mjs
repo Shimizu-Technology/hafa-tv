@@ -61,9 +61,11 @@ export function createPermission({ changed }) {
       letGo()
       if (!forgets && !forever) void ask().then(yes => { forever = yes })
     },
-    closed(track) {
+    // One that `keeps` and was never on leaves the track of the last game as it is.
+    closed(track, keeps) {
+      const wasOn = isOn
       isOn = false
-      keep(track)
+      if (track || wasOn || !keeps) keep(track)
     },
     // Inside a tap, long before a game. False when nobody needs it any more.
     async ask() {

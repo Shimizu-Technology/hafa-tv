@@ -33,6 +33,7 @@ async function open(t) {
   if (!browser) { t.skip('no Chrome here'); return null }
   const server = await startFixtureServer({
     moduleDirs: [MODULES_DIR, SAMPLES_DIR], restartDelayMs: null, sharedPeer: '192.0.2.1', cameraAssets: modelAssets(t, DANCER),
+    cameraFile: { read: () => null, write: () => 'kept' }, // As on a server with a folder for it.
   })
   t.after(() => server.close())
   async function page({ url, agent, apple, allowed, strict, ...size }) {
@@ -348,7 +349,7 @@ test('what the phones offer beside a camera: a thumb for the house’s, not for 
 test('a camera that can’t turn on: every screen says which device to look at, and it goes on once it can', { timeout: 60_000 }, async t => {
   const all = await open(t)
   if (!all) return
-  const { tv, phone, ipad, code, step, camera, start, shot, server, room } = all
+  const { tv, phone, ipad, code, step, camera, start, end, shot, server, room } = all
   const device = await ipad(code())
   await device.until(says('Allow the camera'))
   // Letters twice as large, on the smallest phone: nothing sticks out.
@@ -380,5 +381,11 @@ test('a camera that can’t turn on: every screen says which device to look at, 
   await device.run('window.isFree = true')
   await device.until(press('Try again'))
   await until(() => step() === 'meet' && camera() === 'house', 'on')
+  // Busy just as the next game begins: that's no tap that's missing.
+  await end()
+  await device.run('window.isFree = false')
+  start('bubbles')
+  await tv.until(says('Look at the iPad'))
+  assert.equal(server.hub.camera.who().doing, 'stuck')
   for (const page of [tv, phone, device]) assert.deepEqual(await page.run('wrong'), [])
 })

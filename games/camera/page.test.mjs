@@ -253,7 +253,8 @@ async function cameraPage({ noTv = false, inTrouble = false, step = 'camera', ro
       return {
         open(facing, fast, lens) {
           lenses.push(facing)
-          if (refuses === 'NotAllowedError') return void callbacks.stopped('This page may not use the camera.', { again: true, permission: true })
+          if (refuses === 'NotAllowedError') return void callbacks.stopped('This page may not use the camera.', { again: true, permission: true, error: refuses })
+          if (refuses) return void callbacks.stopped('The camera could not be opened.', { again: true, permission: false, error: refuses })
           if (failWide && lens.deviceId === 'wide-fixture') {
             callbacks.stopped('The camera could not be opened.')
             return
@@ -308,7 +309,7 @@ async function cameraPage({ noTv = false, inTrouble = false, step = 'camera', ro
     streams, visits, stage, left: () => tabSaved.get('hafa-camera-left'), tab, replaced, lenses, saved, devices,
     title: () => doc.title, playing: () => cameraCallbacks.playing(),
     flip: () => element('back-lens').emit('click'),
-    refuseSwitch: () => { refuseSwitch = true },
+    refuseSwitch: (on = true) => { refuseSwitch = on },
     inputStatus: status => { inputStatus = status },
     hide(hidden) { doc.hidden = hidden; doc.emit('visibilitychange') },
     sign: () => element('sign').textContent, hint: () => element('hint').textContent,
@@ -1347,6 +1348,69 @@ test('refused, busy or none at all: it stays the camera, says what helps, and ev
   page.game()
   await page.advance(5_000)
   assert.equal(page.lenses.length, asked)
+})
+
+test('busy or gone as a game begins: everybody hears that too, and the next game tries again', async () => {
+  for (const [why, sign] of [['NotReadableError', 'The camera didn’t turn on'], ['NotFoundError', 'No camera here']]) {
+    const page = await cameraPage({ camera: { ...HOUSE_CAMERA, allowed: true } })
+    page.denied(why)
+    page.game()
+    await page.advance(5_000)
+    assert.deepEqual([last(page), page.sign(), page.text('action'), page.lenses.length], ['stuck', sign, 'Try again', 1])
+    page.waits()
+    page.denied(null)
+    page.game()
+    await page.advance(300)
+    page.look(cleanPose())
+    await page.advance(0)
+    assert.equal(last(page), 'on')
+  }
+})
+
+test('a game that ends before the first picture leaves the camera ready for the next one', async () => {
+  const page = await cameraPage({ camera: { ...HOUSE_CAMERA } })
+  page.press()
+  await page.advance(0)
+  const answer = page.holdClaim('soon')
+  page.game()
+  await page.advance(0)
+  page.waits()
+  answer()
+  await page.advance(0)
+  assert.deepEqual([page.devices.length, page.kept().length, last(page)], [0, 1, 'ready'])
+  page.game()
+  await page.advance(300)
+  page.look(cleanPose())
+  await page.advance(0)
+  assert.equal(last(page), 'on')
+  // By hand it's really off, also before the first picture.
+  const other = await cameraPage({ camera: { ...HOUSE_CAMERA } })
+  other.press()
+  await other.advance(0)
+  other.holdClaim('soon')
+  other.game()
+  await other.advance(0)
+  other.press()
+  assert.equal(other.kept().length, 0)
+})
+
+test('a player\'s camera was first: this one waits as long as that takes, and is on as soon as it\'s off', async () => {
+  const page = await cameraPage({ camera: { ...HOUSE_CAMERA, allowed: true }, sharedBody: { people: 1, sit: false } })
+  page.refuseSwitch() // The view is a moment behind.
+  page.game()
+  await page.advance(2_000)
+  assert.equal(last(page), 'ready', 'refused more often than a camera that fails may try')
+  const body = { step: 'camera', role: null, people: 1, sit: false }
+  page.set({ viewer: 'camera', status: 'playing', game: 'bubbles', title: 'Bubble Pop', stageNumber: 5, panel: { body, cameraId: 'p1' } })
+  const asked = claims(page).length
+  await page.advance(20_000)
+  assert.equal(claims(page).length, asked, 'it knows, and asks nothing')
+  page.refuseSwitch(false)
+  page.set({ viewer: 'camera', status: 'playing', game: 'bubbles', title: 'Bubble Pop', stageNumber: 5, panel: { body, cameraId: null } })
+  await page.advance(300)
+  page.look(cleanPose())
+  await page.advance(0)
+  assert.equal(last(page), 'on')
 })
 
 test('allowed in the settings meanwhile, it goes on by itself', async () => {
