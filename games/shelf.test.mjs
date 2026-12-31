@@ -6,7 +6,10 @@ import { startFixtureServer } from './fixture-server.mjs'
 import { HOW_TO_MS } from './how-to.mjs'
 import { MODULES_DIR, loadModules, validateManifest } from './modules.mjs'
 import Screen from './screen/screen.js'
-import { HOW_TO_MOVES, howToPictures } from './shelf.mjs'
+import { createGames } from './registry.mjs'
+import { MAX_SEATS } from './room.mjs'
+import { defaultSettings } from './settings.mjs'
+import { HOW_TO_MOVES, byPlace, factsOf, howToPictures } from './shelf.mjs'
 import { openBrowser } from './test-browser.mjs'
 import { SIX_MORE, openDrawnTv, writeTestGames } from './test-games.mjs'
 
@@ -35,6 +38,53 @@ test('every screen gets the games by group, then by their own number, and then b
   t.after(() => twins.close())
   assert.deepEqual(ids(twins.getRoom().view({ role: 'tv' }).setup.games).slice(8, 14), // By title: Kite, Lantern, Mango, Rainy…
     ['kites', 'lanterns', 'mangoes', 'relay', 'turtles', 'whispers'])
+})
+
+// Every game in the repo, in the order of the shelf: what it's played with, for how many, and whether it's fun alone.
+// Whoever adds a game says it in its game.json, and here once more, after a look at what really happens in the game.
+const FACTS = `
+mix        camera  1 or 2 at a time    alone
+dance      camera  1 or 2 at a time    alone
+splat      camera  1 or 2 at a time    alone
+pier       camera  1 at a time         alone
+bubbles    camera  1 or 2 at a time    alone
+crab       camera  1 or 2 at a time    alone
+shapes     camera  1 or 2 at a time    alone
+bat        camera  1 at a time         alone
+leaks      camera  1 or 2 at a time    alone
+keeper     camera  1 or 2 at a time    alone
+bowling    camera  1 to 6, take turns  alone
+quickdraw  camera  1 or 2 at a time    alone
+foggy      camera  1 or 2 at a time    alone
+silly      camera  1 or 2 at a time    alone
+coconut    phones  1 to 8 players      alone
+match      phones  1 to 8 players
+splash     phones  1 to 8 players      alone
+reef       phones  1 to 8 players      alone
+canoe      phones  1 to 8 players      alone
+eels       phones  1 to 8 players      alone
+sumo       phones  1 to 8 players      alone
+boom       phones  1 to 8 players      alone
+ball       phones  1 to 8 players      alone
+draw       phones  2 to 8 players
+quick      phones  1 to 8 players      alone
+charades   phones  2 to 8 players
+photo      phones  1 to 8 players
+golf       phones  1 to 8 players      alone
+fake       phones  3 to 8 players
+imposter   phones  3 to 8 players
+likely     phones  3 to 8 players
+year       phones  1 to 8 players
+`
+
+test('every game says what it is played with and by how many, and has a picture', async () => {
+  const { modules } = await loadModules([MODULES_DIR])
+  const games = [...createGames({ modules }).values()].sort(byPlace)
+  const line = ({ id, uses, plays, alone }) => [id.padEnd(10), uses.padEnd(7), plays.padEnd(19), alone ? 'alone' : ''].join(' ').trimEnd()
+  assert.equal('\n' + games.map(game => line({ id: game.id, ...factsOf(game, MAX_SEATS) }) + '\n').join(''), FACTS)
+  const all = createGames({ modules })
+  assert.deepEqual([defaultSettings(all, { hasCamera: true }).chosen, defaultSettings(all).chosen], ['mix', 'match'], 'where the remote begins, with a camera in the house and without')
+  for (const { manifest: { id, icon }, files } of modules) assert.ok(files.phone.has(`/games/${id}/${icon}`) && files.tv.has(`/games/${id}/${icon}`), id)
 })
 
 test('game.json says the goal, the place on the shelf and the moving drawing', async () => {
@@ -100,8 +150,9 @@ test('eighteen games on the TV: the remote reaches each one, and it is whole on 
       await page.run(`remote.handleKey({ key: 'Arrow${key}', keyCode: ${{ Left: 37, Up: 38, Right: 39, Down: 40 }[key]} })`)
       return page.run('remote.getFocusKey()')
     }
-    const lines = [EIGHTEEN.slice(0, 4), EIGHTEEN.slice(4, 9), EIGHTEEN.slice(9, 13), EIGHTEEN.slice(13)]
+    const lines = [EIGHTEEN.slice(0, 5), EIGHTEEN.slice(5, 10), EIGHTEEN.slice(10, 14), EIGHTEEN.slice(14)]
     for (let n = 0; n < 5; n++) await press('Up')
+    assert.match(await press('Down'), /^game:/) // Above them is the row of filters.
     for (let n = 0; n < 5; n++) await press('Left')
     const seen = []
     for (const line of lines) {
@@ -154,4 +205,142 @@ test('eighteen games on a phone: three beside each other, nothing cut, and big e
   await page.until(`[...document.querySelectorAll('.howto-pictures img')].filter(img => img.naturalWidth > 0).length === 3`)
   assert.equal(await page.run(`document.querySelector('.howto-phone-goal').textContent`), 'Kite Tangle: try it!')
   assert.equal(await page.run(`document.querySelectorAll('.howto-pictures img')[1].getAttribute('src')`), '/games/kites/icon.svg')
+})
+
+// All games there are, and a camera game chosen, as in a house that has one.
+async function openAll(t) {
+  const browser = await openBrowser(t)
+  if (!browser) return t.skip('no Chrome here')
+  const server = await startFixtureServer({ restartDelayMs: null })
+  t.after(() => server.close())
+  server.hub.dispatch({ type: 'choose', game: 'mix', ahead: true })
+  return { browser, server }
+}
+
+test('all games on the TV: two parts, one row of filters, and Party Mix one press away', { timeout: 60_000 }, async t => {
+  const all = await openAll(t)
+  if (!all) return
+  const { browser, server } = all
+  server.addBotPlayer({ name: 'Tasi' })
+  const view = server.getRoom().view({ role: 'tv' })
+  const page = await openDrawnTv(browser, server, { width: 1280, height: 720 })
+  const show = chosen => page.run(`show(${JSON.stringify(view)}); show(${JSON.stringify({ ...view, setup: { ...view.setup, chosen } })})`)
+  const press = async (...keys) => {
+    for (const key of keys) await page.run(`remote.handleKey(${JSON.stringify(key === 'OK' ? { key: 'Enter', keyCode: 13 } : { key: 'Arrow' + key, keyCode: { Left: 37, Up: 38, Right: 39, Down: 40 }[key] })})`)
+    return page.run('remote.getFocusKey()')
+  }
+  const ids = () => page.run(`[...document.querySelectorAll('.tv-wall-tile')].map(tile => tile.dataset.gameId)`)
+  const games = has => view.setup.games.filter(has).map(game => game.id)
+  await show('mix')
+  assert.equal(await page.run('remote.getFocusKey()'), 'game:mix', 'the first game of the shelf, where the ring begins')
+  assert.deepEqual(await ids(), games(() => true))
+  assert.deepEqual(await page.run(`[...document.querySelectorAll('.tv-wall-group-label')].map(node => [node.textContent, node.querySelectorAll('svg').length])`),
+    [['Move: uses the camera', 1], ['Phones: no camera', 1]])
+
+  // One line, nothing cut, letters that can be read from the couch.
+  const filters = await page.run(`(() => {
+    const row = document.querySelector('.tv-wall-filters').getBoundingClientRect()
+    return [...document.querySelectorAll('.tv-wall-filter')].filter(node => !node.hidden).map(node => {
+      const box = node.getBoundingClientRect()
+      return { text: node.textContent, fits: box.top === row.top && box.right <= row.right + 1 && node.scrollWidth <= node.clientWidth, size: parseFloat(getComputedStyle(node).fontSize) }
+    })
+  })()`)
+  assert.deepEqual(filters, ['All', 'Camera', 'Phones', 'Just me', 'Little kids', 'Teens and adults'].map(text => ({ text, fits: true, size: 24 })))
+  assert.deepEqual(await page.run(`[...document.querySelectorAll('.tv-wall-tile')].filter(tile => {
+    const line = tile.querySelector('.tv-wall-count:not([hidden]), .tv-wall-reason:not([hidden])')
+    return !tile.querySelector(':scope > svg') || !line.textContent || line.scrollWidth > line.clientWidth + 1 || parseFloat(getComputedStyle(line).fontSize) < 24
+  }).map(tile => tile.textContent)`), [], 'every tile has its mark, and how many play or what it needs')
+  const spoken = id => page.run(`document.querySelector('[data-game-id="${id}"]').getAttribute('aria-label')`)
+  assert.equal(await spoken('mix'), 'Party Mix, chosen, uses the camera, 1 or 2 at a time')
+  assert.match(await spoken('coconut'), /^Coconut Catch, played on phones, 1 to 8 players/)
+  assert.equal(await page.run(`document.querySelector('.tv-action-head').textContent`), 'Party Mix1 or 2 at a time')
+
+  // With Play and Settings beside it, as on the TV itself, nothing of how many play is cut.
+  await page.run(`(() => {
+    const node = id => document.getElementById(id)
+    node('stage').setAttribute('data-mode', 'tv')
+    window.remote = HafaGameScreen.createScreenRenderer({
+      stageEl: node('stage'), screenRoot: node('screen-root'), headerContext: node('header-context'), roundPill: node('round-pill'),
+      cornerQrEl: node('corner-qr'), cornerQrCanvas: node('corner-qr-canvas'), cornerQrCode: node('corner-qr-code'),
+    }, { onSignal() {} })
+  })()`)
+  for (const { id, plays, ok } of view.setup.games) {
+    await show(id)
+    const [said, cut] = await page.run(`(head => [document.querySelector('.tv-action-plays').textContent, head.scrollWidth - head.clientWidth])(document.querySelector('.tv-action-head'))`)
+    if (ok) assert.deepEqual([said, cut], [plays, 0], id)
+  }
+  await show('mix')
+
+  // Down from the filters is always the first game. OK on one shows its games and leaves the ring there.
+  assert.equal(await press('Up'), 'filter:all')
+  assert.equal(await press('Right'), 'filter:camera')
+  assert.equal(await press('Down'), 'game:mix')
+  for (const [n, id, has] of [[1, 'camera', game => game.uses === 'camera'], [2, 'phones', game => game.uses === 'phones'], [3, 'alone', game => game.alone],
+    [4, 'little', game => game.group === 'little'], [5, 'grown', game => game.group === 'grown']]) {
+    while (!(await page.run('remote.getFocusKey()')).startsWith('filter:')) await press('Up')
+    await press(...Array(5).fill('Left'), ...Array(n).fill('Right'))
+    assert.equal(await press('OK'), 'filter:' + id)
+    assert.deepEqual(await ids(), games(has), id)
+    assert.equal(await page.run(`document.querySelectorAll('.tv-wall-filter[aria-pressed="true"]').length`), 1)
+    assert.equal(await press('Down'), 'game:' + games(has)[0], id)
+  }
+
+  // It stays through new views, until somebody chooses a game that isn't there.
+  await page.run(`show(${JSON.stringify(view)})`)
+  assert.deepEqual(await ids(), games(game => game.group === 'grown'))
+  await page.run(`show(${JSON.stringify({ ...view, setup: { ...view.setup, chosen: 'golf' } })})`)
+  assert.deepEqual([(await ids()).length, await page.run('remote.getFocusKey()')], [games(() => true).length, 'game:golf'])
+})
+
+test('all games on a phone: filters in one line at every size, a spoken name for each card, and by keyboard', { timeout: 60_000 }, async t => {
+  const all = await openAll(t)
+  if (!all) return
+  const { browser, server } = all
+  const page = await browser.page({ width: 390, height: 844, mobile: true, url: `${server.guestUrl}/#${server.getCode()}` })
+  await page.until(`document.querySelector('.avatar-tile')`)
+  await page.run(`document.querySelector('.avatar-tile').click()`)
+  await page.until(`document.querySelector('.btn-who')?.click() || document.querySelectorAll('.phone-wall-tile').length > 30`)
+  const games = server.getRoom().view({ role: 'tv' }).setup.games
+  const seen = () => page.run(`[...document.querySelectorAll('.phone-wall-tile')].filter(tile => tile.offsetHeight).map(tile => tile.dataset.gameId)`)
+  assert.deepEqual(await page.run(`[...document.querySelectorAll('.phone-wall-group-label')].map(node => node.textContent)`), ['Move: uses the camera', 'Phones: no camera'])
+  const spoken = id => page.run(`document.querySelector('[data-game-id="${id}"]').getAttribute('aria-label')`)
+  assert.equal(await spoken('mix'), 'Party Mix, chosen, uses the camera, 1 or 2 at a time')
+  assert.equal(await spoken('charades'), 'Charades, played on phones, 2 to 8 players, 1 more person needed')
+
+  for (const [width, height, size] of [[320, 568, 100], [390, 844, 100], [844, 390, 100], [1280, 800, 100], [390, 844, 200]]) {
+    await page.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: width < 1000 })
+    const bad = await page.run(`(() => {
+      document.documentElement.style.fontSize = '${size}%'
+      const chips = [...document.querySelectorAll('.phone-filter')]
+      const boxes = chips.map(chip => chip.getBoundingClientRect())
+      const tiles = [...document.querySelectorAll('.phone-wall-tile')]
+      return {
+        lines: new Set(boxes.map(box => box.top)).size,
+        small: boxes.filter(box => box.height < 44 || box.width < 44).length,
+        cut: [...chips, ...tiles].filter(node => node.scrollWidth > node.clientWidth || node.scrollHeight > node.clientHeight + 1).map(node => node.textContent),
+        wide: document.documentElement.scrollWidth > innerWidth,
+      }
+    })()`)
+    assert.deepEqual(bad, { lines: 1, small: 0, cut: [], wide: false }, `${width}x${height} at ${size} %`)
+  }
+
+  // With the keyboard: the last one comes out from behind the edge, and Enter shows its games.
+  await page.run(`document.querySelector('.phone-filter').focus()`)
+  for (let n = 0; n < 5; n++) await page.key('Tab')
+  assert.equal(await page.run(`document.activeElement.textContent`), 'Teens and adults')
+  await page.key('Enter')
+  await page.until(`document.activeElement.getAttribute('aria-pressed') === 'true'`)
+  assert.deepEqual(await seen(), games.filter(game => game.group === 'grown').map(game => game.id))
+  assert.ok(await page.run(`(box => box.left >= 0 && box.right <= innerWidth)(document.activeElement.getBoundingClientRect())`))
+  server.addBotPlayer({ name: 'Kiko' })
+  await page.until(`document.querySelector('[data-game-id="fake"]').getAttribute('aria-label').endsWith('1 more person needed')`)
+  assert.equal((await seen()).length, 4, 'somebody who comes in changes nothing about it')
+
+  // Another phone only sees the chosen one, without a heading over it.
+  const guest = await browser.page({ width: 320, height: 568, mobile: true, url: `${server.guestUrl}/#${server.getCode()}` })
+  await guest.until(`document.querySelector('.avatar-tile:not([disabled])')`)
+  await guest.run(`document.querySelector('.avatar-tile:not([disabled])').click()`)
+  await guest.until(`document.querySelector('.btn-who')?.click() || document.querySelector('.guest-chosen-facts')?.textContent`)
+  assert.deepEqual(await guest.run(`(facts => [facts.querySelector('[role="img"]').getAttribute('aria-label'), facts.textContent])(document.querySelector('.guest-chosen-facts'))`),
+    ['uses the camera', '1 or 2 at a time'])
 })
