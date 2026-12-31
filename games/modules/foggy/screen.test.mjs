@@ -237,7 +237,7 @@ test('a picture that comes after its photo was hidden, or half of it, is never p
       ticks += 1
       if (ticks === 20) {
         const { onload } = image
-        if (far === 'loading') late = () => { image.naturalWidth = image.naturalHeight = 900; onload() }
+        if (far === 'loading') late = () => { image.marks.add(address); image.naturalWidth = image.naturalHeight = 900; onload() }
         if (far === 'unpacking') image.decode = () => ({ then(ready) { late = ready } })
         if (far !== 'loading') all.tv.load(image)
       }

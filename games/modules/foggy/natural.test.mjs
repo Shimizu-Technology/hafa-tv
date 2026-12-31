@@ -250,6 +250,18 @@ test('wiping on while the names hang there answers nothing, nor does clapping, a
   assert.deepEqual(low, [])
 })
 
+test('a child that wipes slowly and sways along with it has not leant to a name', t => {
+  let wrong = 0
+  let count = 0
+  for (const fps of FPS) for (const set of SETS) for (let i = 0; i < 4; i++) {
+    const round = photo({ who: 'child', fps, seed: set + i * 53, plan: ({ ms, one, round }) => (ms <= 0 ? one.rest() : round.phase === WIPES ? one.wipes(ms) : one.wipesWithOne(ms * 0.6)) })
+    count += 1
+    if (round.answer >= 0) wrong += 1
+  }
+  t.diagnostic(`${wrong} of ${count}`)
+  assert.ok(wrong / count < 0.03, `${wrong} of ${count}`)
+})
+
 // How long they need to know it, once the names hang there. A child of six reads little, but knows who's in the photo.
 const KNOWS = { child: [700, 900], senior: [900, 1_200], adult: [400, 600], chair: [900, 1_200] }
 
