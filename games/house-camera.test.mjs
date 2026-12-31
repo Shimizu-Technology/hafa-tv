@@ -412,7 +412,10 @@ test('a server that stood still waits for its next word once, and one that is al
     assert.equal(camera.check(), null)
     time += 3_000
     camera.says('one', 'ready')
+    time += 3_000
+    camera.waitLonger(4_000) // A little late, and that uses nothing up.
   }
+  camera.says('one', 'ready')
   const spoke = time
   while (camera.check() === null) {
     time += 500

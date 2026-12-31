@@ -163,9 +163,8 @@ export function createHouseCamera({ now, file = createCameraFile(null), newCode 
     },
     // The server stood still, so its page gets time to speak. Once: a server that's always a little late still hears silence.
     waitLonger(ms) {
-      const heardAt = now() - SILENT_MS + ms
-      if (!line || line.waited || line.heardAt >= heardAt) return
-      Object.assign(line, { heardAt, waited: true })
+      if (!line || line.waited || line.heardAt + SILENT_MS > now()) return
+      Object.assign(line, { heardAt: now() - SILENT_MS + ms, waited: true })
     },
 
     nextAt() {
