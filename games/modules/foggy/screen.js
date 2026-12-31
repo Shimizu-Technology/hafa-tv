@@ -51,7 +51,8 @@
   var kit, art, pictures, view, told
   var shot // The photo of now, ready to be painted: { serial, sharp, fog, wide, high }, or null.
   var kept // Small ones for the end, by `serial`.
-  var loading // { src, serial, image, tries, timer }
+  var loading // { src, serial, image, tries, timer, parts, made }, until the photo is ready.
+             // `parts` is what's still to do for it, and `made` the pictures there are so far.
   var pane // How large the glass is now.
   var fog // Levels of the cells, and the canvases they're painted with.
   var drops, cloths, squeaked, last, rowAt
@@ -61,6 +62,7 @@
   function stopLoading() {
     if (!loading) return
     clearTimeout(loading.timer)
+    loading.made.forEach(empty)
     if (loading.image) {
       loading.image.onload = loading.image.onerror = null
       loading.image.removeAttribute('src')
@@ -68,26 +70,42 @@
     loading = null
   }
 
-  function forgetPhotos() {
-    stopLoading()
+  // A canvas without a size keeps nothing.
+  function empty(canvas) { if (canvas) canvas.width = canvas.height = 0 }
+
+  function dropShot() {
+    if (shot) [shot.sharp, shot.fog].forEach(empty)
     shot = null
-    kept = {}
+    var c = fog && fog.layer.getContext('2d')
+    if (c) c.clearRect(0, 0, WIDE / FINE, HIGH / FINE)
   }
 
+  function dropSmall(serial) {
+    empty(kept[serial])
+    delete kept[serial]
+    if (pictures.row[serial]) empty(pictures.row[serial].picture)
+    delete pictures.row[serial]
+  }
+
+  function serialsOf(one) {
+    var list = one.step === 'play' ? (one.photos || []).map(function (photo) { return photo.serial }) : []
+    if (one.step === 'play' && one.photo) list.push(one.serial)
+    return list
+  }
+
+  // Returns whether something that was here isn't any more. Then games/body/screen.js empties the stage and its words too, at
+  // once: the next picture may be long in coming, or never come.
   function look(next) {
+    var may = serialsOf(next)
+    var lost = serialsOf(view).filter(function (serial) { return may.indexOf(serial) < 0 })
     view = next
-    if (view.step !== 'play') { forgetPhotos(); return }
-    var may = {}
-    ;(view.photos || []).forEach(function (one) { may[one.serial] = true })
-    if (view.photo) may[view.serial] = true
-    Object.keys(kept).forEach(function (serial) { if (!may[serial]) delete kept[serial] })
-    if (shot && (!view.photo || shot.serial !== view.serial)) shot = null
-    if (!view.photo) { stopLoading(); return }
-    if (loading && loading.src === view.photo.src) return
-    stopLoading()
-    shot = null
-    loading = { src: view.photo.src, serial: view.serial, image: null, tries: 0, timer: null }
-    load(loading)
+    lost.forEach(dropSmall)
+    Object.keys(kept).forEach(function (serial) { if (may.indexOf(Number(serial)) < 0) dropSmall(serial) })
+    var isPlayed = view.step === 'play' && view.photo
+    if (shot && !(isPlayed && shot.serial === view.serial)) dropShot()
+    if (loading && !(isPlayed && loading.src === view.photo.src && loading.serial === view.serial)) stopLoading()
+    if (isPlayed && !loading && !(shot && shot.serial === view.serial)) load(loading = { src: view.photo.src, serial: view.serial, image: null, tries: 0, timer: null, parts: null, made: [] })
+    return lost.length > 0
   }
 
   function load(mine) {
@@ -95,11 +113,11 @@
     mine.image = image
     image.onload = function () {
       if (mine !== loading || !(image.naturalWidth > 0)) return
-      shot = photoOf(image, mine.serial)
-      kept[mine.serial] = shot.small
       image.onload = image.onerror = null
-      image.removeAttribute('src') // The large one isn't needed any more.
-      mine.image = null
+      var ready = function () { if (mine === loading) mine.parts = partsOf(image, mine) }
+      // Where the browser can, it unpacks the picture beside everything else.
+      if (image.decode) image.decode().then(ready, ready)
+      else ready()
     }
     image.onerror = function () {
       if (mine !== loading || ++mine.tries > TRIES) return
@@ -108,23 +126,47 @@
     image.src = mine.src
   }
 
+  // One part of the photo's pictures each time the stage is painted, so none of them comes late.
+  function prepare() {
+    if (!loading || !loading.parts) return
+    loading.parts.shift()()
+    if (loading.parts.length > 0) return
+    loading.image.removeAttribute('src') // The large one isn't needed any more.
+    loading = null
+  }
+
   // All of it, never cut off. A very narrow or a very wide one has its own colours, blurred, beside it.
-  function photoOf(image, serial) {
+  function partsOf(image, mine) {
     var shape = image.naturalWidth / image.naturalHeight
     var as = art.clamp(shape, SHAPES[0], SHAPES[1])
     var by = Math.min(PANE.wide / as, PANE.high)
     var wide = Math.round(by * as)
     var high = Math.round(by)
-    var tiny = kit.drawn(9, 7, function (c) { c.drawImage(image, 0, 0, 9, 7) })
-    var sharp = kit.drawn(wide, high, function (c) {
-      c.imageSmoothingEnabled = true
-      var w = Math.min(wide, high * shape)
-      var h = Math.min(high, wide / shape)
-      if (w < wide - 1 || h < high - 1) c.drawImage(tiny, 0, 0, 9, 7, 0, 0, wide, high)
-      c.drawImage(image, (wide - w) / 2, (high - h) / 2, w, h)
-    })
-    var small = kit.drawn(wide * 0.5, high * 0.5, function (c) { c.drawImage(sharp, 0, 0, wide * 0.5, high * 0.5) })
-    return { serial: serial, sharp: sharp, small: small, fog: fogPicture(tiny), wide: wide, high: high }
+    var w = Math.min(wide, Math.round(high * shape))
+    var h = Math.min(high, Math.round(wide / shape))
+    var clear, sharp, tiny
+    function made(wide, high, paint) {
+      var canvas = kit.drawn(wide, high, paint)
+      mine.made.push(canvas)
+      return canvas
+    }
+    return [
+      function () { clear = made(w, h, function (c) { c.drawImage(image, 0, 0, w, h) }) },
+      function () {
+        tiny = made(9, 7, function (c) { c.drawImage(clear, 0, 0, 9, 7) })
+        sharp = made(wide, high, function (c) {
+          c.imageSmoothingEnabled = true
+          if (w < wide || h < high) c.drawImage(tiny, 0, 0, 9, 7, 0, 0, wide, high)
+          c.drawImage(clear, Math.round((wide - w) / 2), Math.round((high - h) / 2))
+        })
+        empty(clear)
+      },
+      function () { kept[mine.serial] = kit.drawn(wide * 0.5, high * 0.5, function (c) { c.drawImage(sharp, 0, 0, wide * 0.5, high * 0.5) }) },
+      function () {
+        shot = { serial: mine.serial, sharp: sharp, fog: fogPicture(tiny), wide: wide, high: high }
+        empty(tiny)
+      }
+    ]
   }
 
   // --- The fog ---
@@ -381,11 +423,31 @@
     })
   }
 
+  // Hundreds of drops, light and dark, put into one picture by hand: drawn one by one they'd take a slow TV a long time.
   function dewPicture() {
-    return kit.drawn(WIDE / FINE, HIGH / FINE, function (c) {
-      for (var i = 0; i < 620; i++) {
-        art.dot(c, Math.random() * WIDE / FINE, Math.random() * HIGH / FINE, 0.35 + Math.random() * Math.random() * 1.3, i % 3 ? 'rgba(255,255,255,0.5)' : 'rgba(70,104,120,0.2)')
+    var wide = WIDE / FINE
+    var high = HIGH / FINE
+    return kit.drawn(wide, high, function (c) {
+      var all = c.createImageData(wide, high)
+      var data = all.data
+      for (var i = 0; data && i < 620; i++) {
+        var x = Math.random() * wide
+        var y = Math.random() * high
+        var r = 0.35 + Math.random() * Math.random() * 1.3
+        var colour = i % 3 ? [255, 255, 255, 0.5] : [70, 104, 120, 0.2]
+        for (var row = Math.max(0, Math.floor(y - r - 1)); row < Math.min(high, y + r + 1); row++) {
+          for (var column = Math.max(0, Math.floor(x - r - 1)); column < Math.min(wide, x + r + 1); column++) {
+            // How much of this pixel the drop covers, and it goes over what's there.
+            var over = colour[3] * art.clamp(r + 0.5 - Math.sqrt(Math.pow(column + 0.5 - x, 2) + Math.pow(row + 0.5 - y, 2)), 0, 1)
+            if (over === 0) continue
+            var n = (row * wide + column) * 4
+            var under = data[n + 3] / 255 * (1 - over)
+            for (var k = 0; k < 3; k++) data[n + k] = Math.round((colour[k] * over + data[n + k] * under) / (over + under))
+            data[n + 3] = Math.round((over + under) * 255)
+          }
+        }
       }
+      c.putImageData(all, 0, 0)
     })
   }
 
@@ -728,7 +790,7 @@
 
   function drawSigns(g, now, show) {
     var ms = now.ms - show[SINCE] * 10
-    var names = view.choices || ['', '']
+    var names = view.choices
     for (var side = 0; side < 2; side++) {
       var way = side ? 1 : -1
       var come = kit.still ? 1 : bounce(ms / 520 - side * 0.15)
@@ -745,7 +807,7 @@
   function drawAnswer(g, now, show) {
     var ms = now.ms - show[SINCE] * 10
     var right = show[RIGHT]
-    var names = view.choices || ['', '']
+    var names = view.choices
     var t = kit.still ? 1 : smooth(ms / 420)
     var other = 1 - right
     if (!kit.still && ms < 700) {
@@ -988,10 +1050,9 @@
   // One this page never had, because the TV came later, is a clear window with its name.
   function polaroid(photo) {
     var small = kept[photo.serial]
-    var key = photo.serial + (small ? 'a' : 'b')
-    var made = pictures.row
-    if (made[key] && made[key].name === photo.name) return made[key].picture
-    made[key] = { name: photo.name, picture: kit.drawn(488, 436, function (c) {
+    var made = pictures.row[photo.serial]
+    if (made && made.name === photo.name && made.small === small) return made.picture
+    made = pictures.row[photo.serial] = { name: photo.name, small: small, picture: kit.drawn(488, 436, function (c) {
       c.scale(2, 2)
       c.fillStyle = art.INK
       c.fillRect(0, 0, 244, 218)
@@ -1015,20 +1076,21 @@
         c.fillText(line, 122, 188 + (n - (lines.length - 1) / 2) * size)
       })
     }) }
-    return made[key].picture
+    return made.picture
   }
 
   function draw(g, now) {
     var show = now.newest
     var passed = last === null ? 16 : art.clamp(now.at - last, 0, 100)
     last = now.at
+    prepare()
     g.drawImage(pictures.wall, 0, 0)
     if (show[PHASE] === ROW) return drawRow(g, now, show)
     var ms = now.ms - show[SINCE] * 10
     var shows = show[PHASE] === SHOWS
     drawGlass(g, now, show, passed)
     if (!shows) drawCloths(g, now, show)
-    if (!shows && show[PHASE] !== WIPES) drawSigns(g, now, show)
+    if (!shows && show[PHASE] !== WIPES && view.choices) drawSigns(g, now, show)
     if (show[PHASE] === WIPES) kit.write(ASK[view.kind] || ASK.person, 200, 498, 50, GOLD)
     var isGood = shows && show[ANSWER] === show[RIGHT]
     var aside = shows ? (kit.still ? 1 : smooth(ms / 380)) : 0
@@ -1037,7 +1099,7 @@
       var hop = isGood && !kit.still ? Math.abs(Math.sin(ms / 130)) * 26 : 0
       drawFigure(g, one.one, one.i, now.people.length, art.mix(one.x, MIDDLE + way * 394, aside), art.mix(one.size, 0.36, aside), isGood ? 'happy' : shows && show[ANSWER] >= 0 ? 'wow' : 'happy', hop)
     })
-    if (shows && show[RIGHT] >= 0) drawAnswer(g, now, show)
+    if (shows && show[RIGHT] >= 0 && view.choices) drawAnswer(g, now, show)
     drawScore(g, show, ms)
     if (shows) drawWord(g, show, ms)
     else drawHint(g, now, show)
@@ -1188,7 +1250,9 @@
       fog = newFog()
     },
     unmount: function () {
-      forgetPhotos()
+      stopLoading()
+      dropShot()
+      Object.keys(kept).forEach(dropSmall)
       kit = art = pictures = view = told = kept = pane = fog = drops = cloths = squeaked = demoBits = null
     },
     view: look,

@@ -35,7 +35,13 @@ async function open({ people = 'one', still = false } = {}) {
       return node
     }
     tv.window.setTimeout = run => { tv.again = run; return 1 }
-    tv.load = image => { Object.assign(image, { naturalWidth: 1280, naturalHeight: 960 }); image.onload?.() }
+    // Its address is on it like a stamp, so whatever it's painted on shows it.
+    tv.load = image => {
+      image.address = image.src
+      image.marks.add(image.src)
+      Object.assign(image, { naturalWidth: 1280, naturalHeight: 960 })
+      image.onload?.()
+    }
     return tv
   }
   return { room, page, tv: await page() }
@@ -83,6 +89,8 @@ test('a whole round, one and two, moving or calm, also on a TV that came in the 
       } })
     }
     t.diagnostic(`${people}${still ? ', calm' : ''}: at most ${JSON.stringify(most)} calls by phase, ${bytes} bytes`)
+    Object.assign(most, all.tv.most)
+    t.diagnostic(`the first picture: ${JSON.stringify(all.tv.most)}`)
     assert.deepEqual([...phases].sort(), [WIPES, ASKS, SHOWS, ROW])
     assert.ok(Math.max(...Object.values(most)) < 1_500, JSON.stringify(most))
     assert.ok(bytes < 1_024, `${bytes}`)
@@ -156,31 +164,109 @@ test('only the address in the view is loaded, once, and tried again when it does
   assert.equal(all.tv.images.length, 3)
 })
 
-test('a photo that is hidden while its picture is on the way is not painted any more', async () => {
-  const all = await open()
+// What can still be seen of something on any canvas there is: a picture by its address, and a name by its words.
+const tracesOf = (tv, mark) => tv.canvases.filter(({ marks }) => [...marks].some(text => text === mark || (!mark.startsWith('/') && mark.split(' ').includes(text))))
+const hide = (all, id, change = null) => {
+  all.room.photos(PHOTOS.flatMap(photo => (photo.id !== id ? [photo] : change ? [{ ...photo, ...change }] : [])))
+  const { panel, players, stageNumber } = all.room.view()
+  all.tv.panel.update({ ...panel, players, stageNumber }) // And nothing is painted after it.
+}
+async function atFirstPhoto(options) {
+  const all = await open(options)
   const [a] = plays(1)
   all.tv.paint(all.room)
   openCamera(all.room)
   while (all.room.state().step === 'meet') playOn(all, { a })
-  let ticks = 0
-  playOn(all, { a, loads: false, each() {
-    ticks += 1
-    if (ticks !== 30) return
-    const [first] = all.tv.images
-    const { onload } = first
-    const { id } = all.room.state().foggy.photo
-    all.room.photos(PHOTOS.filter(photo => photo.id !== id))
-    const { panel, players, stageNumber } = all.room.view()
-    assert.equal(panel.photoId, undefined, 'it is out of the view at once')
-    assert.equal(panel.choices, undefined)
-    all.tv.panel.update({ ...panel, players, stageNumber })
-    assert.deepEqual([first.src, first.onload], ['', null])
-    onload() // It comes all the same.
-    all.tv.draws = 0
+  return { all, a }
+}
+
+test('a photo that is hidden or renamed while it is shown is gone at once: from the stage, from every canvas, and its names too', async () => {
+  for (const change of [null, { name: 'Somebody Else' }]) for (const phase of [WIPES, ASKS, SHOWS]) {
+    const { all, a } = await atFirstPhoto()
+    const { id, choices } = all.room.state().foggy.photo
+    let isDone = false
+    playOn(all, { a, each([, , , , show]) {
+      if (isDone || show[0] !== phase) return
+      const [{ address }] = all.tv.images
+      if (tracesOf(all.tv, address).length < 5) return // The sharp one, the small one, the fog in its colours, what's left of that, and the stage.
+      const names = phase === WIPES ? [] : choices
+      if (!names.every(name => tracesOf(all.tv, name).length > 0)) return
+      isDone = true
+      hide(all, id, change)
+      assert.equal(tracesOf(all.tv, address).length, 0, `phase ${phase}`)
+      for (const name of names) assert.equal(tracesOf(all.tv, name).length, 0, `${name}, phase ${phase}`)
+    } })
+    assert.ok(isDone, `phase ${phase}`)
+  }
+})
+
+test('one of the row that is hidden is gone at once from every canvas, while the next is played and while they all hang there', async () => {
+  for (const when of ['photo', 'row']) {
+    const { all, a } = await atFirstPhoto()
+    let isDone = false
+    for (let n = 0; all.room.state().step === 'play' && !isDone; n++) {
+      let ticks = 0
+      playOn(all, { a, each([, , , , show]) {
+        if (isDone || ++ticks < 100 || (when === 'photo' ? n !== 2 : show[0] !== ROW)) return
+        isDone = true
+        const { row } = all.room.state().foggy
+        const [{ id, serial, name }, { serial: other }] = row
+        const words = name.split(' ').filter(word => !row.slice(1).some(one => one.name.includes(word)))
+        const addressOf = serial => `/photos/${serial}`
+        assert.ok(tracesOf(all.tv, addressOf(serial)).length >= (when === 'row' ? 3 : 1), 'the small one, its frame and the stage')
+        hide(all, id)
+        assert.equal(tracesOf(all.tv, addressOf(serial)).length, 0, when)
+        if (when === 'row') assert.ok(words.length > 0 && words.every(word => tracesOf(all.tv, word).length === 0), name)
+        assert.ok(tracesOf(all.tv, addressOf(other)).length > 0, 'the others stay')
+      } })
+    }
+    assert.ok(isDone, when)
+  }
+})
+
+test('a picture that comes after its photo was hidden, or half of it, is never painted', async () => {
+  // How far it was: still loading, still being unpacked, or some of its parts are made already.
+  for (const far of ['loading', 'unpacking', 1, 2, 3]) {
+    const { all, a } = await atFirstPhoto()
+    const { photo: { id }, serial } = all.room.state().foggy
+    const address = `/photos/${serial}`
+    let late = null
+    let ticks = 0
+    playOn(all, { a, loads: false, each() {
+      const [image] = all.tv.images
+      ticks += 1
+      if (ticks === 20) {
+        const { onload } = image
+        if (far === 'loading') late = () => { image.naturalWidth = image.naturalHeight = 900; onload() }
+        if (far === 'unpacking') image.decode = () => ({ then(ready) { late = ready } })
+        if (far !== 'loading') all.tv.load(image)
+      }
+      if (ticks !== 20 + (Number(far) || 0)) return
+      if (far > 0) assert.ok(tracesOf(all.tv, address).length > 0)
+      hide(all, id)
+      assert.deepEqual([image.src, image.onload], ['', null])
+      late?.()
+      assert.equal(tracesOf(all.tv, address).length, 0, `${far}`)
+    } })
+    assert.equal(all.room.state().step, 'play')
+    assert.equal(all.room.state().foggy.part, 0, 'another photo in its place')
+    assert.ok(ticks <= 25, `${ticks}: and at once`)
+    playOn(all, { a, each: () => {
+      if (all.tv.images[1]?.address) late?.() // Once more, while the next one is on.
+      assert.equal(tracesOf(all.tv, address).length, 0, `${far}, with the next one`)
+    } })
+    assert.notEqual(all.tv.images[1].address, address)
+  }
+})
+
+test('a photo is made ready in parts, one for each picture of the stage, and it is there before the count is over', async () => {
+  const { all, a } = await atFirstPhoto()
+  const seen = []
+  playOn(all, { a, each([, [clock]]) {
+    const { length } = tracesOf(all.tv, '/photos/1')
+    if (length > 0 && seen.at(-1)?.[0] !== length) seen.push([length, clock])
   } })
-  assert.equal(all.room.state().step, 'play')
-  assert.equal(all.room.state().foggy.part, 0, 'another photo in its place')
-  assert.ok(ticks <= 32, `${ticks}: and at once`)
+  assert.ok(seen.length >= 4 && seen[3][1] < 0, JSON.stringify(seen))
 })
 
 test('the row at the end: names of shown ones only, a hidden one is gone from it, and nothing stays after the round', async () => {

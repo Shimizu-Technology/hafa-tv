@@ -87,6 +87,15 @@
     return wordCache[key]
   }
 
+  // Something was on the stage that may not be seen any more, such as a photo that's hidden now. The stage and every word
+  // written so far are emptied at once, and not when the next frame comes.
+  function forgetAll() {
+    Object.keys(wordCache).forEach(function (key) { wordCache[key].width = wordCache[key].height = 0 })
+    wordCache = {}
+    g.clearRect(0, 0, WIDTH, HEIGHT)
+    game.back(g, 0)
+  }
+
   // A number that changes is a new picture each time. Only the last ones are kept: what's still in use comes again.
   var MOST_WORDS = 80
   function forgetWords() {
@@ -994,8 +1003,9 @@
     if (next.turning || (view && view.turning)) turnedAt = now()
     var was = view && view.step
     view = next
-    view.slots.slice(0, view.people).forEach(art.warm)
-    if (game.view) game.view(view)
+    art.warm(view.slots[0])
+    if (view.people > 1) requestAnimationFrame(warmSecond) // In a picture of its own, or this one would take too long.
+    if (game.view && game.view(view)) forgetAll()
     cover.hidden = view.step !== 'camera'
     g.canvas.style.visibility = cover.hidden ? '' : 'hidden'
     if (view.step === 'camera') showSetUp()
@@ -1009,6 +1019,8 @@
       runDemo()
     }
   }
+
+  function warmSecond() { if (view && view.people > 1) art.warm(view.slots[1]) }
 
   function unmount() {
     stopDemo()

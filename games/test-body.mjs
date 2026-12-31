@@ -133,19 +133,37 @@ export async function pretendBodyTv(folder, { still = false } = {}) {
   Object.assign(page.ctx, { reducedMotion: still, sound: name => page.sounds.push(name) })
   page.window.HafaGames = { add(name, panel) { if (name === id) page.panel = panel } }
   runInNewContext(String(module.files.tv.get(`/games/${id}/screen.js`).bytes), page.window)
-  page.panel.mount(page.root, page.ctx)
+  // What it puts off until the next picture comes with the next picture.
+  let later = new Map()
+  let asked = 0
+  page.window.requestAnimationFrame = run => { later.set(++asked, run); return asked }
+  page.window.cancelAnimationFrame = id => later.delete(id)
+  // The most canvas calls of one go: of mount, of a new view, and of what was put off.
+  page.most = { mount: 0, view: 0, later: 0 }
+  const measured = (what, run) => {
+    page.draws = 0
+    run()
+    page.most[what] = Math.max(page.most[what], page.draws)
+  }
+  measured('mount', () => page.panel.mount(page.root, page.ctx))
   let shown = null
   let before = null
+  let last = ''
   // What the TV would show of this table now. Give it to `onStep` of a round: page.paint(t, numbers).
   page.paint = (t, numbers = null) => {
     const { panel, players, stageNumber } = t.view()
+    const next = JSON.stringify([panel, players, stageNumber])
+    if (last !== next) measured('view', () => page.panel.update({ ...panel, players, stageNumber }))
+    last = next
     if (shown !== stageNumber) {
-      page.panel.update({ ...panel, players, stageNumber })
       if (numbers) page.panel.scene({})
       before = null
       shown = stageNumber
     }
     page.now += 1000 / 30
+    const now = later
+    later = new Map()
+    measured('later', () => now.forEach(run => run(page.now)))
     page.texts.length = page.draws = 0
     if (!numbers) return
     page.panel.frame(numbers)
