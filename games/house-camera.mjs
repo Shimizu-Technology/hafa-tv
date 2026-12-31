@@ -10,7 +10,7 @@ import { isAbsolute, join } from 'node:path'
 
 export const HOUSE = 'house' // What the rules call it where they'd have a player's id. Those are p1, p2, ...
 export const HOUSE_NAMES = Object.freeze(['iPad', 'iPhone', 'tablet', 'phone'])
-export const DOINGS = Object.freeze(['ready', 'tap', 'on', 'asleep'])
+export const DOINGS = Object.freeze(['ready', 'tap', 'stuck', 'on', 'asleep'])
 export const CODE_MS = 5 * 60_000
 const CODE_LEFT_MS = 2 * 60_000 // Whoever asks again gets the same code, as long as there's this much time left to scan it. The old one is good to its end.
 const CODE_RE = /^[A-Za-z0-9_-]{12}$/ // 9 random bytes

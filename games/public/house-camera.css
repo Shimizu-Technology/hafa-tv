@@ -31,7 +31,7 @@
 .house-row[data-doing="ready"] .house-mark::after { border-color: var(--accent-strong); }
 .house-row[data-doing="on"] .house-mark { background: var(--accent-strong); }
 .house-row[data-doing="on"] .house-mark::after { border-color: var(--ink-dark); background: var(--ink-dark); }
-.house-row[data-doing="tap"] .house-mark, .house-row[data-doing="tap"] .house-mark::after { border-color: var(--gold); }
+.house-row:is([data-doing="tap"], [data-doing="stuck"]) .house-mark, .house-row:is([data-doing="tap"], [data-doing="stuck"]) .house-mark::after { border-color: var(--gold); }
 .house-row[data-doing="asleep"] .house-mark, .house-row[data-doing="none"] .house-mark { border-style: dashed; }
 .house-words { flex: 1; min-width: 0; line-height: 1.25; }
 .house-words b, .house-words small { display: block; }

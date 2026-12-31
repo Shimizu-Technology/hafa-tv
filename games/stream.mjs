@@ -1001,6 +1001,13 @@ export function createRoomHub({
     return { ok: true, status: 200 }
   }
 
+  // For its page, and for any other device that asks. What the page remembers of itself is only good together with this.
+  function aboutCamera(digest) {
+    const who = houseCamera.who()
+    const mine = houseCamera.isMine(digest)
+    return { mine, name: who?.name ?? null, ...(mine ? { rev: who.rev, isNew: who.isNew ?? false, kept: houseCamera.isKept() } : {}) }
+  }
+
   // Takes the place of whichever there was. The room hears of each of them by itself.
   function addCamera(digest, code, name) {
     const isSame = houseCamera.isMine(digest)
@@ -1014,7 +1021,7 @@ export function createRoomHub({
       if (room && room.getState().status !== 'closed') dispatch({ type: 'house-camera', camera: null })
     }
     houseChanged()
-    return { ok: true, status: 200, reply: { mine: true, name, kept: houseCamera.isKept() } }
+    return { ok: true, status: 200, reply: aboutCamera(digest) }
   }
 
   // From a player's phone: whoever chooses the games, or anybody at home while a game waits and there's no camera. `of` is
@@ -1073,7 +1080,7 @@ export function createRoomHub({
   }
 
   const ofCamera = {
-    isMine: digest => houseCamera.isMine(digest),
+    about: aboutCamera,
     who: () => houseCamera.who(),
     isWanted: () => waitsForCamera(),
     add: addCamera,

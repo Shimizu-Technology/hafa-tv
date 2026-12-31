@@ -528,7 +528,7 @@ export function createGuestHandler({
       assertOnlyKeys(data, EMPTY_KEYS)
       const raw = device.token ?? nextToken()
       keepCameraCookie(res, raw)
-      return answer({ ok: true, reply: { mine: camera.isMine(hashToken(raw)), name: camera.who()?.name ?? null } })
+      return answer({ ok: true, reply: camera.about(hashToken(raw)) })
     }
     if (name === 'code' || name === 'remove') {
       assertOnlyKeys(data, CAMERA_OF_KEYS)

@@ -28,11 +28,13 @@ export function createPermission({ changed }) {
   let isOn = false
   let kept = null
   let timer = null
+  let turn = 0 // A camera that opens after everything was let go is shut again at once.
 
   const ask = async () => {
     try { return (await permissions.query({ name: 'camera' })).state === 'granted' } catch { return false }
   }
   function letGo() {
+    turn += 1
     clearTimeout(timer)
     kept?.stop()
     kept = null
@@ -63,11 +65,15 @@ export function createPermission({ changed }) {
       isOn = false
       keep(track)
     },
-    // Inside a tap, long before a game.
+    // Inside a tap, long before a game. False when nobody needs it any more.
     async ask() {
+      const mine = turn
       const media = await mediaDevices.getUserMedia({ video: true, audio: false })
       if (!forgets) forever = await ask()
-      keep(media.getVideoTracks()[0])
+      const isWanted = mine === turn
+      if (isWanted) keep(media.getVideoTracks()[0])
+      else for (const track of media.getVideoTracks()) track.stop()
+      return isWanted
     },
     letGo,
   }
@@ -104,33 +110,51 @@ export function createAwake({ changed }) {
 export function createSeat() {
   let stream = null
   let connection = null
+  let turn = 0 // Whatever was on its way when it was closed counts no more.
+  let again = false // Only the line broke, so the next beat opens it again.
   const ask = async (path, body) => {
     try {
       const answer = await fetch(path, {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
         credentials: 'same-origin', cache: 'no-store', signal: AbortSignal.timeout(5_000),
       })
-      return answer.ok ? await answer.json().catch(() => ({})) : null
-    } catch { return null }
+      return { status: answer.status, data: await answer.json().catch(() => ({})) }
+    } catch { return { status: 0, data: {} } }
   }
   function close() {
+    turn += 1
+    again = false
     stream?.close()
     stream = connection = null
   }
+  function lost() {
+    close()
+    again = true
+  }
+  // Whenever a game begins, and as the page opens.
+  async function open() {
+    if (stream) return
+    again = false
+    const mine = turn
+    const { status, data } = await ask('/api/session', {})
+    if (mine !== turn || stream || document.hidden) return
+    if (status !== 200) again = true
+    if (status !== 200 || !data.you || data.open === false) return
+    const line = stream = new EventSource('/api/stream')
+    line.addEventListener('connection', event => { connection = JSON.parse(event.data).connection })
+    line.addEventListener('replaced', close) // The game is open in another tab.
+    line.onerror = () => { if (stream === line) lost() }
+  }
   return {
-    // Whenever a game begins, and as the page opens.
-    async open() {
-      if (stream) return
-      const said = await ask('/api/session', {})
-      if (!said?.you || said.open === false || stream || document.hidden) return
-      const mine = stream = new EventSource('/api/stream')
-      mine.addEventListener('connection', event => { connection = JSON.parse(event.data).connection })
-      mine.addEventListener('replaced', close) // The game is open in another tab.
-      mine.onerror = () => { if (stream === mine) close() }
-    },
+    open,
     async beat() {
+      if (again) return open()
       const mine = connection
-      if (mine && await ask('/api/here', { connection: mine }) === null && connection === mine) close()
+      if (!mine) return
+      const { status, data } = await ask('/api/here', { connection: mine })
+      if (connection !== mine || status === 200) return
+      if (data.error === 'replaced') close()
+      else lost()
     },
     close,
   }

@@ -12,26 +12,16 @@ import { loadGuestAssets } from './http.mjs'
 import { HOST, startTvServer, until } from './live/tv-server.mjs'
 import { MODULES_DIR, SAMPLES_DIR, loadModules } from './modules.mjs'
 import { openBrowser } from './test-browser.mjs'
-import { DANCER, modelAssets } from './test-model.mjs'
+import { DANCER, cameraBrowser, modelAssets } from './test-model.mjs'
 
 const CAMERA = ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', '--autoplay-policy=no-user-gesture-required']
 const IPAD = 'Mozilla/5.0 (iPad; CPU OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1'
 const IPHONE = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1'
-// `asked` counts how often the browser's camera is opened. `apple`: a browser that forgets its Yes, as Safari does, and
-// with 'strict' one that then refuses until somebody taps.
-const spy = apple => `(() => {
+// What went wrong in a page, for the end of each test.
+const watch = `(() => {
   window.wrong = []
   addEventListener('error', ev => wrong.push(ev.message))
   addEventListener('unhandledrejection', ev => wrong.push(String(ev.reason)))
-  if (!navigator.mediaDevices) return
-  navigator.wakeLock.request = async () => Object.assign(new EventTarget(), { release: async () => {} }) // Not in a Chrome without a window.
-  window.asked = 0
-  const get = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices)
-  navigator.mediaDevices.getUserMedia = async how => { asked++; if ('${apple}' === 'strict' && !window.tapped) throw new DOMException('no tap', 'NotAllowedError'); return get(how) }
-  addEventListener('click', () => { window.tapped = true }, true)
-  if ('${apple}' === 'false') return
-  Object.defineProperty(navigator, 'vendor', { value: 'Apple Computer, Inc.' })
-  navigator.permissions.query = async () => ({ state: 'prompt' })
 })()`
 const scan = ({ hub: { camera } }) => camera.giveCode(camera.who()?.rev ?? null).code // The one on the screen now, as whoever scans it.
 const says = text => `document.body.innerText.includes(${JSON.stringify(text)})`
@@ -45,11 +35,11 @@ async function open(t) {
     moduleDirs: [MODULES_DIR, SAMPLES_DIR], restartDelayMs: null, sharedPeer: '192.0.2.1', cameraAssets: modelAssets(t, DANCER),
   })
   t.after(() => server.close())
-  async function page({ url, agent, apple = false, ...size }) {
+  async function page({ url, agent, apple, allowed, strict, ...size }) {
     const it = await browser.page({ ...size, url: 'about:blank' })
     if (agent) await it.send('Emulation.setUserAgentOverride', { userAgent: agent, platform: 'iPhone' })
     await it.send('Emulation.setTouchEmulationEnabled', { enabled: Boolean(size.mobile), maxTouchPoints: 5 })
-    await it.send('Page.addScriptToEvaluateOnNewDocument', { source: spy(apple) })
+    await it.send('Page.addScriptToEvaluateOnNewDocument', { source: watch + ';' + cameraBrowser({ apple, allowed, strict }) })
     it.go = url => it.send('Page.navigate', { url })
     await it.go(url)
     return it
@@ -185,10 +175,14 @@ test('the first camera game with none: the TV shows how, with a code that adds i
 
   // The one that scans it turns on, and the game goes on by itself.
   const first = await ipad(null, { url: scanned(), apple: true })
+  await first.until(says('Stand the iPad on its side under the TV'))
+  await tv.until(says('Tap the iPad'))
+  await fits(all, first, 'camera-first', [1024, 768])
+  await first.until(press('Allow the camera'))
   await until(() => step() === 'meet' && camera() === 'house', 'on')
 
   // In the middle of it somebody makes a phone the camera. The iPad's picture is gone at once, and so is its say.
-  const second = await page({ width: 390, height: 844, mobile: true, agent: IPHONE, apple: 'strict', url: scanned() })
+  const second = await page({ width: 390, height: 844, mobile: true, agent: IPHONE, apple: true, strict: true, url: scanned() })
   await first.until(says('Not the camera any more'))
   assert.equal(await first.run(`document.querySelector('video').srcObject`), null)
   await second.until(`!document.querySelector('#action').hidden && !document.querySelector('#action').disabled`, 'its button')

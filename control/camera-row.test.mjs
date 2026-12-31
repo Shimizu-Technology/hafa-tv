@@ -18,7 +18,7 @@ import { loadModules } from '../games/modules.mjs'
 import { until } from '../games/live/tv-server.mjs'
 import { DEFAULT_PUBLIC_DIR } from '../games/server.mjs'
 import { openBrowser } from '../games/test-browser.mjs'
-import { DANCER, modelAssets } from '../games/test-model.mjs'
+import { DANCER, cameraBrowser, modelAssets } from '../games/test-model.mjs'
 import { startHouse } from './house.fixture.mjs'
 import { person } from './photo-library.fixture.mjs'
 
@@ -37,8 +37,6 @@ async function allow(page) {
   await page.run(`[...document.querySelectorAll('button')].find(node => node.innerText.includes('Allow the camera')).click()`)
   await page.until(`location.pathname === '/camera' && ${says('Leave me under the TV')}`, 'the camera')
 }
-// A Chrome without a window has no wake lock.
-const awake = `if (navigator.wakeLock) navigator.wakeLock.request = async () => Object.assign(new EventTarget(), { release: async () => {} })`
 
 const look = `(() => {
   const wrong = []
@@ -89,7 +87,7 @@ async function open(t) {
     async page({ agent, url, ...size }) {
       const it = await browser.page({ mobile: true, ...size, url: 'about:blank' })
       await it.send('Emulation.setUserAgentOverride', { userAgent: agent })
-      await it.send('Page.addScriptToEvaluateOnNewDocument', { source: awake })
+      await it.send('Page.addScriptToEvaluateOnNewDocument', { source: cameraBrowser() })
       await it.send('Network.setCookie', { name, value, url: house.control.origin, secure: true, httpOnly: true, sameSite: 'Strict' })
       it.go = url => it.send('Page.navigate', { url })
       await it.go(url)

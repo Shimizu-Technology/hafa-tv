@@ -18,7 +18,7 @@ const CAMERA_SURE_MS = 4_000
 // itself when a camera game waits, and says so until then. Only this tab knows, and only as long as the server still has
 // the same camera, and it isn't on elsewhere.
 const CAMERA_HERE = 'hafa-camera-here'
-const CAMERA_STATES = { ready: 'Ready under the TV', on: 'On now', tap: 'Tap it once', asleep: 'Asleep. Open Hafa TV on it' }
+const CAMERA_STATES = { ready: 'Ready under the TV', on: 'On now', tap: 'Tap it once', stuck: 'Can’t turn on. Look at it', asleep: 'Asleep. Open Hafa TV on it' }
 
 export function cameraRow({ api, awake, viewer, openModal, closeModal, onAccessLost, onChange }) {
   const place = node('div', '', 'games-camera')

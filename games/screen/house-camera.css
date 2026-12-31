@@ -27,12 +27,14 @@
 }
 
 .is-asleep .house-device,
-.is-tap .house-device {
+.is-tap .house-device,
+.is-stuck .house-device {
   border-color: #ffd13b;
 }
 
 .is-asleep .house-lens,
-.is-tap .house-lens {
+.is-tap .house-lens,
+.is-stuck .house-lens {
   background: #ffd13b;
 }
 

@@ -46,7 +46,11 @@ let tapNeeded = false
 // --- The house's camera ---
 const AUTO_TRIES = 3
 let house = false
-let isFirst = false // Just added: the pictures for setting it up are for now, and never again.
+let isFirst = false // It has never been on: the pictures for setting it up are for now, and never again.
+let houseRev = null // Which camera this is, in the server's own words.
+let firstAt = 0 // Since when they're there. Allowed or not, whoever holds this device sees them before it turns on.
+let stuck = null // Why it can't turn on, one of STUCK. A tap alone may not be enough.
+let isKept = true
 let halted = false // Somebody stopped it, or it failed. In the next game it starts by itself again.
 let autoTries = 0
 let saidDoing = null
@@ -55,11 +59,19 @@ let quitTimer = null
 let version = null
 let home = '/'
 try { home = localStorage.getItem('hafa-camera-home') || '/' } catch {}
+const FIRST_MS = 10_000
+const STUCK = {
+  refused: ['The camera isn’t allowed', 'Tap “Try again”, then “Allow”. If it doesn’t ask, allow the camera in the browser’s settings for this address.'],
+  busy: ['The camera didn’t turn on', 'Maybe something else is using it. Close that, then try again.'],
+  none: ['No camera here', 'Use another phone or iPad.'],
+}
 const permission = createPermission({ changed: () => render() })
 const awake = createAwake({ changed: () => render() })
 const seat = createSeat()
 const api = path => (house ? '/api/camera/' : '/api/') + path
-const doing = () => document.hidden || pageGone ? 'asleep' : attempt?.preview ? 'on' : halted || !permission.ok() ? 'tap' : 'ready'
+const doing = () => document.hidden || pageGone ? 'asleep' : attempt?.preview ? 'on' : stuck ? 'stuck' : halted || !permission.ok() ? 'tap' : 'ready'
+
+if (['iPad', 'tablet'].includes(deviceName())) setText('stand', `Stand the ${deviceName()} on its side under the TV, screen facing you`)
 
 let preferredLens = 'front'
 try {
@@ -92,6 +104,16 @@ const gameName = () => view?.title || (view?.game === 'pier' ? 'Pier Run' : 'Gam
 const isCamera = () => inGame() && panel().role === 'camera'
 const stepOf = () => panel()?.step
 const running = () => stepOf() === 'run' || stepOf() === 'play'
+// Whoever holds it has seen them. That's remembered for this camera only, so one that's added again shows them again.
+function placed() {
+  isFirst = false
+  try { localStorage.setItem('hafa-camera-placed', houseRev) } catch {}
+}
+function wasPlaced() {
+  try { return localStorage.getItem('hafa-camera-placed') === houseRev } catch { return false }
+}
+// Somebody is only just putting it in its place.
+const isStanding = () => house && isFirst && !stuck && !(permission.ok() && now() - firstAt >= FIRST_MS)
 const canStart = () => inGame() && stepOf() === 'camera' && panel().role !== 'thumb' && !isCamera()
 const target = () => connection && view ? { connection, round: view.stageNumber } : null
 const keyOf = to => to && `${to.connection}:${to.round}`
@@ -251,10 +273,14 @@ function render() {
     mode = 'wait'
     const away = awayAt !== null || !synced
     const needsTap = doing() === 'tap'
-    sign = needsTap && !isFirst ? 'Tap once' : 'I’m the camera'
-    hint = away ? 'Looking for Hafa TV…' : needsTap ? (isFirst ? '' : 'Then I’m ready for the next game.')
-      : 'Leave me under the TV. I turn on by myself when a camera game starts, and off when it ends.'
-    action = 'Allow the camera'
+    const [title, words] = STUCK[stuck] ?? []
+    sign = title ?? (needsTap && !isFirst ? 'Tap once' : 'I’m the camera')
+    hint = away ? 'Looking for Hafa TV…' : words ?? (needsTap ? (isFirst ? '' : 'Then I’m ready for the next game.')
+      : 'Leave me under the TV. I turn on by myself when a camera game starts, and off when it ends.')
+    action = stuck ? 'Try again' : 'Allow the camera'
+  } else if (house && !closing && loaded && canStart() && (stuck || isStanding())) {
+    [sign, hint] = STUCK[stuck] ?? ['I’m the camera', '']
+    action = stuck ? 'Try again' : permission.ok() ? 'I’m in my place' : 'Allow the camera'
   } else if (!loaded || closing || (isCamera() && !canStart()) || (house && !halted)) {
     sign = why ? 'Camera off' : 'One moment'
   } else if (canStart()) {
@@ -282,8 +308,8 @@ function render() {
   setText('hint', hint)
   setText('action', action)
   $('action').setAttribute('aria-label', mine ? 'Stop camera' : action)
-  $('setup').hidden = mode === 'wait' ? !isFirst : house || mode !== 'setup' || !canStart() || Boolean(why) || slow
-  $('ipad').hidden = !isIPad() || Boolean(mine) || !canStart()
+  $('setup').hidden = house ? Boolean(mine || stuck) || mode === 'end' || !isFirst : mode !== 'setup' || !canStart() || Boolean(why) || slow
+  $('ipad').hidden = !isIPad() || (house ? $('setup').hidden : Boolean(mine) || !canStart())
   $('lens').hidden = !preview && !mine?.switching
   $('wide').hidden = !lensIds.wide
   $('lens').dataset.wide = String(Boolean(lensIds.wide))
@@ -294,18 +320,18 @@ function render() {
   }
   $('on').hidden = !preview || sign === 'Camera on'
   const isWaiting = mode === 'wait'
-  $('action').hidden = mode === 'end' || (isWaiting && doing() !== 'tap')
+  $('action').hidden = mode === 'end' || (isWaiting && !['tap', 'stuck'].includes(doing()))
   $('action').disabled = !mine && !isWaiting && (!canStart() || !synced || !connection || Boolean(closing))
   $('pick').hidden = $('quit').hidden = !isWaiting
   $('pick').href = home
   $('note').hidden = !isWaiting
-  setText('note', !isWaiting ? '' : !awake.works() ? 'My screen can turn off here. In Settings, set Auto-Lock to Never.'
+  setText('note', !isWaiting ? '' : !isKept ? 'Hafa TV can’t save this. After it starts again, add me once more.' : !awake.works() ? 'My screen can turn off here. In Settings, set Auto-Lock to Never.'
     : doing() === 'tap' && permission.forgets && !isFirst ? 'So I never ask again: page menu beside the address, Website Settings, Camera, Allow.' : '')
   $('back').hidden = mode !== 'end'
   $('info').hidden = !mine
   $('outline-only').hidden = mode === 'end' || isWaiting || !(mine || canStart()) || pictures.refused()
   $('outline-only').setAttribute('aria-checked', String(outlineOnly))
-  setText('privacy', hasLeft ? '' : isWaiting ? (permission.keeps() ? 'The camera stays open, so Safari doesn’t ask again. No picture is taken.' : 'The camera is off.')
+  setText('privacy', hasLeft || (mode === 'end' && !usedCamera) ? '' : isWaiting ? (permission.keeps() ? 'The camera stays open, so Safari doesn’t ask again. No picture is taken.' : 'The camera is off.')
     : outlineOnly ? 'No picture leaves this device.' : pictures.refusal() === 'home-only' ? HOME_ONLY
     : pictures.refused() ? 'No picture leaves this device.' : 'Your picture goes only to your TV. Nothing is saved.')
   $('info').setAttribute('aria-expanded', String(reportOpen))
@@ -434,18 +460,24 @@ function closeStream() {
   pauseInput(attempt)
 }
 
+// The play page on this device asks the same server which camera it has, and holds this against it.
+function rememberHouse(rev) {
+  try { rev ? localStorage.setItem('hafa-house-camera', rev) : localStorage.removeItem('hafa-house-camera') } catch {}
+}
+
 // Is this the house's camera, or can it be? Returns false when nobody could tell yet.
 async function findHouse() {
   const { ok, status, data } = await post('/api/camera/session', {})
   if (status === 0 || status >= 500) return false
   let mine = ok && data.mine === true
-  let name = ok ? data.name : null
+  let said = ok ? data : {}
   if (invited.code) {
     const added = await post('/api/camera/add', { code: invited.code, name: deviceName() })
     if (added.status === 0 || added.status >= 500) return false
     invited.code = null
     if (added.ok) {
-      isFirst = !mine
+      if (!mine) try { localStorage.removeItem('hafa-camera-placed') } catch {}
+      said = added.data
       mine = true
       if (invited.home) {
         home = invited.home
@@ -454,6 +486,7 @@ async function findHouse() {
     } else if (!mine) {
       const error = added.data?.error
       end(...(error === 'home-only' ? ['Turn off Tailscale', 'On this device. Then scan again.']
+        : error === 'not-saved' ? ['Hafa TV couldn’t save that', 'So nothing changed. Try again in a moment.']
         : added.status === 429 ? ['Too many tries', 'Wait a minute, then scan again.']
           : ['This code is too old', 'Ask for a new one, then scan again.']))
       return true
@@ -461,12 +494,16 @@ async function findHouse() {
   }
   if (mine) {
     house = true
+    houseRev = said.rev
+    isFirst = said.isNew === true && !wasPlaced()
+    isKept = said.kept !== false
+    firstAt = now()
     try { sessionStorage.removeItem('hafa-camera-left') } catch {}
     await permission.look()
     awake.set(true)
     void seat.open()
-  } else if (name) end(`The ${name} is the camera`, 'To take this one instead, tap Change beside it in the list of games.')
-  try { mine ? localStorage.setItem('hafa-house-camera', 'yes') : localStorage.removeItem('hafa-house-camera') } catch {}
+  } else if (said.name) end(`The ${said.name} is the camera`, 'To take this one instead, tap Change beside it in the list of games.')
+  rememberHouse(mine ? said.rev : null)
   return true
 }
 
@@ -486,7 +523,8 @@ function leaveHouse() {
   awake.set(false)
   seat.close()
   house = false
-  try { localStorage.removeItem('hafa-house-camera') } catch {}
+  stuck = null
+  rememberHouse(null)
   usedCamera = false
   hasLeft = true
   end('Not the camera any more', 'No picture leaves this device.')
@@ -494,8 +532,10 @@ function leaveHouse() {
 
 async function checkSeat({ refresh = false } = {}) {
   if (house) {
-    const { ok, data } = await post('/api/camera/session', {})
-    if (ok && !data.mine && !pageGone) leaveHouse()
+    const { ok, status, data } = await post('/api/camera/session', {})
+    if (pageGone) return
+    if (ok && !data.mine) leaveHouse()
+    else if (status === 404) location.reload() // The server went back to one without the house's camera. Its page is another one.
     return
   }
   const previous = view
@@ -639,7 +679,7 @@ const capture = createCamera({
       // Some browsers need the next attempt inside the tap itself.
       tapNeeded = true
       message = 'Tap to allow the camera.'
-    }
+    } else if (house && options?.permission) stuck = 'refused'
     if (attempt?.switching && attempt.previousLens) {
       facing = attempt.previousLens
       attempt.previousLens = attempt.requestedLens = null
@@ -658,7 +698,8 @@ const capture = createCamera({
       Object.assign(attempt, { step, preview })
       if (preview) {
         permission.opened()
-        isFirst = false
+        if (isFirst) placed()
+        stuck = null
         if (current.lenses) lensIds = current.lenses
         const settings = current.settings
         const actual = settings?.deviceId && settings.deviceId === lensIds.wide ? 'wide'
@@ -862,7 +903,7 @@ function lensFailed(mine) {
 }
 
 function maybeStart() {
-  if (!(autoStart || (house && !halted)) || !canStart() || !synced || !connection || document.hidden || closing) return
+  if (!(autoStart || (house && !halted && stuck !== 'refused' && !isStanding())) || !canStart() || !synced || !connection || document.hidden || closing) return
   autoStart = false
   if (house && ++autoTries > AUTO_TRIES) {
     halted = true
@@ -943,21 +984,28 @@ async function flip(next) {
 
 $('action').addEventListener('click', () => {
   if (attempt) stop('You turned the camera off.')
+  else if (stuck === 'refused') location.reload() // On the same page Safari doesn't ask a second time.
   else if (house && !canStart()) void allow()
-  else void start()
+  else {
+    tapNeeded ||= house && !permission.ok() // Then the camera opens inside this tap.
+    void start()
+  }
 })
 async function allow() {
   try {
-    await permission.ask()
-    halted = isFirst = false
+    if (!await permission.ask()) return
+    halted = false
+    placed()
+    stuck = null
     why = ''
-  } catch {
-    return end('The camera is not allowed', 'Allow it in the browser’s settings for this address, then open this page again.')
+  } catch (error) {
+    if (!house || document.hidden) return
+    stuck = error?.name === 'NotAllowedError' ? 'refused' : error?.name === 'NotFoundError' ? 'none' : 'busy'
   }
   render()
 }
 // The play page leads back here by itself, but not whoever has just left by hand.
-$('pick').addEventListener('click', () => { try { sessionStorage.setItem('hafa-camera-left', 'yes') } catch {} })
+for (const way of ['pick', 'back']) $(way).addEventListener('click', () => { try { sessionStorage.setItem('hafa-camera-left', 'yes') } catch {} })
 // Nobody stops it by a touch in passing.
 $('quit').addEventListener('click', async () => {
   const again = quitTimer !== null
@@ -968,7 +1016,8 @@ $('quit').addEventListener('click', async () => {
     quitTimer = setTimeout(() => { quitTimer = null; setText('quit', 'Stop being the camera') }, 4_000)
     return
   }
-  if ((await post('/api/camera/stop', {})).ok) leaveHouse()
+  if ((await post('/api/camera/stop', {})).ok) return leaveHouse()
+  setText('quit', 'That didn’t work. Try again')
 })
 $('front').addEventListener('click', () => void flip('front'))
 $('back-lens').addEventListener('click', () => void flip('back'))
@@ -1023,6 +1072,11 @@ document.addEventListener('visibilitychange', () => {
     awake.set(true)
     void seat.open()
     listen()
+    // Maybe somebody was in the settings meanwhile.
+    if (stuck) void permission.look().then(() => {
+      if (permission.isForever()) stuck = null
+      render()
+    })
   } else if (inGame()) listen()
 })
 // Its last word, also when the page goes for good. Nothing stays open behind a locked screen.

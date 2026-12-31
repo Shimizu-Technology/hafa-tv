@@ -1607,6 +1607,7 @@
   function applyView(nextView) {
     const before = state.view && state.view.you
     state.view = nextView
+    if (houseCamera) houseCamera.heard(nextView)
     if (!nextView) return render()
     if (nextView.open === false || nextView.status === 'closed') {
       enterTerminal('closed')
@@ -1860,7 +1861,7 @@
     state.sessionEstablished = true
     const data = res.data
     if (data.open === false || data.status === 'closed') {
-      if (houseCamera && houseCamera.goBack()) return
+      if (houseCamera && await houseCamera.goBack()) return
       enterTerminal('closed')
       return
     }
@@ -1870,8 +1871,9 @@
     }
     if (state.pass) return joinWithPass()
     if (data.status === 'unjoined') {
-      if (!state.code && houseCamera && houseCamera.goBack()) return
+      if (!state.code && houseCamera && await houseCamera.goBack()) return
       state.view = data
+      if (houseCamera) houseCamera.heard(data)
       if (state.brokenPass) state.banner = { text: MESSAGES.brokenPass, isError: true }
       state.brokenPass = false
       if (data.full) {

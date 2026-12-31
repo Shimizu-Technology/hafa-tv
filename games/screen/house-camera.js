@@ -3,13 +3,14 @@
 (function (root) {
   'use strict'
 
-  var MARKS = { ready: 'Ready', on: 'On now', tap: 'Tap it once', asleep: 'Asleep' }
+  var MARKS = { ready: 'Ready', on: 'On now', tap: 'Tap it once', stuck: 'Can\u2019t turn on', asleep: 'Asleep' }
 
   // The camera is on its way, or somebody has to do something with that one device. Never both.
   function wordsFor(view) {
     var house = view.house
     if (house.doing === 'asleep') return ['Open Hafa TV on the ' + house.name, 'It\u2019s the camera, and it\u2019s asleep']
     if (house.doing === 'tap') return ['Tap the ' + house.name, 'It asks for its camera once']
+    if (house.doing === 'stuck') return ['Look at the ' + house.name, 'Its camera can\u2019t turn on yet']
     return ['The ' + house.name + ' is turning on', 'Stand in front of the TV']
   }
 
@@ -17,7 +18,7 @@
   // as soon as nobody has to do anything with it first.
   function waits(view) {
     var house = view.house
-    return Boolean(house) && (!house.isNew || house.doing === 'tap' || house.doing === 'asleep')
+    return Boolean(house) && (!house.isNew || (house.doing !== 'ready' && house.doing !== 'on'))
   }
 
   function keyOf(view, picture) {

@@ -4,12 +4,12 @@
 (function (root) {
   'use strict'
 
-  const MINE = 'hafa-house-camera' // The camera's page writes it: this device is the camera.
+  const MINE = 'hafa-house-camera' // The camera's page writes it: which camera this device is. It counts as long as the server names the same one.
   const LEFT = 'hafa-camera-left' // It was left by hand in this tab, so nothing leads back by itself.
-  const WENT = 'hafa-camera-went' // The last game this page went there for.
+  const WENT = 'hafa-camera-went' // The game this page went there for, until there's none on any more.
   const SURE_MS = 4_000
   const AGAIN_MS = 1_200
-  const STATES = { ready: 'Ready under the TV', on: 'On now', tap: 'Tap it once', asleep: 'Asleep. Open Hafa TV on it' }
+  const STATES = { ready: 'Ready under the TV', on: 'On now', tap: 'Tap it once', stuck: 'Can’t turn on. Look at it', asleep: 'Asleep. Open Hafa TV on it' }
 
   const read = (storage, key) => { try { return root[storage].getItem(key) } catch { return null } }
   const isIPad = () => /iPad/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1)
@@ -21,6 +21,7 @@
     if (mine) return { title: mineIs(), words: 'Open its page, then stand it under the TV.' }
     if (doing === 'asleep') return { title: `Open Hafa TV on the ${name}`, words: 'Its camera is asleep.' }
     if (doing === 'tap') return { title: `Tap the ${name}`, words: 'It asks for its camera once.' }
+    if (doing === 'stuck') return { title: `Look at the ${name}`, words: 'Its camera can’t turn on yet.' }
     return { title: `The ${name} is turning on`, words: 'Look at the TV!' }
   }
 
@@ -41,7 +42,8 @@
   }
 
   function create({ el, post, view, connection, openSheet }) {
-    const isMine = () => read('localStorage', MINE) === 'yes'
+    const isMine = house => Boolean(house) && read('localStorage', MINE) === house.rev
+    const shown = () => view()?.panel?.house ?? view()?.house ?? null
     let row = null
     let rowKey = null
 
@@ -52,27 +54,31 @@
       return node
     }
     // Once more when the line blinked, or somebody was too quick for the server.
-    async function ask(name) {
-      const answer = await post('/api/camera/' + name, { connection: connection() })
+    // `of` is the camera this is about, as this page shows it. The server refuses when it's another one by now.
+    async function ask(name, of) {
+      const send = () => post('/api/camera/' + name, { connection: connection(), of: of?.rev ?? null })
+      const answer = await send()
       if (answer.status !== 0 && answer.status !== 429) return answer
       await new Promise(done => setTimeout(done, AGAIN_MS))
-      return post('/api/camera/' + name, { connection: connection() })
+      return send()
     }
     const open = () => root.location.assign('/camera')
 
     // A server or a line that can't give a code: then this seat is the camera, for this game.
     async function use(node) {
       node.disabled = true
-      const { ok, data } = await ask('code')
-      root.location.assign(ok && data ? '/camera#' + data.code : '/camera#now')
+      const { ok, data } = await ask('code', shown())
+      // Somebody else was quicker, and this page is about to say so.
+      if (data?.error !== 'changed') root.location.assign(ok && data ? '/camera#' + data.code : '/camera#now')
       node.disabled = false // For whoever comes back to this page just as it was.
     }
 
     // Fills itself, and once more when the code is too old.
     function codeBox() {
       const box = el('div', 'house-code')
+      const of = shown()
       async function fill() {
-        const { ok, data } = await ask('code')
+        const { ok, data } = await ask('code', of)
         if (!box.isConnected) return
         box.replaceChildren(ok && data ? drawCode(data.qr) : el('p', '', 'The code didn’t come. Close this and try again.'))
         if (ok && data) setTimeout(() => { if (box.isConnected) void fill() }, Math.max(1_000, data.msLeft))
@@ -89,21 +95,22 @@
       title.id = 'house-title'
       card.setAttribute('aria-labelledby', title.id)
       const buttons = []
-      if (isMine()) buttons.push(button('Open the camera', 'btn btn-primary', open))
+      if (isMine(house)) buttons.push(button('Open the camera', 'btn btn-primary', open))
       else buttons.push(button(`Use ${thisOne()}`, 'btn btn-primary', use))
       if (house) buttons.push(remover(house, () => close()))
       buttons.push(button('Close', 'btn btn-secondary', () => close()))
       card.append(title, el('p', 'menu-body', 'A phone or iPad that stands under the TV. Hafa TV remembers it.'),
         codeBox(), el('p', 'house-how', 'Scan this with the one you want to use.'), ...buttons)
-      const said = JSON.stringify([house?.name, house?.isNew])
+      const said = JSON.stringify([house?.rev, house?.isNew])
       const close = openSheet(opener, card, {
         stops: () => buttons,
-        still: () => JSON.stringify([view()?.house?.name, view()?.house?.isNew]) === said && view()?.house !== undefined,
+        still: () => JSON.stringify([view()?.house?.rev, view()?.house?.isNew]) === said && view()?.house !== undefined,
         focus: buttons[0],
       })
     }
 
-    function remover({ name }, done) {
+    function remover(house, done) {
+      const { name } = house
       let sure = null
       return button(`Remove the ${name}`, 'btn btn-secondary house-remove', async node => {
         if (sure === null) {
@@ -114,7 +121,7 @@
         clearTimeout(sure)
         sure = null
         node.disabled = true
-        const { ok } = await ask('remove')
+        const { ok } = await ask('remove', house)
         if (ok) return done()
         node.disabled = false
         node.textContent = 'That didn’t work. Try again'
@@ -122,13 +129,12 @@
     }
 
     return {
-      isMine,
       use,
       codeBox,
       // For whoever chooses: the first thing over the games. A server without the camera's page says nothing of it.
       row(host) {
         const { house } = view()
-        const mine = Boolean(house) && isMine() && house.doing === 'asleep'
+        const mine = isMine(house) && house.doing === 'asleep'
         const key = JSON.stringify([house, mine])
         if (house === undefined) {
           row?.remove()
@@ -157,7 +163,7 @@
             buttons: [button(`Use ${thisOne()}`, 'btn btn-primary', use), button('Back', 'btn btn-secondary', () => redraw(false))],
           }
         }
-        const mine = isMine() && house.doing === 'asleep'
+        const mine = isMine(house) && house.doing === 'asleep'
         if (mine && read('sessionStorage', WENT) !== String(stageNumber)) {
           try { root.sessionStorage.setItem(WENT, String(stageNumber)) } catch {}
           open()
@@ -171,14 +177,22 @@
           ],
         }
       },
-      // Opened on the camera's own device by somebody who isn't in the game: its page is the one they want.
-      goBack() {
-        if (!isMine() || read('sessionStorage', LEFT) === 'yes') return false
+      // Each view, before anything is drawn. In another room the numbers of the games start over.
+      heard(view) {
+        if (view && view.status !== 'playing') try { root.sessionStorage.removeItem(WENT) } catch {}
+      },
+      // Opened on the camera's own device by somebody who isn't in the game: its page is the one they want. No view names
+      // the camera then, so the server is asked.
+      async goBack() {
+        if (!read('localStorage', MINE)) return false
+        const { ok, data } = await post('/api/camera/session', {})
+        if (ok && data && !data.mine) try { root.localStorage.removeItem(MINE) } catch {}
+        if (!ok || !data?.mine || read('sessionStorage', LEFT) === 'yes') return false
         root.location.replace('/camera')
         return true
       },
       // Where nobody is in the game: the way back, for whoever left it by hand.
-      link: () => (isMine() ? button('Open the camera', 'btn btn-secondary', open) : null),
+      link: () => (read('localStorage', MINE) ? button('Open the camera', 'btn btn-secondary', open) : null),
     }
   }
 

@@ -204,7 +204,7 @@ export function parseFar(value) {
 
 // The house's one camera. `off` is a game server without the camera's page, or one from before it.
 const CAMERA_NAMES = ['iPad', 'iPhone', 'tablet', 'phone']
-const CAMERA_DOINGS = ['ready', 'tap', 'on', 'asleep']
+const CAMERA_DOINGS = ['ready', 'tap', 'stuck', 'on', 'asleep']
 const CAMERA_REV = /^[A-Za-z0-9_-]{8}$/ // Which one it is, for whoever changes or removes it: another one with each camera.
 const cameraOff = Object.freeze({ off: true })
 export function parseCamera(value) {
