@@ -1375,9 +1375,10 @@
         if (nextR < focusRows.length - 1) {
           nextR += 1
           // From who plays straight to Start. What can be chosen is beside it.
-          if (focusKey.indexOf('who:') === 0 && focusRows[nextR][0].key.indexOf('who:') !== 0) {
+          var lastRow = focusRows[focusRows.length - 1]
+          if (focusKey.indexOf('who:') === 0 && focusRows[nextR][0].key.indexOf('who:') !== 0 && lastRow[lastRow.length - 1].key === 'before:start') {
             nextR = focusRows.length - 1
-            nextC = focusRows[nextR].length - 1
+            nextC = lastRow.length - 1
           } else if (focusKey.indexOf('filter:') === 0) nextC = 0 // The first of what it shows.
           else nextC = startIn(focusRows[nextR]) >= 0 ? startIn(focusRows[nextR]) : nearestIn(focusRows[nextR], focusRows[pos.r][pos.c])
         }

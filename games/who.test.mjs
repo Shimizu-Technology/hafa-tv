@@ -13,6 +13,8 @@ const CAMERA = { rev: 'abcdefgh', name: 'iPad', doing: 'ready' }
 const person = (n, name, little = false) => ({ person: `h${n}`, name, avatar: DEFAULT_AVATARS[n], colorSlot: n, little })
 const PEOPLE = [person(0, 'Kai'), person(1, 'Lani'), person(2, 'Tano', true), person(3, 'Isa')]
 
+const EIGHT = [...PEOPLE, person(4, 'Malia'), person(5, 'Sina'), person(6, 'Nalu'), person(7, 'Keoni')]
+
 function evening({ camera = CAMERA, ...given } = {}) {
   let now = 1_000
   const room = createRoom({ now, random: mulberry32(7), packs: [PACK], modules, people: PEOPLE, ...given })
@@ -381,7 +383,62 @@ for (const [game, step] of [['pier', 'run'], ['crab', 'play']]) {
   })
 }
 
-const EIGHT = [...PEOPLE, person(4, 'Malia'), person(5, 'Sina'), person(6, 'Nalu'), person(7, 'Keoni')]
+for (const [game, counted] of [['pier', 'Best run: 8!'], ['crab', 'Best: 8 ']]) {
+  test(`${game}: somebody of the house comes in while a phone without a name plays, and that round still counts`, () => {
+    for (const isMeanwhile of [true, false]) {
+      const t = evening({ camera: null })
+      const { playerId } = t.joins('a', { avatar: DEFAULT_AVATARS[9] })
+      t.start(game)
+      if (['play', 'run'].every(step => step !== t.state().game.state.step)) t.must({ type: 'act', tokenHash: 'a', stage: t.state().stageNumber, action: 'thumb', fields: {} })
+      if (isMeanwhile) t.comes('h0')
+      t.round(8)
+      if (!isMeanwhile) t.comes('h0')
+      t.must({ type: 'act', tokenHash: 'a', stage: t.state().stageNumber, action: 'again', fields: {} })
+      t.round(3)
+      t.must({ type: 'act', tokenHash: 'a', stage: t.state().stageNumber, action: 'again', fields: {} })
+      t.round(2)
+      t.over({ why: 'enough', quiet: false })
+      const { standings, moment } = t.tv()
+      assert.equal(standings.find(({ id }) => id === playerId).score, 8)
+      assert.ok(moment.title.startsWith(counted), moment.title)
+      assert.deepEqual(moment.ids, [playerId])
+      assert.ok(standings.find(({ id }) => id === t.id('h0')).score >= 2, 'and they had a turn')
+    }
+  })
+
+  test(`${game}: everybody goes out in the seventh round, and it's never the seventh of six`, () => {
+    const t = evening({ people: EIGHT })
+    t.comes(...EIGHT.map(one => one.person))
+    if (game === 'crab') t.must({ type: 'set-up', game, key: 'people', value: 'one' })
+    t.start(game)
+    for (let i = 0; i < 6; i++) t.round(4)
+    t.toPlay()
+    const number = () => t.tv().panel.pill.match(/(\d+) of (\d+)$/).slice(1).map(Number)
+    assert.deepEqual(number(), [7, 8])
+    for (const { person } of EIGHT) {
+      t.must({ type: 'operator-out', person })
+      assert.ok(number()[0] <= number()[1], t.tv().panel.pill)
+    }
+    t.round(4)
+    assert.equal(t.state().status === 'results' || t.tv().panel.last, true)
+  })
+}
+
+test('Back while the TV’s own start was on its way: that game ends, and nobody has lost their place', () => {
+  const t = evening()
+  t.comes('h0', 'h1', 'h2')
+  t.open('crab')
+  const { turns } = t.tv().before
+  t.start('crab')
+  const started = t.state().gameSince
+  t.must({ type: 'operator-back', started: started - 1 })
+  assert.equal(t.state().status, 'playing', 'an older one stops nothing')
+  t.must({ type: 'operator-back' })
+  assert.equal(t.state().status, 'playing')
+  t.must({ type: 'operator-back', started })
+  assert.deepEqual([t.state().status, t.state().before, t.tv().before.game, t.tv().before.turns], ['lobby', true, 'crab', turns])
+})
+
 test('eight are in without a phone: one that comes may be somebody’s, and isn’t told that it’s full', () => {
   const t = evening({ people: EIGHT })
   t.comes(...EIGHT.map(one => one.person))
@@ -455,6 +512,18 @@ for (const game of ['bubbles', 'pier']) {
     assert.deepEqual([...t.state().game.state.turns.order].sort(), t.tv().players.map(({ id }) => id).sort())
   })
 }
+
+test('bowling: the first rolls nothing, and it ends before anybody else has: one winner, and no tie', () => {
+  const t = evening()
+  t.comes('h0', 'h1')
+  t.start('bowling')
+  t.toPlay()
+  t.over({ why: 'enough', quiet: false, result: { score: 0, scores: [0, 0], each: [0, 0], cards: [[[0]], []], frames: 5, done: false, rolls: 1, pinfall: 0, bowler: 0, frameNo: 0, mask: 1023, phase: 0, idleMs: 1e9 } })
+  t.wait(50_000)
+  if (t.state().status === 'playing') t.over({ why: 'enough', quiet: false })
+  assert.deepEqual(places(t), [['Kai', 1, 0, '0 points'], ['Lani', null, null, 'No turn this time']])
+  assert.deepEqual([t.tv().moment.title, names(t, t.tv().moment.ids)], ['Kai wins!', ['Kai']])
+})
 
 test('the ninth phone that’s nobody’s takes the place of one that isn’t needed, and never of the one that chooses', () => {
   const t = evening()

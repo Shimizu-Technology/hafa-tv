@@ -388,6 +388,11 @@ test('eight are in and nobody has a phone: the ring is where something can be do
   assert.equal(await house.ring(), 'who:h0', 'there is nothing to start')
   assert.equal(await tv.run(`document.querySelector('.before-start').getAttribute('aria-disabled')`), 'true')
   await house.shot('7-1-eight-and-no-phone')
+  // However far down, the ring never stands on a Start that does nothing. What can be chosen is still there.
+  await press(...Array(6).fill('ArrowDown'), ...Array(4).fill('ArrowRight'))
+  assert.match(await house.ring(), /^set:/)
+  await press(...Array(8).fill('ArrowUp'))
+  assert.match(await house.ring(), /^who:/)
   // Nobody’s name is cut, however many live here.
   assert.deepEqual(await tv.run(`[...document.querySelectorAll('.before-chip .before-name')].filter(node => node.scrollWidth > node.clientWidth || node.offsetHeight > node.closest('.before-chip').clientHeight).map(node => node.textContent)`), [])
   const phone = await house.phone({ size: [320, 568] })
@@ -464,6 +469,25 @@ test('the remote’s quick presses, a guest’s phone, and a start that gets los
   await house.at('lobby')
   await pause(1_500)
   assert.deepEqual([state().status, state().before], ['lobby', false])
+
+  // Back after Start, while that one is still on its way: no game goes on, and the screen before it is there.
+  assert.ok(hub.dispatch({ type: 'operator-open', game: 'bubbles' }).ok)
+  await house.at('before')
+  await pause(GUARD)
+  await house.walk('before:start')
+  const { beganWith, gameSince } = state()
+  await tv.run(`window.held = []; window.fetch = (...all) => String(all[1]?.body).includes('"Start ')
+    ? new Promise((done, no) => window.held.push(() => window.real(...all).then(done, no))) : window.real(...all)`)
+  await press('Enter')
+  await tv.until('window.held.length === 1')
+  await press('Backspace')
+  await tv.run(`window.fetch = window.real; window.held.splice(0).forEach(go => go())`)
+  await until(() => state().status === 'lobby' && state().gameSince > gameSince, 'it began, and ended')
+  assert.deepEqual([state().before, state().settings.chosen, state().beganWith], [true, 'bubbles', beganWith])
+  await house.at('before')
+  await tv.until(`document.querySelector('.before-start').textContent === 'Start'`)
+  hub.dispatch({ type: 'operator-back' })
+  await house.at('lobby')
 
   // A start that never gets there: the button is a button again.
   assert.ok(hub.dispatch({ type: 'operator-open', game: 'bubbles' }).ok)

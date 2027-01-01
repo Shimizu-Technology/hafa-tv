@@ -263,7 +263,9 @@
         shown.say.hidden = !words2
         // Start is beside the last line of them.
         var last = choices.pop() || []
-        shown.rows = inLines(who).concat(choices, [last.concat({ key: 'before:start', el: shown.start })])
+        // While it can't start, the ring passes Start by: what's missing is said beside the code.
+        if (canStart || state.isStarting || who.length + choices.length + last.length === 0) last = last.concat({ key: 'before:start', el: shown.start })
+        shown.rows = inLines(who).concat(choices, last.length > 0 ? [last] : [])
         return shown.rows
       },
       canStart: function () { return Boolean(shown && shown.canStart) },
@@ -277,7 +279,8 @@
           somebody = false
         }
         var first = !somebody && shown && shown.rows.length > 1 ? shown.rows[0][0].key : ''
-        return first.indexOf('who:') === 0 && (first !== 'who:guest' || !shown.canStart) ? first : 'before:start'
+        if (shown && !shown.canStart) return first || shown.rows[0][0].key
+        return first.indexOf('who:') === 0 && first !== 'who:guest' ? first : 'before:start'
       },
       press: function (key, view) {
         var parts = key.split(':')
