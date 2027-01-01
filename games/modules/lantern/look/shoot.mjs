@@ -27,8 +27,8 @@ async function run({ page }, [job, ...rest]) {
     const [from, to, out] = rest, options = JSON.parse(rest[3] ?? '{}'), all = Math.round((to - from) * 0.06), master = `${out}.h264`, file = openSync(master, 'w'), rate = (options.mb ?? 13) * 8e3 / (all / 60)
     const began = Date.now(); await page.run(`open2(${JSON.stringify(options)})`)
     for (let i = 0; i < all; i += 120) writeSync(file, Buffer.from(await page.run(`film(${+from + (i + 1) * 1000 / 60}, ${Math.min(120, all - i)}, ${JSON.stringify({ ...options, last: i + 120 >= all })})`), 'base64'))
-    closeSync(file); const drawn = Date.now()
-    execFileSync('ffmpeg', ['-v', 'error', '-y', '-r', '60', '-i', master, '-c:v', 'libx264', '-preset', 'faster', '-b:v', `${Math.round(rate)}k`, '-maxrate', `${Math.round(rate * 1.8)}k`, '-bufsize', `${Math.round(rate * 2)}k`, '-pix_fmt', 'yuv420p', '-movflags', '+faststart', out], { stdio: 'inherit' })
+    closeSync(file); const drawn = Date.now(); if (options.raw) return console.log(`${all} pictures in ${master}`) // For packing by hand.
+    execFileSync('ffmpeg', ['-v', 'error', '-y', '-r', '60', '-i', master, '-c:v', 'libx264', '-preset', options.preset ?? 'faster', '-b:v', `${Math.round(rate)}k`, '-maxrate', `${Math.round(rate * 1.8)}k`, '-bufsize', `${Math.round(rate * 2)}k`, '-pix_fmt', 'yuv420p', '-movflags', '+faststart', out], { stdio: 'inherit' })
     unlinkSync(master); console.log(`${all} pictures: drawn in ${drawn - began} ms, packed in ${Date.now() - drawn} ms`)
   }
   if (job === 'load') { // What the making costs, part by part, on a cold page.
