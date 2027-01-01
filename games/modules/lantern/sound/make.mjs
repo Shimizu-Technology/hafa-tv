@@ -3,6 +3,7 @@
 //   node games/modules/lantern/sound/make.mjs fetch <folder>     gets the recordings and checks each one
 //   node games/modules/lantern/sound/make.mjs all <folder>       makes the files here, and the table of effects in ../audio.js
 //   node games/modules/lantern/sound/make.mjs <piece> <folder>   title, home, lost, core, lead, warm, glow or effects
+//   node games/modules/lantern/sound/make.mjs sources            writes SOURCES.md from samples.json
 //
 // It only goes from file to file and never plays anything. It needs ffmpeg. The same folder always gives the same sound.
 import { execFile, execFileSync } from 'node:child_process'
@@ -78,19 +79,19 @@ function take(folder, list, long, used) {
     if (low) one = filter(one, 'low', low)
     if (bell) one = filter(one, 'bell', bell[0], { db: bell[1], q: 0.7 })
     one = one.slice(0, out.length - Math.round(at * RATE))
-    fade(one, 0.002, Math.min(0.25, one.length / RATE * 0.3))
+    fade(one, 0.003, Math.min(0.25, one.length / RATE * 0.3))
     add(out, one, at, gain(by - 14 - loudest(one)))
   }
   return out
 }
 function effects(folder) {
   const all = band(samples(), folder), clips = {}, made = [], gap = 0.06
-  let at = 0
+  let at = 0.005
   const keep = (name, data, { loud, long }) => {
     // A little of the same room the band is in.
     add(data, filter(convolve(data, all.hall), 'low', 4_500).subarray(0, data.length), 0, gain(-17))
-    fade(data, 0, Math.min(0.3, long * 0.35)); scale(data, gain(loud - loudest(data))); limit(data, -3)
-    ;(clips[name] ??= []).push([Number(at.toFixed(3)), long]); made.push([at, data]); at += long + gap
+    fade(data, 0, Math.min(0.3, long * 0.35)); for (let i = 0; i < 4; i++) { scale(data, gain(loud - loudest(data))); limit(data, -3) }
+    ;(clips[name] ??= []).push([Number((at - 0.005).toFixed(3)), Number((long + 0.005).toFixed(3))]); made.push([at, data]); at += long + gap
   }
   for (const [name, one] of Object.entries(EFFECTS)) for (const list of one.takes) keep(name, take(folder, list, one.long, all.used), one)
   for (const [name, one] of Object.entries(NOTES)) {
@@ -129,8 +130,37 @@ async function fetchAll(folder) {
   for (const [at, files] of packs) console.log(`Unpack ${at} and put\n${files.map(([from, to]) => `  ${from}  at ${to}`).join('\n')}`)
 }
 
+// Who made what, where it is, and that everybody may use it.
+const PLACES = [
+  ['raw.githubusercontent.com/sgossner/VCSL/', 'Versilian Community Sample Library', 'https://github.com/sgossner/VCSL', 'https://github.com/sgossner/VCSL/blob/master/LICENSE', 'Versilian Studios'],
+  ['raw.githubusercontent.com/sgossner/VSCO-2-CE/', 'VSCO 2 Community Edition', 'https://github.com/sgossner/VSCO-2-CE', 'https://github.com/sgossner/VSCO-2-CE/blob/master/LICENSE', 'Versilian Studios'],
+  ['freepats.zenvoid.org/', 'FreePats Spanish Classical Guitar', 'https://freepats.zenvoid.org/Guitar/acoustic-guitar.html', 'cc0.txt in the pack', 'FreePats project'],
+  ['100-CC0-SFX_0.zip', '100 CC0 SFX', 'https://opengameart.org/content/100-cc0-sfx', 'on the page', 'rubberduck'],
+  ['sfx_100_v2.zip', '100 CC0 SFX #2', 'https://opengameart.org/content/100-cc0-sfx-2', 'on the page', 'rubberduck'],
+  ['RPGsounds_Kenney.zip', '50 RPG sound effects', 'https://opengameart.org/content/50-rpg-sound-effects', 'on the page', 'Kenney'],
+  ['25-CC0-bang-sfx.zip', '25 CC0 bang / firework SFX', 'https://opengameart.org/content/25-cc0-bang-firework-sfx', 'on the page', 'rubberduck'],
+  ['water-splash-slime-sfx.zip', '40 CC0 water / splash / slime SFX', 'https://opengameart.org/content/40-cc0-water-splash-slime-sfx', 'on the page', 'rubberduck'],
+  ['DifferentSteps', 'Different steps on wood, stone, leaves, gravel and mud', 'https://opengameart.org/content/different-steps-on-wood-stone-leaves-gravel-and-mud', 'on the page', 'TinyWorlds'],
+  ['cdn.freesound.org/', 'Freesound', 'https://freesound.org', 'on each page', 'named below']
+]
+function sources() {
+  const list = Object.entries(samples()), cell = text => String(text).replace(/\|/g, '/')
+  const page = at => `https://freesound.org/s/${/previews\/\d+\/(\d+)_/.exec(at)[1]}/`
+  const lines = ['# Where the sounds of Lantern Run come from', '',
+    'Made by `make.mjs sources` from `samples.json`, which also has the checksum of each recording. The music was written for this game (`score.mjs`). Every recording it and the effects are played on is in the public domain under [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/), so nobody has to be named. They are named all the same.', '',
+    '| Collection | By | Licence | Says so | Recordings |', '| --- | --- | --- | --- | --- |',
+    ...PLACES.map(([key, name, home, says, by]) => `| [${name}](${home}) | ${by} | CC0 1.0 | ${says.startsWith('http') ? `[LICENSE](${says})` : says} | ${list.filter(([, one]) => one.at.includes(key)).length} |`), '',
+    'The instruments play each note on one of several recordings, so some of those listed may not sound in the end.', '', '| Recording | Address | Licence |', '| --- | --- | --- |',
+    ...list.map(([name, { at, pack, by, title }]) => {
+      if (!PLACES.some(([key]) => at.includes(key))) throw new Error(`${name} comes from nowhere known`)
+      return `| \`${name}\`${title ? ` "${cell(title)}" by ${cell(by)}, ${page(at)}` : ''} | ${at}${pack ? ` (\`${pack}\`)` : ''} | CC0 1.0 |`
+    })]
+  writeFileSync(join(here, 'SOURCES.md'), lines.join('\n') + '\n')
+}
+
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const [what, folder] = process.argv.slice(2), pieces = ['title', 'home', 'lost', ...LAYERS, 'effects']
+  if (what === 'sources') { sources(); process.exit() }
   if (!folder || !['fetch', 'all', ...pieces].includes(what)) { console.error(`make.mjs fetch|all|${pieces.join('|')} <folder with the recordings>`); process.exit(2) }
   if (what === 'fetch') await fetchAll(folder)
   else if (what === 'effects') effects(folder)

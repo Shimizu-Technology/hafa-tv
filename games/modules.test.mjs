@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { PEOPLE_ROW } from './body/body.mjs'
 import { MAX_FILE_BYTES, MAX_SOUND_BYTES, loadModules } from './modules.mjs'
@@ -44,8 +44,7 @@ function folder(t, games) {
   const root = mkdtempSync(join(tmpdir(), 'hafa-modules-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   for (const [id, files] of Object.entries(games)) {
-    mkdirSync(join(root, id, 'data'), { recursive: true })
-    for (const [file, text] of Object.entries(files)) if (text !== null) writeFileSync(join(root, id, file), text)
+    for (const [file, text] of Object.entries(files)) if (text !== null) { mkdirSync(dirname(join(root, id, file)), { recursive: true }); writeFileSync(join(root, id, file), text) }
   }
   return root
 }
@@ -143,6 +142,10 @@ test('a look is for a body game and has to be one there is, and only then there 
   assert.equal([...modules[0].files.phone.keys()].some(name => name.endsWith('.mp3')), false)
   assert.match(modules[0].files.tv.get('/games/fine/screen.js').bytes.toString(), /HafaStory/)
   const codes = Object.fromEntries(rejected.map(({ id, code }) => [id, code]))
+  const own = { ...game('own', { look: undefined, tv: ['screen.js', 'screen.css', 'sound/tune.m4a'] }, { 'sound/tune.m4a': 'music', 'sound/make.mjs': 'x'.repeat(MAX_FILE_BYTES + 1) }) }
+  delete own['tune.mp3']
+  const [alone] = (await loadModules([folder(t, { own })])).modules
+  assert.deepEqual([...alone.files.tv].filter(([path]) => path.includes('/sound/')).map(([path, { type }]) => [path, type]), [['/games/own/sound/tune.m4a', 'audio/mp4']], 'a body game may have its own sounds, and what they are made with stays here')
   assert.deepEqual(codes, { unknown: 'bad-manifest', inherited: 'bad-manifest', plain: 'bad-manifest', silent: 'bad-manifest', loud: 'too-big', both: 'too-big' })
 })
 

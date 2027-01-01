@@ -828,7 +828,7 @@ export const riddles = ['reef', 'sources'].flatMap(name => {
   }
   const neverInstalled = Object.fromEntries([
     'modules/README.md', 'modules/boat/rules.test.mjs', 'modules/boat/data/words.test.mjs', 'modules/boat/.DS_Store', 'riddles/README.md',
-    'modules/boat/look/painter.js', 'modules/boat/look/studio.html', 'modules/boat/look/LICENSE.three.txt',
+    'modules/boat/look/painter.js', 'modules/boat/look/studio.html', 'modules/boat/look/LICENSE.three.txt', 'modules/boat/sound/make.mjs', 'modules/boat/sound/samples.json',
     'live/measure.mjs', 'live/play.mjs', 'live/tv-server.mjs', 'live/tap.test.mjs', 'try/tool.mjs', 'try/bots/boat.mjs',
     'samples/sample/rules.mjs', 'samples/sample/game.json', 'recorded/digests.json', 'fixture-server.mjs', 'record-games.mjs',
     'table.mjs', 'pretend-tv.mjs', 'test-browser.mjs', 'test-helpers.mjs', 'look/tokens.css', 'look/palette.mjs', 'look/icons/boat.svg',

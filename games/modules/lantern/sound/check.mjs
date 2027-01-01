@@ -10,7 +10,7 @@ export const PLACES = { 'Market Pier': [0, 13.35], 'breath 1': [13.35, 16], 'Man
 export function piece(name) {
   const data = read(join(here, `${name}.m4a`))
   let at = 0
-  for (let i = 0; i < 0.25 * RATE; i++) if (Math.abs(data[i]) > Math.abs(data[at])) at = i
+  for (let i = 0; i < 0.19 * RATE; i++) if (Math.abs(data[i]) > Math.abs(data[at])) at = i
   return data.slice(at + Math.round(0.15 * RATE))
 }
 const mix = (...all) => all.reduce((sum, one) => add(sum, one), new Float32Array(all[0].length))

@@ -7,10 +7,13 @@ export const gain = db => 10 ** (db / 20)
 export const db = value => 20 * Math.log10(Math.max(1e-9, value))
 export const silence = seconds => new Float32Array(Math.round(seconds * RATE))
 
+// One channel: the middle of however many there are.
 export function read(path, { from = 0, long = null, rate = RATE } = {}) {
   const bytes = execFileSync('ffmpeg', ['-v', 'error', '-i', path, ...(from ? ['-ss', String(from)] : []), ...(long ? ['-t', String(long)] : []),
-    '-ac', '1', '-ar', String(rate), '-f', 'f32le', '-'], { maxBuffer: 1 << 30 })
-  return new Float32Array(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + (bytes.length & ~3)))
+    '-ar', String(rate), '-c:a', 'pcm_f32le', '-f', 'wav', '-'], { maxBuffer: 1 << 30 })
+  const channels = bytes.readUInt16LE(22), start = bytes.indexOf('data') + 8, out = new Float32Array(Math.floor((bytes.length - start) / 4 / channels))
+  for (let i = 0; i < out.length; i++) { for (let k = 0; k < channels; k++) out[i] += bytes.readFloatLE(start + 4 * (i * channels + k)) / channels }
+  return out
 }
 
 // Everybody's standard filters (RBJ cookbook). Gives back a new array.

@@ -22,7 +22,7 @@ export const EFFECTS = {
   swish: { loud: -21, long: 0.34, takes: whoosh.map((from, i) => [[fs(486234), from, { high: 220, speed: 1.25 }], [rpg(['cloth3', 'cloth1', 'clothBelt2'][i]), [0, 0.12, 0.1][i], { db: -4, low: 6_000 }]]) },
   jump: { loud: -20, long: 0.5, takes: whoosh.map((from, i) => [[rpg(['footstep04', 'footstep05', 'footstep06'][i]), 0, { high: 120, db: -2 }], [fs(486234), from, { at: 0.05, high: 240, speed: 0.95 }], [rpg('dropLeather'), 0, { at: 0.03, db: -5, speed: 1 + i * 0.08 }]]) },
   landWood: { loud: -17, long: 0.45, takes: [[sfx2('wood_hit_02'), 0], [sfx('wooden_01'), 0], [sfx('wooded_box_open'), 0]].map((body, i) => [[...body, { high: 90, low: 3_500, bell: [380, 4] }], [fs(521589), boots[i], { at: 0.02, high: 200, db: -4 }], [fs(521589), boots[i + 2], { at: 0.07, high: 200, db: -7 }]]) },
-  landStone: { loud: -17, long: 0.45, takes: [[sfx2('hit_02'), 0], [rpg('footstep08'), 0], [sfx('hit_04'), 0]].map((body, i) => [[...body, { high: 90, low: 4_000, bell: [420, 3] }], [steps('stone01'), 0, { at: 0.03, db: -3 }], [sfx2(`stones_0${i + 1}`), 0, { at: 0.05, db: -13, low: 5_000 }]]) },
+  landStone: { loud: -17, long: 0.45, takes: [[sfx2('hit_02'), 0], [rpg('footstep08'), 0], [sfx('hit_04'), 0]].map((body, i) => [[...body, { high: 90, low: 4_000, bell: [420, 3] }], [sfx2('wood_hit_01'), 0, { db: -3, high: 90, low: 900, bell: [300, 4] }], [steps('stone01'), 0, { at: 0.03, db: -5 }], [sfx2(`stones_0${i + 1}`), 0, { at: 0.05, db: -13, low: 5_000 }]]) },
   duck: { loud: -20, long: 0.55, takes: ['cloth1', 'cloth3', 'clothBelt2'].map((cloth, i) => [[steps('gravel'), 0.05 * i, { high: 250, low: 5_000, speed: 1 + i * 0.07 }], [rpg(cloth), i ? 0 : 0.1, { db: -2 }], [fs(486234), whoosh[i], { at: 0.04, high: 200, speed: 0.8, db: -4 }]]) },
   // What the way does.
   near: { loud: -19, long: 0.5, takes: whoosh.map((from, i) => [[sfx2('air_02'), 0.02, { high: 300, low: 4_200, speed: 1 + i * 0.12 }], [fs(486234), from, { high: 200, speed: 0.75 }]]) },
@@ -33,18 +33,18 @@ export const EFFECTS = {
   scrape: { loud: -20, long: 0.45, takes: [[[rpg('creak1'), 0.14, { high: 250 }], [fs(146805), 0.1, { db: -4, high: 200, speed: 1.2 }]], [[rpg('creak2'), 0.31, { high: 250 }], [fs(146805), 0.24, { db: -4, high: 200, speed: 1.3 }]], [[rpg('creak3'), 0, { high: 250 }], [fs(146805), 0.5, { db: -2, high: 200, speed: 1.1 }]]] },
   groan: { loud: -21, long: 0.5, takes: [[[rpg('creak2'), 0, { speed: 0.8, high: 200 }], [fs(486234), 0, { at: 0.12, high: 180, speed: 0.6, db: -4 }]], [[rpg('creak1'), 0.1, { speed: 0.75, high: 200 }], [fs(486234), 0.43, { at: 0.12, high: 180, speed: 0.6, db: -4 }]]] }, // A rail or a boom ahead.
   knock: { loud: -21, long: 0.35, takes: [[[fs(639428), 1.13, { high: 140, bell: [600, 5] }]], [[fs(639428), 0.49, { high: 140, bell: [600, 5] }]]] }, // Something blocks the way.
-  barrel: { loud: -16, long: 2.8, takes: [[[fs(810894), 7.1, { high: 110, bell: [700, 8] }], [fs(810894), 15.8, { high: 500, low: 4_000, db: 4, speed: 1.2 }]]] },
+  barrel: { loud: -18.5, long: 2.8, takes: [[[fs(810894), 7.1, { high: 110, bell: [700, 8] }], [fs(810894), 15.8, { high: 500, low: 4_000, db: 4, speed: 1.2 }]]] },
   // The sea and the sky.
-  wave: { loud: -15, long: 3.8, takes: [[[fs(847909), 13, { high: 130, low: 7_000, bell: [500, 3] }], [water('splash_11'), 0, { at: 1.5, db: -9, speed: 0.7 }]], [[fs(431851), 5, { high: 130, low: 7_500 }], [fs(847909), 27, { high: 120, low: 3_000, db: -2 }]]] },
-  wash: { loud: -18, long: 1.2, takes: [[[water('splash_07'), 0, { low: 6_500, speed: 0.85 }], [water('splash_09'), 0, { db: -6 }]], [[water('splash_11'), 0, { low: 6_500, speed: 0.9 }], [water('splash_13'), 0, { db: -4, at: 0.1 }]]] },
-  thunder: { loud: -15, long: 3.4, takes: [[[fs(696550), 2.2, { high: 75, bell: [420, 9], low: 5_000 }], [sfx2('thunder_01'), 0, { db: -6, high: 100 }]], [[fs(476739), 6.3, { high: 75, bell: [420, 10], low: 5_000 }]], [[fs(696550), 0, { high: 75, bell: [500, 9], speed: 0.9, low: 5_000 }]]] },
+  wave: { loud: -17, long: 3.8, takes: [[[fs(847909), 13, { high: 130, low: 7_000, bell: [500, 3] }], [water('splash_11'), 0, { at: 1.5, db: -9, speed: 0.7 }]], [[fs(431851), 5, { high: 130, low: 7_500 }], [fs(847909), 27, { high: 120, low: 3_000, db: -2 }]]] },
+  wash: { loud: -19, long: 1.2, takes: [[[water('splash_07'), 0, { low: 6_500, speed: 0.85 }], [water('splash_09'), 0, { db: -6 }]], [[water('splash_11'), 0, { low: 6_500, speed: 0.9 }], [water('splash_13'), 0, { db: -4, at: 0.1 }]]] },
+  thunder: { loud: -18, long: 3.4, takes: [[[fs(696550), 2.2, { high: 75, bell: [420, 9], low: 5_000 }], [sfx2('thunder_01'), 0, { db: -6, high: 100 }]], [[fs(476739), 6.3, { high: 75, bell: [420, 10], low: 5_000 }]], [[fs(696550), 0, { high: 75, bell: [500, 9], speed: 0.9, low: 5_000 }]]] },
   // The light.
   flare: { loud: -17, long: 1.1, takes: [[[fs(761330), 2.72, { high: 160, low: 7_000, bell: [500, 4] }]], [[fs(761330), 6.45, { high: 160, low: 7_000, bell: [500, 4] }]]] },
   gone: { loud: -19, long: 0.8, takes: [[[fs(761330), 10.95, { high: 300, low: 4_500, speed: 1.15 }], [sfx2('air_01'), 0.1, { db: -12, low: 4_000 }]]] },
   tower: { loud: -15, long: 2.2, takes: [[[fs(761330), 14.6, { high: 120, low: 6_500, speed: 0.72, bell: [400, 5] }], [fs(761330), 12.85, { at: 0.25, high: 120, low: 6_000, speed: 0.6, db: -3 }]]] },
   // The feast.
-  rise: { loud: -26, long: 1, takes: [[[fs(736643), 1.7, { high: 400, low: 7_000 }]], [[fs(736643), 1.2, { high: 400, low: 7_000, speed: 1.15 }]]] },
-  burst: { loud: -14, long: 2, takes: [[[fs(169014), 1.47, { high: 85, bell: [450, 3] }], [bang('fw_06'), 0, { db: -7 }]], [[fs(736643), 2.76, { high: 85, bell: [450, 3] }]], [[fs(552699), 0, { high: 85, bell: [450, 3] }], [fs(169014), 3.8, { db: -3, high: 100 }]], [[fs(169014), 5.17, { high: 85, bell: [450, 3] }]]] },
+  rise: { loud: -28, long: 1, takes: [[[fs(736643), 1.7, { high: 400, low: 7_000 }]], [[fs(736643), 1.2, { high: 400, low: 7_000, speed: 1.15 }]]] },
+  burst: { loud: -16.5, long: 2, takes: [[[fs(169014), 1.47, { high: 85, bell: [450, 3] }], [bang('fw_06'), 0, { db: -7 }]], [[fs(736643), 2.76, { high: 85, bell: [450, 3] }]], [[fs(552699), 0, { high: 85, bell: [450, 3] }], [fs(169014), 3.8, { db: -3, high: 100 }]], [[fs(169014), 5.17, { high: 85, bell: [450, 3] }]]] },
   crackle: { loud: -22, long: 1.5, takes: [[[bang('fw_02'), 0.1, { high: 700, low: 7_000 }], [bang('fw_02'), 0.3, { at: 0.5, db: -5, high: 700, low: 6_000, speed: 0.9 }]], [[fs(461086), 5.7, { high: 500, low: 6_500 }], [bang('fw_02'), 0.2, { at: 0.3, db: -4, high: 800, low: 6_000, speed: 1.15 }]]] }
 }
 // Notes that the game plays itself, in the key of the place it's in: [who, pitch, eighths].

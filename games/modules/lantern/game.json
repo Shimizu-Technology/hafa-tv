@@ -54,6 +54,7 @@
   "needs": [],
   "kind": "live",
   "phone": ["phone.js", "phone.css"],
-  "tv": ["mesh.js", "audio.js", "world.js", "scene.js", "screen.js", "screen.css"],
+  "tv": ["mesh.js", "audio.js", "world.js", "scene.js", "screen.js", "screen.css",
+    "sound/effects.m4a", "sound/title.m4a", "sound/core.m4a", "sound/lead.m4a", "sound/warm.m4a", "sound/glow.m4a", "sound/home.m4a", "sound/lost.m4a"],
   "server": ["course.mjs", "run.mjs", "tuning.mjs"]
 }
