@@ -134,6 +134,8 @@
   var immediatePulse = false
   var streamKey = null
   var stream = null
+  var check = null
+  var checkDeadline = null
   var streamSilenceTimer = null
   var streamReconnectTimer = null
   var streamReconnectAttempt = 0
@@ -399,6 +401,12 @@
     }, SILENCE_TIMEOUT_MS)
   }
 
+  function stopCheck() {
+    if (check) check.stop()
+    check = null
+    checkDeadline = null
+  }
+
   function enterEnded() {
     if (ended) return
     // Without word that the games are over, the room may have closed or another page may have it.
@@ -427,6 +435,7 @@
       clearTimeout(closedFallbackTimer)
       closedFallbackTimer = null
     }
+    stopCheck()
     closeBoxes()
     closeStream()
     setReconnecting(false)
@@ -437,6 +446,7 @@
     if (ended || closing) return
     closing = true
     streamKey = null
+    stopCheck()
     closeBoxes()
     closeStream()
     setReconnecting(false)
@@ -717,6 +727,7 @@
       return
     }
     var wait = beatIntervalMs(active, closing)
+    if (checkDeadline !== null) wait = checkDeadline - performance.now() <= 6000 ? CLOSING_BEAT_MS : 1000
     pulseTimer = setTimeout(function () {
       pulseTimer = null
       if (ended) return
@@ -773,6 +784,13 @@
               enterClosing()
             } else if (takesOver) {
               immediatePulse = true
+            } else if (typeof reply.check === 'string' && STREAM_KEY_RE.test(reply.check)) {
+              checkDeadline = performance.now() + reply.checkMs - 3000
+              if (!check) {
+                // Keep this signed controller running beside the bounded measurement.
+                try { check = root.HafaTvCheck.start(reply.check, reply.checkMs, goToPhotos) }
+                catch (_) { goToPhotos(); return }
+              }
             } else if (typeof reply.stream === 'string' && STREAM_KEY_RE.test(reply.stream)) {
               if (streamKey !== reply.stream) {
                 streamKey = reply.stream
@@ -828,6 +846,12 @@
 
   document.addEventListener('keydown', function (e) {
     if (ended) return
+    if (check) {
+      e.preventDefault()
+      e.stopImmediatePropagation()
+      if (isBackKey(e) && !e.repeat) check.back()
+      return
+    }
     if (renderer.stayHere()) {
       e.preventDefault()
       e.stopImmediatePropagation()

@@ -24,6 +24,10 @@ import {
 } from './http.mjs'
 import { readTvAddress } from './mirror-picture.mjs'
 import { PHOTO_ADDRESS } from './photo-names.mjs'
+import {
+  TV_CHECK_BODY_BYTES, TV_CHECK_CSP, TV_CHECK_MS,
+  createTvCheckReport, loadTvCheckAssets, tvCheckDownload,
+} from './tv-check.mjs'
 import { WENT_MAX_BYTES, createWent, gameOf } from './went.mjs'
 
 export const TV_SCREEN_DEFAULT_PORT = 8757
@@ -65,6 +69,7 @@ export function buildScreenSignals(games) {
 }
 
 const STREAM_PATH_RE = /^\/stream\/([0-9a-f]{32})$/
+const CHECK_PATH_RE = /^\/tv-check\/([0-9a-f]{32})\/(line|ping|bulk|clip)$/
 const WENT_PATH_RE = /^\/went\/([0-9a-f]{32})$/
 const FINISH_REASONS = new Set(['tv-end-game', 'idle-timeout'])
 const MAX_TIMER_DELAY_MS = 2_147_483_647
@@ -103,6 +108,13 @@ export function loadTvScreenAssets({ screenDir, art, modules = [] }) {
     }
   }
   assets.set('/screen/panel-host.js', PANEL_HOST)
+  assets.tvCheck = loadTvCheckAssets()
+  const checkHtml = assets.get('/').bytes.toString('utf8')
+    .replace('</head>', '  <link rel="stylesheet" href="/screen/check/check.css">\n</head>')
+    .replace('  <script src="/screen/tv.js"', [
+      'check', 'graphics', 'video',
+    ].map(name => `  <script src="/screen/check/${name}.js" defer></script>\n`).join('') + '  <script src="/screen/tv.js"')
+  assets.tvCheck.set('/', { type: assets.get('/').type, bytes: Buffer.from(checkHtml) })
   return addModuleFiles(assets, modules, 'tv')
 }
 
@@ -113,6 +125,7 @@ export function createTvScreenController({
   assets = new Map(),
   games = new Map(),
   createRoomForAttempt,
+  takeCheck = () => false,
   readPhoto = null, // (id, step) -> the JPEG of a family photo, or null
   sendDaemon = () => false,
   now = () => performance.now(),
@@ -137,7 +150,7 @@ export function createTvScreenController({
 
   function nextDeadlineAt() {
     if (destroyed || !attempt) return null
-    let earliest = Infinity
+    let earliest = attempt.check && !attempt.finishing ? attempt.check.until : Infinity
     if (!attempt.matched) {
       const openDue = attempt.openedAt + ATTEMPT_MATCH_TIMEOUT_MS
       if (openDue < earliest) earliest = openDue
@@ -193,7 +206,15 @@ export function createTvScreenController({
       teardownAttempt('match-timeout')
       return
     }
+    if (attempt.check && !attempt.finishing && t >= attempt.check.until) {
+      attempt.check.log(['end', 'timeout', TV_CHECK_MS])
+      finish('check-timeout')
+    }
     if (attempt.trial && !attempt.trial.live()) {
+      if (attempt.check && attempt.matched && !attempt.finishing) {
+        attempt.check.log(['end', 'timeout', Math.floor(t - attempt.openedAt)])
+        finish('check-silent')
+      }
       report('tvSessionExpired')
       teardownAttempt('tv-silent')
     }
@@ -217,10 +238,15 @@ export function createTvScreenController({
       } else {
         onDropSockets(() => true)
       }
+      const openedAt = now()
+      const check = assets.tvCheck && takeCheck()
+        ? { until: openedAt + TV_CHECK_MS, log: createTvCheckReport(report), ping: 20, bulk: 1, clip: 1 }
+        : null
       attempt = {
+        check,
         id: msg.attempt,
         tv: msg.tv,
-        openedAt: now(),
+        openedAt,
         began: false,
         beganAt: null,
         focusedAt: null,
@@ -252,9 +278,13 @@ export function createTvScreenController({
       }
       attempt.matched = true
       attempt.streamKey = nextStreamKey()
-      const created = createRoomForAttempt()
-      hub.setRoom(created.room, created.meta)
-      report('gamesRoomOpened')
+      if (attempt.check) {
+        report('gamesTvCan:start')
+      } else {
+        const created = createRoomForAttempt()
+        hub.setRoom(created.room, created.meta)
+        report('gamesRoomOpened')
+      }
       schedule()
       return
     }
@@ -276,17 +306,20 @@ export function createTvScreenController({
     }
   }
 
+  function finish(reason) {
+    if (!attempt?.matched || attempt.finishSent) return
+    attempt.finishing = true
+    attempt.finishSent = true
+    attempt.streamKey = null
+    sendDaemon('finish', attempt.id)
+    report(`tvFinishSent:${reason}`)
+    schedule()
+  }
+
   function handleRoomClosed(reason) {
     if (destroyed) return
     sync()
-    if (FINISH_REASONS.has(reason) && attempt && attempt.matched && !attempt.finishSent) {
-      attempt.finishing = true
-      attempt.finishSent = true
-      attempt.streamKey = null
-      sendDaemon('finish', attempt.id)
-      report(`tvFinishSent:${reason}`)
-      schedule()
-    }
+    if (FINISH_REASONS.has(reason)) finish(reason)
   }
 
   function deny(req, res) {
@@ -316,11 +349,44 @@ export function createTvScreenController({
     }
 
     const path = req.url
-    const asset = assets.get(path)
+    const checkAsset = attempt.check && assets.tvCheck.get(path)
+    const asset = checkAsset || assets.get(path)
     if (asset) {
       if (req.method !== 'GET' || !hasNoBody(req)) return deny(req, res)
+      if (checkAsset && path === '/') res.setHeader('Content-Security-Policy', TV_CHECK_CSP)
       res.writeHead(200, { 'Content-Type': asset.type })
       res.end(asset.bytes)
+      return { isStream: false }
+    }
+
+    if (attempt.check && path !== '/begin' && path !== '/event') {
+      const match = CHECK_PATH_RE.exec(path)
+      const mine = attempt
+      const isOurs = () => attempt === mine && mine.matched && !mine.finishing &&
+        now() < mine.check.until && mine.trial?.live() && keysMatch(match[1], mine.streamKey)
+      const site = req.headers['sec-fetch-site']
+      if (!match || (site !== undefined && site !== 'same-origin') || !isOurs()) return deny(req, res)
+      const kind = match[2]
+      if (kind === 'line') {
+        if (req.method !== 'POST' || req.headers.origin !== origin.origin) return deny(req, res)
+        if (expect) res.writeContinue?.()
+        const line = await readJsonBody(req, { allowAnyJson: true, maxBytes: TV_CHECK_BODY_BYTES, timeoutMs: bodyTimeout }).catch(() => null)
+        if (!isOurs() || !mine.check.log(line)) return deny(req, res)
+      } else {
+        if (req.method !== 'GET' || !hasNoBody(req) || mine.check[kind] <= 0) return deny(req, res)
+        mine.check[kind]--
+      }
+      if (kind === 'bulk' || kind === 'clip') {
+        const bytes = kind === 'bulk' ? tvCheckDownload() : assets.tvCheck.clip
+        res.writeHead(200, {
+          'Content-Type': kind === 'bulk' ? 'application/octet-stream' : 'video/mp4',
+          'Content-Length': bytes.length,
+        })
+        res.end(bytes)
+      } else {
+        res.writeHead(204)
+        res.end()
+      }
       return { isStream: false }
     }
 
@@ -492,19 +558,23 @@ export function createTvScreenController({
 
     sendDaemon('shown', attempt.id)
 
-    if (reply.state === 'active') {
-      // The page that signed in last has the game: no page before it can open the stream any more.
-      if (eventName === TAKE_OVER_SIGNAL && !attempt.finishing) attempt.streamKey = nextStreamKey()
-      if (eventName === 'move' && !attempt.finishing) {
+    if (reply.state === 'active' && !attempt.finishing) {
+      if (attempt.check) {
+        // A reload still proves itself, but never starts a second measurement.
+        if (eventName === END_GAME_SIGNAL || eventName === TAKE_OVER_SIGNAL) finish('check-end')
+      } else if (eventName === TAKE_OVER_SIGNAL) {
+        // The page that signed in last is the only one that may open the stream.
+        attempt.streamKey = nextStreamKey()
+      } else if (eventName === 'move') {
         hub.dispatch({ type: 'remote-key', key: 'move' })
-      } else if (signalCommands.has(eventName) && !attempt.finishing) {
+      } else if (signalCommands.has(eventName)) {
         hub.tick()
         const { mark, ...command } = signalCommands.get(eventName)
         const stage = hub.getRoom?.()?.getState().stageNumber
         if (mark !== undefined) command.stage = stageOf(mark, stage)
         else if (command.type === 'operator-start') command.stage = stage
         hub.dispatch(command)
-      } else if (eventName === 'pulse' && !attempt.finishing) {
+      } else if (eventName === 'pulse') {
         hub.tick()
       }
     }
@@ -517,6 +587,9 @@ export function createTvScreenController({
     if (reply.state === 'active') {
       if (attempt.finishing) {
         responseBody.closing = true
+      } else if (attempt.check) {
+        responseBody.check = attempt.streamKey
+        responseBody.checkMs = Math.max(0, Math.floor(attempt.check.until - now()))
       } else if (attempt.streamKey) {
         responseBody.stream = attempt.streamKey
       }

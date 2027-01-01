@@ -325,4 +325,3 @@ test('a game that is on goes on, and its results stay long enough to be read', (
   t.wait(LEAVING_MS)
   assert.equal(t.at(), 'closed')
 })
-
