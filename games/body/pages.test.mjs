@@ -106,7 +106,7 @@ test('a server without a camera: a thumb plays, rests and goes on', { timeout: 6
   await phone.until(pressUntil('Play again', `document.querySelector('.body-pad')`), 'after a breath it can be pressed')
   await until(() => state()?.round === 2, 'the second round')
   while (room().status === 'playing') skip()
-  await tv.until(says('Results'))
+  await tv.until(`document.getElementById('stage').dataset.screen === 'results'`)
   for (const page of [tv, phone]) assert.deepEqual(await page.run('wrong'), [])
 })
 

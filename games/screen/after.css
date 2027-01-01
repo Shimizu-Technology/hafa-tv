@@ -1,0 +1,652 @@
+/* The screen after a game (after.js), in the warm look (warm.css). 720p px; exactly 1.5x at 1080p. A game that paints its own
+ * end lays storybook/page.css over this. */
+.results-layout {
+  position: absolute;
+  top: 36px;
+  right: 64px;
+  bottom: 36px;
+  left: 64px;
+}
+
+.results-main {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+.results-winner-bar {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  min-height: 112px;
+  margin-right: 200px; /* Back, and the code. */
+}
+
+.results-winner-avatars {
+  flex: 0 0 auto;
+  display: flex;
+  margin-right: 24px;
+}
+
+.results-winner-avatars[hidden] {
+  display: none;
+}
+
+.results-winner-disc {
+  display: block;
+  width: 96px;
+  height: 96px;
+  margin-right: -14px;
+  padding: 8px;
+  border: 7px solid #cdb9ac;
+  border-radius: 50%;
+  background: #fff2d1;
+}
+
+.results-winner-disc:last-child {
+  margin-right: 0;
+}
+
+.results-moment-avatar {
+  display: block;
+  width: 66px;
+  height: 66px;
+}
+
+.results-winner-copy {
+  flex: 1;
+  min-width: 0;
+}
+
+.results-winner-title {
+  font-size: 76px;
+}
+
+.results-winner-avatars:not([hidden]) + .results-winner-copy .results-winner-title {
+  font-size: 60px;
+}
+
+.results-winner-copy .results-winner-title.is-long {
+  font-size: 52px;
+}
+
+.results-winner-copy .results-winner-title.is-longest {
+  font-size: 40px;
+}
+
+.results-winner-reason,
+.results-note {
+  margin: 8px 0 0 0;
+  font-size: 32px;
+  font-weight: 700;
+  line-height: 1.15;
+  color: #ffd68e;
+}
+
+.results-note {
+  font-size: 28px;
+  color: #fff2d1;
+}
+
+/* --- Who did what --- */
+
+.standings-list {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  padding-bottom: 12px;
+}
+
+.standings-steps {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: flex-end;
+}
+
+.standings-rest {
+  flex: 0 1 760px;
+  min-width: 0;
+}
+
+.standings-steps[hidden],
+.standings-rest[hidden] {
+  display: none;
+}
+
+.standings-list.has-steps .standings-rest {
+  flex: 0 1 540px;
+  margin-left: 48px;
+}
+
+.standing-row {
+  display: flex;
+  align-items: center;
+  height: 62px;
+  margin-top: 8px;
+  padding: 0 24px 0 8px;
+  border-radius: 31px;
+  background: rgba(47, 36, 56, 0.86);
+}
+
+.standing-disc {
+  position: relative;
+  flex: 0 0 auto;
+  display: block;
+  width: 50px;
+  height: 50px;
+  padding: 3px;
+  border: 4px solid #cdb9ac;
+  border-radius: 50%;
+  background: #fff2d1;
+}
+
+.standing-avatar {
+  display: block;
+  width: 36px;
+  height: 36px;
+}
+
+.standing-who {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  margin-left: 14px;
+}
+
+.standing-name {
+  flex: 1 0 auto;
+  font-size: 28px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.is-long .standing-name {
+  font-size: 24px;
+  letter-spacing: -0.02em;
+}
+
+.standing-deed {
+  flex: 0 1 auto;
+  display: flex;
+  align-items: baseline;
+  justify-content: flex-end;
+  margin-left: 16px;
+  font-weight: 700;
+  color: #ffd68e;
+}
+
+.standing-note {
+  font-size: 26px;
+  line-height: 1.05;
+  text-align: right;
+}
+
+.standing-note .standing-number,
+.standing-score {
+  font-family: Fraunces, Georgia, "Times New Roman", serif;
+  font-size: 34px;
+  font-weight: 900;
+}
+
+.standing-note + .standing-score {
+  margin-left: 16px;
+}
+
+.standing-place {
+  position: absolute;
+  top: -12px;
+  right: -14px;
+  width: 30px;
+  height: 30px;
+  border: 3px solid #46313d;
+  border-radius: 50%;
+  background: #ffc14f;
+  color: #46313d;
+  font-size: 24px;
+  font-weight: 700;
+  line-height: 23px;
+  text-align: center;
+}
+
+.standing-place[hidden],
+.standing-note[hidden],
+.standing-score[hidden] {
+  display: none;
+}
+
+.standing-row.is-first {
+  background: #fff2d1;
+  color: #46313d;
+}
+
+.standing-row.is-first .standing-deed {
+  color: #8a3f36;
+}
+
+.standings-list.is-two-col {
+  align-items: center;
+}
+
+.standings-list.is-two-col .standings-rest {
+  flex: 1;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+}
+
+.standings-list.is-two-col .standing-row {
+  width: 564px;
+  height: 72px;
+  border-radius: 36px;
+}
+
+.standings-list.is-two-col .standing-disc {
+  width: 60px;
+  height: 60px;
+}
+
+.standings-list.is-two-col .standing-avatar {
+  width: 46px;
+  height: 46px;
+}
+
+/* --- On the steps --- */
+
+.standing-row.is-step {
+  display: block;
+  width: 196px;
+  height: auto;
+  margin: 0 6px;
+  padding: 0;
+  border-radius: 0;
+  background: none;
+  color: #46313d;
+  text-align: center;
+}
+
+/* The winner in the middle, as on every podium. */
+.standing-row.is-step:nth-child(2) {
+  order: -1;
+}
+
+.is-step .standing-disc {
+  width: 124px;
+  height: 124px;
+  margin: 0 auto;
+  padding: 7px;
+  border-width: 9px;
+}
+
+.is-step .standing-avatar {
+  width: 92px;
+  height: 92px;
+}
+
+.is-step .standing-who {
+  display: block;
+  margin: 0;
+}
+
+.is-step .standing-name {
+  position: relative;
+  height: 42px;
+  margin: -18px 0 8px 0;
+  border-radius: 21px;
+  background: #fff2d1;
+  font-size: 29px;
+  line-height: 41px;
+}
+
+.is-step.is-long .standing-name {
+  font-size: 24px;
+}
+
+.is-step.is-wide .standing-name {
+  height: auto;
+  padding: 5px 10px 6px 10px;
+  line-height: 25px;
+  white-space: normal;
+  word-break: break-all;
+}
+
+.is-step .standing-deed {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  height: 92px;
+  margin: 0;
+  border: 4px solid #46313d;
+  border-radius: 18px 18px 6px 6px;
+  background: #e8c9a5;
+  color: #46313d;
+}
+
+.is-step-2 .standing-deed {
+  height: 126px;
+  background: #f3dcb4;
+}
+
+.is-step-1 .standing-deed {
+  height: 164px;
+  background: #ffc14f;
+}
+
+.standing-row.is-step .standing-deed {
+  color: #46313d;
+}
+
+.is-step .standing-note {
+  max-width: 180px;
+  font-size: 25px;
+  text-align: center;
+}
+
+.is-step .standing-number,
+.is-step .standing-score {
+  display: block;
+  font-size: 46px;
+  line-height: 0.95;
+}
+
+.is-step .standing-note + .standing-score {
+  margin: 0;
+}
+
+.is-step-1 .standing-number,
+.is-step-1 .standing-score {
+  font-size: 60px;
+}
+
+/* The points, and under them what the game says about it. */
+.is-step .has-both {
+  flex-direction: column-reverse;
+}
+
+.is-step .has-both .standing-number {
+  display: inline;
+  font-family: inherit;
+  font-size: inherit;
+  font-weight: inherit;
+}
+
+.is-step .standing-place {
+  top: -14px;
+  right: -12px;
+  width: 50px;
+  height: 50px;
+  border-width: 4px;
+  font-family: Fraunces, Georgia, "Times New Roman", serif;
+  font-size: 32px;
+  font-weight: 900;
+  line-height: 40px;
+}
+
+/* --- A game without points: what somebody was is the largest --- */
+
+.standings-list.is-no-points {
+  align-items: center;
+}
+
+.is-no-points .standing-row {
+  height: 84px;
+  border-radius: 42px;
+}
+
+.standings-list.is-no-points.is-two-col .standing-row {
+  height: 86px;
+  margin-top: 6px;
+  border-radius: 43px;
+}
+
+.is-no-points .standing-disc {
+  width: 66px;
+  height: 66px;
+  padding: 4px;
+}
+
+.is-no-points .standing-avatar {
+  width: 50px;
+  height: 50px;
+}
+
+.is-no-points .standing-who {
+  flex-direction: column-reverse;
+  align-items: flex-start;
+}
+
+.is-no-points .standing-name {
+  flex: 0 0 auto;
+  font-size: 24px;
+  line-height: 1.1;
+}
+
+.is-no-points .standing-deed {
+  display: block;
+  margin: 0;
+}
+
+.is-no-points .standing-note {
+  font-size: 29px;
+  text-align: left;
+}
+
+.is-no-points.is-two-col .standing-note {
+  font-size: 26px;
+}
+
+/* --- Tonight, and who's in for the next one: one line --- */
+
+.results-medals,
+.results-newcomers {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  height: 52px;
+  margin-bottom: 14px;
+}
+
+.results-medals[hidden],
+.results-newcomers[hidden] {
+  display: none;
+}
+
+.results-medals-title,
+.results-newcomers-title {
+  flex: 0 0 auto;
+  margin-right: 20px;
+  font-size: 28px;
+  font-weight: 700;
+  color: #ffd68e;
+}
+
+.results-medal {
+  display: flex;
+  align-items: center;
+  height: 52px;
+  margin-right: 12px;
+  padding: 0 8px 0 4px;
+  border-radius: 26px;
+  background: rgba(47, 36, 56, 0.86);
+}
+
+.results-medal-disc {
+  display: block;
+  width: 44px;
+  height: 44px;
+  padding: 2px;
+  border: 4px solid #cdb9ac;
+  border-radius: 50%;
+  background: #fff2d1;
+}
+
+.results-medal-face {
+  display: block;
+  width: 32px;
+  height: 32px;
+}
+
+.results-medal-name {
+  margin: 0 12px 0 10px;
+  font-size: 26px;
+  font-weight: 700;
+}
+
+.results-medals.is-many .results-medal-name {
+  width: 8px;
+  margin: 0;
+  overflow: hidden;
+  opacity: 0;
+}
+
+.results-medals.is-many .results-medal-won {
+  margin-left: 0;
+}
+
+/* A coin with how many it stands for. */
+.results-medal-won {
+  width: 38px;
+  height: 38px;
+  border: 3px solid #46313d;
+  border-radius: 50%;
+  background: #ffc14f;
+  box-shadow: 0 0 0 2px #ffc14f;
+  color: #46313d;
+  font-size: 25px;
+  font-weight: 700;
+  line-height: 31px;
+  text-align: center;
+}
+
+.results-newcomers-row {
+  display: flex;
+}
+
+.newcomer-chip {
+  display: flex;
+  align-items: center;
+  height: 48px;
+  margin-right: 10px;
+  padding: 0 16px 0 6px;
+  border-radius: 24px;
+  background: rgba(47, 36, 56, 0.86);
+}
+
+.newcomer-chip.is-away {
+  opacity: 0.45;
+}
+
+.newcomer-avatar {
+  display: block;
+  width: 36px;
+  height: 36px;
+  margin-right: 8px;
+}
+
+.newcomer-name {
+  font-size: 26px;
+  font-weight: 700;
+}
+
+/* --- The ways on --- */
+
+.results-actions {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  height: 76px;
+  padding: 0 0 4px 4px;
+}
+
+.results-actions[hidden] {
+  display: none;
+}
+
+.results-actions .tv-cta-btn {
+  flex: 0 0 auto;
+  min-height: 64px;
+  margin: 0 20px 0 0;
+  padding: 4px 30px 6px 30px;
+  border-radius: 34px;
+  font-size: 30px;
+}
+
+.stage[data-warm] .results-actions .tv-cta-primary {
+  min-height: 72px;
+  padding: 4px 42px 8px 42px;
+  border-radius: 38px;
+  font-family: Fraunces, Georgia, "Times New Roman", serif;
+  font-size: 38px;
+  font-weight: 900;
+}
+
+.results-action-notice {
+  flex: 1;
+  min-width: 0;
+  font-size: 26px;
+  font-weight: 700;
+  line-height: 1.15;
+  color: #ffd68e;
+}
+
+/* The code for one more phone, small and out of the way. */
+.results-layout .qr-panel {
+  position: absolute;
+  top: 42px;
+  right: 0;
+  width: 164px;
+  margin: 0;
+  padding: 7px;
+  border: 4px solid #46313d;
+  border-radius: 16px;
+  background: #fff2d1;
+  box-shadow: none;
+}
+
+.results-layout .qr-panel[hidden] {
+  display: none;
+}
+
+.results-layout .qr-top-row {
+  display: block;
+}
+
+.results-layout .qr-frame-lg {
+  width: 142px;
+  height: 142px;
+  margin: 0;
+  padding: 2px;
+  border-radius: 8px;
+  box-shadow: none;
+}
+
+.results-layout .room-code-lg {
+  margin: 2px 0 0 0;
+  font-size: 30px;
+  line-height: 32px;
+  letter-spacing: 0.1em;
+  text-align: center;
+  color: #46313d;
+}
+
+.results-layout .qr-panel .room-address {
+  display: none;
+}
+
+/* One line says it all: against the computer, or when everybody left. */
+.is-one-line .results-winner-bar {
+  flex: 1;
+}
+
+.is-one-line .standings-list {
+  display: none;
+}
+
+@media (min-width: 1600px) {
+  .results-layout {
+    zoom: 1.5;
+  }
+}

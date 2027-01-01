@@ -552,6 +552,7 @@
 
   root.HafaBody.add('quickdraw', {
     title: 'Quick Draw',
+    names: { 1: [[82, 462]], 2: [[82, 462], [880, 462]] }, // Under what each has: how quick they were stands at the bottom.
     mount: function (tools) {
       kit = tools
       art = kit.art

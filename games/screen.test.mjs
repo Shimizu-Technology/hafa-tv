@@ -1536,6 +1536,8 @@ test('tv.js retries failed signed requests with exact same bytes after 500 ms, e
     const streamKey = '0123456789abcdef0123456789abcdef'
     const requests = []
     let failNextEventCount = 0
+    let holdNext = 0
+    const held = []
     let challengeSeq = 0
     const env = bootTvDom({
       fetchImpl: async (path, init) => {
@@ -1546,6 +1548,10 @@ test('tv.js retries failed signed requests with exact same bytes after 500 ms, e
         if (failNextEventCount > 0) {
           failNextEventCount -= 1
           throw new Error('ECONNRESET')
+        }
+        if (holdNext > 0) {
+          holdNext -= 1
+          await new Promise(resolve => held.push(resolve))
         }
         challengeSeq += 1
         return {
@@ -1580,6 +1586,24 @@ test('tv.js retries failed signed requests with exact same bytes after 500 ms, e
     assert.equal(requests.length, countBefore + 3)
     assert.equal(requests.at(-1).body, failedBody)
     assert.equal(env.getTerminal(), null)
+
+    // No answer at all: the same bytes go out again, and whichever answer comes first counts. One that's only slow is as good.
+    for (const first of [true, false]) {
+      env.eventSources[0].emit('beat', {})
+      holdNext = 2
+      const before = requests.length
+      await env.advance(2_000)
+      await env.advance(2_499)
+      assert.equal(requests.length, before + 1)
+      await env.advance(1)
+      assert.equal(requests.length, before + 2)
+      assert.equal(requests.at(-1).body, requests.at(-2).body)
+      held.splice(0)[first ? 0 : 1]()
+      await env.flushMicrotasks()
+      await env.advance(2_000)
+      assert.equal(requests.length, before + 3, 'and the next one is on its way')
+      assert.equal(env.getTerminal(), null)
+    }
 
     // Meanwhile, keep the SSE stream completely silent while /event beats succeed.
     // At 9 s from opening the stream, stream #0 must be closed, Reconnecting... shown, and stream #1 opened 1 s later!
@@ -1749,10 +1773,11 @@ test('real TV page in headless Chrome at 1920x1080 signs in, shows Starting then
   assert.ok(lobbyText.includes(roomCode), 'lobby shows room code')
   assert.ok(lobbyText.includes('On the home Wi-Fi'))
 
-  // Verify 5% safe zone at 1920x1080 for header and screen-root!
+  // Verify 5% safe zone at 1920x1080 for the header and what's under it!
   const bounds = await evalJs(`(() => {
     const top = document.querySelector('.topbar').getBoundingClientRect();
-    const root = document.getElementById('screen-root').getBoundingClientRect();
+    const parts = [...document.querySelectorAll('.tv-join-qr, .tv-join-copy, .tv-join-games, .tv-join-foot')].map(node => node.getBoundingClientRect());
+    const root = { left: Math.min(...parts.map(box => box.left)), right: Math.max(...parts.map(box => box.right)), bottom: Math.max(...parts.map(box => box.bottom)) };
     return {
       topY: top.top, topLeft: top.left, topRight: 1920 - top.right,
       rootLeft: root.left, rootRight: 1920 - root.right, rootBottom: 1080 - root.bottom,
@@ -1796,22 +1821,17 @@ test('tv-mode 1920x1080 renders all 18+ states with 8 max-length players >= 24 p
   const { createServer: createHttpServer } = await import('node:http')
   const tvHtml = readFileSync(join(DEFAULT_SCREEN_DIR, 'tv.html'), 'utf8')
     .replace('<script src="/screen/tv.js" defer></script>', '')
-  const screenJs = readFileSync(join(DEFAULT_SCREEN_DIR, 'screen.js'), 'utf8')
-  const screenCss = readFileSync(join(DEFAULT_SCREEN_DIR, 'screen.css'), 'utf8')
+  const files = new Map([...['screen', 'warm', 'before', 'after'].flatMap(name => [`${name}.js`, `${name}.css`]), 'wall.css', '../storybook/paint.js']
+    .map(file => ['/screen/' + file.split('/').at(-1), readFileSync(join(DEFAULT_SCREEN_DIR, file), 'utf8')]))
   const assetServer = createHttpServer((req, res) => {
     if (req.url === '/') {
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
       res.end(tvHtml)
       return
     }
-    if (req.url === '/screen/screen.js') {
-      res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8' })
-      res.end(screenJs)
-      return
-    }
-    if (req.url === '/screen/screen.css') {
-      res.writeHead(200, { 'Content-Type': 'text/css; charset=utf-8' })
-      res.end(screenCss)
+    if (files.has(req.url)) {
+      res.writeHead(200, { 'Content-Type': `text/${req.url.endsWith('.js') ? 'javascript' : 'css'}; charset=utf-8` })
+      res.end(files.get(req.url))
       return
     }
     const m = /^\/art\/([a-z0-9-]+)\.svg$/.exec(req.url)
@@ -1900,13 +1920,24 @@ test('tv-mode 1920x1080 renders all 18+ states with 8 max-length players >= 24 p
   for (const [name, script] of cases) {
     await evalJs(script)
     await delay(40)
+    if (name === 'match-countdown-8') {
+      // Right after the lobby, which has other letters and the whole width: the names are measured for the screen they're on.
+      const names = `JSON.stringify([...document.querySelectorAll('.strip-name')].map(el => [el.className, el.style.fontSize]))`
+      const first = await evalJs(names)
+      assert.equal(first, await evalJs(`window.__r.render(); ${names}`), `${name}: names fit as well the first time`)
+    }
     const audit = await evalJs(`(() => {
       const smallFonts = [];
       const outOfBounds = [];
       for (const el of document.querySelectorAll('#stage *')) {
         const cs = getComputedStyle(el);
         if (cs.display === 'none' || cs.visibility === 'hidden' || el.closest('[hidden]')) continue;
-        if (el.classList.contains('modal-backdrop') || el.id === 'round-bar') continue;
+        if (el.classList.contains('modal-backdrop') || el.classList.contains('warm-world') || el.id === 'round-bar') continue;
+        // Nothing to see: what's in them is looked at by itself. And what's below the edge of the wall is for when it has moved.
+        if (el.matches('.tv-lobby-layout, .tv-join-layout, .tv-wall-filters, .tv-wall-groups')) continue;
+        const wall = el.closest('.tv-wall-window');
+        if (wall && wall !== el && el.getBoundingClientRect().bottom > wall.getBoundingClientRect().bottom && !el.matches('.tv-wall-more')) continue;
+        if (el.id === 'screen-root' && document.getElementById('stage').hasAttribute('data-warm')) continue; // The scene is behind all of it.
         const rect = el.getBoundingClientRect();
         if (rect.width === 0 || rect.height === 0) continue;
         let hasText = false;
@@ -2118,6 +2149,24 @@ test('an OK on the TV starts, or goes on to, only the game it was drawn for', as
   assert.equal(await press('Continue match'), 'draw how-to')
   assert.equal(await press('Continue draw'), 'draw ready')
   assert.equal(await press('Continue draw'), 'draw ready')
+})
+
+test('Back right after Start ends that game, also when somebody sat out or a setting came in between', async () => {
+  for (const between of [[], ['Out h7'], ['Set draw time relaxed'], ['Start draw']]) {
+    const h = makeHarness()
+    let { id, challenge, signer } = await h.openAndActivate(ATTEMPT_1, TV_IP)
+    const status = () => h.hub.getRoom().getState().status
+    for (const n of [1, 2]) h.hub.join(hashToken('p' + n), h.hub.getRoom().getState().code, 'avatar-0' + n)
+    h.hub.dispatch({ type: 'people', people: [{ person: 'h7', name: 'Kai', avatar: 'avatar-09', colorSlot: 7, little: false }] })
+    h.hub.dispatch({ type: 'operator-in', person: 'h7' })
+    for (const signal of ['Open draw', 'Start draw', ...between, 'Close game', 'Start draw']) {
+      const res = await h.call('/event', { method: 'POST', body: signer.signPacket(id, challenge, signal) })
+      assert.deepEqual([res.status, res.data.state], [200, 'active'], signal)
+      challenge = res.data.challenge
+      assert.equal(status(), ['Open draw', 'Close game'].includes(signal) ? 'lobby' : 'playing', `${between}: ${signal}`)
+      if (signal === 'Out h7') assert.equal(h.hub.getRoom().getState().noPhone.length, 0, 'they’re out')
+    }
+  }
 })
 
 test('Skip and Stop on the TV count for the round and the game they were pressed in, and for nothing after', async () => {

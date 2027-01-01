@@ -156,10 +156,10 @@ export function parseGameState(value) {
 export function parseShelf(value) {
   must(value && typeof value === 'object', 'shelf')
   return new Map(parseList(value.games, MAX_GAMES, 'shelf', item => item.id, item => {
-    const { id, uses, plays, alone, picture } = item ?? {}
-    must(matches(id, WORD) && ['camera', 'phones'].includes(uses) && typeof alone === 'boolean', 'shelf')
+    const { id, uses, plays, alone, picture, goal = '', again = false } = item ?? {} // The last two: not from an older one.
+    must(matches(id, WORD) && ['camera', 'phones'].includes(uses) && typeof alone === 'boolean' && typeof again === 'boolean', 'shelf')
     must(picture === null || matches(picture, PICTURE_MARK), 'shelf')
-    return { id, uses, plays: parseLabel(plays, 'shelf'), alone, picture }
+    return { id, uses, plays: parseLabel(plays, 'shelf'), alone, picture, goal: goal === '' ? '' : parseLabel(goal, 'shelf'), again }
   }).map(({ id, ...about }) => [id, about]))
 }
 
@@ -221,7 +221,8 @@ const MAX_PEOPLE = 12
 const peopleOff = Object.freeze({ off: true })
 export function parsePeople(value) {
   if (value?.off === true) return peopleOff
-  must(hasExactKeys(value, ['off', 'people', 'guests']) && value.off === false, 'people')
+  const { medals = null, ...rest } = value ?? {} // An older game server doesn't count them.
+  must(hasExactKeys(rest, ['off', 'people', 'guests']) && rest.off === false && (medals === null || typeof medals === 'boolean'), 'people')
   return {
     off: false,
     people: parseList(value.people, MAX_PEOPLE, 'people', one => one.person, one => {
@@ -233,7 +234,8 @@ export function parsePeople(value) {
     guests: parseList(value.guests, MAX_PLAYERS, 'guests', place => place, place => {
       must(matches(place, GUEST), 'guests')
       return place
-    })
+    }),
+    medals
   }
 }
 const PEOPLE_REFUSALS = ['room-full', 'house-full', 'bad-person', 'name-taken', 'unknown-person', 'not-saved', 'not-now']
@@ -314,7 +316,8 @@ const fields = {
   person: value => matches(value, PERSON) || matches(value, GUEST),
   name: value => typeof value === 'string' && value.length > 0 && value.length <= MAX_TEXT, // The game server says which are allowed.
   avatar: value => matches(value, AVATAR_ID),
-  little: value => typeof value === 'boolean'
+  little: value => typeof value === 'boolean',
+  on: value => typeof value === 'boolean'
 }
 const commands = {
   choose: ['game'],
@@ -334,7 +337,7 @@ const farCommands = {
 }
 
 const peopleCommands = {
-  in: ['person'], out: ['person'], guest: [], add: ['name', 'little'], change: ['person', 'name', 'avatar', 'little'], remove: ['person']
+  in: ['person'], out: ['person'], guest: [], add: ['name', 'little'], change: ['person', 'name', 'avatar', 'little'], remove: ['person'], medals: ['on']
 }
 
 export function createGamesClient(config = {}, {
@@ -483,6 +486,7 @@ export function createGamesClient(config = {}, {
   let shelf = null // What the game server says about each game. An older one says nothing.
   let askShelfAt = -Infinity
   let learning = false
+  let order = null // Of the games, and which one is on, as the state had them last.
   const pictures = new Map() // game -> svg: only what the shelf names now and this server doesn't have itself.
 
   const isOwn = (id, mark) => icons.has(id) && markOf(icons.get(id)) === mark
@@ -549,6 +553,11 @@ export function createGamesClient(config = {}, {
       try {
         const state = await callSocket('GET', '/state', undefined, { lane: 'state' })
         outdated = false
+        // A game began, so "Again?" has another one in it. The first ever may have been the first on the list already.
+        const now = [state.room?.game, ...state.games.map(({ id }) => id)].join()
+        if (order !== null && now !== order) askShelfAt = -Infinity
+        order = now
+        void learnShelf()
         if (state.room || !passes) seats = await readSeats(seats)
         await lookNow()
         return state

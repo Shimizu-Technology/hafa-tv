@@ -27,6 +27,7 @@
   var people // What a game gets for each place, painted a little smoother than the numbers are.
   var glass // The mirror: how wide the picture is, and when its last joints came.
   var film // The picture in it, when the phone sends one.
+  var tags // Who plays: each one's animal, and the plates with their names.
   var told // What has been said already, so a scene never says it twice.
   var drew = null // The last frame on the stage, to paint it once more.
   var look = null // What a game with a look of its own paints in place of this file: games/storybook/stage.js.
@@ -625,6 +626,53 @@
     return names.length === 2 ? names[0] + ' and ' + names[1] : names[0] || ''
   }
 
+  // Whoever plays has their animal and name at their own side, so that nobody has to look for it in the line at the top.
+  // Painted once for each, and again when their picture is there.
+  // Under their feet, or where a game says: `names` has the middle of each one's plate, for one and for two.
+  var TAG_HIGH = 40
+  var TAG_WIDE = 240
+  function tagOf(id) {
+    var player = (view.players || []).filter(function (one) { return one.id === id })[0]
+    if (!player) return null
+    var face = tags.faces[player.avatar] || (tags.faces[player.avatar] = ctx.art(player.avatar, ''))
+    var isThere = face.complete && face.naturalWidth > 0
+    var name = ctx.name(player)
+    var key = [id, name, player.avatar, player.colorSlot, isThere].join()
+    if (!tags.drawn[key]) {
+      if (Object.keys(tags.drawn).length > 24) tags.drawn = {}
+      var font = '800 25px "Helvetica Neue", Helvetica, Arial, sans-serif'
+      g.save()
+      g.font = font
+      var wide = Math.ceil(g.measureText(name).width) + 64
+      g.restore()
+      tags.drawn[key] = drawn(wide, TAG_HIGH, function (c) {
+        c.fillStyle = art.PAINTS[(player.colorSlot || 0) % art.PAINTS.length].colour
+        rounded(c, 0, 0, wide, TAG_HIGH, 20)
+        c.fill()
+        c.fillStyle = 'rgba(8,19,28,0.94)'
+        rounded(c, 3, 3, wide - 6, TAG_HIGH - 6, 17)
+        c.fill()
+        if (isThere) c.drawImage(face, 9, 4, 32, 32)
+        c.font = font
+        c.textBaseline = 'middle'
+        c.fillStyle = '#ffffff'
+        c.fillText(name, 47, TAG_HIGH / 2 + 1)
+      })
+    }
+    return tags.drawn[key]
+  }
+
+  function drawTags() {
+    if (look) return
+    ;(view.up || []).slice(0, view.people).forEach(function (id, i) {
+      var tag = tagOf(id)
+      if (!tag) return
+      var wide = Math.min(TAG_WIDE, tag.width / tag.height * TAG_HIGH)
+      var at = game.names ? game.names[view.people][i] : [CENTRES[view.people][i], HEIGHT - TAG_HIGH / 2 - 4]
+      g.drawImage(tag, clamp(at[0] - wide / 2, 8, WIDTH - 8 - wide), at[1] - TAG_HIGH / 2, wide, TAG_HIGH)
+    })
+  }
+
   // --- Finding the place: themselves, large, and one thing to do, or that all is well ---
 
   function drawMeet(f, at) {
@@ -705,6 +753,7 @@
       from: from[0] === 2 ? from[4] : to[4], to: to[4], mix: mixed, newest: newest[4],
       ms: clock * STEP_MS, left: (head[2] - clock) * STEP_MS, at: at, people: playing(), view: view, isStill: head[1] !== 0
     })
+    drawTags()
     if (!game.hideTime) drawTime(1 - Math.max(0, clock) / head[2])
     if (head[1]) return drawStop(head[1])
     // Stepping aside is part of a game. Before it begins, it's still time to say so.
@@ -1091,6 +1140,7 @@
     people = newPeople()
     glass = { wide: 133, at: -Infinity, isThere: false }
     film = newFilm()
+    tags = { faces: {}, drawn: {} }
     painted = null
     turnedAt = -Infinity
     nobodySince = null
@@ -1105,6 +1155,7 @@
     if (next.turning || (view && view.turning)) turnedAt = now()
     var was = view && view.step
     view = next
+    stage.setAttribute('aria-label', namesOf(view.up) ? 'Plays now: ' + namesOf(view.up) : '')
     art.warm(view.slots[0])
     if (view.people > 1) requestAnimationFrame(warmSecond) // In a picture of its own, or this one would take too long.
     if (game.view && game.view(view)) forgetAll()
@@ -1134,7 +1185,7 @@
     if (game.unmount) game.unmount()
     art.forget()
     view = g = reel = cover = stage = ctx = glass = people = kit = drew = null
-    pictures = wordCache = null
+    pictures = wordCache = tags = null
   }
 
   root.HafaBody = {
@@ -1143,7 +1194,8 @@
       root.HafaGames.add(id, {
         mount: mount, update: update, scene: scene, frame: frame, draw: draw, mirror: mirror, unmount: unmount,
         // The page gives a game with a look of its own the whole screen, but not while a camera is being chosen.
-        isWhole: theirs.isWhole, results: theirs.results
+        isWhole: theirs.isWhole, results: theirs.results,
+        namesUp: !theirs.look // Who plays is in the picture, and the page needn't say it.
       })
     }
   }

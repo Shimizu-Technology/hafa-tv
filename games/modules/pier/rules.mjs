@@ -504,7 +504,7 @@ export function world(state, { seats, random }) {
   const base = { kind: state.step, who, step: 0, body: newBody(by), sits: state.moves === 'arms', end: null }
   if (state.step === 'meet') return { ...base, part: 0, inPart: 0, done: 0, low: null, sign: 0, asked: 0 }
   if (state.step === 'run') {
-    const little = by === 'thumb' && (seats.find(({ id }) => id === who)?.little ?? false)
+    const little = by === 'thumb' && state.little // Whose turn it is, and not whose phone.
     return {
       ...base,
       clock: -COUNT_STEPS, // Stands still while nobody's there.

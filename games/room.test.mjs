@@ -715,8 +715,8 @@ test('settings, operator commands, what the views say about them, mid-game chang
       time('normal'),
     ],
     games: [
-      { id: 'match', title: 'Picture Match-Up', group: 'little', min: 1, max: 8, ok: false, why: 'players', icon: null, uses: 'phones', count: '1 to 8', plays: '1 to 8 players', alone: false },
-      { id: 'draw', title: 'Draw and Guess', group: 'everyone', min: 2, max: 8, ok: false, why: 'players', icon: null, uses: 'phones', count: '2 to 8', plays: '2 to 8 players', alone: false },
+      { id: 'match', title: 'Picture Match-Up', group: 'little', min: 1, max: 8, ok: false, why: 'players', icon: null, uses: 'phones', count: '1 to 8', plays: '1 to 8 players', alone: false, goal: 'Match the picture on the TV!' },
+      { id: 'draw', title: 'Draw and Guess', group: 'everyone', min: 2, max: 8, ok: false, why: 'players', icon: null, uses: 'phones', count: '2 to 8', plays: '2 to 8 players', alone: false, goal: 'One draws. The rest tap the answer!' },
     ],
   })
   assert.equal(tvLobby0.packs.length, 2)

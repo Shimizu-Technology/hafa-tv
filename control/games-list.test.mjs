@@ -27,9 +27,9 @@ test('all games on the family’s page: a picture each, filters in one line at e
   await page.send('Accessibility.enable')
   const { nodes } = await page.send('Accessibility.getFullAXTree')
   const named = role => nodes.filter(node => node.role?.value === role).map(node => node.name?.value)
-  assert.ok(named('button').includes('Party Mix Uses the camera. 1 or 2 at a time'), named('button').join(' | '))
-  assert.ok(named('button').includes('Coconut Bowling Uses the camera. 1 to 6, take turns'))
-  assert.ok(named('button').includes('Draw and Guess Played on phones. 2 to 8 players'))
+  assert.ok(named('button').includes('Party Mix Copy the move and keep your coconuts! Uses the camera. 1 or 2 at a time'), named('button').join(' | '))
+  assert.ok(named('button').includes('Coconut Bowling Swing an arm to roll a coconut! Uses the camera. 1 to 6, take turns'))
+  assert.ok(named('button').includes('Draw and Guess One draws. The rest tap the answer! Played on phones. 2 to 8 players'))
   assert.ok(named('group').includes('Which games to show') && named('group').includes('Phones: no camera'))
 
   for (const [width, height, size] of [[320, 568, 100], [390, 844, 100], [844, 390, 100], [1280, 800, 100], [390, 844, 200], [320, 568, 200]]) {
@@ -51,11 +51,11 @@ test('all games on the family’s page: a picture each, filters in one line at e
 
   // By keyboard: the last filter comes out from behind the edge, and Enter shows its games.
   await page.run(`document.querySelector('.games-filter').focus()`)
-  for (let n = 0; n < 5; n++) await page.key('Tab')
+  for (let n = 0; n < 3; n++) await page.key('Tab')
   await page.key('Enter')
   await page.until(`document.activeElement.getAttribute('aria-pressed') === 'true'`)
-  assert.equal(await page.run(`document.activeElement.textContent`), 'Teens and adults')
+  assert.equal(await page.run(`document.activeElement.textContent`), 'Kids')
   assert.ok(await page.run(`(box => box.left >= 0 && box.right <= innerWidth)(document.activeElement.getBoundingClientRect())`))
   assert.deepEqual(await page.run(`[...document.querySelectorAll('.games-card')].filter(card => card.offsetHeight).map(card => card.dataset.control)`),
-    ['fake', 'imposter', 'likely', 'year'].map(id => 'games-choose:' + id))
+    ['coconut', 'match', 'splash', 'reef'].map(id => 'games-choose:' + id))
 })

@@ -111,7 +111,7 @@ test('a hole on real pages: a pull, the putt where the thumb let go, a cancelled
   assert.equal(await phone.run(`document.body.innerText.includes('Let go!') || posts.some(post => post.round === ${room().stageNumber} && post.x !== null)`), false)
   await touch('touchEnd')
   while (room().status === 'playing') skip()
-  await tv.until(`document.body.innerText.includes('Results')`)
+  await tv.until(`document.getElementById('stage').dataset.screen === 'results'`)
   for (const page of [tv, phone]) assert.deepEqual(await page.run('wrong'), [])
 })
 

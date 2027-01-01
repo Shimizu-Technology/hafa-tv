@@ -768,7 +768,7 @@ test('control socket end-to-end: settings across rooms, restart resets, simultan
   const { data: { games: shelf } } = await controlRequest(sock, 'GET', '/shelf')
   assert.deepEqual(shelf.map(game => game.id).sort(), s0.data.games.map(game => game.id).sort())
   assert.equal(shelf[0].id, 'mix')
-  assert.deepEqual({ ...shelf[0], picture: null }, { id: 'mix', uses: 'camera', count: '1 or 2', plays: '1 or 2 at a time', alone: true, picture: null })
+  assert.deepEqual({ ...shelf[0], picture: null }, { id: 'mix', uses: 'camera', count: '1 or 2', plays: '1 or 2 at a time', alone: true, goal: 'Copy the move and keep your coconuts!', again: false, picture: null })
   for (const { id, picture } of shelf) {
     const reply = await controlRequest(sock, 'GET', `/picture/${id}`)
     if (['match', 'draw'].includes(id)) assert.deepEqual([picture, reply.status], [null, 400])
@@ -1521,9 +1521,9 @@ test('control socket: /people says who lives here and who is in, puts them in an
   assert.equal((await none.call('/people/guest', {})).status, 409)
 
   const { call, state } = await openLink(t, { hubOptions: { people: createPeople({ now: () => 0 }) } })
-  assert.deepEqual((await call('/people')).data, { off: false, people: [], guests: [] })
+  assert.deepEqual((await call('/people')).data, { off: false, people: [], guests: [], medals: true })
   const kai = { person: 'h0', name: 'Kai', avatar: 'avatar-01', colorSlot: 0, little: false, in: true, last: false }
-  assert.deepEqual((await call('/people/add', { name: 'Kai', little: false })).data, { off: false, people: [kai], guests: [] }, 'and is in')
+  assert.deepEqual((await call('/people/add', { name: 'Kai', little: false })).data, { off: false, people: [kai], guests: [], medals: true }, 'and is in')
   assert.equal(state().noPhone[0].name, 'Kai')
   assert.deepEqual((await call('/people/guest', {})).data.guests, ['g0'])
   assert.deepEqual((await call('/people/out', { person: 'g0' })).data.guests, [])
@@ -1536,9 +1536,12 @@ test('control socket: /people says who lives here and who is in, puts them in an
   ]) assert.deepEqual(await call(path, body).then(({ status, data }) => [status, data]), [409, { error }], path)
   for (const [path, body] of [
     ['/people/in', { person: 'g0' }], ['/people/in', { person: 'p1' }], ['/people/in', {}], ['/people/guest', { person: 'h0' }], ['/people/add', { name: 'X' }],
-    ['/people/add', { name: 1, little: false }], ['/people/change', { person: 'h0', name: 'X' }],
+    ['/people/add', { name: 1, little: false }], ['/people/medals', {}], ['/people/medals', { on: 1 }], ['/people/change', { person: 'h0', name: 'X' }],
   ]) assert.equal((await call(path, body)).status, 400, path + JSON.stringify(body))
-  assert.deepEqual((await call('/people/remove', { person: 'h0' })).data, { off: false, people: [], guests: [] })
+  assert.equal((await call('/people/medals', { on: false })).data.medals, false)
+  assert.equal(state().medals, null)
+  assert.equal((await call('/people/medals', { on: true })).data.medals, true)
+  assert.deepEqual((await call('/people/remove', { person: 'h0' })).data, { off: false, people: [], guests: [], medals: true })
   assert.equal(state().noPhone.length, 0)
 })
 

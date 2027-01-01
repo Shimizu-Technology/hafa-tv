@@ -465,7 +465,7 @@
       if (slot !== null) taken[slot] = true
       return {
         slot: slot, isAway: Boolean(id) && !player,
-        name: player && kit.name(player) || view.names && view.names[i] || 'Player ' + (i + 1)
+        name: player && kit.name(player) || view.names && view.names[id] || 'Player ' + (i + 1)
       }
     })
     all.forEach(function (one) {

@@ -96,7 +96,7 @@ for (const more of [[], SIX_MORE]) test(`the TV says in full what OK does, for a
   }
   await choose('splash')
   await choose('likely')
-  assert.equal(await tv.run(`document.querySelector('.tv-action-title').textContent + document.querySelector('.tv-action-info').className`), 'Charadestv-action-info', 'one line says it, so the name is there too')
+  assert.equal(await tv.run(`document.querySelector('.tv-action-head').textContent`), 'CharadesAct the word on your phone. No talking!', 'the name, and what one does')
 
   // After a game there's a third button.
   assert.ok(server.hub.dispatch({ type: 'start-game', tokenHash: 't1', game: 'splash', stage: room().stageNumber }).ok)

@@ -1,327 +1,596 @@
-/* The screen before a game (before.js). 720p px, as the lobby; exactly 1.5x at 1080p. */
+/* The screen before a game (before.js), in the warm look (warm.css). 720p px; exactly 1.5x at 1080p. */
 .before-layout {
-  flex: 1;
-  min-height: 0;
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 1280px;
+  height: 720px;
+  padding: 38px 64px 36px 64px;
   display: flex;
   flex-direction: column;
 }
 
-.before-main {
-  position: relative;
-  flex: 1;
-  min-height: 0;
+.before-head {
+  flex: 0 0 236px;
+  height: 236px; /* The code may reach down beside the question. */
   display: flex;
+  align-items: flex-start;
 }
 
-.before-about {
-  flex: 0 0 344px;
-  width: 344px;
-  margin-right: 30px;
+/* A photo on paper, a little askew. */
+.before-picture {
+  flex: 0 0 216px;
+  width: 216px;
+  height: 216px;
+  margin: 4px 36px 0 4px;
+  padding: 14px;
+  border: 4px solid #46313d;
+  border-radius: 30px;
+  background: #fff2d1;
+  transform: rotate(-3deg);
+  box-shadow: 0 10px 0 rgba(38, 26, 45, 0.38);
 }
 
-.before-art {
-  position: relative;
-  width: 344px;
-  height: 230px;
-  overflow: hidden;
-  border-radius: 22px;
+.before-picture .wall-icon-host,
+.before-icon {
+  display: block;
+  width: 100%;
+  height: 100%;
 }
 
-.before-art .howto-stage {
-  min-height: 0;
-  border: 0;
-}
-
-.before-art .howto-pictures {
-  flex: 0 0 210px;
-  width: 210px;
-  height: 210px;
+.before-words {
+  flex: 1;
+  min-width: 0;
+  align-self: center;
 }
 
 .before-title {
-  margin: 12px 0 0 0;
-  font-size: 42px;
-  font-weight: 900;
-  line-height: 1.05;
+  font-size: 88px;
+}
+
+.before-title.is-long {
+  font-size: 72px;
+}
+
+.before-title.is-longest {
+  font-size: 60px;
 }
 
 .before-goal {
-  margin: 6px 0 0 0;
-  font-size: 27px;
-  font-weight: 600;
+  margin: 14px 0 0 0;
+  font-size: 34px;
+  font-weight: 700;
   line-height: 1.2;
-  color: #dbe8ef;
+  color: #fff2d1;
 }
 
 .before-camera {
-  margin: 10px 0 0 0;
+  flex: 0 0 auto;
+  width: 212px;
+  margin: 46px 0 0 28px;
+  padding: 9px 9px 0 9px;
+  border: 4px solid #46313d;
+  border-radius: 18px;
+  background: #fff2d1;
+  color: #46313d;
+}
+
+.warm-person {
+  display: block;
+  width: 186px;
+  height: 124px;
+  border-radius: 10px;
+  background: #2f2438;
+  object-fit: contain;
+}
+
+.before-camera-say {
+  margin: 0;
   font-size: 24px;
   font-weight: 700;
-  line-height: 1.2;
-  color: #9ff3dc;
+  line-height: 40px;
+  text-align: center;
+  white-space: nowrap;
 }
 
 .before-camera.is-waiting {
-  color: #ffd13b;
-}
-
-.before-who {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
+  background: #ffd68e;
 }
 
 .before-ask {
-  margin: 0 0 14px 0;
-  font-size: 38px;
-  font-weight: 900;
-  line-height: 1.1;
+  margin: 0 0 12px 0;
+  font-size: 42px;
 }
 
 .before-chips {
   display: flex;
   flex-wrap: wrap;
+  margin: 0 -8px;
 }
 
 .before-chip {
   position: relative;
-  display: flex;
-  align-items: center;
-  width: 244px;
-  height: 70px;
-  margin: 0 12px 12px 0;
-  padding: 0 10px;
-  border: 4px solid rgba(255, 255, 255, 0.18);
-  border-radius: 18px;
-  background: #14293a;
-  color: #c3d3dc;
+  width: 148px;
+  height: 156px;
+  margin: 0 8px 8px 8px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: #fff2d1;
   font: inherit;
-  font-size: 28px;
-  font-weight: 800;
-  text-align: left;
+  text-align: center;
   cursor: pointer;
 }
 
-.before-face {
-  flex: 0 0 48px;
-  width: 48px;
-  height: 48px;
-  margin-right: 16px;
-  opacity: 0.6;
+.before-disc {
+  display: block;
+  position: absolute; /* A button would put it in the middle of its height. */
+  top: 0;
+  left: 12px;
+  width: 124px;
+  height: 124px;
+  padding: 7px 11px;
+  border: 5px solid rgba(255, 242, 209, 0.5);
+  border-radius: 50%;
+  background: rgba(70, 49, 76, 0.86);
 }
 
+.before-face {
+  display: block;
+  width: 92px;
+  height: 92px;
+  opacity: 0.55;
+}
+
+/* A name tag over the lower edge. */
 .before-name {
-  flex: 1;
-  min-width: 0;
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 42px;
+  padding: 0 8px;
   overflow: hidden;
+  border-radius: 21px;
+  background: rgba(47, 36, 56, 0.9);
+  font-size: 28px;
+  font-weight: 700;
+  line-height: 41px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-/* Whole, on two lines. */
+/* Whole: a little over the sides, and if it has to be on two lines, up over the circle. 8 px stay between two of them. */
 .before-name.is-long {
+  right: -4px;
+  left: -4px;
+  height: auto;
+  min-height: 42px;
+  padding: 7px 0 8px 0;
+  letter-spacing: -0.02em;
   font-size: 24px;
-  line-height: 23px;
+  line-height: 27px;
   overflow-wrap: anywhere;
   white-space: normal;
 }
 
-.before-in {
+.before-in,
+.before-needs {
   display: none;
   position: absolute;
-  left: 40px;
-  bottom: 2px;
-  width: 26px;
-  height: 26px;
+  top: -2px;
+  right: 6px;
+  width: 42px;
+  height: 42px;
+  border: 4px solid #46313d;
   border-radius: 50%;
-  background: #a8e6cb;
-  color: #08231a;
-  font-size: 20px;
-  line-height: 26px;
-  text-align: center;
+  background: #a9dfbd;
+  color: #46313d;
+  font-size: 26px;
+  font-weight: 700;
+  line-height: 34px;
 }
 
-.before-chip.is-in {
-  background: #24506a;
-  color: #ffffff;
-}
-
-.before-chip.is-in .before-in {
-  display: block;
+.before-chip.is-in .before-disc {
+  border-width: 9px;
+  padding: 3px 7px;
+  background: #fff2d1;
 }
 
 .before-chip.is-in .before-face {
   opacity: 1;
 }
 
+.before-chip.is-in .before-name {
+  background: #fff2d1;
+  color: #46313d;
+}
+
+.before-chip.is-in .before-in {
+  display: block;
+}
+
+/* Nobody is in yet: everybody could be. Only then is somebody left out. */
+.before-layout.is-open .before-disc {
+  background: #fff2d1;
+  border-color: #cdb9ac;
+}
+
+.before-layout.is-open .before-face {
+  opacity: 1;
+}
+
+.before-layout.is-open .before-guest .before-disc {
+  background: rgba(47, 36, 56, 0.6);
+  border-color: rgba(255, 242, 209, 0.7);
+}
+
+/* Played last time, and isn't in yet. */
+.before-layout.is-open .before-chip.is-last .before-disc {
+  border: 5px dashed #ffc14f;
+}
+
+/* In, and without a phone in a game on the phones. */
+.before-chip.is-asked .before-in {
+  display: none;
+}
+
+.before-chip.is-asked .before-needs {
+  display: block;
+  background: #ffc14f;
+}
+
+.before-needs::before {
+  content: "";
+  display: block;
+  width: 14px;
+  height: 24px;
+  margin: 5px auto 0 auto;
+  border: 3px solid #46313d;
+  border-radius: 4px;
+}
+
 .before-chip.is-away {
   opacity: 0.5;
 }
 
-.before-guest {
-  justify-content: center;
+.before-guest .before-disc {
   border-style: dashed;
-  border-color: rgba(255, 255, 255, 0.4);
-  background: transparent;
-  color: #ffffff;
+  background: rgba(47, 36, 56, 0.6);
+  font-size: 76px;
+  line-height: 86px;
 }
 
-.before-chip.is-focused {
-  box-shadow: 0 0 0 5px #ffffff, 0 8px 20px rgba(0, 0, 0, 0.55);
+.before-chip.is-focused .before-disc {
+  box-shadow: 0 0 0 4px #46313d, 0 0 0 12px #ffffff;
+}
+
+.before-chip.is-focused .before-name {
+  background: #ffffff;
+  color: #46313d;
+  box-shadow: 0 0 0 4px #46313d;
 }
 
 .before-chip:focus {
   outline: none;
 }
 
-/* A large house: lower chips, and the code to join stands where the drawing was. */
-.before-layout.is-many .before-chip {
-  height: 54px;
-  margin-bottom: 8px;
-  font-size: 25px;
-}
-
-.before-layout.is-many .before-face {
-  flex-basis: 40px;
-  width: 40px;
-  height: 40px;
-}
-
-.before-layout.is-many .before-in {
-  left: 34px;
-  bottom: -2px;
-}
-
-.before-layout.is-most .before-chip {
-  width: 182px;
-  font-size: 24px;
-}
-
-.before-layout.is-many.is-phones .before-art {
-  visibility: hidden;
-}
-
-.before-layout.is-many .before-join .qr-panel {
-  position: absolute;
-  left: 0;
-  top: 0;
-  width: 344px;
-  height: 230px;
-}
-
-.before-layout.is-many .before-join-say {
-  margin-left: 0;
+.before-order {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  margin-top: 8px;
 }
 
 .before-turns {
+  flex: 0 1 auto;
   display: flex;
   flex-wrap: wrap;
-  margin-top: 8px;
+}
+
+/* More are in than can play. */
+.before-watch {
+  flex: 1 1 0;
+  min-width: 0;
+  margin: 0 0 6px 8px;
+  font-size: 25px;
+  font-weight: 700;
+  line-height: 1.1;
+  color: #ffd68e;
 }
 
 .before-turn {
   display: flex;
   align-items: center;
-  height: 52px;
-  margin: 0 10px 8px 0;
-  padding: 0 14px;
-  border-radius: 26px;
-  background: rgba(255, 255, 255, 0.1);
-  font-size: 24px;
-  font-weight: 800;
+  height: 54px;
+  margin: 0 12px 6px 0;
+  padding: 0 20px;
+  border-radius: 27px;
+  background: rgba(47, 36, 56, 0.86);
+  font-size: 28px;
+  font-weight: 700;
 }
 
 .before-turn.is-first {
-  background: #ffd13b;
-  color: #1a2332;
+  background: #ffd68e;
+  color: #46313d;
 }
 
 .before-turn-when {
-  margin-right: 8px;
+  margin-right: 10px;
 }
 
 .before-turn-face {
-  width: 38px;
-  height: 38px;
+  width: 42px;
+  height: 42px;
   margin-right: 4px;
 }
 
 .before-turn-names {
-  margin-left: 4px;
+  margin-left: 6px;
 }
 
-.before-join {
-  display: flex;
-  align-items: center;
-  margin-top: 8px;
-}
-
-.before-join .qr-panel {
-  flex: 0 0 400px;
-  margin: 0;
-}
-
-.before-join-say {
-  flex: 1;
-  margin: 0 0 0 20px;
-  font-size: 28px;
-  font-weight: 800;
+.before-tell {
+  margin: 8px 0 0 0;
+  font-size: 30px;
+  font-weight: 700;
   line-height: 1.2;
-  color: #dbe8ef;
 }
 
-.before-join.is-asking .before-join-say {
-  color: #ffd13b;
+.before-tell.is-asking {
+  color: #ffd68e;
 }
 
 .before-foot {
+  flex: 1;
+  min-height: 0;
   display: flex;
   align-items: flex-end;
-  min-height: 84px;
-  margin-top: 10px;
 }
 
 .before-choices {
-  flex: 1;
+  flex: 1 1 auto;
   min-width: 0;
 }
 
 .before-choice {
   display: flex;
   align-items: center;
+  margin-top: 8px;
 }
 
 .before-choice-label {
   flex: 0 0 auto;
-  min-width: 130px;
-  margin: 0 14px 8px 0;
-  font-size: 24px;
+  min-width: 92px;
+  margin: 0 16px 0 0;
+  font-size: 26px;
   font-weight: 700;
-  color: #b9cad2;
 }
 
-.before-go {
-  flex: 0 0 auto;
-  display: flex;
-  align-items: center;
-  margin-left: 20px;
+.before-choice .tv-set-opt {
+  height: 54px;
+  margin: 0 12px 0 0;
+  padding: 0 20px;
+  border-radius: 27px;
+  font-size: 26px;
+  line-height: 44px;
+  white-space: nowrap;
 }
 
 .before-say {
-  max-width: 330px;
-  margin: 0 18px 0 0;
-  font-size: 24px;
+  flex: 0 1 380px;
+  margin: 0 24px 10px 20px;
+  font-size: 27px;
   font-weight: 700;
   line-height: 1.2;
   text-align: right;
-  color: #dbe8ef;
+  color: #ffd68e;
 }
 
 .before-start {
-  min-width: 220px;
-  padding: 18px 34px;
+  flex: 0 0 auto;
+  min-width: 290px;
+  min-height: 104px;
+  margin: 0;
+  padding: 8px 40px 12px 40px;
+  border-radius: 52px;
+  text-align: center;
+}
+
+.before-start-word {
+  display: block;
+  font-family: Fraunces, Georgia, "Times New Roman", serif;
+  font-size: 52px;
+  font-weight: 900;
+  line-height: 1.1;
+}
+
+.before-start-who {
+  display: block;
+  font-size: 26px;
+  font-weight: 700;
+  line-height: 1.15;
+}
+
+/* The code for a phone stands where a camera's picture would. */
+.before-join {
+  flex: 0 0 auto;
+  margin: 42px 0 0 28px;
+}
+
+.before-join .qr-panel.qr-panel-compact {
+  width: 212px;
+  margin: 0;
+  padding: 9px;
+  border: 4px solid #46313d;
+  border-radius: 18px;
+  background: #fff2d1;
+  box-shadow: none;
+}
+
+.before-join .qr-top-row {
+  display: block;
+}
+
+.before-join .qr-panel-compact .qr-frame-lg {
+  width: 186px;
+  height: 186px;
+  margin: 0;
+  padding: 2px;
+  border-radius: 10px;
+  box-shadow: none;
+}
+
+.before-join .qr-panel-compact .room-code-lg {
+  margin: 4px 0 0 0;
+  font-size: 36px;
+  line-height: 40px;
+  letter-spacing: 0.12em;
+  text-align: center;
+  color: #46313d;
+}
+
+.before-words .room-address {
+  margin: 12px 0 0 0;
+  font-size: 25px;
+  font-weight: 700;
+  text-align: left;
+  color: #e8d3c4;
+}
+
+.before-words .room-address[hidden] {
+  display: none;
+}
+
+/* A large house: two rows of smaller badges. */
+.before-layout.is-many .before-head {
+  flex-basis: 178px;
+  height: 178px;
+}
+
+.before-layout.is-many .before-picture {
+  flex-basis: 156px;
+  width: 156px;
+  height: 156px;
+}
+
+.before-layout.is-many .before-title {
+  font-size: 66px;
+}
+
+.before-layout.is-many .before-title.is-long,
+.before-layout.is-many .before-title.is-longest {
+  font-size: 54px;
+}
+
+/* The letters beside the code, so that the names have the whole width under it. */
+.before-layout.is-many .before-join {
+  margin-top: 42px;
+}
+
+.before-layout.is-many .before-join .qr-panel.qr-panel-compact {
+  width: 320px;
+}
+
+.before-layout.is-many .before-join .qr-top-row {
+  display: flex;
+  flex-direction: row-reverse;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.before-layout.is-many .before-join .qr-panel-compact .qr-frame-lg {
+  width: 150px;
+  height: 150px;
+  padding: 0;
+}
+
+.before-layout.is-many .before-join .room-code-lg {
+  margin: 0 0 0 8px;
+  font-size: 32px;
+  letter-spacing: 0.08em;
+}
+
+.before-layout.is-many .before-order {
+  margin-top: 4px;
+}
+
+.before-layout.is-many .before-start {
+  min-height: 92px;
+}
+
+.before-layout.is-many .before-tell {
+  font-size: 27px;
+}
+
+.before-layout.is-many .before-ask {
+  margin-bottom: 8px;
   font-size: 34px;
+}
+
+.before-layout.is-many .before-chip {
+  height: 120px;
+}
+
+.before-layout.is-many .before-disc {
+  left: 32px;
+  width: 84px;
+  height: 84px;
+  padding: 3px 7px;
+}
+
+.before-layout.is-many .before-chip.is-in .before-disc {
+  border-width: 7px;
+  padding: 1px 5px;
+}
+
+.before-layout.is-many .before-face {
+  width: 60px;
+  height: 60px;
+}
+
+.before-layout.is-many .before-guest .before-disc {
+  font-size: 52px;
+  line-height: 62px;
+}
+
+.before-layout.is-many .before-name {
+  height: 36px;
+  font-size: 26px;
+  line-height: 35px;
+}
+
+.before-layout.is-many .before-name.is-long {
+  height: auto;
+  min-height: 36px;
+  padding: 6px 0;
+  font-size: 24px;
+  line-height: 24px;
+}
+
+.before-layout.is-many .before-in,
+.before-layout.is-many .before-needs {
+  right: 20px;
+}
+
+.before-layout.is-most .before-chip {
+  width: 108px;
+  margin-right: 4px;
+  margin-left: 4px;
+}
+
+.before-layout.is-most .before-disc {
+  left: 12px;
+}
+
+.before-layout.is-most .before-name {
+  padding: 0 4px;
+  font-size: 24px;
+}
+
+.before-layout.is-most .before-in,
+.before-layout.is-most .before-needs {
+  right: 2px;
 }
 
 @media (min-width: 1600px) {

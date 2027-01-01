@@ -29,10 +29,6 @@ const GAMES_OPENED_TEXT = 'Games are on the TV now.'
 const GAMES_OPENING_TEXT = 'Opening on the TV…'
 const GAMES_ENTERING_TEXT = 'Getting you in…'
 const GAMES_AT_HOME_TEXT = 'Games are played on the home Wi-Fi.'
-const GAMES_PLAY_TEXT = 'Opens on the TV. This phone is your controller.'
-const GAMES_PLAY_WIDE_TEXT = 'Opens on the TV. This device is your controller.'
-const GAMES_FRONT_TEXT = 'Opens on the TV. Play in front of the camera.'
-const GAMES_CALM_TEXTS = [GAMES_PLAY_TEXT, GAMES_PLAY_WIDE_TEXT, GAMES_FRONT_TEXT]
 const GAMES_PAUSED_TEXTS = { asked: 'Paused', choosing: 'Paused. Somebody is choosing a game on the TV.' }
 const LEFT_BEHIND = ['game', 'vizioHome']
 const GAMES_BACK_TEXT = 'Hafa TV is back. Check the game, then try again.'
@@ -40,8 +36,10 @@ const GAMES_CHECKING_TEXT = 'Checking what happened…'
 const GAMES_ENDED_TEXT = 'That game already ended.'
 const GAMES_PLAYER_LEFT_TEXT = 'That player already left.'
 const GAMES_OUTDATED_TEXT = 'Update Hafa TV to use games.'
-// What a game is played with, which its card says too. A game server from before says nothing about it.
+// The same list as on the TV and the phones in a game: what this house plays (`again`), and then what it's played with,
+// which its card says too. A game server from before says nothing about it.
 const GAMES_USES = {
+  again: { heading: 'Again?' },
   camera: { icon: 'camera', heading: 'Move: uses the camera', spoken: 'Uses the camera' },
   phones: { icon: 'phone', heading: 'Phones: no camera', spoken: 'Played on phones' }
 }
@@ -49,9 +47,7 @@ const GAMES_FILTERS = [
   { key: 'all', label: 'All', has: () => true },
   { key: 'camera', label: 'Camera', has: game => game.uses === 'camera' },
   { key: 'phones', label: 'Phones', has: game => game.uses === 'phones' },
-  { key: 'alone', label: 'Just me', has: game => game.alone },
-  { key: 'little', label: 'Little kids', has: game => game.group === 'little' },
-  { key: 'grown', label: 'Teens and adults', has: game => game.group === 'grown' }
+  { key: 'little', label: 'Kids', has: game => game.group === 'little' }
 ]
 const GAMES_ANIMALS = [
   'Lion', 'Bear', 'Monkey', 'Elephant', 'Rabbit', 'Frog', 'Owl', 'Penguin', 'Panda', 'Giraffe', 'Tiger', 'Whale'
@@ -871,18 +867,6 @@ export function gamesScreen({
     })
   }
 
-  function askStop(opener) {
-    const room = drawn?.room
-    if (room?.status !== 'playing') return
-    const title = gameTitle(drawn, room.game)
-    askFirst({
-      opener, room: room.id,
-      title: ['Stop ' + title + '?'], text: ['The TV shows the games again.'],
-      label: 'Stop the game', keep: 'Keep playing', sending: 'Stopping…', key: 'games-stop-game',
-      command: 'stop', payload: { game: room.game, room: room.id, stage: room.stage }, done: title + ' stopped.'
-    })
-  }
-
   function checkDialog(room) {
     const { dialog } = view
     if (!dialog || dialog.sent) return
@@ -921,7 +905,7 @@ export function gamesScreen({
   roomWords.append(roomTitle, roomStatus)
   const endButton = guardedButton('Back to photos', 'games-end', askEnd, 'games-end', { getMeaning: () => 'end:' + drawn?.room?.id })
   const roomHead = node('div', '', 'games-room-head')
-  roomHead.append(roomPicture, roomWords, endButton)
+  roomHead.append(roomPicture, roomWords)
 
   const turnLine = node('p', '', 'games-turn')
   const skipButton = guardedButton('Skip', 'games-skip', () => {
@@ -929,7 +913,10 @@ export function gamesScreen({
     if (room?.canSkip) void act('skip', { room: room.id, stage: room.stage }, 'Skipped.')
   }, 'games-skip', { getMeaning: () => 'skip:' + drawn?.room?.id + ':' + drawn?.room?.stage })
 
-  // What's useful while a game is on, and after it, for a page that isn't in the game.
+  const turnRow = node('div', '', 'games-turn-row')
+  turnRow.append(turnLine, skipButton)
+
+  // The same ways on as on the TV: it waits or goes on, another game, or the photos.
   const pauseButton = guardedButton('Pause', 'games-pause', () => {
     const room = drawn?.room
     if (room?.status !== 'playing') return
@@ -941,10 +928,8 @@ export function gamesScreen({
     setup.scrollIntoView?.({ block: 'start' })
     filterButtons.get('all').focus({ preventScroll: true })
   })
-  const stopButton = guardedButton('Stop the game', 'games-stop', askStop, '', { getMeaning: () => 'stop:' + drawn?.room?.id + ':' + drawn?.room?.game })
   const controls = node('div', '', 'games-controls')
-  controls.append(pauseButton, anotherButton, stopButton)
-  controls.hidden = true
+  controls.append(pauseButton, anotherButton, endButton)
 
   // The code on the TV holds the room's four letters. This page never learns those. Its own code holds a pass for one
   // guest, and a new one comes up when it's used or old. With a game server from before the passes it's only the address.
@@ -967,7 +952,7 @@ export function gamesScreen({
   const playersList = node('ul', '', 'rows games-players')
   const playersBox = node('div', '', 'games-players-box')
   playersBox.append(playersHeading, playersEmpty, playersList)
-  const roomPanel = panel(roomHead, turnLine, controls, skipButton, join, playersBox)
+  const roomPanel = panel(roomHead, controls, turnRow, join, playersBox)
   roomPanel.classList.add('games-room')
   const playerRows = new Map()
 
@@ -1094,11 +1079,11 @@ export function gamesScreen({
 
   // The house's camera, above the games. Until its first answer the page waits a moment, as for the family off island.
   const camera = cameraRow({ api, awake, viewer, openModal, closeModal, onAccessLost, onChange: () => { if (farWaits) render() } })
-  const people = housePeople({ api, awake, viewer, openModal, closeModal, onAccessLost, toast })
+  const people = housePeople({ api, awake, viewer, openModal, closeModal, onAccessLost, toast, onChange: () => render() })
   const side = node('div', '', 'games-side')
   side.append(optionsPanel, startBar)
   const setup = node('div', '', 'games-setup')
-  setup.append(setupNote, people.place, camera.place, filters, wall)
+  setup.append(setupNote, people.place, filters, wall)
   const content = node('div', '', 'games-content')
   content.append(roomPanel, setup, side)
 
@@ -1180,6 +1165,7 @@ export function gamesScreen({
     const details = node('span', '', 'games-card-details')
     const line = node('span', '', 'games-card-line')
     line.append(mark, details)
+    const goal = node('span', '', 'games-card-goal')
     const missing = node('span', '', 'games-card-missing')
     const card = guardedButton('', 'games-choose:' + id, opener => {
       const game = gameById(drawn, id)
@@ -1197,8 +1183,8 @@ export function gamesScreen({
         missed = view.feedback
       }
     })
-    card.append(picture, node('span', title, 'games-card-title'), line, missing, tick)
-    return { card, picture, mark, details, missing }
+    card.append(picture, node('span', title, 'games-card-title'), goal, line, missing, tick)
+    return { card, picture, goal, mark, details, missing }
   }
 
   // What a game still needs, and for whoever may do something about it the way there.
@@ -1263,19 +1249,20 @@ export function gamesScreen({
   }
 
   function renderWall(state) {
-    const key = JSON.stringify(state.games.map(({ id, title, group, uses, alone }) => [id, title, group, uses, alone]))
+    const key = JSON.stringify(state.games.map(({ id, title, group, uses, again }) => [id, title, group, uses, again]))
     if (key !== wallKey) {
       wallKey = key
       keepingFocus(wall, () => cards.get(state.chosen)?.card, () => {
         for (const { card } of cards.values()) guard.unregister(card)
         cards.clear()
-        sections = ['camera', 'phones', undefined].map(uses => ({ uses, games: state.games.filter(game => game.uses === uses) }))
+        sections = [{ uses: 'again', games: state.games.filter(({ again }) => again) },
+          ...['camera', 'phones', undefined].map(uses => ({ uses, games: state.games.filter(game => !game.again && game.uses === uses) }))]
           .filter(({ games }) => games.length)
           .map(({ uses, games }) => {
             const about = GAMES_USES[uses]
             const title = node('h2', '', about ? 'games-section-title' : 'sr-only')
             title.id = 'games-section-' + (uses ?? 'all')
-            title.append(...(about ? [icon(about.icon), node('span', about.heading)] : [node('span', 'Games')]))
+            title.append(...(about?.icon ? [icon(about.icon)] : []), node('span', about?.heading ?? 'Games'))
             const grid = node('div', '', 'games-cards')
             grid.setAttribute('role', 'group')
             grid.setAttribute('aria-labelledby', title.id)
@@ -1284,22 +1271,25 @@ export function gamesScreen({
               grid.append(cards.get(game.id).card)
             }
             const section = node('section', '', 'games-section')
-            section.append(title, grid)
-            return { section, games }
+            // The house's camera is with the games that need it.
+            section.append(title, ...(uses === 'camera' ? [camera.place] : []), grid)
+            return { section, games, uses }
           })
         wall.replaceChildren(...sections.map(({ section }) => section))
+        if (!sections.some(({ uses }) => uses === 'camera')) setup.insertBefore(camera.place, wall)
         wallGames = state.games
         renderFilters()
       })
     }
     const waiting = view.changes.findLast(item => item.command === 'choose')?.payload.game
     for (const game of state.games) {
-      const { card, picture, mark, details, missing } = cards.get(game.id)
+      const { card, picture, goal, mark, details, missing } = cards.get(game.id)
       drawPicture(node, picture, game)
       if (game.uses) drawUses(mark, game.uses)
       // Before anybody is in, too few players says nothing about a game.
       const enough = !state.room?.players.length || (view.passes && countWithMe(state.room) >= game.min)
       const grey = !game.ok && !(game.why === 'players' && enough)
+      setTextIfChanged(goal, game.goal ?? '')
       setTextIfChanged(details, seatsText(game))
       setTextIfChanged(missing, canChoose(game) ? '' : shortReason(game)) // Too few players: how many play, in grey, says it.
       setPressed(card, game.id === state.chosen)
@@ -1393,11 +1383,13 @@ export function gamesScreen({
   }
 
   function renderPlayers(room) {
-    playersBox.hidden = !room
     // In the results they already come in the order of their places, which need not follow the points.
-    const list = room?.players ?? []
+    const all = room?.players ?? []
     // Some games have no points. Then there are only names, also in the results.
-    const hasScores = room?.status !== 'lobby' && list.some(player => player.score !== null)
+    const hasScores = room?.status !== 'lobby' && all.some(player => player.score !== null)
+    // Without points nobody is there twice: whoever of the house is in, `people` says.
+    const list = hasScores ? all : all.filter(player => !people.isIn(player))
+    playersBox.hidden = !room || (list.length === 0 && all.length > 0)
     setTextIfChanged(playersHeading, hasScores && room.status === 'results' ? 'Scores' : 'Players')
     playersEmpty.hidden = list.length > 0
     const inFront = room && room.status !== 'lobby' && !needsMe(gameById(drawn, room.game))
@@ -1445,18 +1437,17 @@ export function gamesScreen({
     view.kept.skip ||= playing && room.canSkip
     const player = playing && room.players.find(item => item.id === room.turnPlayerId)
     turnLine.hidden = !view.kept.turn
-    endButton.hidden = !room
-    endButton.classList.toggle('danger', playing) // Before a game there's nothing to lose.
     fill(turnLine, !player ? ['Next turn soon.']
       : room.game === 'draw' ? ['Drawing now: ', nameOf(player)] : [nameOf(player), "'s turn"])
 
     skipButton.hidden = !view.kept.skip
     setTextIfChanged(skipButton, view.now?.rest ? 'Next round' : 'Skip')
-    controls.hidden = !view.now || !room || room.status === 'lobby'
-    stopButton.hidden = !playing
-    pauseButton.hidden = !playing || view.now?.paused === 'away' // Only the phone it waits for makes it go on.
+    turnRow.hidden = turnLine.hidden && skipButton.hidden
+    controls.hidden = !room
+    pauseButton.hidden = !playing || !view.now || view.now.paused === 'away' // Only the phone it waits for makes it go on.
+    anotherButton.hidden = !view.now || room?.status === 'lobby'
     setTextIfChanged(pauseButton, view.now?.paused ? 'Go on' : 'Pause')
-    for (const control of [pauseButton, stopButton]) setAriaDisabled(control, view.actionBusy)
+    setAriaDisabled(pauseButton, view.actionBusy)
     setAriaDisabled(skipButton, view.actionBusy || !room?.canSkip)
     setAriaDisabled(endButton, view.actionBusy)
   }
@@ -1511,12 +1502,12 @@ export function gamesScreen({
     const game = gameById(state, chosenNow(state))
     if (room && view.seat && !view.now) return { text: 'Back to the game', off: view.actionBusy, note: playing || canChoose(game) ? stillNeeded(room, game) : needsText(game) }
     const away = !room && viewer.place === 'away' && needsMe(game)
-    const text = away ? 'Open on the TV' : playing ? 'Join the game' : view.now && room?.status === 'results' && room.game === game.id ? 'Play again' : 'Play'
+    const text = away ? 'Open on the TV' : playing ? 'Join the game' : !room ? 'Play on the TV' : view.now && room.status === 'results' && room.game === game.id ? 'Play again' : 'Play'
     if (!playing && !canChoose(game)) return { text, hint: needsText(game) }
     const block = room ? null : startBlock()
     if (block?.lasts) return { text, hint: block.text }
     if (away) return { text, note: GAMES_AT_HOME_TEXT }
-    return { text, off: view.actionBusy, note: stillNeeded(room, game) || (room ? '' : !needsMe(game) ? GAMES_FRONT_TEXT : small?.matches === false ? GAMES_PLAY_WIDE_TEXT : GAMES_PLAY_TEXT) }
+    return { text, off: view.actionBusy, note: stillNeeded(room, game) }
   }
 
   function stillNeeded(room, game) {
@@ -1546,9 +1537,19 @@ export function gamesScreen({
     return GAMES_PAUSED_TEXTS[view.now?.paused] ?? (needsWaking(gameById(drawn, room.game)) ? 'The camera is asleep. Open Hafa TV on it.' : 'Playing now')
   }
 
+  // Who plays is asked in one place: over the games, and as soon as the TV has them open, with what it says about that.
+  let peopleIn = setup
+  function placePeople(room) {
+    const wanted = room ? roomPanel : setup
+    if (wanted === peopleIn) return
+    peopleIn = wanted
+    wanted.insertBefore(people.place, room ? join : filters)
+  }
+
   // What the room says about itself, and the way in for more phones.
   function renderRoom(state) {
     const { room } = state
+    placePeople(room)
     const opening = !room && performance.now() < view.openedUntil
     roomPanel.hidden = !room && !opening
     join.hidden = guestLinkWrap.hidden = roomPanel.hidden || !view.guestUrl
@@ -1556,7 +1557,7 @@ export function gamesScreen({
     const inLobby = !room || room.status === 'lobby'
     const game = gameById(state, inLobby ? state.chosen : room.game)
     if (game) drawPicture(node, roomPicture, game)
-    setTextIfChanged(roomTitle, inLobby ? 'Who’s playing?' : gameTitle(state, room.game))
+    setTextIfChanged(roomTitle, inLobby ? people.place.hidden ? 'Who’s playing?' : 'The TV is ready' : gameTitle(state, room.game))
     setTextIfChanged(roomStatus, !room ? GAMES_OPENING_TEXT
       : inLobby ? view.seat ? 'You’re in. Others point their camera at the TV.' : canEnter() ? 'Tap Play. Others point their camera at the TV.' : 'Point your phone’s camera at the TV to join.' : room.status === 'results' ? 'Results' : playingText(room))
     roomPanel.classList.toggle('games-on', !inLobby)
@@ -1613,7 +1614,6 @@ export function gamesScreen({
     renderWho(room)
     setTextIfChanged(startButton, text)
     setTextIfChanged(startHint, hint || note)
-    startHint.classList.toggle('games-calm', GAMES_CALM_TEXTS.includes(note) && !hint)
     startHint.hidden = !hint && !note
     setAriaDisabled(startButton, off || Boolean(hint) || (!isPlay(state) && view.changes.length > 0))
     const others = room?.players.filter(player => player.connected).length ?? 0
