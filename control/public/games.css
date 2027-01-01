@@ -11,12 +11,14 @@
 .games-room-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2) var(--s3); }
 .games-room-picture.games-room-picture { flex: none; width: 56px; aspect-ratio: 1; }
 .games-room-words { flex: 1 1 6.5rem; display: grid; gap: 2px; min-width: 0; }
-.games-end { flex: none; margin-left: auto; }
 @media (max-width: 22.5em) { .games-room-head > .games-room-picture { display: none; } }
 .games-turn { padding: var(--s3) var(--s4); border-radius: var(--r-control); background: var(--accent-soft); color: var(--ink); font-size: var(--large); font-weight: 600; }
+/* As many beside each other as there are, and under each other where the letters need it. */
 .games-controls { display: flex; flex-wrap: wrap; gap: var(--s2); }
-.games-controls button { flex: 1 1 8.5rem; min-height: var(--action); }
-.games-skip { width: 100%; min-height: var(--action); font-size: var(--large); }
+.games-controls button { flex: 1 1 5.6rem; min-width: 0; min-height: var(--action); padding-inline: var(--s2); line-height: 1.15; }
+.games-turn-row { display: flex; flex-wrap: wrap; gap: var(--s2); }
+.games-turn { flex: 1 1 9rem; }
+.games-skip { flex: 1 1 6rem; min-height: var(--action); }
 
 .games-join { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s3) var(--s4); }
 .games-join > .details { flex: 1 1 6rem; min-width: 0; }
@@ -71,13 +73,15 @@
 }
 /* The pictures have dark outlines, so they sit on a light tile in the dark too. */
 .games-picture {
-  position: relative; display: grid; place-items: center; width: 100%; aspect-ratio: 1.5;
+  position: relative; display: grid; place-items: center; width: 100%; aspect-ratio: 1.3;
   border-radius: var(--r-control); background: var(--game-tile); color: var(--on-game-tile); font-size: var(--huge); font-weight: 700;
 }
-.games-picture img { position: absolute; top: 10%; left: 10%; width: 80%; height: 80%; object-fit: contain; }
+.games-picture img { position: absolute; top: 6%; left: 6%; width: 88%; height: 88%; object-fit: contain; }
 .games-card-title { margin: var(--s2) var(--s1) 0; font-size: var(--body); font-weight: 600; overflow-wrap: anywhere; }
-/* Camera or phone, and how many play. */
-.games-card-line { display: flex; align-items: flex-start; gap: 5px; margin: 2px var(--s1) 0; font-size: var(--small); color: var(--dim); }
+/* What one does in it. Then camera or phone, and how many play. */
+.games-card-goal { margin: 2px var(--s1) 0; font-size: var(--small); font-weight: 400; line-height: 1.3; overflow-wrap: anywhere; }
+.games-card-goal:empty { display: none; }
+.games-card-line { display: flex; align-items: flex-start; gap: 5px; margin: auto var(--s1) 0; padding-top: var(--s1); font-size: var(--small); color: var(--dim); }
 .games-card-mark:empty { display: none; }
 .games-card-mark, .games-start-mark { display: grid; place-items: center; flex: none; height: 1.25em; }
 .games-card-mark .icon, .games-start-mark .icon { width: 1.2em; height: 1.2em; }
@@ -131,9 +135,7 @@
 .games-start-others { flex: 1 1 auto; min-height: var(--action); }
 .games-start { flex: 1000 1 6em; min-width: 0; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
 .games-start-hint { color: var(--ink); font-size: var(--body); }
-.is-lowest .games-start-hint.games-calm { display: none; } /* There the games need the room. */
-.games-start-hint.games-calm { color: var(--dim); font-size: var(--small); text-align: center; }
-:is(.games-start, .games-start-others, .games-skip, .games-end, .games-remove, .games-asking button, .games-controls button)[aria-disabled="true"] { cursor: not-allowed; opacity: .55; }
+:is(.games-start, .games-start-others, .games-skip, .games-remove, .games-asking button, .games-controls button)[aria-disabled="true"] { cursor: not-allowed; opacity: .55; }
 
 /* --- The people of the house (house-people.js): who's in tonight, over the games --- */
 
@@ -142,9 +144,16 @@
 .games-people-change { min-height: var(--touch); padding: 0; background: none; color: var(--accent); font-size: var(--body); font-weight: 600; }
 @media (hover: hover) { .games-people-change.games-people-change:hover { background: none; } }
 .games-people > .details:empty { display: none; }
-.games-people-chips { display: flex; flex-wrap: wrap; gap: var(--s2); }
+/* One row here as well, like the filters. Where there's room for all of them they stand under each other. */
+.games-people-chips {
+  display: flex; gap: var(--s2); margin: -6px calc(-1 * var(--gutter)); padding: 6px var(--gutter); overflow-x: auto;
+  overscroll-behavior-x: contain; scroll-padding-inline: var(--gutter); scrollbar-width: none;
+  mask-image: linear-gradient(to right, #0000, #000 var(--gutter), #000 calc(100% - var(--gutter)), #0000);
+}
+.games-people-chips::-webkit-scrollbar { display: none; }
+.games-room .games-people-chips { flex-wrap: wrap; margin: 0; padding: 0; overflow: visible; mask-image: none; }
 .games-person {
-  display: inline-flex; align-items: center; justify-content: flex-start; gap: var(--s2); max-width: 100%; min-height: 48px; padding: 0 var(--s4) 0 var(--s2);
+  flex: none; display: inline-flex; align-items: center; justify-content: flex-start; gap: var(--s2); max-width: 100%; min-height: 48px; padding: 0 var(--s4) 0 var(--s2);
   border-radius: var(--r-pill); background: var(--surface); color: var(--ink); box-shadow: 0 0 0 1px var(--hairline); font-size: var(--large); font-weight: 600;
 }
 .games-person .initial { flex: none; width: 32px; height: 32px; font-size: var(--small); }
@@ -208,6 +217,7 @@
   .games-content > .games-side { grid-column: 2; grid-row: 1 / span 3; position: sticky; top: calc(var(--top) + var(--s6)); display: grid; gap: var(--s5); padding: var(--s5); border-radius: var(--r-card); background: var(--surface); box-shadow: 0 0 0 1px var(--hairline); }
   .games-side:has(.games-options[hidden]):has(.games-bar[hidden]) { display: none; }
   .games-cards { grid-template-columns: repeat(auto-fill, minmax(9.5rem, 1fr)); }
+  .games-people-chips { flex-wrap: wrap; margin: 0; padding: 0; mask-image: none; }
   .games-in, .games-settings-button, .games-next-settings, .games-options:not([hidden]) + .games-bar .games-start-line { display: none; }
   /* Why Start is off. It stands under the button, where it pushes nothing. */
   .games-start-hint { min-height: 3em; }

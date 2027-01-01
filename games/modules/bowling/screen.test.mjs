@@ -31,7 +31,7 @@ const seat = (id, name, colorSlot, note) => ({ id, name, colorSlot, note })
 
 test('a round skipped before anybody rolled still has its end, with nobody’s points', () => {
   const paint = open()
-  const { said, shown } = paint((game, g) => game.rest(g, { players: [seat('a', 'Kai', 2)], roster: ['a'], names: ['Kai'], result: { cards: [[]], frames: 5, done: false } }, 0))
+  const { said, shown } = paint((game, g) => game.rest(g, { players: [seat('a', 'Kai', 2)], roster: ['a'], names: {}, result: { cards: [[]], frames: 5, done: false } }, 0))
   assert.deepEqual(shown, [2])
   assert.ok(said.includes('Kai') && said.includes('0') && said.includes('Nobody has rolled yet'), said.join(' | '))
 })

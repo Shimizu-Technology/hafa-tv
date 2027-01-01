@@ -1,7 +1,7 @@
 // A game with `"shelf": false` is in the repo and on the server, and for the family it isn't there: every door, one by one.
 
 import assert from 'node:assert/strict'
-import { chmodSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { request } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -23,7 +23,9 @@ before(async () => {
   const controlDir = join(dir, 'c')
   mkdirSync(controlDir)
   chmodSync(controlDir, 0o750)
-  house = await startTvServer({ moduleDirs: [MODULES_DIR], config: { stage: '720', controlDir } })
+  // This house has played it, most of all and last: a game that was on the shelf once, or a file from elsewhere.
+  writeFileSync(join(dir, 'people.json'), JSON.stringify({ v: 1, people: [], tonight: { at: 0, in: [] }, last: [], played: { lantern: [99, 99], golf: [2, 5] } }))
+  house = await startTvServer({ moduleDirs: [MODULES_DIR], config: { stage: '720', stateDir: dir, controlDir } })
   await house.sign('focus')
   house.matched()
   await until(() => house.games.hub.getRoom(), 'the room')
@@ -55,12 +57,16 @@ test('Lantern Run is the one hidden game, until somebody takes the line out of i
   assert.deepEqual(hidden, ['lantern'])
 })
 
-test('it is in no list: the TV, a phone, the family\'s page and its shelf, party mode, the page far away', async () => {
-  assert.deepEqual(has(house.games.hub.getRoom().view({ role: 'tv' })), [])
+test('it is in no list, also when it was played most and last: the TV, a phone, the family\'s page and its shelf, party mode, the page far away', async () => {
+  const tv = house.games.hub.getRoom().view({ role: 'tv' })
+  assert.deepEqual(has(tv), [])
+  const again = games => games.filter(game => game.again).map(({ id }) => id)
+  assert.deepEqual([tv.setup.chosen, again(tv.setup.games)], ['golf', ['golf']], '"Again?" has the other one')
   assert.deepEqual(has(phone.text), [])
   const [now, shelf] = [await control('/state'), await control('/shelf')]
   assert.deepEqual([now.status, shelf.status], [200, 200])
   assert.ok(JSON.parse(shelf.text).games.length === onShelf(modules).length + 2)
+  assert.deepEqual(again(JSON.parse(shelf.text).games), ['golf'])
   assert.deepEqual(has(now.text + shelf.text), [])
   assert.equal(state().settings.lantern, undefined)
   assert.equal(state().games.has('lantern'), false)

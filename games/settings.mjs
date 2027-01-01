@@ -4,7 +4,7 @@
 // `value` is the default. The room, the TV's signals and the control socket all work from those rows,
 // so none of them knows a game's settings by name.
 
-import { byPlace } from './shelf.mjs'
+import { againOf, byPlace } from './shelf.mjs'
 
 const PACK_LABEL_LETTERS = 24
 
@@ -24,10 +24,12 @@ export const timeRow = Object.freeze({
 })
 
 // Until somebody chooses, a house with a camera has the first game on the shelf chosen, so the TV's remote begins at the
-// top. That one uses the camera, so a house without one has a game that needs none.
-export function defaultSettings(games, { hasCamera = false } = {}) {
+// top. That one uses the camera, so a house without one has a game that needs none. Whoever has played already begins at
+// the last game: on another evening that's OK, and OK again on Start.
+export function defaultSettings(games, { hasCamera = false, played = null } = {}) {
+  const last = againOf(played, games).find(id => hasCamera || !games.get(id).inFront)
   return {
-    chosen: hasCamera ? [...games.values()].sort(byPlace)[0].id : games.keys().next().value,
+    chosen: last ?? (hasCamera ? [...games.values()].sort(byPlace)[0].id : games.keys().next().value),
     options: Object.fromEntries([...games.values()].map(game =>
       [game.id, Object.fromEntries(game.options.map(row => [row.key, row.value]))])),
   }

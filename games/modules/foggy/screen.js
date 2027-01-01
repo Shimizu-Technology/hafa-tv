@@ -1233,6 +1233,7 @@
 
   root.HafaBody.add('foggy', {
     title: 'Wipe the foggy window',
+    names: { 1: [[105, 180]], 2: [[105, 180], [865, 385]] }, // Beside the window: the two names to choose stand under it.
     mount: function (tools) {
       kit = tools
       art = kit.art

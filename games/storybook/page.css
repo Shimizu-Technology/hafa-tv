@@ -153,17 +153,11 @@
   left: 5vw;
   z-index: 1;
   display: block;
-  margin: 0;
-  padding: 0;
-  border: 0;
-  background: none;
-  box-shadow: none;
+  height: auto;
 }
 
 /* What the picture says already is still there for whoever has the page read to them. */
 .stage[data-look] .results-winner-bar,
-.stage[data-look] .results-party-sub,
-.stage[data-look] .results-note,
 .stage[data-look] .standings-list {
   position: absolute;
   width: 1px;
@@ -174,11 +168,13 @@
 }
 
 .stage[data-look] .results-actions {
+  height: auto;
   margin: 0;
   padding: 0;
 }
 
 .stage[data-look] .results-actions .tv-cta-btn {
+  min-height: 0;
   margin: 0 1.6vw 0 0;
   padding: 1vh 1.7vw;
   border-radius: 1.2vw;
@@ -252,6 +248,20 @@
   text-align: center;
   text-indent: 0.14em;
   color: #46313d;
+}
+
+/* Tonight's medals, in the line beside the buttons: whose they are is said by their animals. */
+.stage[data-look] .results-medals {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  height: 4.4vw;
+  margin: 0;
+}
+
+.stage[data-look] .results-medal-name,
+.stage[data-look] .results-medal:nth-child(n+6) {
+  display: none;
 }
 
 /* Whoever came for the next game, in the one line beside the buttons: one with their name, and more of them as their animals,

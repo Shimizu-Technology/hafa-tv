@@ -278,7 +278,7 @@ export async function startGames(config, {
 
   const games = createGames({ modules, packs: content.packsById })
   const people = createPeople({ file: createPeopleFile(config.stateDir, report), now: calendar })
-  let settings = defaultSettings(games, { hasCamera })
+  let settings = defaultSettings(games, { hasCamera, played: isTv ? people.played() : null })
   let lastCode = null
   let lastRoom = null // What its games have used goes on into the next room, in party mode too.
   function makeNewRoom(currentOrigin) {
@@ -297,6 +297,8 @@ export async function startGames(config, {
         people: people.list(),
         tonight: people.tonight(),
         lastPlayed: people.last(),
+        medals: people.medals(),
+        played: people.played(),
         howToMs,
         nobodyMs,
         onProblem: (id, error) => report(`gamesModuleProblem:${id}:${whereItBroke(error)}`),

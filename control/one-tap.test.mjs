@@ -79,7 +79,7 @@ test('a family phone taps a game and Play, is in it on the TV, looks at Hafa TV 
   if (!f) return t.skip('no Chrome')
   const { house, seat, isAt } = f
   const phone = await f.family(someone)
-  await phone.until(`document.querySelector('${PLAY}')?.innerText === 'Play'`)
+  await phone.until(`document.querySelector('${PLAY}')?.innerText === 'Play on the TV'`)
   await pause(1_500) // It has heard from the TV.
   assert.equal(seat(), undefined)
 
@@ -119,7 +119,7 @@ test('a family phone taps a game and Play, is in it on the TV, looks at Hafa TV 
   // The games end: the phone goes back to where the next one is opened, and Back doesn't lead to a dead page.
   house.games.hub.dispatch({ type: 'remote-key', key: 'end-game' })
   await phone.until(isAt(house.control.origin + '/games'))
-  await phone.until(`document.querySelector('${PLAY}')?.innerText === 'Play'`)
+  await phone.until(`document.querySelector('${PLAY}')?.innerText === 'Play on the TV'`)
 
   // The second game needs one tap, and it's the same animal.
   await phone.until(says('Canoe Race'))
@@ -135,7 +135,7 @@ test('two family phones at once, a guest by the code on a phone, a pass used twi
   if (!f) return t.skip('no Chrome')
   const { house, seat, isAt } = f
   const [one, two] = await Promise.all(people.slice(0, 2).map(f.family))
-  for (const phone of [one, two]) await phone.until(`document.querySelector('${PLAY}')?.innerText === 'Play'`)
+  for (const phone of [one, two]) await phone.until(`document.querySelector('${PLAY}')?.innerText === 'Play on the TV'`)
   await pause(1_500)
   await Promise.all([one, two].map(phone => phone.tap(PLAY)))
   for (const phone of [one, two]) {
@@ -210,7 +210,7 @@ test('a game page left behind on the TV, which it still reports for a while afte
   const { house, seat, isAt } = f
   house.tv.show('game')
   const phone = await f.family(someone)
-  await phone.until(`document.querySelector('${PLAY}')?.innerText === 'Play'`)
+  await phone.until(`document.querySelector('${PLAY}')?.innerText === 'Play on the TV'`)
   await pause(1_500)
   await phone.tap(PLAY)
   await phone.until(isAt(house.gamesUrl))
@@ -329,7 +329,7 @@ test('the evening belongs to the living room: the phone goes, the camera game go
   await it(() => hub.camera.who()?.doing === 'ready', 'the camera')
 
   let phone = await f.family(someone)
-  await phone.until(`document.querySelector('${PLAY}')?.innerText === 'Play'`)
+  await phone.until(`document.querySelector('${PLAY}')?.innerText === 'Play on the TV'`)
   await pause(1_500)
   await phone.tap('[data-control="games-choose:bubbles"]')
   await phone.tap(PLAY)

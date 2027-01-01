@@ -11385,7 +11385,7 @@ test('when two writes overlap, the answer to the older one never replaces the ne
   await f.tap(f.get('games-choose:draw'))
   await f.tap(f.get('games-end'))
   await f.tap(f.inDialog('games-end-game-confirm'))
-  const ended = () => f.get('games-start').textContent === 'Play' && !/Back to photos|Players/.test(f.text())
+  const ended = () => f.get('games-start').textContent === 'Play on the TV' && !/Back to photos|Players/.test(f.text())
   assert.ok(ended())
   slow.resolve({ ...old, chosen: 'draw' })
   await settle()
@@ -11477,9 +11477,24 @@ test('games stand under what they are played with, and each card says it too, wi
   assert.equal(picture('sumo').querySelector('img').src, '/api/games/picture/sumo?v=1')
   assert.equal(f.get('games-choose:sumo'), card)
 
-  // The row about the house's camera has its place above the filters.
-  const [, people, place, filters] = f.screen.main.querySelector('.games-setup').children
-  assert.deepEqual([people.className, people.hidden, place.className, place.children.length, filters.className], ['games-people', true, 'games-camera', 0, 'games-filters'])
+  // Before the first game only who plays and the filters. The row about the house's camera stands with the games that use it.
+  const [, people, filters, wall] = f.screen.main.querySelector('.games-setup').children
+  assert.deepEqual([people.className, people.hidden, filters.className, wall.children.length], ['games-people', true, 'games-filters', 2])
+  const place = f.screen.main.querySelector('.games-camera')
+  assert.ok(sections[0].children.includes(place))
+  assert.equal(place.children.length, 0)
+})
+
+test('what this house plays comes first under "Again?", once, and each card says what one does', async () => {
+  const f = gamesPage()
+  withFacts(f)
+  for (const id of ['canoe', 'sumo']) f.games.game(id).about = { ...f.games.game(id).about, again: true, goal: 'Bump them off!' }
+  await settle()
+  const sections = f.screen.main.querySelectorAll('section').filter(item => item.className === 'games-section')
+  assert.deepEqual(sections.map(item => [item.querySelector('h2').textContent, item.querySelectorAll('button').length]), [
+    ['Again?', 2], ['Move: uses the camera', 1], ['Phones: no camera', 9]
+  ])
+  assert.deepEqual(['sumo', 'draw'].map(id => f.get('games-choose:' + id).querySelector('.games-card-goal').textContent), ['Bump them off!', ''])
 })
 
 test('a filter shows one kind of game, stays while the page is open, and is not there without a game', async () => {
@@ -11489,29 +11504,29 @@ test('a filter shows one kind of game, stays while the page is open, and is not 
   const seen = () => f.games.list.map(({ id }) => id).filter(id => !f.get('games-choose:' + id).hidden)
   const sections = () => f.screen.main.querySelectorAll('section').filter(item => item.className === 'games-section' && !item.hidden).length
   const pick = key => f.get('games-filter:' + key).click()
-  assert.deepEqual(shownFilters(f), ['All', 'Camera', 'Phones', 'Just me', 'Little kids', 'Teens and adults'])
+  assert.deepEqual(shownFilters(f), ['All', 'Camera', 'Phones', 'Kids'], 'the same as on the TV and the phones')
   assert.equal(seen().length, 12)
   for (const [key, ids, headings] of [
-    ['camera', ['canoe', 'photo'], 1], ['alone', ['canoe', 'photo', 'splash'], 2], ['little', ['coconut', 'match', 'splash'], 1], ['grown', ['fake', 'imposter', 'likely', 'year'], 1]
+    ['camera', ['canoe', 'photo'], 1], ['little', ['coconut', 'match', 'splash'], 1]
   ]) {
     pick(key)
     assert.deepEqual([seen(), sections()], [ids, headings], key)
     assert.deepEqual(f.screen.main.querySelectorAll('.games-filter').filter(item => item.getAttribute('aria-pressed') === 'true').map(item => item.dataset.control), ['games-filter:' + key])
   }
   await f.screen.pass(2_000)
-  assert.equal(seen().length, 4, 'a new look keeps it')
+  assert.equal(seen().length, 3, 'a new look keeps it')
   assert.deepEqual([chosenCard(f), f.writes()], [['match'], []], 'what is chosen stays chosen')
 
   // Without a game for them the filter goes, and all games are there instead of none. Whoever stood on it is on All.
-  f.get('games-filter:grown').focus()
-  for (const game of f.games.list) if (game.group === 'grown') game.group = 'everyone'
+  f.get('games-filter:little').focus()
+  for (const game of f.games.list) if (game.group === 'little') game.group = 'everyone'
   await f.screen.pass(1_000)
-  assert.deepEqual(shownFilters(f), ['All', 'Camera', 'Phones', 'Just me', 'Little kids'])
+  assert.deepEqual(shownFilters(f), ['All', 'Camera', 'Phones'])
   assert.deepEqual([seen().length, f.get('games-filter:all').getAttribute('aria-pressed')], [12, 'true'])
   assert.equal(f.screen.document.activeElement, f.get('games-filter:all'))
 
   const old = await openGames()
-  assert.deepEqual(shownFilters(old), ['All', 'Little kids', 'Teens and adults'], 'a game server from before says less')
+  assert.deepEqual(shownFilters(old), ['All', 'Kids'], 'a game server from before says less')
 })
 
 test('a filter works while a look takes long', async () => {
@@ -11662,7 +11677,7 @@ test('a start nobody hears back about gives up after 20 seconds and says to look
   silent = false
   f.tv.busy = false
   await f.screen.pass(1_000)
-  assert.equal(f.get('games-start').textContent, 'Play')
+  assert.equal(f.get('games-start').textContent, 'Play on the TV')
   assert.equal(f.calls('/api/games/tv/go').length, 1)
 
   // A slow TV that still says it's working gets more time.
@@ -11787,7 +11802,7 @@ test('the page never shows anything about the games that is over 5 seconds old',
   let answer = path => path === '/api/games' ? { configured: true, available: true, stateAge: age, state: f.games.state(), guestUrl: null } : undefined
   const f = gamesPage({ on: path => answer(path) })
   await settle()
-  assert.match(f.text(), /Little kids/)
+  assert.match(f.text(), /Kids/)
   age = 5_001
   await f.screen.pass(1_000)
   assert.doesNotMatch(f.text(), /isn't answering/)
@@ -11800,9 +11815,9 @@ test('the page never shows anything about the games that is over 5 seconds old',
   await f.screen.pass(1_000)
   answer = path => { if (path === '/api/games') throw Error('offline') }
   await f.screen.pass(4_000)
-  assert.match(f.text(), /Little kids/)
+  assert.match(f.text(), /Kids/)
   await f.screen.pass(2_000)
-  assert.doesNotMatch(f.text(), /Little kids/)
+  assert.doesNotMatch(f.text(), /Kids/)
   assert.match(f.text(), /Can’t reach Hafa TV\. Trying again\./)
 })
 
@@ -12250,7 +12265,7 @@ test('right after a game ends the page looks at the TV before it says anything a
   await f.tap(f.get('games-end'))
   await f.tap(f.inDialog('games-end-game-confirm'))
   assert.equal(f.calls('/api/games/tv').length, looks + 1)
-  assert.equal(f.get('games-start').textContent, 'Play')
+  assert.equal(f.get('games-start').textContent, 'Play on the TV')
   assert.doesNotMatch(f.text(), /isn’t answering|camera at the TV|Play on this phone/)
 
   gate.resolve({ available: true, stateAge: 0, state: structuredClone(f.tv) })
@@ -12406,7 +12421,7 @@ test('a game for more phones than there are stops the one that is on and lets th
 
 test('for a game in front of the camera this page stays a remote control', async () => {
   const f = await openRemote({ fake: { moveMs: Infinity, chosen: 'canoe' } })
-  assert.match(f.text(), /Opens on the TV\. Play in front of the camera\./)
+  assert.equal(f.get('games-start').textContent, 'Play on the TV')
   await f.tap(f.get('games-start'))
   const room = f.games.openRoom([])
   await f.screen.pass(1_000)
@@ -12430,10 +12445,12 @@ test('for a game in front of the camera this page stays a remote control', async
   assert.equal(f.get('games-skip').textContent, 'Next round')
   await f.tap(f.get('games-skip'))
   assert.equal(room.stage, stage + 1)
-  await f.tap(f.get('games-stop'))
-  assert.equal(room.status, 'playing')
-  await f.tap(f.inDialog('games-stop-game-confirm'))
-  assert.equal(room.status, 'lobby')
+  // The same three ways as on the TV and the phones, in one row: the break, another game, the photos.
+  assert.deepEqual(f.screen.main.querySelector('.games-controls').querySelectorAll('button').filter(item => !item.hidden).map(item => item.textContent), ['Pause', 'Another game', 'Back to photos'])
+  await f.tap(f.get('games-end'))
+  assert.equal(f.games.room, room, 'asks first')
+  await f.tap(f.inDialog('games-end-game-confirm'))
+  assert.equal(f.games.room, null)
 })
 
 test('a game that waits for a phone: the page says whose, offers no "Go on", and the ways on are there', async () => {
@@ -12443,7 +12460,7 @@ test('a game that waits for a phone: the page says whose, offers no "Go on", and
   Object.assign(room.players[1], { connected: false, away: true, name: 'Ana' })
   await f.screen.pass(1_000)
   assert.match(f.text(), /Waiting for a phone to come back: .?Ana.?\./)
-  assert.deepEqual(['games-pause', 'games-another', 'games-stop'].map(key => Boolean(f.get(key).hidden)), [true, false, false])
+  assert.deepEqual(['games-pause', 'games-another', 'games-end'].map(key => Boolean(f.get(key).hidden)), [true, false, false])
 })
 
 test('the page never says that a game goes on, or is paused, before the service has said so', async () => {
@@ -22102,15 +22119,12 @@ test('coming to choose photos for the games says why it can’t be done, and nev
 })
 
 test('Play is called Play, with the way to this phone, and says what a tap does before anything is on', async () => {
-  for (const [env, words] of [[phoneWide, /Opens on the TV\. This phone is your controller\./], [{}, /Opens on the TV\. This device is your controller\./]]) {
-    const f = await openGames({ env })
-    assert.match(f.text(), words)
-  }
   const f = await openGames()
   assert.equal(f.screen.main.querySelector('h1').textContent, 'Play')
   assert.ok(f.get('this-phone'))
+  assert.equal(f.get('games-start').textContent, 'Play on the TV')
   await inRoom(f, 1)
-  assert.doesNotMatch(f.text(), /Opens on the TV\./)
+  assert.equal(f.get('games-start').textContent, 'Play')
 })
 
 // --- Look A: the laptop ---

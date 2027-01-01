@@ -66,7 +66,7 @@
 // A game with `"points": false` in game.json has no points and no places: returning either is an error, every
 // `score` and `place` that leaves the server is null, and the results show the notes in the order people sit.
 //
-// In front of a camera a seat has three more: `person` is true for somebody of the house or a guest who said that they're in,
+// In front of a camera a seat has three more: `person` says who it is ('h1', or 'g0' for a guest) when they said that they're in,
 // `phone` when they have one here, and `remote` for a phone that's nobody's: it may be the camera and plays nothing. With at least
 // one `person` in, the rules give everybody their turns (games/turns.mjs), and may end with places there too: such a
 // standing has its `score`, what they reached.
@@ -211,14 +211,23 @@ export function moduleGame({ manifest, rules, data = {}, year = yearNow }) {
   const houseFor = state => (hasCamera ? { house: houseSeat(state.house) } : {})
   const seatOf = (player, hostId) => Object.freeze({
     id: player.id,
-    ...(rules.namedResults ? { name: player.name } : {}),
     colorSlot: player.colorSlot,
     connected: player.connected,
     away: player.away,
     little: Boolean(player.little),
     crown: player.id === hostId,
-    ...(hasCamera ? { person: Boolean(player.person), remote: player.remote === true, phone: player.tokenHash !== null } : {}),
+    ...(hasCamera ? { person: player.who ?? null, remote: player.remote === true, phone: player.tokenHash !== null } : {}),
   })
+  // What everybody who has been in this game is called. The rules never hear it: where they name somebody they say { id, or },
+  // and `or` is for whoever has no name.
+  const called = (state, gone = []) => ({
+    ...state.game.names,
+    ...Object.fromEntries([...gone, ...everyone(state)].filter(({ name }) => name).map(({ id: seat, name }) => [seat, name])),
+  })
+  const inWords = (words, state) => (rules.namesPeople && Array.isArray(words)
+    ? words.map(part => (isObject(part) ? called(state)[part.id] ?? part.or : part)).join('') : words)
+  // For the lanes, or whatever a game has, of those who aren't in the room any more.
+  const goneNames = state => Object.fromEntries(Object.entries(called(state)).filter(([seat]) => !everyone(state).some(one => one.id === seat)))
   const seated = state => (hasCamera ? [...inTurn(state, sidesOf(state, { id })), ...state.remotes] : state.players)
   const seatsOf = state => Object.freeze(seated(state).map(player => seatOf(player, state.hostId)))
   const photosFor = state => (withPhotos ? { photos: state.photos, year: year() } : {})
@@ -230,7 +239,10 @@ export function moduleGame({ manifest, rules, data = {}, year = yearNow }) {
     if (taken) throw new TypeError(`${id}: ${who} can't use the name ${taken}`)
     return atMost(view, MAX_VIEW_BYTES, `${id}: the ${who} view`)
   }
-  const tvPanel = (state, now) => panel(rules.tv(state.game.state, { seats: seatsOf(state), now, ...houseFor(state) }), 'tv')
+  const tvPanel = (state, now) => {
+    const view = rules.tv(state.game.state, { seats: seatsOf(state), now, ...houseFor(state) })
+    return panel(rules.namesPeople ? { ...view, names: goneNames(state) } : view, 'tv')
+  }
   function phonePanel(state, player, now) {
     const view = rules.phone(state.game.state, { seats: seatsOf(state), player: player.id === HOUSE ? player : seatOf(player, state.hostId), now, ...houseFor(state) })
     return view === null ? null : panel(view, 'phone')
@@ -278,8 +290,8 @@ export function moduleGame({ manifest, rules, data = {}, year = yearNow }) {
       title,
       standings,
       moment: moment && {
-        text: shortText(moment.text, rules.namedResults ? 160 : MAX_NOTE_LETTERS),
-        ...(moment.title === undefined ? {} : { title: shortText(moment.title, MAX_TITLE_LETTERS) }),
+        text: shortText(inWords(moment.text, state), rules.namesPeople ? 160 : MAX_NOTE_LETTERS),
+        ...(moment.title === undefined ? {} : { title: shortText(inWords(moment.title, state), MAX_TITLE_LETTERS) }),
         ids: moment.ids ?? standings.filter(entry => entry.place === 1).map(entry => entry.id),
       },
     })
@@ -353,8 +365,9 @@ export function moduleGame({ manifest, rules, data = {}, year = yearNow }) {
     return next
   }
 
-  function seat(state, player, change, now, random, events) {
-    if (change === 'back' && !player.away) return state
+  function seat(before, player, change, now, random, events) {
+    if (change === 'back' && !player.away) return before
+    const state = rules.namesPeople ? { ...before, game: { ...before.game, names: called(before, [player]) } } : before
     const gone = change === 'left' || change === 'removed'
     if (gone && howMany(inFront, state, () => true) < min) return tooFew(state, events)
     const current = everyone(state).find(other => other.id === player.id) ?? player

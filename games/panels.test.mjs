@@ -312,7 +312,7 @@ test('a game without points shows notes instead of points and places, on the pho
   assert.deepEqual(await tv.run(all('.standing-note')), notes)
   assert.deepEqual(await phone.run(all('.mini-standing-note')), notes)
   assert.deepEqual(await phone.run(all('.hero-score')), ['Title of p1'])
-  assert.equal(await tv.run(count('.standing-score, .standing-place, .strip-score')), 0)
+  assert.equal(await tv.run(count('.standing-score:not([hidden]), .standing-place:not([hidden]), .strip-score')), 0)
   assert.equal(await phone.run(count('.mini-standing-score, .hero-place, .player-bar-sub')), 0)
   for (const page of [tv, phone]) assert.doesNotMatch(await page.run('document.body.innerText'), /#\d|\bpts\b/)
 })

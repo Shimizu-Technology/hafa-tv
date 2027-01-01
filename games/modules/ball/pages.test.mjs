@@ -67,7 +67,7 @@ test('on real pages: the explaining, a thumb and the button, the score, the end,
   await tv.until(`document.querySelector('.ball-cover.is-half') && document.body.innerText.includes('Half time!')`, 'half time on the TV')
   await phone.until(`document.querySelector('.game-ball.is-half')`, 'half time on the phone')
   while (room().status === 'playing') skip()
-  await tv.until(`document.body.innerText.includes('Results')`)
+  await tv.until(`document.getElementById('stage').dataset.screen === 'results'`)
 
   // The heading on this phone after a game: the team when it won or nobody did, and the quiet word when the others won.
   for (const result of ['won', 'lost', 'level']) {

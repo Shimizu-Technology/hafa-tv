@@ -1,16 +1,20 @@
 // The shelf with more games than fit on one screen, and the moment before a game, both from game.json alone.
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { readFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { request } from 'node:http'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import test from 'node:test'
 import { startFixtureServer } from './fixture-server.mjs'
 import { HOW_TO_MS } from './how-to.mjs'
+import { startTvServer, until } from './live/tv-server.mjs'
 import { MODULES_DIR, loadModules, validateManifest } from './modules.mjs'
 import Screen from './screen/screen.js'
 import { createGames } from './registry.mjs'
 import { MAX_SEATS } from './room.mjs'
 import { defaultSettings } from './settings.mjs'
-import { HOW_TO_MOVES, byPlace, factsOf, howToPictures } from './shelf.mjs'
+import { HOW_TO_MOVES, againOf, byPlace, factsOf, howToPictures, playedOnce } from './shelf.mjs'
 import { openBrowser as startBrowser } from './test-browser.mjs'
 import { SIX_MORE, openDrawnTv, writeTestGames } from './test-games.mjs'
 
@@ -96,7 +100,64 @@ test('every game says what it is played with and by how many, and has a picture'
   assert.equal('\n' + games.map(game => line({ id: game.id, ...factsOf(game, MAX_SEATS) }) + '\n').join(''), FACTS)
   const all = createGames({ modules })
   assert.deepEqual([defaultSettings(all, { hasCamera: true }).chosen, defaultSettings(all).chosen], ['mix', 'match'], 'where the remote begins, with a camera in the house and without')
+  const played = { bubbles: [1, 3], sumo: [5, 1], match: [1, 2] }
+  assert.deepEqual([true, false].map(hasCamera => defaultSettings(all, { hasCamera, played }).chosen), ['bubbles', 'sumo'], 'and after that at the last game')
   for (const { manifest: { id, icon }, files } of modules) assert.ok(files.phone.has(`/games/${id}/${icon}`) && files.tv.has(`/games/${id}/${icon}`), id)
+})
+
+test('what a house plays comes first: the last one, then what it played most, four at most', () => {
+  const games = new Map(['a', 'b', 'c', 'd', 'e', 'f'].map(id => [id, {}]))
+  const after = text => againOf([...text].reduce(playedOnce, {}), games).join('')
+  assert.deepEqual(['', 'a', 'ab', 'aab', 'aabc', 'abcdef', 'ffeeeab'].map(after), ['', 'a', 'ba', 'ba', 'cab', 'fedc', 'befa'])
+  assert.deepEqual(againOf({ gone: [9, 9], b: [1, 1] }, games), ['b'], 'a game that is no longer there')
+  assert.deepEqual(againOf(null, games), [])
+})
+
+test('a game that says it isn’t for the shelf is on no list, also when this house has played it most and last', async t => {
+  const [hidden, ...others] = SIX_MORE
+  const moduleDir = writeTestGames(t, { more: [hidden, ...others] })
+  const path = join(moduleDir, hidden.id, 'game.json')
+  writeFileSync(path, JSON.stringify({ ...JSON.parse(readFileSync(path, 'utf8')), shelf: false }))
+  const stateDir = mkdtempSync(join(tmpdir(), 'hs-'))
+  t.after(() => rmSync(stateDir, { recursive: true, force: true }))
+  const controlDir = join(stateDir, 'c')
+  mkdirSync(controlDir, { mode: 0o750 })
+  writeFileSync(join(stateDir, 'people.json'), JSON.stringify({ v: 1, people: [], tonight: { at: 0, in: [] }, last: [], played: { [hidden.id]: [99, 99], coconut: [2, 5] } }))
+
+  const house = await startTvServer({ moduleDirs: [moduleDir], config: { stateDir, controlDir } })
+  t.after(() => house.close())
+  await house.sign('focus')
+  house.matched()
+  await until(() => house.games.hub.getRoom(), 'the room')
+  const room = house.games.hub.getRoom()
+  const read = path => new Promise((resolve, reject) => request({ socketPath: house.games.controlSocket, path }, res => {
+    let text = ''
+    res.on('data', chunk => { text += chunk }).on('end', () => resolve(text))
+  }).on('error', reject).end())
+  const { setup } = room.view({ role: 'tv' })
+  assert.deepEqual([setup.chosen, setup.games.filter(({ again }) => again).map(({ id }) => id)], ['coconut', ['coconut']])
+  const shelf = await read('/shelf')
+  assert.deepEqual(JSON.parse(shelf).games.filter(({ again }) => again).map(({ id }) => id), ['coconut'])
+  assert.ok(setup.games.some(({ id }) => id === others[0].id), 'the others are there')
+  for (const [where, text] of Object.entries({ tv: JSON.stringify(setup), shelf, state: await read('/state') })) assert.ok(!text.includes(`"${hidden.id}"`), where)
+  assert.equal(house.games.hub.dispatch({ type: 'choose', game: hidden.id }).ok, false)
+})
+
+test('a game that has begun is the first on the TV, on the phone and for the family page, and nowhere twice', async t => {
+  const server = await openShelf(t, { played: {} })
+  const room = server.getRoom()
+  server.addBotPlayer()
+  const list = role => room.view({ role, playerId: room.getState().players[0].id }).setup.games
+  for (const game of ['canoe', 'kites']) {
+    for (const type of ['operator-play', 'operator-stop']) {
+      assert.equal(server.hub.dispatch({ type, game, stage: room.getState().stageNumber }).ok, true, `${type} ${game}`)
+    }
+  }
+  const order = ['kites', 'canoe', ...EIGHTEEN.filter(id => !['kites', 'canoe'].includes(id))]
+  for (const role of ['tv', 'player']) {
+    assert.deepEqual(list(role).map(({ id }) => id), order, role)
+    assert.deepEqual(list(role).filter(({ again }) => again).map(({ id }) => id), ['kites', 'canoe'], role)
+  }
 })
 
 test('game.json says the goal, the place on the shelf and the moving drawing', async () => {
@@ -131,9 +192,9 @@ test('game.json says the goal, the place on the shelf and the moving drawing', a
   }
 })
 
-test('a long group goes into even lines of at most five', () => {
+test('a long group goes into lines of four', () => {
   const sizes = n => Screen.wallLines(Array(n).fill({})).map(line => line.length)
-  assert.deepEqual([1, 5, 6, 7, 9, 10, 11, 13].map(sizes), [[1], [5], [3, 3], [4, 3], [5, 4], [5, 5], [4, 4, 3], [5, 4, 4]])
+  assert.deepEqual([0, 1, 4, 5, 11].map(sizes), [[], [1], [4], [4, 1], [4, 4, 3]])
 })
 
 test('eighteen games on the TV: the remote reaches each one, and it is whole on the screen', { timeout: 90_000 }, async t => {
@@ -162,7 +223,7 @@ test('eighteen games on the TV: the remote reaches each one, and it is whole on 
       await page.run(`remote.handleKey({ key: 'Arrow${key}', keyCode: ${{ Left: 37, Up: 38, Right: 39, Down: 40 }[key]} })`)
       return page.run('remote.getFocusKey()')
     }
-    const lines = [EIGHTEEN.slice(0, 5), EIGHTEEN.slice(5, 10), EIGHTEEN.slice(10, 14), EIGHTEEN.slice(14)]
+    const lines = [0, 4, 8, 12, 16].map(at => EIGHTEEN.slice(at, at + 4))
     for (let n = 0; n < 5; n++) await press('Up')
     assert.match(await press('Down'), /^game:/) // Above them is the row of filters.
     for (let n = 0; n < 5; n++) await press('Left')
@@ -186,7 +247,7 @@ test('eighteen games on the TV: the remote reaches each one, and it is whole on 
   }
 })
 
-test('eighteen games on a phone: three beside each other, nothing cut, and big enough for a thumb', { timeout: 60_000 }, async t => {
+test('eighteen games on a phone: two beside each other, nothing cut, and big enough for a thumb', { timeout: 60_000 }, async t => {
   const browser = await openBrowser(t)
   if (!browser) return t.skip('no Chrome here')
   const server = await openShelf(t, { howToMs: HOW_TO_MS })
@@ -196,7 +257,7 @@ test('eighteen games on a phone: three beside each other, nothing cut, and big e
   await page.until(`document.querySelector('.btn-who')?.click() || document.querySelector('.player-bar, .play-shell') !== null`)
   await page.until(`document.querySelectorAll('.phone-wall-tile').length === 18`)
   assert.deepEqual(await page.run(`[...document.querySelectorAll('.phone-wall-tile')].map(tile => tile.dataset.gameId)`), EIGHTEEN)
-  for (const [width, inLine] of [[390, 3], [360, 3], [320, 2]]) {
+  for (const [width, inLine] of [[430, 2], [390, 2], [320, 2]]) {
     await page.send('Emulation.setDeviceMetricsOverride', { width, height: 740, deviceScaleFactor: 1, mobile: true })
     const { first, bad, wide } = await page.run(`(() => {
       const tiles = [...document.querySelectorAll('.phone-wall-tile')]
@@ -236,6 +297,12 @@ test('all games on the TV: two parts, one row of filters, and the try-out first'
   server.addBotPlayer({ name: 'Tasi' })
   const view = server.getRoom().view({ role: 'tv' })
   const page = await openDrawnTv(browser, server, { width: 1280, height: 720 })
+  // What the house has just played comes before the two parts, and isn't in them a second time.
+  const again = view.setup.games.map(game => ({ ...game, ...(['pier', 'sumo'].includes(game.id) && { again: true }) }))
+  await page.run(`show(${JSON.stringify({ ...view, setup: { ...view.setup, games: again.sort((a, b) => Boolean(b.again) - Boolean(a.again)) } })})`)
+  assert.deepEqual(await page.run(`[...document.querySelectorAll('.tv-wall-group')].map(part => [part.querySelector('.tv-wall-group-label').textContent, part.querySelectorAll('.tv-wall-tile').length])`),
+    [['Again?', 2], ['Move: uses the camera', 14], ['Phones: no camera', 17]]) // All there are in the folder, and Lantern Run too.
+  assert.match(await page.run(`document.querySelector('[data-game-id="sumo"]').getAttribute('aria-label')`), /^Crab Sumo, [^,]+, played on phones, 1 to 8 players/)
   const show = chosen => page.run(`show(${JSON.stringify(view)}); show(${JSON.stringify({ ...view, setup: { ...view.setup, chosen } })})`)
   const press = async (...keys) => {
     for (const key of keys) await page.run(`remote.handleKey(${JSON.stringify(key === 'OK' ? { key: 'Enter', keyCode: 13 } : { key: 'Arrow' + key, keyCode: { Left: 37, Up: 38, Right: 39, Down: 40 }[key] })})`)
@@ -258,7 +325,7 @@ test('all games on the TV: two parts, one row of filters, and the try-out first'
       return { text: node.textContent, fits: box.top === all.top && row.scrollWidth <= row.clientWidth && node.scrollWidth <= node.clientWidth, size: parseFloat(getComputedStyle(node).fontSize) }
     })
   })()`)
-  assert.deepEqual(filters, ['All', 'Camera', 'Phones', 'Just me', 'Little kids', 'Teens and adults'].map(text => ({ text, fits: true, size: 24 })))
+  assert.deepEqual(filters, ['All', 'Camera', 'Phones', 'Kids'].map(text => ({ text, fits: true, size: 24 })))
   assert.deepEqual(await page.run(`[...document.querySelectorAll('.tv-wall-tile')].filter(tile => {
     const lines = [tile.querySelector('.tv-wall-count'), tile.querySelector('.tv-wall-reason:not([hidden])')].filter(Boolean)
     return !tile.querySelector(':scope > svg') || lines.some(line => !line.offsetHeight || !line.textContent || line.scrollWidth > line.clientWidth + 1 || parseFloat(getComputedStyle(line).fontSize) < 24)
@@ -267,11 +334,11 @@ test('all games on the TV: two parts, one row of filters, and the try-out first'
   assert.deepEqual([await lines('charades'), await lines('photo')], [['2 to 8'], ['1 to 8', 'Needs photos']], 'too few players is said by the count, and what else is missing below it')
   await show('mix')
   const spoken = id => page.run(`document.querySelector('[data-game-id="${id}"]').getAttribute('aria-label')`)
-  assert.equal(await spoken('mix'), 'Party Mix, chosen, uses the camera, 1 or 2 at a time')
-  assert.match(await spoken('coconut'), /^Coconut Catch, played on phones, 1 to 8 players/)
-  assert.equal(await page.run(`document.querySelector('.tv-action-head').textContent`), 'Party Mix1 or 2 at a time')
+  assert.equal(await spoken('mix'), 'Party Mix, chosen, Copy the move and keep your coconuts!, uses the camera, 1 or 2 at a time')
+  assert.match(await spoken('coconut'), /^Coconut Catch, [^,]+, played on phones, 1 to 8 players/)
+  assert.equal(await page.run(`document.querySelector('.tv-action-head').textContent`), 'Party MixCopy the move and keep your coconuts!')
 
-  // With Play and Settings beside it, as on the TV itself, nothing of how many play is cut.
+  // With Play and Settings beside it, as on the TV itself, nothing of what one does is cut.
   await page.run(`(() => {
     const node = id => document.getElementById(id)
     node('stage').setAttribute('data-mode', 'tv')
@@ -280,10 +347,9 @@ test('all games on the TV: two parts, one row of filters, and the try-out first'
       cornerQrEl: node('corner-qr'), cornerQrCanvas: node('corner-qr-canvas'), cornerQrCode: node('corner-qr-code'),
     }, { onSignal() {} })
   })()`)
-  for (const { id, plays, ok } of view.setup.games) {
+  for (const { id, goal } of view.setup.games) {
     await show(id)
-    const [said, cut] = await page.run(`(head => [document.querySelector('.tv-action-plays').textContent, head.scrollWidth - head.clientWidth])(document.querySelector('.tv-action-head'))`)
-    if (ok) assert.deepEqual([said, cut], [plays, 0], id)
+    assert.deepEqual(await page.run(`(node => [node.textContent, node.scrollWidth - node.clientWidth])(document.querySelector('.tv-action-goal'))`), [goal, 0], id)
   }
   await show('mix')
 
@@ -291,9 +357,8 @@ test('all games on the TV: two parts, one row of filters, and the try-out first'
   assert.equal(await press('Up'), 'filter:all')
   assert.equal(await press('Right'), 'filter:camera')
   assert.equal(await press('Down'), 'game:mix')
-  assert.equal(await press('Right'), 'game:dance')
-  for (const [n, id, has] of [[1, 'camera', game => game.uses === 'camera'], [2, 'phones', game => game.uses === 'phones'], [3, 'alone', game => game.alone],
-    [4, 'little', game => game.group === 'little'], [5, 'grown', game => game.group === 'grown']]) {
+  for (const [n, id, has] of [[1, 'camera', game => game.uses === 'camera'], [2, 'phones', game => game.uses === 'phones'],
+    [3, 'little', game => game.group === 'little']]) {
     while (!(await page.run('remote.getFocusKey()')).startsWith('filter:')) await press('Up')
     await press(...Array(5).fill('Left'), ...Array(n).fill('Right'))
     assert.equal(await press('OK'), 'filter:' + id)
@@ -303,16 +368,16 @@ test('all games on the TV: two parts, one row of filters, and the try-out first'
   }
 
   // It stays, whoever chooses what, and the ring where somebody left it. Play names what's chosen.
-  const grown = games(game => game.group === 'grown')
+  const kids = games(game => game.group === 'little')
   const choose = (chosen, more) => page.run(`show(${JSON.stringify({ ...view, ...more, setup: { ...view.setup, chosen } })})`)
   const now = async () => [await ids(), await page.run(`document.querySelector('.tv-wall-filter[aria-pressed="true"]').textContent`), await page.run('remote.getFocusKey()')]
   await press('Right')
   await choose('golf')
-  assert.deepEqual(await now(), [grown, 'Teens and adults', 'game:' + grown[1]])
+  assert.deepEqual(await now(), [kids, 'Kids', 'game:' + kids[1]])
   assert.ok(await page.run(`[...document.querySelectorAll('.tv-action-bar button')].some(node => node.textContent === 'Play Island Mini Golf')`))
   // A game that is there takes the ring along, as before.
-  await choose(grown[2])
-  assert.equal(await page.run('remote.getFocusKey()'), 'game:' + grown[2])
+  await choose(kids[2])
+  assert.equal(await page.run('remote.getFocusKey()'), 'game:' + kids[2])
 
   // The same after a game, with the ring on the first one there is.
   await choose('golf')
@@ -322,14 +387,14 @@ test('all games on the TV: two parts, one row of filters, and the try-out first'
   await page.run(`show(${JSON.stringify(server.getRoom().view({ role: 'tv' }))})`)
   assert.equal(await page.run(`document.querySelector('.tv-wall-filter')`), null, 'a game is on')
   await choose('golf')
-  assert.deepEqual(await now(), [grown, 'Teens and adults', 'game:' + grown[0]])
-  assert.equal(await page.run(`document.querySelector('.tv-action-title').textContent`), view.setup.games.find(game => game.id === grown[0]).title, 'the bar is about where the ring is')
+  assert.deepEqual(await now(), [kids, 'Kids', 'game:' + kids[0]])
+  assert.equal(await page.run(`document.querySelector('.tv-action-title').textContent`), view.setup.games.find(game => game.id === kids[0]).title, 'the bar is about where the ring is')
 
   // Letters twice as big: still one line with nothing cut, and the row goes along with the ring.
   await page.run(`document.querySelectorAll('.tv-wall-filter').forEach(node => { node.style.fontSize = '48px' })`)
   assert.equal(await page.run(`(row => row.scrollWidth > row.clientWidth)(document.querySelector('.tv-wall-filters'))`), true, 'more than fits')
   await press('Up', ...Array(5).fill('Left'))
-  for (let n = 0; n < 6; n++) {
+  for (let n = 0; n < 4; n++) {
     assert.deepEqual(await page.run(`(() => {
       const row = document.querySelector('.tv-wall-filters')
       const chips = [...row.children]
@@ -349,10 +414,10 @@ test('all games on the TV: two parts, one row of filters, and the try-out first'
   }
 
   // Only a filter that has no game any more gives way to all of them, and a ring on it goes to All.
-  assert.equal(await page.run('remote.getFocusKey()'), 'filter:grown')
+  assert.equal(await page.run('remote.getFocusKey()'), 'filter:little')
   await page.run(`document.querySelector('.tv-wall-filter.is-focused').focus()`)
-  await page.run(`show(${JSON.stringify({ ...view, setup: { ...view.setup, chosen: 'golf', games: view.setup.games.filter(game => game.group !== 'grown') } })})`)
-  assert.deepEqual(await now(), [games(game => game.group !== 'grown'), 'All', 'filter:all'])
+  await page.run(`show(${JSON.stringify({ ...view, setup: { ...view.setup, chosen: 'golf', games: view.setup.games.filter(game => game.group !== 'little') } })})`)
+  assert.deepEqual(await now(), [games(game => game.group !== 'little'), 'All', 'filter:all'])
   assert.equal(await page.run(`document.activeElement.textContent`), 'All')
 })
 
@@ -368,8 +433,8 @@ test('all games on a phone: filters in one line at every size, a spoken name for
   const seen = () => page.run(`[...document.querySelectorAll('.phone-wall-tile')].filter(tile => tile.offsetHeight).map(tile => tile.dataset.gameId)`)
   assert.deepEqual(await page.run(`[...document.querySelectorAll('.phone-wall-group-label')].map(node => node.textContent)`), ['Move: uses the camera', 'Phones: no camera'])
   const spoken = id => page.run(`document.querySelector('[data-game-id="${id}"]').getAttribute('aria-label')`)
-  assert.equal(await spoken('mix'), 'Party Mix, chosen, uses the camera, 1 or 2 at a time')
-  assert.equal(await spoken('charades'), 'Charades, played on phones, 2 to 8 players, 1 more person needed')
+  assert.equal(await spoken('mix'), 'Party Mix, chosen, Copy the move and keep your coconuts!, uses the camera, 1 or 2 at a time')
+  assert.equal(await spoken('charades'), 'Charades, Act the word on your phone. No talking!, played on phones, 2 to 8 players, 1 more person needed')
   const lines = id => page.run(`[...document.querySelectorAll('[data-game-id="${id}"] .phone-wall-plays, [data-game-id="${id}"] .phone-wall-reason')].filter(node => node.offsetHeight).map(node => node.textContent)`)
   assert.deepEqual([await lines('charades'), await lines('photo')], [['2 to 8 players'], ['1 to 8 players', 'Needs photos']], 'too few players is said by the count, and what else is missing below it')
 
@@ -392,15 +457,15 @@ test('all games on a phone: filters in one line at every size, a spoken name for
 
   // With the keyboard: the last one comes out from behind the edge, and Enter shows its games.
   await page.run(`document.querySelector('.phone-filter').focus()`)
-  for (let n = 0; n < 5; n++) await page.key('Tab')
-  assert.equal(await page.run(`document.activeElement.textContent`), 'Teens and adults')
+  for (let n = 0; n < 3; n++) await page.key('Tab')
+  assert.equal(await page.run(`document.activeElement.textContent`), 'Kids')
   await page.key('Enter')
   await page.until(`document.activeElement.getAttribute('aria-pressed') === 'true'`)
-  assert.deepEqual(await seen(), games.filter(game => game.group === 'grown').map(game => game.id))
+  assert.deepEqual(await seen(), games.filter(game => game.group === 'little').map(game => game.id))
   assert.ok(await page.run(`(box => box.left >= 0 && box.right <= innerWidth)(document.activeElement.getBoundingClientRect())`))
   server.addBotPlayer({ name: 'Kiko' })
   await page.until(`document.querySelector('[data-game-id="fake"]').getAttribute('aria-label').endsWith('1 more person needed')`)
-  assert.equal((await seen()).length, 4, 'somebody who comes in changes nothing about it')
+  assert.equal((await seen()).length, games.filter(game => game.group === 'little').length, 'somebody who comes in changes nothing about it')
 
   // Another phone only sees the chosen one, without a heading over it.
   const guest = await browser.page({ width: 320, height: 568, mobile: true, url: `${server.guestUrl}/#${server.getCode()}` })

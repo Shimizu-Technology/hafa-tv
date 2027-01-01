@@ -502,6 +502,7 @@
 
   root.HafaBody.add('bat', {
     title: 'Fruit Bat',
+    names: { 1: [[95, 122]] }, // Under the fruit: what to do stands at the bottom.
     mount: function (tools) { kit = tools; buildSprites() },
     unmount: function () { kit = day = night = island = shore = tree = sprites = flock = null },
     begin: function () { heard = null },

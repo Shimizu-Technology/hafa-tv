@@ -1484,6 +1484,7 @@
 
   var api = {
     title: 'Dance along',
+    names: { 1: [[652, 436]], 2: [[196, 440], [758, 440]] }, // At their feet: the moves that come stand under them.
     music: { songs: SONGS, notesOf: notesOf, createBand: createBand, createPlayer: createPlayer, hertz: hertz },
     moves: { MOVES: MOVES, PLANS: PLANS, poseAt: poseAt, danceAt: danceAt, jointsOf: jointsOf },
     mount: mount,

@@ -20,7 +20,7 @@ import { HOLDER_RE, isHomeAddress } from './passes.mjs'
 import { MAX_SEATS, currentResultsStandings, gameList, isAway, isConnected, shownScore } from './room.mjs'
 import { shownOptions } from './settings.mjs'
 import { GUESTS, PEOPLE } from './people.mjs'
-import { byPlace, factsOf } from './shelf.mjs'
+import { againOf, byPlace, factsOf } from './shelf.mjs'
 import { everyone } from './who.mjs'
 
 export const CONTROL_SOCKET_NAME = 'control.sock'
@@ -207,7 +207,7 @@ function playersOf(state) {
 }
 
 // The whole answer, to a read and to every write. No code, token, prompt, answer or drawing is in it.
-export function buildControlState({ games, settings, packs, room, photos }) {
+export function buildControlState({ games, settings, packs, room, photos, played }) {
   const state = room && room.getState().status !== 'closed' ? room.getState() : null
   return {
     v: 2,
@@ -223,17 +223,18 @@ export function buildControlState({ games, settings, packs, room, photos }) {
     },
     chosen: settings.chosen,
     options: shownOptions(games, settings),
-    games: gameList({ games, packs, players: state?.players ?? [], noPhone: state?.noPhone, remotes: state?.remotes, photos, far: state?.far, house: state?.house }),
+    games: gameList({ games, packs, players: state?.players ?? [], noPhone: state?.noPhone, remotes: state?.remotes, photos, far: state?.far, house: state?.house, played }),
   }
 }
 
 // What the shelf says about each game, and a mark of its picture that changes when the picture does. It's null for the two
 // older games, whose pictures the control page has itself.
-export function buildShelf({ games, pictures }) {
+export function buildShelf({ games, pictures, played }) {
+  const again = againOf(played, games)
   return {
     games: [...games.values()].sort(byPlace).map(game => {
       const svg = pictures.get(game.id)
-      return { id: game.id, ...factsOf(game, MAX_SEATS), picture: svg ? createHash('sha256').update(svg).digest('hex').slice(0, 16) : null }
+      return { id: game.id, ...factsOf(game, MAX_SEATS), again: again.includes(game.id), picture: svg ? createHash('sha256').update(svg).digest('hex').slice(0, 16) : null }
     }),
   }
 }
@@ -373,6 +374,7 @@ const PEOPLE_ROUTES = new Map([
     fields: { person: PERSON, name: isText, avatar: isText, little: value => typeof value === 'boolean' },
     act: (people, body) => people.edit('change', body),
   }],
+  ['/people/medals', { fields: { on: value => typeof value === 'boolean' }, act: (people, { on }) => people.countMedals(on) }],
   ['/people/remove', { fields: { person: PERSON }, act: (people, body) => people.edit('remove', body) }],
 ])
 const PEOPLE_REFUSALS = new Set(['room-full', 'house-full', 'bad-person', 'name-taken', 'unknown-person', 'not-saved'])
@@ -455,6 +457,7 @@ export async function startControlLink({
       packs,
       room: hub.getRoom(),
       photos: getPhotos(),
+      played: hub.played?.(),
     })
   }
 
@@ -510,7 +513,7 @@ export async function startControlLink({
     // The same for what each game is played with and by how many, and for a game's picture: a control page from before
     // doesn't ask.
     if (path === '/shelf' && req.method === 'GET' && !hasIncomingBody(req)) {
-      sendJson(req, res, 200, buildShelf({ games, pictures }), false, CONTROL_MAX_SHELF_BYTES)
+      sendJson(req, res, 200, buildShelf({ games, pictures, played: hub.played?.() }), false, CONTROL_MAX_SHELF_BYTES)
       return
     }
     if (path.startsWith('/picture/') && req.method === 'GET' && !hasIncomingBody(req)) {

@@ -152,8 +152,8 @@ test('TV helpers: 2 & 12 games order, v1/v2 signals, roomFullCopy, no-points res
   assert.deepEqual(parts.map(part => part.heading), ['Move: uses the camera', 'Phones: no camera'])
   assert.deepEqual(parts.map(part => part.games.map(g => g.id)), [['canoe', 'photo'], ['year', 'coconut', 'match', 'sumo', 'splash', 'draw', 'charades', 'fake', 'imposter', 'likely']])
   assert.deepEqual(Screen.filtersOf(twelve.games).map(filter => [filter.label, twelve.games.filter(filter.has).length]),
-    [['All', 12], ['Camera', 2], ['Phones', 10], ['Just me', 1], ['Little kids', 3], ['Teens and adults', 4]])
-  assert.deepEqual(Screen.filtersOf(two.games).map(filter => filter.label), ['All', 'Phones', 'Little kids'], 'none without a game')
+    [['All', 12], ['Camera', 2], ['Phones', 10], ['Kids', 3]])
+  assert.deepEqual(Screen.filtersOf(two.games).map(filter => filter.label), ['All', 'Phones', 'Kids'], 'none without a game')
   assert.equal(Screen.signalForChoose(twelve, 'splash'), 'Choose splash')
   assert.equal(Screen.signalForOption(twelve, 'splash', 'speed', 'gentle'), 'Set splash speed gentle')
   assert.equal(Screen.signalForStart(twelve, 'splash'), 'Start splash')
@@ -695,6 +695,8 @@ test('real fixture server TV layout & invariants (720p & 1080p): QR size + full 
         if (cs.display === 'none' || cs.visibility === 'hidden' || Number(cs.opacity) === 0) continue
         const r = el.getBoundingClientRect()
         if (r.width === 0 || r.height === 0) continue
+        const wall = el.closest('.tv-wall-window') // What's below its edge is for when it has moved.
+        if (wall && r.top >= wall.getBoundingClientRect().bottom) continue
         if (parseFloat(cs.fontSize) < 23.5) badText.push({ text: n.nodeValue.trim().slice(0, 20), fs: cs.fontSize })
         if (r.left < minX || r.right > maxX || r.top < minY || r.bottom > maxY) badBounds.push(n.nodeValue.trim().slice(0, 20))
       }
@@ -789,12 +791,12 @@ test('real fixture server TV layout & invariants (720p & 1080p): QR size + full 
 
       // Real-server 8-player colour stability: 8 players join -> 8 unique slots 0..7; 1 leaves & 1 joins ->
       // no two share a colour and nobody else's colour changes in lobby, in a game, and in results!
-      const readColors = async (rowSel, barSel) => page.run(`(() => Object.fromEntries(
+      const readColors = async (rowSel, barSel, where = 'backgroundColor') => page.run(`(() => Object.fromEntries(
         [...document.querySelectorAll(${JSON.stringify(rowSel)})].map(el => [
           el.getAttribute('data-player-id'),
           {
             slot: Number(el.getAttribute('data-color-slot')),
-            bg: getComputedStyle(el.querySelector(${JSON.stringify(barSel)})).backgroundColor,
+            bg: getComputedStyle(el.querySelector(${JSON.stringify(barSel)}))[${JSON.stringify(where)}],
           }
         ])
       ))()`)
@@ -843,7 +845,7 @@ test('real fixture server TV layout & invariants (720p & 1080p): QR size + full 
       server.advanceTime(15_000)
       await page.until(`document.querySelectorAll('.standing-row').length === 8`)
       assert.equal(await page.run(`document.querySelectorAll('.standing-crown').length`), 0, 'host crown must not appear in results')
-      const resultsColors = await readColors('.standing-row', '.standing-color')
+      const resultsColors = await readColors('.standing-row', '.standing-disc', 'borderTopColor')
       assert.deepEqual(resultsColors, lobbyAfter, 'results colours must match lobby and in-game colours exactly')
       assert.equal(await page.run(`document.body.innerText.includes('Take turns!')`), false, 'no Take turns! in results')
 
@@ -856,7 +858,7 @@ test('real fixture server TV layout & invariants (720p & 1080p): QR size + full 
       assert.equal(await page.run(`document.body.innerText.includes('Take turns!')`), false, 'no Take turns! even at 8/8 in results')
 
       // No-points game (Who's Most Likely To) with 8 players + 40-char titles + longest names at 1280x720:
-      // prize title (.standing-note) is the biggest bold gold text in each row, zero cut names/titles, inside 5% safe zone!
+      // prize title (.standing-note) is the biggest bold light text in each row, zero cut names/titles, inside 5% safe zone!
       server.hub.dispatch({ type: 'choose', game: 'likely' })
       server.hub.dispatch({ type: 'operator-start', game: 'likely', stage: server.getRoom().getState().stageNumber })
       server.advanceTime(15_000)
@@ -893,8 +895,8 @@ test('real fixture server TV layout & invariants (720p & 1080p): QR size + full 
         }
       })()`)
       assert.ok(npCheck.noteFs > npCheck.nameFs && npCheck.nameFs >= 24, `prize title (${npCheck.noteFs}px) must be larger than name (${npCheck.nameFs}px >= 24px)`)
-      assert.equal(npCheck.noteColor, 'rgb(255, 209, 59)')
-      assert.ok(npCheck.noteWeight >= 800)
+      assert.equal(npCheck.noteColor, 'rgb(255, 214, 142)')
+      assert.ok(npCheck.noteWeight >= 700)
       assert.equal(npCheck.noteAboveName, true)
       assert.equal(npCheck.cutNames, 0)
       assert.equal(npCheck.cutNotes, 0)

@@ -320,6 +320,7 @@
 
   root.HafaBody.add('shapes', {
     title: 'Make the shape',
+    names: { 1: [[480, 440]], 2: [[245, 440], [606, 440]] }, // Over the plate with the shape's name.
     mount: function (tools) {
       kit = tools
       wallCanvas = kit.art.newCanvas(BUFFER_WIDTH, 540)

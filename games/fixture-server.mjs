@@ -37,6 +37,7 @@ export async function startFixtureServer({
   photos,
   howToMs = 0,
   sharedPeer = null, // The address phones over Tailscale have. Not known: nobody is at home for the camera.
+  played = null, // What this house plays: {}, or as in shelf.mjs. null: nobody keeps it.
   cameraFile, // Where the house's camera stays: createCameraFile(). Without, it's forgotten with the server.
   cameraAssets = [], // What camera/assets.mjs loads. Without: no camera page, as on a server without the body model.
 } = {}) {
@@ -62,7 +63,7 @@ export async function startFixtureServer({
 
   let lastRoom = null
   function makeRoomAndMeta() {
-    const room = createRoom({ now: nowMs(), random, packs, avatars, modules, used: lastRoom?.getState().used, photos, howToMs })
+    const room = createRoom({ now: nowMs(), random, packs, avatars, modules, used: lastRoom?.getState().used, photos, howToMs, played: lastRoom?.getState().played ?? played })
     lastRoom = room
     const code = room.getState().code
     const address = `${guestUrl}/`

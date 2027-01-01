@@ -75,7 +75,7 @@ test('with the remote alone: choose a game, play it, go on between rounds, chang
     await pause(40)
   }
   await room.at('results')
-  assert.deepEqual(await room.shown('.results-actions button'), ['Back to photos', 'Play again', 'Another game'])
+  assert.deepEqual(await room.shown('.results-actions button'), ['Play again', 'Another game', 'Back to photos'])
   assert.doesNotMatch(await room.text('#screen-root'), /Everybody left/)
   await pause(GUARD)
   await room.shot('tv-results')

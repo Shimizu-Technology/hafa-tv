@@ -316,6 +316,7 @@ test('every address across every kind of person: signed out, waiting, removed, e
     '/api/games/people/guest': { method: 'POST', body: {}, who: 'games', status: [503] },
     '/api/games/people/add': { method: 'POST', body: { name: 'Kai', little: false }, who: 'games', status: [503] },
     '/api/games/people/change': { method: 'POST', body: { person: 'h0', name: 'Kai', avatar: 'avatar-01', little: false }, who: 'games', status: [503] },
+    '/api/games/people/medals': { method: 'POST', body: { on: false }, who: 'games', status: [503] },
     '/api/games/people/remove': { method: 'POST', body: { person: 'h0' }, who: 'games', status: [503] },
     '/api/games/camera': { method: 'GET', who: 'games', status: [200] },
     '/api/games/camera/code': { method: 'POST', body: { of: null }, who: 'games', status: [503] },

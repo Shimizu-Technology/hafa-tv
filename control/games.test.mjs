@@ -868,7 +868,7 @@ test('what each game is played with, by how many and its picture come from the g
     catalog: ['coconut', 'match', 'sumo', 'kites', 'broken'].map(id => [id, 'Game ' + id, 'everyone', phones.min, phones.max, phones.options]),
     // The same picture as here, an older game without one there, another picture, a new game, and one that isn't a plain drawing.
     shelf: [
-      about('coconut', icons.get('coconut')), about('match', null, { alone: false, later: 'more to say' }), about('sumo', drawing),
+      about('coconut', icons.get('coconut'), { goal: 'Crack the coconuts!' }), about('match', null, { alone: false, later: 'more to say' }), about('sumo', drawing),
       about('kites', drawing, { uses: 'camera', count: '1 or 2', plays: '1 or 2 at a time' }), about('broken', drawing + '<script/>')
     ],
     pictures: { sumo: drawing, kites: drawing, broken: drawing + '<script/>' }
@@ -883,8 +883,13 @@ test('what each game is played with, by how many and its picture come from the g
   t.after(() => control.close())
   const f = client(control)
   const look = async () => {
-    await delay(5)
-    return Object.fromEntries((await f.http('/api/games', { cookie: owner.browser })).data.state.games.map(game => [game.id, game]))
+    // Right after the clock jumps, what it knew is too old to say, until the next answer.
+    for (const end = performance.now() + 5_000; performance.now() < end;) {
+      await delay(5)
+      const { state } = (await f.http('/api/games', { cookie: owner.browser })).data
+      if (state) return Object.fromEntries(state.games.map(game => [game.id, game]))
+    }
+    assert.fail('never came: the state of the games')
   }
   const asked = path => srv.calls.filter(call => call.path === path).length
 
@@ -897,7 +902,7 @@ test('what each game is played with, by how many and its picture come from the g
     assert.fail('never came: ' + what)
   }
   const first = await lookFor('what it says about each game', games => games.coconut.uses)
-  assert.deepEqual(first.coconut, { id: 'coconut', title: 'Game coconut', group: 'everyone', min: 1, max: 8, ok: false, why: 'players', uses: 'phones', plays: '1 to 8 players', alone: true, picture: '/game-icons/coconut.svg' })
+  assert.deepEqual(first.coconut, { id: 'coconut', title: 'Game coconut', group: 'everyone', min: 1, max: 8, ok: false, why: 'players', uses: 'phones', plays: '1 to 8 players', alone: true, goal: 'Crack the coconuts!', again: false, picture: '/game-icons/coconut.svg' })
   assert.deepEqual([first.match.picture, first.match.alone, first.kites.uses, first.kites.plays], ['/game-icons/match.svg', false, 'camera', '1 or 2 at a time'])
 
   // The new pictures are on their way. A drawing that isn't plain never gets to a page.
@@ -916,6 +921,14 @@ test('what each game is played with, by how many and its picture come from the g
   srvOptions.shelf[3].plays = '1 to 6, take turns'
   await lookFor('the next shelf', ({ kites }) => kites.plays === '1 to 6, take turns')
   assert.deepEqual(['/shelf', '/picture/kites'].map(asked), [2, 1])
+  assert.deepEqual([(await look()).kites.goal, (await look()).kites.again], ['', false], 'an older game server says neither')
+
+  // Kites has begun, so it comes first now. Nobody waits a minute for the words above it.
+  srvOptions.shelf[3].again = true
+  srv.games.list.unshift(...srv.games.list.splice(3, 1))
+  const again = await lookFor('the next shelf, at once', ({ kites }) => kites.again)
+  assert.equal(Object.keys(again)[0], 'kites')
+  assert.equal(asked('/shelf'), 3)
 })
 
 // A client alone, on a game server with these games on its shelf. `later()` is when it asks about them again.
@@ -980,6 +993,21 @@ test('the state and every command go on while the shelf or a picture gets no ans
   f.later()
   await f.until('the picture that failed', async () => (await f.addresses()).kites === addressOf('kites', pictures.kites))
   assert.equal(f.asked('/picture/reef'), 1)
+})
+
+test('the first game a house ever starts is under “Again?” at once, also when it was the first on the list already', { timeout: 20_000 }, async t => {
+  const f = await shelfClient(t, { kites: drawn(1), reef: drawn(2) })
+  const again = async () => (await f.games.readState()).state.games.filter(game => game.again).map(({ id }) => id)
+  await f.until('what it says about each game', async () => (await f.games.readState()).state.games[0].uses)
+  f.srv.games.openRoom()
+  await f.until('the room', async () => (await f.games.readState()).state.room)
+  assert.deepEqual([await again(), f.asked('/shelf')], [[], 1], 'a room alone is no game')
+
+  Object.assign(f.srv.games.room, { status: 'playing', game: 'kites' })
+  f.shelf[0].again = true
+  await f.until('the game above the others', async () => (await again()).join() === 'kites')
+  for (let i = 0; i < 20; i++) await f.games.readState()
+  assert.equal(f.asked('/shelf'), 2, 'asked once for it')
 })
 
 test('only a drawing with something in it and the very mark the shelf names is used, and the own one until it is here', { timeout: 20_000 }, async t => {
@@ -1661,14 +1689,14 @@ test('the camera: an older game server has none, a house without games neither, 
 test('the people of the house: whoever may run games sees them and says who is in, nobody else does, and no name is written down', async t => {
   const { srv, f, control, config, owner, member, other, lines } = await farHouse(t)
   const kai = { person: 'h0', name: 'Kaimana', avatar: 'avatar-01', colorSlot: 0, little: false, in: true, last: false }
-  const at = { off: false, people: [kai], guests: ['g0'] }
+  const at = { off: false, people: [kai], guests: ['g0'], medals: true }
   srv.setHandler(({ path }, res) => path.startsWith('/people') && (sendJson(res, 200, at), true))
   const look = who => delay(5).then(() => f.http('/api/games/people', { cookie: who.browser }))
   const post = (command, body, who, headers) => f.post('/api/games/people/' + command, body, who.browser, headers)
   for (const who of [owner, member]) assert.deepEqual((await look(who)).data, at)
   const commands = {
     in: { person: 'h0' }, out: { person: 'g0' }, guest: {}, add: { name: 'Leilani', little: true },
-    change: { person: 'h0', name: 'Leilani', avatar: 'avatar-02', little: false }, remove: { person: 'h0' },
+    change: { person: 'h0', name: 'Leilani', avatar: 'avatar-02', little: false }, remove: { person: 'h0' }, medals: { on: false },
   }
   const posted = () => srv.calls.filter(({ method, path }) => method === 'POST' && path.startsWith('/people')).length
   for (const [command, body] of Object.entries(commands)) {
@@ -1697,8 +1725,10 @@ test('the people of the house: an older game server has none, and a wrong answer
   srv.setHandler(({ path }, res) => path.startsWith('/people') && (sendJson(res, 400, { error: 'bad-request' }), true))
   assert.deepEqual((await look()).data, { off: true })
   const kai = { person: 'h0', name: 'Kai', avatar: 'avatar-01', colorSlot: 0, little: false, in: true, last: false }
+  srv.setHandler(({ path }, res) => path.startsWith('/people') && (sendJson(res, 200, { off: false, people: [kai], guests: [] }), true))
+  assert.equal((await f.post('/api/games/people/guest', {}, member.browser)).data.medals, null, 'one that counts no medals')
   for (const wrong of [{}, { off: false }, { off: false, people: [{ ...kai, person: 'x' }], guests: [] }, { off: false, people: [{ ...kai, secret: 1 }], guests: [] },
-    { off: false, people: [], guests: ['h0'] }, { off: false, people: [kai, kai], guests: [] }]) {
+    { off: false, people: [], guests: [], medals: 1 }, { off: false, people: [], guests: ['h0'] }, { off: false, people: [kai, kai], guests: [] }]) {
     srv.setHandler(({ path }, res) => path.startsWith('/people') && (sendJson(res, 200, wrong), true))
     const { status, data } = await f.post('/api/games/people/guest', {}, member.browser)
     assert.ok(status >= 500 && !JSON.stringify(data).includes('Kai'), JSON.stringify(wrong))
