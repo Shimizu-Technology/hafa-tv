@@ -192,6 +192,11 @@ const farCommand = command => ({
   act: ({ prepared, games, recheck }, signal) => games.sendFar(command, prepared, { signal, recheck })
 })
 
+const peopleCommand = command => ({
+  ...write('games', ({ data, store }) => store.preparePeople(command, data)),
+  act: ({ prepared, games, recheck }, signal) => games.sendPeople(command, prepared, { signal, recheck })
+})
+
 const readPhotoUpload = (chunks, onCleanup, signal, identity, readUpload) =>
   readUpload(chunks, onCleanup, signal, identity)
 
@@ -224,6 +229,7 @@ export const controlRoutes = new Map(Object.entries({
   '/albums.js': readCode('albums.js', 'text/javascript; charset=utf-8'),
   '/albums-look.js': readCode('albums-look.js', 'text/javascript; charset=utf-8'),
   '/camera-row.js': readCode('camera-row.js', 'text/javascript; charset=utf-8'),
+  '/house-people.js': readCode('house-people.js', 'text/javascript; charset=utf-8'),
   '/far-evening.js': readCode('far-evening.js', 'text/javascript; charset=utf-8'),
   '/games-page.js': readCode('games-page.js', 'text/javascript; charset=utf-8'),
   '/tap-guard.js': readCode('tap-guard.js', 'text/javascript; charset=utf-8'),
@@ -592,6 +598,17 @@ export const controlRoutes = new Map(Object.entries({
     ...write('games', ({ data, identity, store }) => store.prepareCameraRemove(data, identity)),
     act: ({ prepared, games, recheck }, signal) => games.removeCamera(prepared, { signal, recheck })
   },
+  // The people of the house (games/people.mjs), and who's in tonight.
+  '/api/games/people': {
+    ...read('games', ({ acted }) => acted),
+    act: ({ games, recheck }, signal) => games.readPeople({ signal, recheck })
+  },
+  '/api/games/people/in': peopleCommand('in'),
+  '/api/games/people/out': peopleCommand('out'),
+  '/api/games/people/guest': peopleCommand('guest'),
+  '/api/games/people/add': peopleCommand('add'),
+  '/api/games/people/change': peopleCommand('change'),
+  '/api/games/people/remove': peopleCommand('remove'),
   // Whoever may start games hears that an evening is open and until when. The rest never leaves here for them.
   '/api/games/far': {
     ...read('games', ({ acted, identity }) => can(identity, 'owner') ? acted : { phase: acted.phase, msLeft: acted.msLeft }),

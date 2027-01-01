@@ -10,10 +10,11 @@ import { copy } from './shapes.mjs'
 const gameOf = state => state.games.get(state.game?.kind ?? state.lastResult?.game) ?? null
 const FRAME = /^\{"r":\d+,"t":\d+,"f":\[[-+\d.,e[\]]*\]\}$/
 
-// Whose name may leave: their own, of everybody who's far away. Of those at home only when it's said for this evening.
+// Whose name may leave: their own, of everybody who's far away. Of those at home only when it's said for this evening, and
+// never one from the list of the house: nobody said that for somebody else.
 export const nameFor = (state, showNames) => id => {
   const seat = state.players.find(player => player.id === id)
-  return seat && (showNames || isFar(seat)) ? seat.name : null
+  return seat && ((showNames && !seat.person) || isFar(seat)) ? seat.name : null
 }
 
 // around: the shape for every stage. results: what comes with it in the results. part: the game's own.

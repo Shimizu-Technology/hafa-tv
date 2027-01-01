@@ -146,11 +146,13 @@ function rest() {
   const { role, cleared, line, last, camera, cameraId, lost, actorId } = view
   const mine = role === 'thumb'
   const byCamera = camera || cameraId !== null // The house's own has no player.
+  // Everybody has their turn, whoever's phone it is.
+  const next = mine && view.next ? view.next[0] : null
   const buttons = []
-  if (!last && !lost && (byCamera || mine)) buttons.push(sender('Run again', 'btn-primary pier-big', 'again'))
+  if (!last && !lost && (byCamera || mine)) buttons.push(sender(next ? `${nameOf(next)}\u2019s turn` : 'Run again', 'btn-primary pier-big', 'again'))
   if (!last && (!byCamera || lost) && !mine) buttons.push(sender('My turn!', 'btn-primary pier-big', 'thumb'))
   const again = lost && !last ? [sender('Choose the camera again', 'btn-secondary pier-small', 'camera', { on: 'no' })] : []
-  const who = mine ? 'You' : actorId ? nameOf(actorId) : null
+  const who = actorId && actorId !== view.you.id ? nameOf(actorId) : null
   page('rest', {
     title: cleared === null ? 'Ready for a run?' : `${cleared} cleared!`,
     words: last ? 'That was the last run.' : line ?? '',
@@ -158,7 +160,7 @@ function rest() {
     buttons: [...buttons, ...again],
   })
   parts.buttons = buttons // These wait for the breath.
-  if (who && cleared !== null && !mine) parts.words.textContent = `${who}: ${line}`
+  if (who && cleared !== null) parts.words.textContent = `${who}: ${line}`
   if (lost && !last) parts.box.append(ctx.el('p', 'pier-more', 'The camera is away. Is its screen still on?'))
   else if (camera && !last) parts.box.append(ctx.el('p', 'pier-more', 'Or both arms up, in front of the TV'))
 }
@@ -290,7 +292,7 @@ function refresh() {
   if (view.step !== 'camera') another = false
   // Only what this page is about makes it new: somebody who comes or goes changes nothing under a thumb.
   if (view.role === 'camera' && !(view.step === 'rest' && view.last)) void closeCamera()
-  const next = JSON.stringify([view.stageNumber, view.step, view.role, view.cameraId, view.off, view.last, view.lost, view.cleared, slot, view.you.isHost, ['camera', 'meet'].includes(view.step) ? view.house : null, view.step === 'camera' ? hasCamera : null, another])
+  const next = JSON.stringify([view.stageNumber, view.step, view.role, view.cameraId, view.off, view.last, view.lost, view.cleared, view.next?.[0], slot, view.you.isHost, ['camera', 'meet'].includes(view.step) ? view.house : null, view.step === 'camera' ? hasCamera : null, another])
   if (next !== key) {
     key = next
     build()

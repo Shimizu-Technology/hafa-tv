@@ -66,6 +66,11 @@
 // A game with `"points": false` in game.json has no points and no places: returning either is an error, every
 // `score` and `place` that leaves the server is null, and the results show the notes in the order people sit.
 //
+// In front of a camera a seat has three more: `person` is true for somebody of the house or a guest who said that they're in,
+// `phone` when they have one here, and `remote` for a phone that's nobody's: it may be the camera and plays nothing. With at least
+// one `person` in, the rules give everybody their turns (games/turns.mjs), and may end with places there too: such a
+// standing has its `score`, what they reached.
+//
 // `seats` is [{ id, colorSlot, connected, away, little, crown }], everyone in the room in the order they joined,
 // and `player` is one of them. An id never changes and is never given to anyone else. `colorSlot`, 0 to 7, is
 // the player's colour: theirs until they leave, and different for everyone in the room. A place in `seats`
@@ -99,6 +104,7 @@ import { cleanText } from './packs.mjs'
 import { computeStandings } from './scoring.mjs'
 import { endGameToResults, newStage } from './stages.mjs'
 import { howMany } from './standstill.mjs'
+import { everyone, inTurn, phonesOf, sidesOf } from './who.mjs'
 
 export const MAX_VIEW_BYTES = 6 * 1024
 export const MAX_REPLY_BYTES = 512
@@ -211,8 +217,10 @@ export function moduleGame({ manifest, rules, data = {}, year = yearNow }) {
     away: player.away,
     little: Boolean(player.little),
     crown: player.id === hostId,
+    ...(hasCamera ? { person: Boolean(player.person), remote: player.remote === true, phone: player.tokenHash !== null } : {}),
   })
-  const seatsOf = state => Object.freeze(state.players.map(player => seatOf(player, state.hostId)))
+  const seated = state => (hasCamera ? [...inTurn(state, sidesOf(state, { id })), ...state.remotes] : state.players)
+  const seatsOf = state => Object.freeze(seated(state).map(player => seatOf(player, state.hostId)))
   const photosFor = state => (withPhotos ? { photos: state.photos, year: year() } : {})
   const inFront = { inFront: hasCamera }
 
@@ -244,24 +252,28 @@ export function moduleGame({ manifest, rules, data = {}, year = yearNow }) {
     return due === null ? null : Math.max(0, due - now)
   }
 
+  // What somebody reached in front of the camera.
+  const isReached = score => hasCamera && Number.isInteger(score) && score >= 0
+
   function end(state, reason, message, events, { moment = null, standings: given = null } = {}) {
     if (given !== null && new Set(given.map(entry => entry.id)).size < given.length) {
       throw new TypeError(`${id}: standings name a player twice`)
     }
-    const byPoints = computeStandings(state.players, state.hostId)
+    const players = hasCamera ? everyone(state) : state.players
+    const byPoints = computeStandings(players, state.hostId)
       .map(entry => (hasPoints ? entry : { ...entry, place: null, score: null }))
     let standings = byPoints
     if (given !== null) {
-      const listed = given.flatMap(({ id: seat, place = null, note = null }) => {
+      const listed = given.flatMap(({ id: seat, place = null, note = null, score = null }) => {
         if (place !== null && !(Number.isInteger(place) && place >= 1)) throw new TypeError(`${id}: a place is 1 or more, or null`)
-        if (place !== null && !hasPoints) throw new TypeError(`${id}: a game without points has no places`)
+        if (place !== null && !hasPoints && !isReached(score)) throw new TypeError(`${id}: a game without points has no places`)
         const entry = byPoints.find(other => other.id === seat)
-        return entry ? [{ ...entry, place, ...(note === null ? {} : { note: shortText(note) }) }] : []
+        return entry ? [{ ...entry, place, ...(hasPoints || place === null ? {} : { score }), ...(note === null ? {} : { note: shortText(note) }) }] : []
       })
       const rest = byPoints.filter(entry => !listed.some(other => other.id === entry.id))
       standings = [...listed, ...rest.map(entry => ({ ...entry, place: null }))]
     }
-    if (!hasPoints) standings = state.players.map(player => standings.find(entry => entry.id === player.id))
+    if (!hasPoints && !standings.some(({ place }) => place !== null)) standings = players.map(player => standings.find(entry => entry.id === player.id))
     return endGameToResults(state, reason, message, events, {
       title,
       standings,
@@ -337,7 +349,7 @@ export function moduleGame({ manifest, rules, data = {}, year = yearNow }) {
     // The clock and every screen must work with the new state before it counts.
     dueAt(next.game.state)
     tvPanel(next, now)
-    for (const player of next.players) phonePanel(next, player, now)
+    for (const player of hasCamera ? phonesOf(next) : next.players) phonePanel(next, player, now)
     return next
   }
 
@@ -345,7 +357,7 @@ export function moduleGame({ manifest, rules, data = {}, year = yearNow }) {
     if (change === 'back' && !player.away) return state
     const gone = change === 'left' || change === 'removed'
     if (gone && howMany(inFront, state, () => true) < min) return tooFew(state, events)
-    const current = state.players.find(other => other.id === player.id) ?? player
+    const current = everyone(state).find(other => other.id === player.id) ?? player
     return apply(state, rules.seat(state.game.state, {
       seats: seatsOf(state),
       player: seatOf(current, state.hostId),

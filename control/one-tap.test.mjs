@@ -97,6 +97,9 @@ test('a family phone taps a game and Play, is in it on the TV, looks at Hafa TV 
   assert.equal(seat().hostId, player.id)
 
   await phone.tap('Play Canoe Race')
+  await phone.until(says('Who’s playing?'))
+  await pause(300) // With the 300 in tap(): a second tap on Play isn't one on Start.
+  await phone.tap('Start')
   await phone.until(`document.querySelector('#app').dataset.screen === 'panel'`) // Straight to its own first screen.
   assert.equal(seat().game.kind, 'canoe')
   assert.deepEqual([seat().hostId, seat().players.map(({ id, connected }) => [id, connected])], [player.id, [[player.id, true]]])
@@ -361,6 +364,13 @@ test('the evening belongs to the living room: the phone goes, the camera game go
   await fits(phone, 'family-question', 'dialog')
   assert.deepEqual([seat().game.kind, seat().pause], [first, null])
   await phone.tap('[data-control="games-switch-confirm"]')
+  // The TV shows who plays first, and the same button as always starts it, here or there.
+  await tv.until(says('playing?'))
+  assert.equal(seat().status, 'lobby')
+  await phone.until(says('Pier Run is next'))
+  await pause(600)
+  await shot(phone, 'family-after-the-question')
+  await phone.tap(PLAY)
   await it(() => seat().game?.kind === 'pier' && step() === 'meet', 'the other game, and the camera with it')
   assert.ok(await phone.run(`location.pathname === '/games'`), 'nobody needs this phone in the game, so it stays the remote')
   await tv.until(says('Run 1 of'))
