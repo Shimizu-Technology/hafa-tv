@@ -35,8 +35,7 @@ const START_MS = 60_000 // Only against hanging: a busy runner may need more tha
 const STOPS = ['SIGTERM', 'SIGINT']
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms))
 
-export async function openBrowser(t, { args = [], gpu = false } = {}) {
-  const chrome = findChrome(gpu)
+export async function openBrowser(t, { args = [], gpu = false, chrome = findChrome(gpu) } = {}) {
   if (!chrome) return null
   const profile = mkdtempSync(join(tmpdir(), 'hafa-browser-'))
   const child = spawn(chrome, ['--headless=new', '--no-sandbox', ...(gpu ? [] : ['--disable-gpu']), ...(process.env.HAFA_SOUND === 'on' ? [] : ['--mute-audio']), '--no-first-run',
