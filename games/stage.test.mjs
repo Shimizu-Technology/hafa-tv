@@ -74,6 +74,8 @@ test('Chromium 87 video stats use the track jitter counters and detect software 
   assert.equal(wire.jitterSource({}, track), track)
   const inbound = { jitterBufferDelay: 0.2, jitterBufferEmittedCount: 12 }
   assert.equal(wire.jitterSource(inbound, track), inbound)
+  assert.match(wire.startFast('a=rtpmap:102 H264/90000\r\na=fmtp:102 packetization-mode=1;profile-level-id=42e01f\r\na=mid:0\r\n'),
+    /profile-level-id=42e01f;x-google-start-bitrate=6000;x-google-min-bitrate=3000\r\na=mid:0\r\n$/)
   assert.equal(wire.hardware({ decoderImplementation: 'ExternalDecoder' }, 'decoder'), 'yes')
   assert.equal(wire.hardware({
     decoderImplementation: 'FFmpeg (fallback from: ExternalDecoder)', powerEfficientDecoder: true,

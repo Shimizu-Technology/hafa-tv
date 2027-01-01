@@ -224,7 +224,7 @@
     configure(next.height)
     next.warmAt = at + WARM_MS
     const params = sender.getParameters()
-    params.degradationPreference = 'maintain-framerate'
+    params.degradationPreference = 'maintain-resolution' // At home there's room for it. Smaller pictures would hide that there isn't.
     params.encodings[0].maxBitrate = next.rate * 1000000
     params.encodings[0].maxFramerate = 60
     // serialize changes by phase, and fail this check if the encoder cannot accept the requested cap
@@ -384,7 +384,7 @@
     while (!closed && performance.now() < endAt) {
       const answer = await wire.json(key + '/answer')
       if (answer.sdp) {
-        await pc.setRemoteDescription({ type: 'answer', sdp: answer.sdp })
+        await pc.setRemoteDescription({ type: 'answer', sdp: wire.startFast(answer.sdp) })
         return
       }
       await new Promise(resolve => setTimeout(resolve, 130))
