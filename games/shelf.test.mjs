@@ -1,5 +1,6 @@
 // The shelf with more games than fit on one screen, and the moment before a game, both from game.json alone.
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { startFixtureServer } from './fixture-server.mjs'
@@ -10,8 +11,18 @@ import { createGames } from './registry.mjs'
 import { MAX_SEATS } from './room.mjs'
 import { defaultSettings } from './settings.mjs'
 import { HOW_TO_MOVES, byPlace, factsOf, howToPictures } from './shelf.mjs'
-import { openBrowser } from './test-browser.mjs'
+import { openBrowser as startBrowser } from './test-browser.mjs'
 import { SIX_MORE, openDrawnTv, writeTestGames } from './test-games.mjs'
+
+async function openBrowser(t) {
+  const browser = await startBrowser(t)
+  if (browser && process.env.HAFA_TEST_LIFECYCLE) {
+    for (const [pid, reason] of [[process.pid, 'Games shelf fixture'], [browser.pid, 'Games shelf headless Chromium']]) {
+      execFileSync('dev-lifecycle', ['claim', 'process', String(pid), '--session', process.env.HAFA_TEST_LIFECYCLE, '--reason', reason])
+    }
+  }
+  return browser
+}
 
 const EIGHTEEN = [
   'coconut', 'match', 'splash', 'kites',
@@ -43,6 +54,7 @@ test('every screen gets the games by group, then by their own number, and then b
 // Every game in the repo, in the order of the shelf: what it's played with, for how many, and whether it's fun alone.
 // Whoever adds a game says it in its game.json, and here once more, after a look at what really happens in the game.
 const FACTS = `
+lantern    camera  1 or 2 at a time    alone
 mix        camera  1 or 2 at a time    alone
 dance      camera  1 or 2 at a time    alone
 splat      camera  1 or 2 at a time    alone
@@ -83,7 +95,7 @@ test('every game says what it is played with and by how many, and has a picture'
   const line = ({ id, uses, plays, alone }) => [id.padEnd(10), uses.padEnd(7), plays.padEnd(19), alone ? 'alone' : ''].join(' ').trimEnd()
   assert.equal('\n' + games.map(game => line({ id: game.id, ...factsOf(game, MAX_SEATS) }) + '\n').join(''), FACTS)
   const all = createGames({ modules })
-  assert.deepEqual([defaultSettings(all, { hasCamera: true }).chosen, defaultSettings(all).chosen], ['mix', 'match'], 'where the remote begins, with a camera in the house and without')
+  assert.deepEqual([defaultSettings(all, { hasCamera: true }).chosen, defaultSettings(all).chosen], ['lantern', 'match'], 'where the remote begins, with a camera in the house and without')
   for (const { manifest: { id, icon }, files } of modules) assert.ok(files.phone.has(`/games/${id}/${icon}`) && files.tv.has(`/games/${id}/${icon}`), id)
 })
 
@@ -217,7 +229,7 @@ async function openAll(t) {
   return { browser, server }
 }
 
-test('all games on the TV: two parts, one row of filters, and Party Mix one press away', { timeout: 60_000 }, async t => {
+test('all games on the TV: two parts, one row of filters, and the try-out first', { timeout: 60_000 }, async t => {
   const all = await openAll(t)
   if (!all) return
   const { browser, server } = all
@@ -232,7 +244,7 @@ test('all games on the TV: two parts, one row of filters, and Party Mix one pres
   const ids = () => page.run(`[...document.querySelectorAll('.tv-wall-tile')].map(tile => tile.dataset.gameId)`)
   const games = has => view.setup.games.filter(has).map(game => game.id)
   await show('mix')
-  assert.equal(await page.run('remote.getFocusKey()'), 'game:mix', 'the first game of the shelf, where the ring begins')
+  assert.equal(await page.run('remote.getFocusKey()'), 'game:mix', 'an explicit choice keeps focus even when it is not first')
   assert.deepEqual(await ids(), games(() => true))
   assert.deepEqual(await page.run(`[...document.querySelectorAll('.tv-wall-group-label')].map(node => [node.textContent, node.querySelectorAll('svg').length])`),
     [['Move: uses the camera', 1], ['Phones: no camera', 1]])
@@ -277,7 +289,8 @@ test('all games on the TV: two parts, one row of filters, and Party Mix one pres
   // Down from the filters is always the first game. OK on one shows its games and leaves the ring there.
   assert.equal(await press('Up'), 'filter:all')
   assert.equal(await press('Right'), 'filter:camera')
-  assert.equal(await press('Down'), 'game:mix')
+  assert.equal(await press('Down'), 'game:lantern')
+  assert.equal(await press('Right'), 'game:mix')
   for (const [n, id, has] of [[1, 'camera', game => game.uses === 'camera'], [2, 'phones', game => game.uses === 'phones'], [3, 'alone', game => game.alone],
     [4, 'little', game => game.group === 'little'], [5, 'grown', game => game.group === 'grown']]) {
     while (!(await page.run('remote.getFocusKey()')).startsWith('filter:')) await press('Up')
