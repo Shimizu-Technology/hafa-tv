@@ -1,4 +1,4 @@
-import { box, button, initial, listCard, listRow, node } from './parts.js'
+import { box, button, initial, listCard, listRow, node, switchRow } from './parts.js'
 import { can } from './rights.js'
 
 // The people of the house: who's in tonight, over the games on Play, and the sheets where somebody is written down,
@@ -183,9 +183,23 @@ export function housePeople({ api, awake, viewer, openModal, closeModal, onAcces
       row.dataset.control = 'change:' + one.person
       return row
     })
-    const content = box(top, listCard(...rows), node('p', 'The names stay at home. Family off island never sees them.', 'details'))
+    const medals = medalsRow()
+    const content = box(top, listCard(...rows), ...(medals ? [listCard(medals)] : []), node('p', 'The names stay at home. Family off island never sees them.', 'details'))
     content.classList.add('people-sheet')
     open(opener, content, () => top.focus({ preventScroll: true }))
+  }
+
+  // Whether the TV counts who has won tonight. Nothing of it with a game server that doesn't.
+  function medalsRow() {
+    if (typeof people.medals !== 'boolean') return null
+    const row = switchRow({ title: 'Medals for tonight', details: 'The TV shows who has won how many games.', onSwitch: async on => {
+      row.update(people.medals, true)
+      await send('medals', { on })
+      row.update(people.medals)
+    } })
+    row.element.dataset.control = 'people-medals'
+    row.update(people.medals)
+    return row.element
   }
 
   // Somebody new, or `one` of the list.

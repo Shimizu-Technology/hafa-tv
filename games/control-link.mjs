@@ -373,6 +373,7 @@ const PEOPLE_ROUTES = new Map([
     fields: { person: PERSON, name: isText, avatar: isText, little: value => typeof value === 'boolean' },
     act: (people, body) => people.edit('change', body),
   }],
+  ['/people/medals', { fields: { on: value => typeof value === 'boolean' }, act: (people, { on }) => people.countMedals(on) }],
   ['/people/remove', { fields: { person: PERSON }, act: (people, body) => people.edit('remove', body) }],
 ])
 const PEOPLE_REFUSALS = new Set(['room-full', 'house-full', 'bad-person', 'name-taken', 'unknown-person', 'not-saved'])

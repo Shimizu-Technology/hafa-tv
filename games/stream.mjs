@@ -330,6 +330,8 @@ export function createRoomHub({
     const who = events.filter(ev => ev.type === 'who-changed')
     if (people && who.length > 0 && state.status !== 'closed') people.sat(whoIsIn(state), who.some(({ played }) => played))
 
+    for (const event of events) if (people && event.type === 'won') people.won(event.people)
+
     // 1. Forward drawing events only to the screen (never phones).
     if (screenStream) {
       for (const ev of events) {
@@ -1128,11 +1130,17 @@ export function createRoomHub({
       return {
         people: people.list().map(one => ({ ...one, in: places.includes(one.person), last: last.includes(one.person) })),
         guests: places.filter(place => GUESTS.includes(place)),
+        medals: people.medals() !== null,
       }
+    },
+    countMedals(on) {
+      const result = people.countMedals(on)
+      if (result.ok && isOpen()) dispatch({ type: 'people', people: people.list(), medals: people.medals() })
+      return result.ok ? { ok: true, status: 200, reply: {} } : refusedChange(result.code)
     },
     edit(what, { person, ...rest }) {
       const result = what === 'add' ? people.add(rest) : what === 'change' ? people.change(person, rest) : people.remove(person)
-      if (result.ok && isOpen()) dispatch({ type: 'people', people: people.list() })
+      if (result.ok && isOpen()) dispatch({ type: 'people', people: people.list(), medals: people.medals() })
       // Whoever was just written down is here.
       if (result.ok && what === 'add') ofPeople.come(result.person)
       return result.ok ? { ok: true, status: 200, reply: {} } : refusedChange(result.code)

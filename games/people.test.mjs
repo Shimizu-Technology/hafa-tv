@@ -89,6 +89,28 @@ test('a file that is broken, or can’t be written, says so without a name, and 
   assert.ok(!readFileSync(join(dir, 'people.json'), 'utf8').includes(NAMES[1]))
 })
 
+test('medals stay for the evening, also over a restart, and go with it, with their person and with the switch', t => {
+  const dir = folder(t)
+  let time = 5
+  const open = () => createPeople({ file: createPeopleFile(dir), now: () => time })
+  for (const name of NAMES) open().add({ name })
+  open().won(['h0', 'h1'])
+  open().won(['h1'])
+  open().sat(['h0'], true)
+  assert.deepEqual(open().medals(), { h0: 1, h1: 2 })
+  open().remove('h1')
+  open().add({ name: 'Nalu' })
+  assert.deepEqual(open().medals(), { h0: 1 }, 'whoever has that place now has none')
+  time += EVENING_MS
+  assert.deepEqual(open().medals(), {})
+  open().won(['h0'])
+  assert.deepEqual(open().medals(), { h0: 1 })
+  assert.equal(open().countMedals(false).ok, true)
+  assert.equal(open().medals(), null)
+  open().countMedals(true)
+  assert.deepEqual(open().medals(), {})
+})
+
 test('a list from a newer version is never written over: it stays beside, whole, and without a place for it nothing is written', t => {
   const dir = folder(t)
   const reports = []

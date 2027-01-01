@@ -10,7 +10,7 @@
 //
 // `people` is the list of the house (people.mjs), which the server tells the room. Pure, like room.mjs.
 
-import { GUESTS } from './people.mjs'
+import { GUESTS, PEOPLE } from './people.mjs'
 import { shownOptions } from './settings.mjs'
 import { howToPictures } from './shelf.mjs'
 import { firstTime } from './turns.mjs'
@@ -248,6 +248,21 @@ export function beforeOf(state, icon) {
     },
   }
 }
+
+// ---- Tonight's medals
+
+// Who of the house has won the game that's just over. It takes two with a place, and somebody who did better than another.
+export function winnersOf(standings, seats) {
+  const placed = standings.filter(({ place }) => place)
+  const first = placed.filter(({ place, score }) => place === 1 && score > 0)
+  if (first.length === 0 || first.length === placed.length) return []
+  return first.map(({ id }) => seats.find(seat => seat.id === id)?.person).filter(person => PEOPLE.includes(person))
+}
+
+// For the TV's results: whoever has won tonight, most of all first. Nobody is last in it, because nobody without one is there.
+export const medalsOf = ({ people, medals }) => people.filter(({ person }) => medals?.[person] > 0)
+  .map(({ person, name, avatar, colorSlot }) => ({ person, name, avatar, colorSlot, won: medals[person] }))
+  .sort((a, b) => b.won - a.won)
 
 // The people of the house for every screen in it, and which of them played last time. Only with somebody on the list, or
 // a guest who's in: a house that never used it sees nothing new.

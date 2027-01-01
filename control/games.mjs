@@ -221,7 +221,8 @@ const MAX_PEOPLE = 12
 const peopleOff = Object.freeze({ off: true })
 export function parsePeople(value) {
   if (value?.off === true) return peopleOff
-  must(hasExactKeys(value, ['off', 'people', 'guests']) && value.off === false, 'people')
+  const { medals = null, ...rest } = value ?? {} // An older game server doesn't count them.
+  must(hasExactKeys(rest, ['off', 'people', 'guests']) && rest.off === false && (medals === null || typeof medals === 'boolean'), 'people')
   return {
     off: false,
     people: parseList(value.people, MAX_PEOPLE, 'people', one => one.person, one => {
@@ -233,7 +234,8 @@ export function parsePeople(value) {
     guests: parseList(value.guests, MAX_PLAYERS, 'guests', place => place, place => {
       must(matches(place, GUEST), 'guests')
       return place
-    })
+    }),
+    medals
   }
 }
 const PEOPLE_REFUSALS = ['room-full', 'house-full', 'bad-person', 'name-taken', 'unknown-person', 'not-saved', 'not-now']
@@ -314,7 +316,8 @@ const fields = {
   person: value => matches(value, PERSON) || matches(value, GUEST),
   name: value => typeof value === 'string' && value.length > 0 && value.length <= MAX_TEXT, // The game server says which are allowed.
   avatar: value => matches(value, AVATAR_ID),
-  little: value => typeof value === 'boolean'
+  little: value => typeof value === 'boolean',
+  on: value => typeof value === 'boolean'
 }
 const commands = {
   choose: ['game'],
@@ -334,7 +337,7 @@ const farCommands = {
 }
 
 const peopleCommands = {
-  in: ['person'], out: ['person'], guest: [], add: ['name', 'little'], change: ['person', 'name', 'avatar', 'little'], remove: ['person']
+  in: ['person'], out: ['person'], guest: [], add: ['name', 'little'], change: ['person', 'name', 'avatar', 'little'], remove: ['person'], medals: ['on']
 }
 
 export function createGamesClient(config = {}, {

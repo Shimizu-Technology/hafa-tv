@@ -98,6 +98,12 @@ test('written down once, one tap is in, and the phone that started it is nobodyâ
 
   // The list can be changed, and somebody taken off it. That takes two taps.
   await phone.until(tap('people-list'))
+  const medals = on => `document.querySelector('[data-control="people-medals"]')?.getAttribute('aria-checked') === '${on}'`
+  await phone.until(medals(true))
+  await fits('the-list')
+  await phone.run(tap('people-medals'))
+  await until(() => house.games.hub.people.state().medals === false, 'no medals')
+  await phone.until(medals(false))
   await phone.until(tap('change:h1'))
   await phone.until(`document.querySelector('[data-control="person-name"]')?.value === 'Lani'`)
   await phone.run(`document.querySelector('[data-control="person-name"]').value = 'Kai'`)

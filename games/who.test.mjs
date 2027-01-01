@@ -488,6 +488,29 @@ test('eight for bowling: six have a lane, the screen before it says who watches,
   assert.deepEqual(names(next, next.tv().before.turns.flat().slice(0, 3)), ['Nalu', 'Keoni', 'Kai'])
 })
 
+test('tonight’s medals: one for whoever won, none alone or when all did the same, and only the TV at home has them', () => {
+  const t = evening({ medals: {} })
+  const won = () => t.tv().medals?.map(({ name, won }) => [name, won])
+  const play = (...each) => {
+    t.start('bubbles')
+    t.round(Math.max(...each), each)
+    t.over({ why: 'enough', quiet: false })
+    assert.equal(t.state().status, 'results')
+    return won()
+  }
+  t.comes('h0')
+  assert.equal(play(5, 0), undefined, 'alone')
+  t.comes('h1')
+  assert.deepEqual(play(4, 9), [['Lani', 1]])
+  assert.deepEqual(play(7, 7), [['Lani', 1]], 'both did the same')
+  play(8, 2)
+  assert.deepEqual(play(8, 2), [['Kai', 2], ['Lani', 1]], 'most of all first')
+  t.joins('a', { remote: true })
+  assert.equal(JSON.stringify(t.phone('a')).includes('medals'), false)
+  t.must({ type: 'people', people: PEOPLE, medals: null })
+  assert.equal(play(8, 2), undefined, 'nobody counts')
+})
+
 test('bowling: no place without a roll, and who wins is one of those who are still in', () => {
   const t = evening()
   t.comes('h0', 'h1', 'h2')

@@ -33,7 +33,7 @@ function personFrom({ person, name, avatar, colorSlot, little } = {}) {
 }
 
 const MOST_KEPT = 9
-const EMPTY = { people: [], tonight: { at: 0, in: [] }, last: [] }
+const EMPTY = { people: [], tonight: { at: 0, in: [], won: {} }, last: [], medals: true }
 
 // Without a folder they last as long as the server does.
 export function createPeopleFile(dir, report = () => {}) {
@@ -59,12 +59,13 @@ export function createPeopleFile(dir, report = () => {}) {
     read() {
       try {
         const bytes = readFileSync(path, { flag: constants.O_RDONLY | constants.O_NOFOLLOW })
-        const { v, people, tonight, last } = bytes.length > MOST_BYTES ? {} : JSON.parse(bytes.toString('utf8'))
+        const { v, people, tonight, last, medals } = bytes.length > MOST_BYTES ? {} : JSON.parse(bytes.toString('utf8'))
         const read = people?.map(personFrom)
         const isRight = v === 1 && read.every(Boolean) && new Set(read.map(({ person }) => person)).size === read.length &&
           Number.isFinite(tonight.at) && [...tonight.in, ...last].every(isPlace)
         if (!isRight) throw new Error('not people')
-        return { people: read, tonight: { at: tonight.at, in: tonight.in }, last }
+        const won = Object.entries(tonight.won ?? {}).filter(([person, count]) => PEOPLE.includes(person) && Number.isInteger(count) && count > 0)
+        return { people: read, tonight: { at: tonight.at, in: tonight.in, won: Object.fromEntries(won) }, last, medals: medals !== false }
       } catch (error) {
         if (error?.code !== 'ENOENT') keepBeside()
         return EMPTY
@@ -95,6 +96,11 @@ export function createPeople({ file = createPeopleFile(null), now = Date.now } =
     return file.write(all)
   }
   const refuse = code => ({ ok: false, code })
+  function isEvening() {
+    const ago = now() - all.tonight.at
+    return ago >= 0 && ago < EVENING_MS
+  }
+  const wonTonight = () => (isEvening() ? { ...all.tonight.won } : {})
   // A change that couldn't be written down isn't one: after a restart it would be gone without a word.
   function keepPeople(people, more = {}) {
     const before = all
@@ -109,16 +115,30 @@ export function createPeople({ file = createPeopleFile(null), now = Date.now } =
     // Whoever played last time, for a page that offers them first.
     last: () => all.last,
     tonight() {
-      const { at, in: places } = all.tonight
-      const ago = now() - at
-      return ago >= 0 && ago < EVENING_MS ? places.filter(id => GUESTS.includes(id) || all.people.some(({ person }) => person === id)) : []
+      const { in: places } = all.tonight
+      return isEvening() ? places.filter(id => GUESTS.includes(id) || all.people.some(({ person }) => person === id)) : []
     },
     // The room says who's in now, and whether a game has just begun with them.
     sat(places, played) {
       keep({
-        tonight: { at: now(), in: places.filter(isPlace) },
+        tonight: { at: now(), in: places.filter(isPlace), won: wonTonight() },
         ...(played ? { last: places.filter(id => PEOPLE.includes(id)) } : {}),
       })
+    },
+
+    // How many games everybody has won tonight, { h0: 2 }, and null for a house that doesn't count.
+    medals: () => (all.medals ? wonTonight() : null),
+    won(people) {
+      const won = wonTonight()
+      for (const person of people) won[person] = (won[person] ?? 0) + 1
+      keep({ tonight: { ...all.tonight, at: now(), won } })
+    },
+    // Switched off and on again it begins with nothing.
+    countMedals(on) {
+      const before = all
+      if (keep({ medals: on, tonight: { ...all.tonight, won: {} } })) return { ok: true }
+      all = before
+      return refuse('not-saved')
     },
 
     add({ name, avatar, little = false }) {
@@ -146,7 +166,7 @@ export function createPeople({ file = createPeopleFile(null), now = Date.now } =
       if (!all.people.some(one => one.person === person)) return refuse('unknown-person')
       return keepPeople(all.people.filter(one => one.person !== person), {
         last: all.last.filter(id => id !== person),
-        tonight: { ...all.tonight, in: all.tonight.in.filter(id => id !== person) },
+        tonight: { ...all.tonight, in: all.tonight.in.filter(id => id !== person), won: Object.fromEntries(Object.entries(all.tonight.won).filter(([id]) => id !== person)) },
       })
     },
   }

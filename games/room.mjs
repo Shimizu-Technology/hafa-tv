@@ -73,7 +73,7 @@
 //   - { type: 'house-camera', camera }              (null, or { rev, name, doing, isNew? }, whenever that changes)
 //   - { type: 'house-act', stage, action, fields }  (what its own page asks for: `camera` and `again`)
 //   Only stream.mjs sends this one, when the list of the people of the house changed (people.mjs):
-//   - { type: 'people', people }
+//   - { type: 'people', people, medals? }
 //   Who's in (who.mjs). `person` is a place on that list, `h0` to `h11`, or a guest's, `g0` to `g7`. Twice is once:
 //   - { type: 'operator-in', person }, { type: 'operator-out', person }, { type: 'operator-guest' }
 //   - { type: 'person-in', tokenHash, person }, { type: 'person-out', … }, { type: 'guest-in', tokenHash }   (crown only)
@@ -170,7 +170,7 @@ import { isAgainstWords } from './rivals.mjs'
 import { endGameToResults, newStage } from './stages.mjs'
 import {
   MAX_SEATS, addRemote, beforeOf, comeIn, everyone, goOnBy, goOut, guestIn, hasPeople, isRemote, peopleView, phoneIs, phoneWith, phonesOf,
-  sideBySide, tellPeople, whoIsIn, withPhone,
+  medalsOf, sideBySide, tellPeople, whoIsIn, winnersOf, withPhone,
 } from './who.mjs'
 import { clockOf, dueAt, goOnPlaying, howMany, needsPhoneOf, settle, standStill, takesNoPlay, waitEndsAt, waitsForPhone } from './standstill.mjs'
 
@@ -230,7 +230,7 @@ export const COMMAND_KEYS = {
   'photos': new Set(['type', 'photos']),
   'far': new Set(['type', 'open']),
   'house-camera': new Set(['type', 'camera']),
-  'people': new Set(['type', 'people']),
+  'people': new Set(['type', 'people', 'medals']),
   'operator-in': new Set(['type', 'person']),
   'operator-out': new Set(['type', 'person']),
   'operator-guest': new Set(['type']),
@@ -829,7 +829,7 @@ function skipRound(state, by, notNowCode, now, random, events) {
   return { ok: true, status: 200, reply: { skipped: true, stageNumber: next.stageNumber }, state: next, events }
 }
 
-export function createRoomState({ now, random, packs: rawPacks, avatars = DEFAULT_AVATARS, settings, modules = [], id = 'room', used = {}, photos = [], year, howToMs = 0, nobodyMs = NOBODY_MS, people = [], tonight = [], lastPlayed = [] }) {
+export function createRoomState({ now, random, packs: rawPacks, avatars = DEFAULT_AVATARS, settings, modules = [], id = 'room', used = {}, photos = [], year, howToMs = 0, nobodyMs = NOBODY_MS, people = [], tonight = [], lastPlayed = [], medals = null }) {
   assertNow(now)
   const packsResult = validatePacks(rawPacks)
   if (!packsResult.ok) {
@@ -860,6 +860,7 @@ export function createRoomState({ now, random, packs: rawPacks, avatars = DEFAUL
     remotes: [],
     people, // Of the house: [{ person, name, avatar, colorSlot, little }].
     lastPlayed, // Who of them played last time.
+    medals, // How many games each of them has won tonight, { h0: 2 }. null: nobody counts.
     before: false, // The screen before the chosen game is open.
     beganWith: 0, // So not always the same people begin.
     removedTokenHashes: new Set(),
@@ -972,7 +973,10 @@ function take(state, command, now, random) {
     return { ok: true, status: 200, state: playing(told)?.photos?.(told, clockOf(told, now), random, events) ?? told, events }
   }
 
-  if (command.type === 'people') return { ...whoChanged(cur, tellPeople(cur, command.people), now, random, events), reply: undefined }
+  if (command.type === 'people') {
+    const told = command.medals === undefined ? cur : { ...cur, medals: command.medals }
+    return { ...whoChanged(told, tellPeople(told, command.people), now, random, events), reply: undefined }
+  }
 
   if (command.type === 'house-camera') {
     const told = { ...cur, house: command.camera }
@@ -1626,6 +1630,7 @@ export function viewFor(state, viewer, now = state.lastNow) {
         ...(state.games.get(state.lastResult.game)?.manifest?.look ? { look: true } : {}),
         standings: currentResultsStandings(state),
         ...resultsMoment(state),
+        ...(medalsOf(state).length > 0 ? { medals: medalsOf(state) } : {}),
       }
     }
     // playing
@@ -1807,8 +1812,18 @@ export function createRoom({ onProblem = null, ...options }) {
     }
   }
 
+  // A game is over, whichever way: whoever won it has one more.
+  function count(result) {
+    const { state: after, events } = result
+    if (!after.medals || state.status === 'results' || after.status !== 'results') return result
+    const won = winnersOf(currentResultsStandings(after), everyone(after))
+    if (won.length === 0) return result
+    const medals = { ...after.medals, ...Object.fromEntries(won.map(person => [person, (after.medals[person] ?? 0) + 1])) }
+    return { ...result, state: { ...after, medals }, events: [...events, { type: 'won', people: won }] }
+  }
+
   function dispatch(command, now, random = options.random) {
-    const result = step(command, now, random)
+    const result = count(step(command, now, random))
     state = result.state
     return result
   }

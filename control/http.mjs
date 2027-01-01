@@ -609,6 +609,7 @@ export const controlRoutes = new Map(Object.entries({
   '/api/games/people/add': peopleCommand('add'),
   '/api/games/people/change': peopleCommand('change'),
   '/api/games/people/remove': peopleCommand('remove'),
+  '/api/games/people/medals': peopleCommand('medals'),
   // Whoever may start games hears that an evening is open and until when. The rest never leaves here for them.
   '/api/games/far': {
     ...read('games', ({ acted, identity }) => can(identity, 'owner') ? acted : { phase: acted.phase, msLeft: acted.msLeft }),
