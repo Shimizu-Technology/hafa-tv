@@ -2108,7 +2108,7 @@
     const { view } = state
     const isIn = Boolean(view && view.you && !state.terminal)
     const isHost = isIn && view.you.isHost
-    const key = !isIn ? '' : view.leaving ? 'leaving' : view.status === 'playing' && ['asked', 'choosing'].includes(view.paused) ? view.paused + isHost : ''
+    const key = !isIn ? '' : view.leaving ? 'leaving' : view.status === 'playing' && view.paused ? view.paused + isHost : ''
     if (key === (cover ? cover.key : '')) return
     if (cover) cover.node.remove()
     cover = null
@@ -2118,7 +2118,9 @@
       ? ['Still here?', 'The TV is going back to the photos.', [['We’re still here', () => sendDo({ type: 'stay' })]]]
       : view.paused === 'choosing'
         ? ['One moment', 'Somebody is choosing a game on the TV.', isHost ? [['Keep playing', () => standStill(false)]] : []]
-        : ['Paused', isHost ? 'Go on when everybody is ready.' : 'It goes on soon.', isHost ? [['Go on', () => standStill(false)], ['Another game', openGames]] : []]
+        : view.paused === 'away'
+          ? ['Waiting for a phone', 'The game goes on when it’s back.', isHost ? [['Another game', openGames]] : []]
+          : ['Paused', isHost ? 'Go on when everybody is ready.' : 'It goes on soon.', isHost ? [['Go on', () => standStill(false)], ['Another game', openGames]] : []]
     const node = el('div', 'dialog-backdrop cover')
     node.setAttribute('role', 'status')
     const card = el('div', 'dialog-card menu-card')

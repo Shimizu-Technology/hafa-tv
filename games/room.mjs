@@ -151,7 +151,7 @@ import { changeSettings, readSettings, shownOptions } from './settings.mjs'
 import { byPlace, factsOf } from './shelf.mjs'
 import { isAgainstWords } from './rivals.mjs'
 import { endGameToResults, newStage } from './stages.mjs'
-import { clockOf, dueAt, goOnPlaying, howMany, isFreeOfPhones, settle, standStill } from './standstill.mjs'
+import { clockOf, dueAt, goOnPlaying, howMany, isFreeOfPhones, settle, standStill, waitEndsAt, waitsForPhone } from './standstill.mjs'
 
 export const MAX_SEATS = 8
 export const ROOM_FULL_MESSAGE = 'This game is full. 8 can play.'
@@ -445,6 +445,8 @@ export function nextDeadline(state) {
 
   const gameDeadline = dueAt(state, playing(state)?.deadline(state.game) ?? null)
   if (gameDeadline !== null && gameDeadline < earliest) earliest = gameDeadline
+  const waitEnds = waitEndsAt(state)
+  if (waitEnds !== null && waitEnds < earliest) earliest = waitEnds
 
   return earliest
 }
@@ -488,6 +490,15 @@ function advanceSingleDeadline(state, now, random, events) {
   }
 
   // 4. The game's own next step, because of the time or because someone went away.
+  const waitEnds = waitEndsAt(cur)
+  if (waitEnds !== null && now >= waitEnds) {
+    const { title, min } = cur.games.get(cur.game.kind)
+    const over = playing(cur).tooFew?.(cur, events) ??
+      endGameToResults(cur, 'too-few-players', `${title} needs ${min} player${min === 1 ? '' : 's'}.`, events)
+    return settle(over, now, goesByItself)
+  }
+  // It waits for whoever just went, so its rules don't go on without them.
+  if (waitsForPhone(cur)) return settle(cur, now, goesByItself)
   return settle(playing(cur)?.advance(cur, clockOf(cur, now), random, events, wentAway) ?? cur, now, goesByItself)
 }
 

@@ -3,6 +3,7 @@ import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:f
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
+import { WAIT_MS } from '../../standstill.mjs'
 import { startTable } from '../../table.mjs'
 import { mulberry32 } from '../../test-helpers.mjs'
 import { DEFAULT_WORDS_DIR, answerKey, loadWords } from '../../words/words.mjs'
@@ -382,7 +383,7 @@ test('with fewer than three here at the start of a word it waits, then goes on o
       t.unlock('p2')
       assert.deepEqual([t.at().stage, t.at().n], ['look', 3])
     } else {
-      t.wait(30_000)
+      t.wait(WAIT_MS)
       assert.deepEqual([t.view().stage, t.view().endMessage], ['results', 'Imposter needs 3 players.'])
     }
   }

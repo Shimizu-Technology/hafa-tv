@@ -3,6 +3,7 @@ import test from 'node:test'
 import { playLiveGame, playLiveRound } from '../../live/play.mjs'
 import { MAX_FRAME_BYTES, STEP_MS, createSlots } from '../../live/world.mjs'
 import { mulberry32 } from '../../test-helpers.mjs'
+import { WAIT_MS } from '../../standstill.mjs'
 import { startTable } from '../../table.mjs'
 import { REACT_STEPS, firstStrength, nextStrength } from '../../rivals.mjs'
 import bot, { person } from './bot.test.mjs'
@@ -65,7 +66,7 @@ const rivalsOf = t => t.tv().crabs.filter(({ id }) => id === null)
 function everybodyGone(t) {
   for (const id of t.players()) t.lock(id)
   t.wait(11_000)
-  t.wait(30_000)
+  t.wait(WAIT_MS)
 }
 
 // Ends the round of a table with these people last and these bumps. `stayed`: not all in the water together.
@@ -693,26 +694,26 @@ test('two players and one is away: the other one plays on against the computer',
   assert.deepEqual(t.tv().crabs, [{ id: 'p1', slot: 0, off: false }, { id: 'p2', slot: 1, off: false }])
 })
 
-test('nobody has a phone on: the next round waits, and after 30 s the game ends kindly', async () => {
+test('nobody has a phone on: the points wait for them, and after a few minutes the game ends kindly', async () => {
   const lost = async () => {
     const t = await table({ players: 2 })
     t.waitForDeadline()
     endRound(t, ['p1'])
     t.lock('p1')
     t.lock('p2')
-    t.waitForDeadline()
     t.wait(11_000)
     if (t.tv().step === 'play') endRound(t, ['p1'])
-    t.waitForDeadline()
-    assert.deepEqual([t.tv().step, rivalsOf(t).length, t.phone('p1').step], ['wait', 0, 'wait'])
-    assert.equal(t.skip().ok, false)
+    const { step } = t.tv()
+    t.wait(60_000)
+    assert.deepEqual([t.tv().step, t.view().paused], [step, 'away'])
     return t
   }
   const back = await lost()
   back.unlock('p2')
+  while (back.tv().step !== 'play') back.waitForDeadline()
   assert.deepEqual([back.tv().step, rivalsOf(back).length], ['play', 3])
   const gone = await lost()
-  gone.wait(30_000)
+  gone.wait(WAIT_MS)
   assert.deepEqual([gone.view().stage, gone.view().endReason], ['results', 'too-few-players'])
   assert.deepEqual(gone.view().moment.ids, ['p1'])
 })

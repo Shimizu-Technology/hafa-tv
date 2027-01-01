@@ -2,7 +2,8 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { DEFAULT_AVATARS } from './packs.mjs'
 import { createRoom } from './room.mjs'
-import { MAX_REPLY_BYTES, MAX_USED, MAX_VIEW_BYTES, SHORT_OF_PLAYERS_MS, USED_MS } from './module-game.mjs'
+import { MAX_REPLY_BYTES, MAX_USED, MAX_VIEW_BYTES, USED_MS } from './module-game.mjs'
+import { WAIT_MS } from './standstill.mjs'
 import { allDone, whoPlays } from './rounds.mjs'
 import { makeKidsPack, mulberry32 } from './test-helpers.mjs'
 
@@ -212,13 +213,13 @@ test('too few players end the game kindly: at once when they left, after a while
   const t = playing({ players: 2, min: 2, rules: { deadline: () => null } })
   t.act(1, 'side', { side: 'left' })
   t.run({ type: 'disconnect', tokenHash: 't2' })
-  t.wait(10_000 + SHORT_OF_PLAYERS_MS - 1)
+  t.wait(10_000 + WAIT_MS - 1)
   assert.equal(t.tv().stage, 'playing')
   t.run({ type: 'connect', tokenHash: 't2' })
-  t.wait(SHORT_OF_PLAYERS_MS * 2)
+  t.wait(WAIT_MS - 60_000)
   assert.equal(t.tv().stage, 'playing')
   t.run({ type: 'disconnect', tokenHash: 't2' })
-  t.wait(10_000 + SHORT_OF_PLAYERS_MS)
+  t.wait(10_000 + WAIT_MS)
   assert.deepEqual([t.tv().stage, t.tv().endMessage], ['results', 'Sides needs 2 players.'])
 
   // A page that lost its place comes back through Join.
@@ -227,7 +228,7 @@ test('too few players end the game kindly: at once when they left, after a while
   t.run({ type: 'disconnect', tokenHash: 't2' })
   t.wait(10_000)
   assert.equal(t.join(2).reply.rejoined, true)
-  t.wait(SHORT_OF_PLAYERS_MS * 2)
+  t.wait(WAIT_MS + 60_000)
   assert.equal(t.tv().stage, 'playing')
 
   const u = playing({ players: 2, min: 2 })
@@ -261,7 +262,7 @@ test('with too few players left, the game says itself how it ended so far', () =
   away.act(1, 'side', { side: 'left' })
   away.run({ type: 'disconnect', tokenHash: 't2' })
   away.wait(10_000)
-  away.wait(SHORT_OF_PLAYERS_MS)
+  away.wait(WAIT_MS)
   assert.deepEqual(asked.at(-1), [true, ['p1', 'p2']])
   assert.deepEqual(ending(away), [['p2'], [['p2', 1, 0, 'Quick'], ['p1', null, 2, undefined]]])
 })

@@ -4,6 +4,7 @@ import test from 'node:test'
 import { HOW_TO_MS } from './how-to.mjs'
 import { DEFAULT_AVATARS } from './packs.mjs'
 import { AWAY_MS, LEAVING_MS, NOBODY_MS, createRoom } from './room.mjs'
+import { WAIT_MS } from './standstill.mjs'
 import { makeKidsPack, makeWordsPack, mulberry32 } from './test-helpers.mjs'
 
 // The smallest new game: it lasts until someone taps.
@@ -179,7 +180,7 @@ test('with too few people left during the how-to everybody is back in the lobby'
   for (const [name, go] of Object.entries({
     left: t => t.leave(2),
     removed: t => t.run({ type: 'operator-remove', targetPlayerId: 'p2' }),
-    away: t => { t.lock(2); t.wait(10_000) },
+    'away for long': t => { t.lock(2); t.wait(10_000); t.wait(WAIT_MS) },
     everybody: t => { t.leave(1); t.leave(2) },
   })) {
     const t = table()
@@ -212,7 +213,9 @@ test('a phone that is only locked when the how-to ends is waited for', () => {
   gone.wait(HOW_TO_MS - 1_000)
   gone.lock(2)
   gone.wait(10_000)
-  assert.equal(gone.at(), 'lobby')
+  assert.deepEqual([gone.at(), gone.tv().paused], ['how-to', 'away'])
+  gone.unlock(2)
+  assert.equal(gone.at(), 'ready')
 })
 
 test('a game that breaks when its how-to ends says so, and the evening goes on', () => {

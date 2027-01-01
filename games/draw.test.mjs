@@ -223,10 +223,13 @@ test('Draw and Guess: needs >=1 connected guesser to end early; clamped speed bo
   room.dispatch({ type: 'disconnect', tokenHash: 'tok-b' }, now + 1000)
   room.tick(now + 1000 + AWAY_MS)
   assert.equal(room.getState().game.stage, 'draw-guess')
+  // It waits for B, so the deadline does too.
+  room.tick(now + 1000 + AWAY_MS + 60_000)
+  assert.equal(room.getState().game.stage, 'draw-guess')
+  room.dispatch({ type: 'connect', tokenHash: 'tok-b' }, now + 1000 + AWAY_MS + 60_000)
 
-  // B reconnects at 1 ms before deadline (grace period) and answers right -> clamped bonus 0 -> 10 pts!
-  const deadline = now + DRAW_GUESS_MS + ANSWER_GRACE_MS
-  room.dispatch({ type: 'connect', tokenHash: 'tok-b' }, deadline - 10)
+  // B answers right 1 ms before the deadline (grace period) -> clamped bonus 0 -> 10 pts!
+  const deadline = now + 60_000 + DRAW_GUESS_MS + ANSWER_GRACE_MS
   const ans = room.getState().game.turn.answerIndex
   const res = room.dispatch({ type: 'answer', tokenHash: 'tok-b', stage: guessStage, choice: ans }, deadline - 1)
   assert.equal(res.ok, true)
@@ -391,7 +394,7 @@ test('Draw and Guess: <2 players present at turn start ends with message; lateco
     assert.equal(room.view({ role: 'tv' }, now).endMessage, DRAW_TOO_FEW_MESSAGE)
   }
 
-  // A blink between turns ends nothing and costs nobody a turn. Staying away still skips it.
+  // A blink between turns ends nothing and costs nobody a turn. Staying away costs the turn only while enough others are here; here the game waits.
   {
     const { room } = setupDrawRoom(403)
     const code = room.getState().code
@@ -412,7 +415,7 @@ test('Draw and Guess: <2 players present at turn start ends with message; lateco
     assert.equal(room.getState().status, 'playing')
     assert.equal(room.getState().game.turn.drawerId, first === 'p1' ? 'p2' : 'p1')
     room.tick(now - 500 + AWAY_MS)
-    assert.equal(room.getState().game.turn.skipReason, 'drawer-away')
+    assert.deepEqual([room.getState().game.turn.skipReason, room.view({ role: 'tv' }, now - 500 + AWAY_MS).paused], [null, 'away'])
   }
 
   // Latecomers added while < 8 turns, capped at 8 turns total
@@ -822,7 +825,7 @@ test('Draw and Guess: with nothing drawn the drawer gets nothing, however the tu
   assert.equal(skipped.room.getState().game.turn.skipReason, 'host-skipped')
   assert.deepEqual([skipped.score(1), skipped.score(2)], [0, 0], 'Skip gives nobody points')
 
-  const away = allGuessABlankCanvas()
+  const away = allGuessABlankCanvas(2)
   away.room.dispatch({ type: 'disconnect', tokenHash: 'tok-1' }, 11_500)
   away.room.tick(11_500 + AWAY_MS)
   assert.equal(away.room.getState().game.turn.skipReason, 'drawer-away')

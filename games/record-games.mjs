@@ -16,7 +16,7 @@ import { mulberry32 } from './test-helpers.mjs'
 
 export const RECORDED_DIR = join(dirname(fileURLToPath(import.meta.url)), 'recorded')
 export const GAMES_PER_KIND = 200
-export const SAMPLE_SEEDS = Object.freeze({ match: 128, draw: 105 })
+export const SAMPLE_SEEDS = Object.freeze({ match: 128, draw: 13 })
 
 function makePack(id, kind) {
   return {

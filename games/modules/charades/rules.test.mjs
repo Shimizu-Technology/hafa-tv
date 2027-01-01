@@ -3,7 +3,8 @@ import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { MAX_NOTE_LETTERS, MAX_REPLY_BYTES, MAX_VIEW_BYTES, SHORT_OF_PLAYERS_MS } from '../../module-game.mjs'
+import { MAX_NOTE_LETTERS, MAX_REPLY_BYTES, MAX_VIEW_BYTES } from '../../module-game.mjs'
+import { WAIT_MS } from '../../standstill.mjs'
 import { loadModules } from '../../modules.mjs'
 import { DEFAULT_AVATARS } from '../../packs.mjs'
 import { AWAY_MS, createRoom } from '../../room.mjs'
@@ -501,7 +502,7 @@ test('too few players ends kindly: at once on leave, after 30 s when away', () =
   u.start()
   u.wait(rules.READY_MS)
   u.run({ type: 'disconnect', tokenHash: 'tok-2' })
-  u.wait(AWAY_MS + SHORT_OF_PLAYERS_MS - 1)
+  u.wait(AWAY_MS + WAIT_MS - 1)
   assert.equal(u.tv().stage, 'playing')
   u.wait(1)
   assert.equal(u.tv().stage, 'results')
@@ -842,7 +843,7 @@ test('early end (too-few-players) reports the game so far for remaining seats on
   away.wait(rules.WORD_REVEAL_MS) // commits 2-player point
   assert.ok(away.run({ type: 'disconnect', tokenHash: 'tok-2' }).ok)
   away.wait(AWAY_MS)
-  away.wait(SHORT_OF_PLAYERS_MS)
+  away.wait(WAIT_MS)
   const awayTv = away.tv()
   assert.equal(awayTv.stage, 'results')
   assert.equal(awayTv.endReason, 'too-few-players')

@@ -6,6 +6,7 @@ import test from 'node:test'
 import { MODULES_DIR, loadModules } from './modules.mjs'
 import { DEFAULT_AVATARS } from './packs.mjs'
 import { AWAY_MS, LEAVING_MS, NOBODY_MS, createRoom } from './room.mjs'
+import { WAIT_MS } from './standstill.mjs'
 import { mulberry32 } from './test-helpers.mjs'
 
 const { modules } = await loadModules([MODULES_DIR])
@@ -137,15 +138,17 @@ test('a thumb game waits for its only player, says so, and goes on where it was'
   t.wait(AWAY_MS)
   assert.equal(t.tv().paused, 'away')
   const { timeLeftMs } = t.tv()
-  t.wait(5 * MINUTE)
+  t.wait(WAIT_MS - 1)
   assert.deepEqual([t.tv().status, t.tv().stageNumber, t.tv().paused, t.tv().timeLeftMs], ['playing', stageNumber, 'away', timeLeftMs])
   t.unlock('p1')
   assert.deepEqual([t.tv().paused, t.tv().stageNumber], [undefined, stageNumber])
 
-  // Nobody comes back: the TV says it, and then the photos do.
+  // Nobody comes back: the points so far, and ten minutes after the phone went the photos are back.
   t.lock('p1')
-  t.wait(AWAY_MS + NOBODY_MS - LEAVING_MS)
-  assert.deepEqual([t.tv().paused, t.tv().leaving], ['away', true])
+  t.wait(AWAY_MS + WAIT_MS)
+  assert.deepEqual([t.tv().status, t.tv().endReason, t.tv().paused], ['results', 'too-few-players', undefined])
+  t.wait(NOBODY_MS - WAIT_MS - LEAVING_MS)
+  assert.equal(t.tv().leaving, true)
   t.wait(LEAVING_MS)
   assert.equal(t.state().closeReason, 'idle-timeout')
 })
@@ -162,6 +165,16 @@ test('a thumb in a camera game is a phone that’s needed, until somebody plays 
   t.lock('p1')
   t.wait(AWAY_MS)
   assert.equal(t.tv().paused, undefined)
+})
+
+test('a game for two or more, and one phone goes dark: it waits for that one too, and ends nothing for the other', () => {
+  const t = evening({ players: 2 })
+  t.play('p1', 'charades')
+  t.lock('p2')
+  t.wait(AWAY_MS + MINUTE)
+  assert.deepEqual([t.tv().status, t.tv().paused], ['playing', 'away'])
+  t.unlock('p2')
+  assert.deepEqual([t.tv().status, t.tv().paused], ['playing', undefined])
 })
 
 test('one phone of several leaves a phone game: it goes on for the others', () => {
@@ -296,3 +309,16 @@ test('somebody looks at the games on the TV: the game waits, and is where it was
   assert.deepEqual([t.tv().paused, t.tv().stageNumber, t.tv().panel.step], [undefined, stageNumber, 'play'])
 })
 
+
+test('every game on the phones ends with what there is when nobody takes the phones up again, and the games stay open', () => {
+  for (const [game, players] of [['match', 1], ['draw', 2], ['canoe', 1], ['charades', 2]]) {
+    const t = evening({ players })
+    t.play('p1', game)
+    for (let i = 1; i <= players; i++) t.lock(`p${i}`)
+    t.wait(AWAY_MS + WAIT_MS - 1)
+    assert.deepEqual([t.tv().status, t.tv().paused], ['playing', 'away'], game)
+    t.wait(1)
+    assert.deepEqual([t.tv().status, t.tv().endReason], ['results', 'too-few-players'], game)
+    assert.match(t.tv().endMessage, / needs \d players?\.$/)
+  }
+})

@@ -27,14 +27,11 @@ export function backToLobby(state, events) {
 
 const gameOf = state => state.games.get(state.game.kind)
 const enough = (state, here) => state.players.filter(here).length >= gameOf(state).min
-// With nobody left at all it waits for them: standstill.mjs.
-const leftOver = (state, events) =>
-  (enough(state, player => !player.away) || state.players.every(player => player.away) ? state : backToLobby(state, events))
 
 export function goOn(state, now, random, events) {
   const { options } = state.game
   if (enough(state, player => player.connected)) return gameOf(state).start(state, options, now, random, events)
-  // Somebody's phone just locked. Within 10 s they're back, which goes on, or away, which ends it.
+  // Somebody's phone just locked. It goes on when they're back. Until then it waits: standstill.mjs.
   return { ...state, game: { ...state.game, endsAt: null } }
 }
 
@@ -42,17 +39,18 @@ export const howTo = Object.freeze({
   deadline: ({ endsAt }) => endsAt,
 
   advance(state, now, random, events, wentAway) {
-    if (wentAway.length > 0) return leftOver(state, events)
+    if (wentAway.length > 0) return state
     const { endsAt } = state.game
     return endsAt !== null && now >= endsAt ? goOn(state, now, random, events) : state
   },
 
   seat(state, player, change, now, random, events) {
-    if (change === 'left' || change === 'removed') return leftOver(state, events)
+    if (change === 'left' || change === 'removed') return enough(state, () => true) ? state : backToLobby(state, events)
     return state.game.endsAt === null ? goOn(state, now, random, events) : state
   },
 
   end: (state, reason, message, events) => backToLobby(state, events), // Everyone left.
+  tooFew: backToLobby, // Nobody came back for it.
 
   tv: view,
   phone(state, player, now) {
