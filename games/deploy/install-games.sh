@@ -509,6 +509,8 @@ left_out() { # FILE
   case "$1" in
     games/deploy/*|games/party/*) ;; # This installer, and the party version's scripts.
     games/look/*) ;; # Shared drawings and styles. Each game has its own copy of what it needs. all_covered counts these.
+    # A game's painter for the stage, right under the game: modules.mjs leaves it alone too, and the game server never sends it to a page.
+    games/modules/*/look/*) [[ $1 =~ ^games/modules/[^/]+/look/ ]] || return 1 ;;
     games/far/page/*|games/far/messenger/*|games/far/site.mjs) ;; # A far player's page and messenger. FAR_FILES brings the relay.
     games/try/*|games/samples/*|games/recorded/*) ;; # For trying games out and for tests, like the rest.
     games/fixture-server.mjs|games/record-games.mjs|games/table.mjs|games/pretend-tv.mjs|games/test-*.mjs) ;;

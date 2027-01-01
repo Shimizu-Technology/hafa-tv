@@ -828,6 +828,7 @@ export const riddles = ['reef', 'sources'].flatMap(name => {
   }
   const neverInstalled = Object.fromEntries([
     'modules/README.md', 'modules/boat/rules.test.mjs', 'modules/boat/data/words.test.mjs', 'modules/boat/.DS_Store', 'riddles/README.md',
+    'modules/boat/look/painter.js', 'modules/boat/look/studio.html', 'modules/boat/look/LICENSE.three.txt',
     'live/measure.mjs', 'live/play.mjs', 'live/tv-server.mjs', 'live/tap.test.mjs', 'try/tool.mjs', 'try/bots/boat.mjs',
     'samples/sample/rules.mjs', 'samples/sample/game.json', 'recorded/digests.json', 'fixture-server.mjs', 'record-games.mjs',
     'table.mjs', 'pretend-tv.mjs', 'test-browser.mjs', 'test-helpers.mjs', 'look/tokens.css', 'look/palette.mjs', 'look/icons/boat.svg',
@@ -899,7 +900,7 @@ export const riddles = ['reef', 'sources'].flatMap(name => {
     await refused(lost('modules/boat/data/words.json'), /a game is damaged[^]*boat[^]*data\/words\.json/)
     await refused(lost('modules/kite/game.json'), /games\/modules\/kite\/game\.json is missing/)
     // Nobody reads these yet. Maybe the server does later, in the middle of a game.
-    for (const name of ['sounds/tick.wav', 'live/late.js', 'riddles/late.json', 'public/late.css', 'late-part.mjs']) {
+    for (const name of ['sounds/tick.wav', 'live/late.js', 'riddles/late.json', 'public/late.css', 'late-part.mjs', 'modules/boat/data/look/late.js']) { // Only look/ right under a game is its painter.
       await refused(at => mac.write(at(name), ''), new RegExp(`games/${name} isn't read when the game server loads`))
     }
     await refused(() => mac.edit('games/modules.mjs', text => text + "export const icon = id => readFileSync(join(MODULE_DIR, 'look', id))\n"),
