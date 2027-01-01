@@ -14,7 +14,7 @@
   var CLOSING_BEAT_MS = 500
   var RETRY_DELAY_MS = 500
   var SILENCE_TIMEOUT_MS = 9000
-  var ANSWER_LIMIT_MS = 2500
+  var ANSWER_LATE_MS = 2500
   var CLOSED_FALLBACK_MS = 10000
   var MODAL_AUTO_CLOSE_MS = 15000
   var END_GAME_SIGNAL = 'End game'
@@ -555,21 +555,30 @@
     return err
   }
 
-  // One that gets no answer makes room for the next try. Hafa TV takes the same words twice for one.
-  function postRawJson(path, rawBody) {
+  // Without an answer the same words go out again, and the first answer counts. Hafa TV takes them twice for one.
+  function postEvent(rawBody) {
     return new Promise(function (resolve, reject) {
-      var slow = setTimeout(function () { reject(new Error('slow')) }, ANSWER_LIMIT_MS)
-      function done(how) {
-        return function (value) {
-          clearTimeout(slow)
-          how(value)
-        }
+      var waiting = 0
+      var again = null
+      function send() {
+        if (ended) return reject(makeFatalError())
+        waiting += 1
+        again = setTimeout(send, ANSWER_LATE_MS)
+        postRawJson('/event', rawBody).then(function (reply) {
+          clearTimeout(again)
+          resolve(reply)
+        }, function (err) {
+          waiting -= 1
+          if (!err.fatal && waiting > 0) return
+          clearTimeout(again)
+          reject(err)
+        })
       }
-      postOnce(path, rawBody).then(done(resolve), done(reject))
+      send()
     })
   }
 
-  function postOnce(path, rawBody) {
+  function postRawJson(path, rawBody) {
     return fetch(path, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -802,7 +811,7 @@
           sending = false
           return
         }
-        postRawJson('/event', rawBody).then(function (reply) {
+        postEvent(rawBody).then(function (reply) {
           if (ended || document.hidden) {
             sending = false
             return

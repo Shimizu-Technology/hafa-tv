@@ -1536,6 +1536,8 @@ test('tv.js retries failed signed requests with exact same bytes after 500 ms, e
     const streamKey = '0123456789abcdef0123456789abcdef'
     const requests = []
     let failNextEventCount = 0
+    let holdNext = 0
+    const held = []
     let challengeSeq = 0
     const env = bootTvDom({
       fetchImpl: async (path, init) => {
@@ -1546,6 +1548,10 @@ test('tv.js retries failed signed requests with exact same bytes after 500 ms, e
         if (failNextEventCount > 0) {
           failNextEventCount -= 1
           throw new Error('ECONNRESET')
+        }
+        if (holdNext > 0) {
+          holdNext -= 1
+          await new Promise(resolve => held.push(resolve))
         }
         challengeSeq += 1
         return {
@@ -1580,6 +1586,24 @@ test('tv.js retries failed signed requests with exact same bytes after 500 ms, e
     assert.equal(requests.length, countBefore + 3)
     assert.equal(requests.at(-1).body, failedBody)
     assert.equal(env.getTerminal(), null)
+
+    // No answer at all: the same bytes go out again, and whichever answer comes first counts. One that's only slow is as good.
+    for (const first of [true, false]) {
+      env.eventSources[0].emit('beat', {})
+      holdNext = 2
+      const before = requests.length
+      await env.advance(2_000)
+      await env.advance(2_499)
+      assert.equal(requests.length, before + 1)
+      await env.advance(1)
+      assert.equal(requests.length, before + 2)
+      assert.equal(requests.at(-1).body, requests.at(-2).body)
+      held.splice(0)[first ? 0 : 1]()
+      await env.flushMicrotasks()
+      await env.advance(2_000)
+      assert.equal(requests.length, before + 3, 'and the next one is on its way')
+      assert.equal(env.getTerminal(), null)
+    }
 
     // Meanwhile, keep the SSE stream completely silent while /event beats succeed.
     // At 9 s from opening the stream, stream #0 must be closed, Reconnecting... shown, and stream #1 opened 1 s later!
