@@ -30,23 +30,23 @@ const channel = road([block, open, block], middle)
 const splitLeft = road([open, block, open], left)
 const splitRight = road([open, open, block], middle)
 const fork = [
-  road([open, open, open], right),
+  road([open, open, open]),
   road([open, duck, duck], right, true),
   road([block, open, jump], right, true),
   road([open, block, open], right),
 ]
 const towerFork = [
-  road([open, open, open], right),
-  road([duck, block, open], middle, true),
-  road([open, open, jump], left, true),
+  road([open, open, open]),
+  road([duck, block, open], left, true),
+  road([open, open, jump], right, true),
   road([block, duck, open], middle),
 ]
 const PHRASES = [
   [[3800, rail], [5900, crate], [7450, tempting], [9450, boom], [11300, channel], [13350, alternate]],
   [[16400, fork[0]], [17950, fork[1]], [19800, fork[2]], [21500, fork[3]], [23400, rail],
     [25300, crate], [27000, boom], [28650, around], [30500, boom]],
-  [[33500, rail], [35150, road([open, open, open], left)], [36500, road([open, open, open], left)], [37900, road([open, open, block])],
-    [40000, road([open, block, block])], [41800, crate], [43500, boom], [45400, rail]],
+  [[33500, rail], [35150, road([open, open, open], left)], [36500, road([open, open, open], left)], [37900, road([open, open, block], middle)],
+    [40000, road([open, block, block], left)], [41800, road([open, open, open])], [43500, boom], [45400, rail]],
   [[48500, towerFork[0]], [50060, towerFork[1]], [51900, towerFork[2]], [53750, towerFork[3]],
     [55450, rail], [57250, splitLeft], [59100, boom]],
 ]
@@ -82,6 +82,9 @@ export function course(seed, tier, chapter, fixed = false) {
     const roller = at === 41800
     let row = authored
     if (chapter === 3 && index === 5) row = tier === 'easy' ? splitLeft : channel
+    if (tier === 'fast' && at === 53750) row = road([block, duck, duck], right, true)
+    if (tier === 'fast' && at === 50060) row = road([duck, block, duck], right, true)
+    if (tier === 'standard' && at === 53750) row = road([block, duck, open], middle)
     if (chapter === 1 && index === 7) row = orientation % 2 ? splitRight : reflect(splitRight)
     if (tier === 'easy') {
       if (chapter === 0 && index === 1 || chapter === 1 && index === 5 || chapter === 3 && index === 1) row = road([open, open, open], right, true)

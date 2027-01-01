@@ -1,7 +1,7 @@
 import { INTENT } from '../../camera/intent.mjs'
 import { bodyGame, readMore, STOPS } from '../../body/body.mjs'
 import { distanceAt } from './course.mjs'
-import { begin, isDone, play, result, show } from './run.mjs'
+import { begin, cueMotion, isDone, play, result, show } from './run.mjs'
 import { INTENT_REPEAT_MS, MAX_AGE_MS, RETRY, RUN_MS, SWIPE_DISTANCE, THUMB_DUCK_MS, THUMB_FLARE_MS, THUMB_THRESHOLD } from './tuning.mjs'
 
 // All play modes use the same participant slots. The camera device owns neither one.
@@ -48,7 +48,8 @@ export function step(world, inputs, random, state) {
   return game.step(world, inputs, random, state)
 }
 
-// A preview changes no lane, pose, health, or score. Never preview a benched or unseen body.
+// Send the immediate TV cue and give the next simulation tick the same gesture.
+// Never preview a benched or unseen body.
 export function intent(world, id, input, now) {
   if (world.kind !== 'play' || world.who !== id || world.clock < 0 || world.end !== null) return null
   if (world.crowd.by === 'thumb') {
@@ -60,6 +61,7 @@ export function intent(world, id, input, now) {
       : pressed && y >= -THUMB_THRESHOLD ? INTENT.jump
       : y > THUMB_THRESHOLD && last.y <= THUMB_THRESHOLD ? INTENT.duck
       : x !== last.x ? (x < last.x ? INTENT.left : INTENT.right) : INTENT.none
+    cueMotion(world.round, 0, code)
     return world.round.runners[0].endedAt === null ? [code, 0] : null
   }
   const more = readMore(input.more)
@@ -72,6 +74,7 @@ export function intent(world, id, input, now) {
     const last = world.previews[i]
     if (last.code === code && now - last.at < INTENT_REPEAT_MS) return INTENT.none
     Object.assign(last, { at: now, code })
+    cueMotion(world.round, i, code)
     return code
   })
 }

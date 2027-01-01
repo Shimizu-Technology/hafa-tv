@@ -45,7 +45,7 @@
     var emit = options.sound || root.HafaLanternAudio.player(), pulse = root.HafaLanternAudio.pulse(emit)
     var play = root.HafaLanternWorld.create({ steady: options.steady, sound: emit, beat: pulse.tick, resetBeat: pulse.reset })
     var valid = !!mesh, view = {}, at = 0, clock = 0, stage = 0, metres = 0
-    var visualClock = 0, ended = false, endAt = -Infinity, delivered = false, waveWord = false
+    var visualClock = 0, ended = false, endAt = -Infinity, delivered = false, waveWord = false, retryProgress = 0
     hud.width = Math.max(1280, Math.round(quality.height * 16 / 9)); hud.height = Math.max(720, quality.height)
     canvas.width = Math.round(quality.height * 16 / 9); canvas.height = quality.height
 
@@ -230,7 +230,7 @@
           var crest = wave.rise * (4.55 + 0.92 * swell)
           var waveY = grade(distance + zWave) - grade(distance)
           var waveX = roadAt(distance + zWave) - roadAt(distance)
-          var surge = waveX + 5.35 + wave.pushback + swell * 0.55
+          var surge = waveX + 4.55 + wave.pushback + swell * 0.45
           var cross = [
             [surge + 2.0, waveY - 2.5, zWave],
             [surge + 0.5, waveY + crest * 0.45, zWave],
@@ -255,6 +255,8 @@
             var yaw = Math.atan2(roadAt(distance + zWave + 2) - roadAt(distance + zWave), 2)
             mesh.box(wetX, wetY, zWave, 0.73, 0.018, 1.38, color(deck, sea, 0.74), yaw)
             mesh.box(wetX - 0.61, wetY + 0.034, zWave + swell * 0.17, 0.066, 0.014, 1.02, FOAM, yaw)
+            mesh.box(wetX + 0.35 * swell, wetY + 0.037, zWave - swell * 0.42,
+              0.31, 0.011, 0.11, color(FOAM, WHITE, 0.44), yaw + 0.35 * swell)
           }
         }
       }
@@ -270,6 +272,13 @@
           var vanishing = item.vanishing, signal = item.signal
           var ink = move === BLOCK ? DANGER : move === RAIL ? GOLD : FOAM
           var location = y - vanishing * 1.9
+          if (item.roller && move === BLOCK && age >= -1600 && age < 0) {
+            for (var stripe = 1; stripe <= 5; stripe++) {
+              var trail = z - 2 * stripe
+              var trailX = roadAt(distance + trail) - center + laneOf(lane)
+              mesh.box(trailX, grade(distance + trail) - base + 0.056, trail, 0.64, 0.025, 0.20, GOLD, pitch)
+            }
+          }
           if (move !== OPEN && !row[8]) {
             mesh.box(x, y + 0.048, z - 0.72, 0.74, 0.016, 0.105, color(STONE, ink, signal), pitch)
             if (row[11] === 1) {
@@ -277,7 +286,8 @@
             }
           }
           if (move === BLOCK) {
-            if (row[13]) {
+            if (item.open && !item.breakAmount) continue
+            if (row[13] && !item.breakAmount) {
               var sweep = item.barrelRoll / 4, rollX = item.barrelX
               mesh.oval(rollX, location + 0.76, z, 0.73, 0.76, 0.66, DANGER, pitch)
               mesh.box(rollX, location + 0.72, z - 0.58, 0.54, 0.070, 0.048, GOLD, pitch, sweep * 4)
@@ -295,19 +305,22 @@
               mesh.box(x, location + 0.99, z - 0.40, 0.13, 0.52, 0.036, INK, pitch, 0.76)
             }
           } else if (move === RAIL) {
+            if (item.open) location -= item.breakAmount ? 0.55 : 0.25
             mesh.box(x, location + 0.23, z, 0.86, 0.27, 0.28, GOLD, pitch)
             mesh.box(x, location + 0.47, z, 0.86, 0.068, 0.30, LIGHT, pitch)
             for (var rail = -1; rail <= 1; rail++) {
               mesh.box(x + rail * 0.48, location + 0.25, z - 0.30, 0.067, 0.12, 0.027, INK, pitch, -0.57)
             }
           } else if (move === BOOM) {
+            var wing = item.open ? 0.95 : 0
             var swing = Math.sin(now / 255 + row[0]) * 0.08 * (1 - ease((age + 630) / 630))
+            location = y + wing
             mesh.box(x, location + 1.64 + swing, z, 0.86, 0.30, 0.20, FOAM, pitch, swing * 0.23)
             mesh.box(x, location + 1.34 + swing, z - 0.02, 0.86, 0.031, 0.22, LIGHT, pitch)
             for (var rope = -1; rope <= 1; rope += 2) {
-              mesh.box(x + rope * 0.70, location + 2.31, z, 0.039, 0.69, 0.039, INK, pitch, rope * 0.035)
+              mesh.box(x + rope * 0.70, y + 2.31 + wing * 0.5, z, 0.039, 0.69 - wing * 0.5, 0.039, INK, pitch, rope * 0.035)
             }
-            mesh.box(x, location + 2.96, z, 0.89, 0.045, 0.072, color(FOAM, INK, 0.53), pitch)
+            mesh.box(x, y + 2.96, z, 0.89, 0.045, 0.072, color(FOAM, INK, 0.53), pitch)
           }
           if (z > 28 && z < 99 && row[11] && move !== OPEN && !row[8]) {
             var signY = y + 4.0 + 0.11 * (row[11] - 1)
@@ -358,15 +371,24 @@
       }
     }
 
-    function joint(x, aY, aZ, bY, bZ, width, shade, roll) {
+    function joint(box, x, aY, aZ, bY, bZ, width, shade, roll) {
       var h = bY - aY, d = bZ - aZ
-      mesh.box(x, (aY + bY) / 2, (aZ + bZ) / 2, width, Math.sqrt(h*h + d*d) / 2 + 0.055,
+      box(x, (aY + bY) / 2, (aZ + bZ) / 2, width, Math.sqrt(h*h + d*d) / 2 + 0.055,
         width * 0.78, shade, 0, roll, Math.atan2(d, h))
     }
 
     function hero(actor, index, time, title, pose) {
-      var hop = pose.hop, short = pose.short, jumping = pose.jumping, hit = pose.hit, front = pose.front, knock = pose.knock
+      var hop = pose.hop, short = pose.short, jumping = pose.jumping, hit = pose.hit, knock = pose.knock
       var x = pose.x, y = pose.y, z = pose.z, roll = pose.roll, coast = pose.coast, dip = pose.dip
+      var angle = (pose.turn || 0) * Math.PI, sin = Math.sin(angle), cos = Math.cos(angle)
+      function box(cx, cy, cz, sx, sy, sz, color, yaw, roll, pitch) {
+        var dx = cx - x, dz = cz - z
+        mesh.box(x + cos * dx + sin * dz, cy, z + cos * dz - sin * dx, sx, sy, sz, color, (yaw || 0) + angle, roll, pitch)
+      }
+      function oval(cx, cy, cz, sx, sy, sz, color, yaw) {
+        var dx = cx - x, dz = cz - z
+        mesh.oval(x + cos * dx + sin * dz, cy, z + cos * dz - sin * dx, sx, sy, sz, color, (yaw || 0) + angle)
+      }
       var body = hit ? color(SUITS[index], DANGER, 0.44 * (1 - knock / 440)) : color(SUITS[index], GOLD, actor.light * 0.22)
       if (quality.shadow) mesh.oval(x, actor.deck + 0.025, z + 0.02, 0.53 - hop * 0.18, 0.012, 0.48 - hop * 0.14, INK)
       if (actor.pose && at < actor.pose.until && actor.pips > 0 && actor.pose.code < 5) {
@@ -380,60 +402,70 @@
       var lanternX = x, lanternY = y, lanternZ = z
       for (var side = -1; side <= 1; side += 2) {
         var swing = side * coast
-        var footX = x + side * 0.22 + roll * 0.13
+        var push = !jumping && side * roll > 0 ? (pose.push || 0) : 0
+        var footX = x + side * (0.22 + push * 0.20) + roll * 0.13
         var footY = y + 0.12 + Math.max(0, swing) * 0.24 + (jumping ? side * 0.06 + 0.12 : 0)
         var footZ = z + swing * 0.42 + (jumping ? side * 0.15 : 0)
         var kneeY = (footY + y + 0.76 * short) / 2 + Math.max(0, swing) * 0.10
         var kneeZ = footZ + 0.17 + dip * 0.44
-        joint(footX, footY, footZ, kneeY, kneeZ, 0.103, STONE, roll * 0.26)
-        joint(footX, kneeY, kneeZ, y + 0.66 * short, z + dip, 0.126, color(body, INK, 0.42), roll * 0.38)
-        mesh.box(footX, footY, footZ + 0.055, 0.15, 0.12, 0.29, INK, 0, roll * 0.17, swing * 0.32)
+        joint(box, footX, footY, footZ, kneeY, kneeZ, 0.103, STONE, roll * 0.26)
+        joint(box, footX, kneeY, kneeZ, y + 0.66 * short, z + dip, 0.126, color(body, INK, 0.42), roll * 0.38)
+        box(footX, footY, footZ + 0.055 + push * 0.17, 0.15, 0.12, 0.29, INK, 0, roll * 0.17, swing * 0.32)
 
         var armX = x + side * 0.42 + roll * 0.58
         var shoulderY = y + 1.21 * short + side * roll * 0.21
         var shoulderZ = z + dip + side * coast * 0.12
         var handY = raisedArms ? y + 1.66 * short : y + (0.75 + Math.max(0,-swing) * 0.16) * short
         var handZ = z - swing * 0.36 + dip * 0.40
-        joint(armX, shoulderY, shoulderZ, (handY + shoulderY) / 2, handZ - 0.12, 0.113, body, side * 0.22)
-        joint(armX + side * 0.04, (handY + shoulderY) / 2, handZ - 0.12, handY, handZ, 0.081, color(body, STONE, 0.33), side * -0.17)
+        joint(box, armX, shoulderY, shoulderZ, (handY + shoulderY) / 2, handZ - 0.12, 0.113, body, side * 0.22)
+        joint(box, armX + side * 0.04, (handY + shoulderY) / 2, handZ - 0.12, handY, handZ, 0.081, color(body, STONE, 0.33), side * -0.17)
         if (side === 1) { lanternX = armX + 0.08; lanternY = handY - 0.16; lanternZ = handZ - 0.17 }
       }
-      mesh.oval(x + roll * 0.46, y + 0.93 * short, z + dip, 0.41, 0.39 * short, 0.285, body, coast * 0.22)
-      mesh.oval(x + roll * 0.74, y + 1.48 * short, z + dip * 1.44, 0.34, 0.35 * short, 0.32, body, -coast * 0.23)
-      mesh.box(x + roll * 0.45, y + 0.96 * short, z + dip - 0.28, 0.076, 0.33 * short, 0.066,
+      oval(x + roll * 0.46, y + 0.93 * short, z + dip, 0.41, 0.39 * short, 0.285, body, coast * 0.22)
+      oval(x + roll * 0.74, y + 1.48 * short, z + dip * 1.44, 0.34, 0.35 * short, 0.32, body, -coast * 0.23)
+      box(x + roll * 0.45, y + 0.96 * short, z + dip - 0.28, 0.076, 0.33 * short, 0.066,
         color(STONE, INK, 0.35), coast * 0.13, -0.76 + roll)
-      mesh.box(x + roll * 0.76, y + 1.51 * short, z + dip + (front ? -0.21 : 0.21), 0.26, 0.067, 0.19, body, 0, roll)
+      box(x + roll * 0.76, y + 1.51 * short, z + dip + 0.21, 0.26, 0.067, 0.19, body, 0, roll)
       var lantern = actor.pips ? color(GOLD, WHITE, actor.light * 0.50) : STONE
-      mesh.box(lanternX, lanternY, lanternZ, 0.115, 0.148, 0.12, lantern, time / 700, -coast * 0.33)
-      mesh.box(lanternX, lanternY + 0.17, lanternZ, 0.12, 0.035, 0.12, INK, time / 700)
+      box(lanternX, lanternY, lanternZ, 0.115, 0.148, 0.12, lantern, time / 700, -coast * 0.33)
+      box(lanternX, lanternY + 0.17, lanternZ, 0.12, 0.035, 0.12, INK, time / 700)
       if (actor.light > 0.22 && quality.particles) {
         for (var trail = 1; trail <= Math.min(7, quality.particles); trail++) {
           var taper = (1 - trail / 8) * actor.light
           var trailX = lanternX + Math.sin(time / 85 - trail * 0.42) * trail * 0.031
-          mesh.box(trailX, lanternY + trail * 0.027, lanternZ - trail * 0.26,
+          box(trailX, lanternY + trail * 0.027, lanternZ - trail * 0.26,
             0.071 * taper, 0.048 * taper, 0.14, color(body, lantern, taper), 0, taper)
         }
       }
       if (actor.tuck > 0.55 && quality.particles && !ended) {
         for (var spray = 1; spray <= 6; spray++) {
           var trailAge = (time / 150 + spray * 0.192) % 1
-          mesh.box(x + (spray % 2 ? -1 : 1) * (0.20 + trailAge * 0.26), actor.deck + 0.09 + trailAge * 0.18,
+          box(x + (spray % 2 ? -1 : 1) * (0.20 + trailAge * 0.26), actor.deck + 0.09 + trailAge * 0.18,
             z - trailAge * 0.96, 0.025, 0.018, 0.13 * (1 - trailAge), GOLD, spray)
         }
       }
-      if (front) {
+      if (pose.turn > 0.25) {
         var faceX = x + roll * 0.74, faceZ = z + dip * 1.36
-        mesh.oval(faceX, y + 1.43 * short, faceZ - 0.253, 0.25, 0.23 * short, 0.093, WHITE)
-        mesh.box(faceX - 0.08, y + 1.47 * short, faceZ - 0.342, 0.028, 0.046, 0.021, INK)
-        mesh.box(faceX + 0.08, y + 1.47 * short, faceZ - 0.342, 0.028, 0.046, 0.021, INK)
-        mesh.box(faceX, y + 1.36 * short, faceZ - 0.345, 0.054, hit ? 0.034 : 0.017, 0.021, INK)
+        oval(faceX, y + 1.43 * short, faceZ + 0.253, 0.25, 0.23 * short, 0.093, WHITE)
+        box(faceX - 0.08, y + 1.47 * short, faceZ + 0.342, 0.028, 0.046, 0.021, INK)
+        box(faceX + 0.08, y + 1.47 * short, faceZ + 0.342, 0.028, 0.046, 0.021, INK)
+        box(faceX, y + 1.36 * short, faceZ + 0.345, 0.054, hit ? 0.034 : 0.017, 0.021, INK)
       }
-      if (at - actor.lastJump > 465 && at - actor.lastJump < 615 && quality.particles) {
-        var dust = ease((at - actor.lastJump - 465) / 150)
+      if (at - actor.landingAt < 150 && quality.particles) {
+        var dust = ease((at - actor.landingAt) / 150)
         for (var mote = 0; mote < 6; mote++) {
           var angle = mote * 1.047, ring = 0.27 + dust * 0.65
           mesh.oval(x + Math.cos(angle) * ring, actor.deck + 0.08 + dust * 0.14, z + Math.sin(angle) * ring,
             0.066 * (1 - dust), 0.032, 0.074 * (1 - dust), LIGHT)
+        }
+      }
+      if (actor.armed || at - actor.flareAt < 540) {
+        var flare = Math.max(0, 1 - (at - actor.flareAt) / 540)
+        var radius = 0.63 + flare * 0.75
+        for (var piece = 0; piece < 16; piece++) {
+          var bearing = piece * Math.PI / 8
+          mesh.box(x + Math.cos(bearing) * radius, actor.deck + 0.16 + flare * 0.28,
+            z + Math.sin(bearing) * radius, 0.018, 0.030, radius * 0.195, GOLD, -bearing)
         }
       }
       var glint = at - actor.shield, burst = at - actor.burst
@@ -463,7 +495,7 @@
       if (!ended && !stopped && reads) text(reads, mid, 436, 24, '#fff1c1', 'center')
       if (!ended && actor.streak > 0) {
         var streakX = left + width - 48
-        var expires = clamp((3600 - time + (actor.streakAtMs || 0)) / 3600, 0, 1)
+        var expires = clamp((actor.streakLeft || 0) / 3600, 0, 1)
         text(actor.streak + '  ×' + (actor.streak >= 6 ? 3 : actor.streak >= 3 ? 2 : 1), streakX, 70, f, '#ffd585', 'right')
         g.fillStyle = '#40606b'; g.fillRect(streakX - 68, 88, 68, 4)
         g.fillStyle = '#ffd585'; g.fillRect(streakX - 68, 88, 68 * expires, 4)
@@ -476,9 +508,21 @@
         text(actor.armed ? '☀' : actor.charge + ' / 2', left + 50, 67, 22, '#ffd586')
       }
 
-      var arch = runner && runner[9].some(function (row) { return row[7] && row[7] - time < 1100 && row[7] - time > -240 })
+      var arch = runner && runner[9].some(function (row) { return row[7] && row[7] - time <= 1500 && row[7] - time > -240 })
       if (!ended && !stopped && arch && actor.charge === 2 && !actor.armed) {
-        text(reads || '↑  ↑', mid, 150, 24, '#ffdf91', 'center')
+        pill(mid - 147, 90, 294, 99, 'rgba(17,24,34,.92)')
+        g.save()
+        g.translate(mid, 119)
+        g.scale(1.1, 1.1)
+        g.strokeStyle = '#ffdf91'; g.fillStyle = '#ffdf91'; g.lineWidth = 4; g.lineCap = 'round'
+        g.beginPath(); g.arc(0, 0, 5, 0, Math.PI * 2); g.fill()
+        g.beginPath()
+        g.moveTo(0, 27); g.lineTo(0, 12); g.lineTo(-13, 4); g.lineTo(-21, -16)
+        g.moveTo(0, 12); g.lineTo(13, 4); g.lineTo(21, -16)
+        g.moveTo(-26, -9); g.lineTo(-22, -20); g.lineTo(-12, -15)
+        g.moveTo(26, -9); g.lineTo(22, -20); g.lineTo(12, -15)
+        g.stroke(); g.restore()
+        text('Hold both hands up', mid, 164, 24, '#ffdf91', 'center')
       }
       if (at - actor.impact < 420) {
         var force = Math.max(0, 1 - (at - actor.impact) / 420)
@@ -487,10 +531,14 @@
         vignette.addColorStop(1, 'rgba(151,45,29,' + force.toFixed(2) + ')')
         g.fillStyle = vignette
         g.fillRect(left, 76, width, H - 76)
-        if (actor.pips) text('HIT', mid, 155, 28, '#ff9b76', 'center')
+        if (actor.pips && !(actor.grazeAt >= actor.impact)) text(actor.effect === 4 ? 'SHIELD' : 'HIT', mid, 155, 28, '#ff9b76', 'center')
       }
 
-      if ((ended || actor.ended) && at - endAt > (delivered ? 1100 : 300)) {
+      if ((ended || actor.ended) && at - endAt > (delivered ? 740 : 300)) {
+        var cardIn = 1 - Math.pow(1 - clamp((at - endAt - (delivered ? 740 : 300)) / 260, 0, 1), 3)
+        g.save()
+        g.globalAlpha = cardIn
+        g.translate(0, 23 * (1 - cardIn))
         var one = view.result && view.result.runners && view.result.runners[index]
         var deliveredHere = one && one.delivered
         var score = one ? one.score : actor.score
@@ -506,7 +554,18 @@
         text(deliveredHere ? 'Next  ' + goal.toLocaleString() + ' points'
           : Math.max(1, next - (one ? one.distance : metres)) + ' m to ' + (next === 445 ? 'the storm' : 'the tower'),
           card, 291, 22, '#ffe197', 'center')
-        if (ended) text('OK to run again', card, 339, 23, '#ffffff', 'center')
+        if (ended) {
+          text('Both hands up to run again', card + 13, 334, 21, '#ffffff', 'center')
+          var ringX = card - 146, ringY = 340
+          g.lineWidth = 3
+          g.strokeStyle = '#627883'
+          g.beginPath(); g.arc(ringX, ringY, 10, 0, Math.PI * 2); g.stroke()
+          if (retryProgress > 0) {
+            g.strokeStyle = '#ffdf91'
+            g.beginPath(); g.arc(ringX, ringY, 10, -Math.PI / 2, Math.PI * (2 * retryProgress - 0.5)); g.stroke()
+          }
+        }
+        g.restore()
         return
       }
       if (stopped) {
@@ -515,9 +574,9 @@
       } else if (time < 0 || time < 380) {
         text(time < 0 ? Math.ceil(-time / 1000) : 'Go', mid, 214, 76, '#ffd783', 'center')
       } else if (at - actor.brush < 320) {
-        text('Close call  +60', mid, 145, 23, '#fff1c1', 'center')
+        text('Close call', mid, 145, 23, '#fff1c1', 'center')
       }
-      if (waveWord && time < 35450 && time >= 34000) {
+      if (waveWord && time < 35000 && time >= 34000) {
         text('WAVE AHEAD', mid, 132, 31, '#e2f1ff', 'center')
       }
     }
@@ -526,7 +585,7 @@
       if (!valid || mount.hidden) return
       var frame = play.draw(picture)
       at = frame.at; clock = frame.clock; metres = frame.metres; stage = frame.place
-      ended = frame.ended; endAt = frame.endAt; delivered = frame.delivered; waveWord = frame.waveWord
+      ended = frame.ended; endAt = frame.endAt; delivered = frame.delivered; waveWord = frame.waveWord; retryProgress = frame.retryProgress
       var title = frame.title, persons = frame.views.length
       g.setTransform(hud.width / W, 0, 0, hud.height / H, 0, 0)
       g.clearRect(0, 0, W, H)
@@ -550,6 +609,7 @@
         if (data) track(data[9], distance, visualClock, boards, partView.obstacles, partView.pose)
         for (var light = 0; light < partView.pickups.length; light++) {
           var bead = partView.pickups[light]
+          if (bead.collected) continue
           mesh.oval(bead.x, bead.y, bead.z, 0.12, 0.060, 0.16, SAFE)
         }
         hero(actor, index, animTime, title, partView.pose)

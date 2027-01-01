@@ -16,13 +16,14 @@ export const PROFILES = {
 
 export function pilot(profile, seed, strategy = 'natural') {
   const random = randomFor(seed)
-  let latest = 0, target = middle
+  let latest = null, target = middle
   let plan = { row: null }
   return (rows, clock, route = 0) => {
     const row = rows.find(row => row.at > clock - 120)
     if (!row) return { side: (target - middle) * 0.65 }
-    if (row.id !== latest) {
-      latest = row.id
+    const signature = row.id + ':' + row.lanes.join('')
+    if (signature !== latest) {
+      latest = signature
       const speed = PACE[row.tier]
       const stage = clock < 14_000 ? 0 : clock < 34_000 ? 1 : 2
       const errors = profile.miss[stage]
@@ -40,7 +41,8 @@ export function pilot(profile, seed, strategy = 'natural') {
       const candidate = skip ? target : chooseReward ? row.reward : toward ?? conservative ?? possible[0] ?? target
       const lane = route > 0 ? route - 1 : route < 0 && candidate === -route - 1 ? possible.find(one => one !== candidate) ?? middle : candidate
       const move = skip ? open : row.lanes[lane]
-      plan = { row, lane, move, time, readAt: row.at - speed.lead + profile.delay + Math.max(0, time) }
+      const lead = row.roller && row.lanes.includes(MOVE.block) ? 1600 : speed.lead
+      plan = { row, lane, move, time, readAt: row.at - lead + profile.delay + Math.max(0, time) }
     }
     if (clock >= plan.readAt) target = plan.lane
     const inTime = clock - row.at - plan.time
