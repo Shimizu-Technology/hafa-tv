@@ -462,18 +462,19 @@ export function show(round) {
   ])]
 }
 
+// almost: there at the end with a lantern, but moved too little to light the tower.
 export function result(round) {
   const runners = round.runners.filter(runner => runner.joined).map(runner => {
     const gates = runner.rows.filter(row => row.wave ? row.wave !== 2 || row.tier !== 'easy' : row.lanes.some(Boolean))
     const passed = gates.filter(row => row.passed && (row.status === clear || row.status === mercy)).length
     const endedAt = runner.endedAt ?? runner.retiredAt ?? round.at
-    const delivered = runner.endedAt === null && runner.retiredAt === null && round.at >= RUN_MS &&
-      (round.pace === 'easy' ? runner.moves.every(Boolean) && runner.moves.reduce((sum, count) => sum + count, 0) >= 4 : runner.moves.some(Boolean)) &&
-      passed * 2 >= gates.length &&
+    const arrived = runner.endedAt === null && runner.retiredAt === null && round.at >= RUN_MS &&
       (runner.missingAt === null || round.presenceAt - runner.missingAt <= CAMERA_BLINK_MS)
+    const delivered = arrived && (round.pace === 'easy' ? runner.moves.every(Boolean) && runner.moves.reduce((sum, count) => sum + count, 0) >= 4 : runner.moves.some(Boolean)) &&
+      passed * 2 >= gates.length
     return {
       seat: runner.seat, score: runner.score, distance: Math.round(runner.distance), health: runner.health, streak: runner.bestStreak,
-      sparks: runner.collected, delivered, left: runner.retiredAt !== null, medal: delivered ? runner.health === PIPS && passed >= gates.length * 0.8 && runner.recent.every(n => n > 0) ? 3 : 2 : runner.retiredAt === null && endedAt >= STAGES[2] ? 1 : 0,
+      sparks: runner.collected, delivered, almost: arrived && !delivered, left: runner.retiredAt !== null, medal: delivered ? runner.health === PIPS && passed >= gates.length * 0.8 && runner.recent.every(n => n > 0) ? 3 : 2 : runner.retiredAt === null && endedAt >= STAGES[2] ? 1 : 0,
       cleared: runner.cleared, judged: runner.judged, unsure: runner.uncertain, interrupted: runner.interrupted,
       endedAt: Math.round(endedAt), byMove: runner.byMove, late: runner.missesMs, profile: runner.profile,
     }

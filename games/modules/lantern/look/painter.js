@@ -3,7 +3,9 @@
 // world.js says where everything is and what happened; nothing here decides anything about the game.
 import { DirectionalLight, Group, Matrix4, Mesh, PerspectiveCamera, Scene, Vector3 } from './three.js'
 import { Bits, KIND, Ribbon } from './fx.js'
+import { apart } from './apart.js'
 import { Far } from './far.js'
+import { feast, grief } from './eye.js'
 import { Picture } from './picture.js'
 import { Pier, woodGrain } from './pier.js'
 import { Pip } from './pip.js'
@@ -51,11 +53,11 @@ export function create(host, options = {}) {
     grounds = [new Pier(road), new Cut(road), new Wall(road), new Climb(road), ...road.high.map(one => new HighRoad(road, one))]
     const hills = town(road), around = bay(road), top = topOf(road)
     leafLight = new LeafLight(grounds[1].shafts); spots = new Spots(road); finish = new Finish(top, { steady: options.steady }); far = new Far(road, wood, { more: [...hills.molds, ...around.molds] })
-    chunks = grounds.flatMap((one, place) => [...one.molds.values()].map(each => ({ ...each, place, far: one instanceof Cut ? 96 : 175 }))).flatMap(({ mold, deck, back, from, place, far }) => [[mold, wood, true], [deck, boards, false], [back, wood, false]].filter(([one]) => !one.empty).map(([one, material, whole]) => {
-      const mesh = new Mesh(one.pour(), material)
+    chunks = grounds.flatMap((one, place) => [...one.molds.values()].map(each => ({ ...each, place, far: one instanceof Cut ? 96 : 175 }))).flatMap(({ mold, deck, back, from, place, far }) => [[mold, wood, true], [deck, boards, false], [back, wood, false]].filter(([one]) => !one.empty).flatMap(([one, material, whole]) => (whole ? apart(one.pour(), road) : [one.pour()]).map((poured, over) => [poured, material, whole, over === 1]).filter(([poured]) => poured.index.count)).map(([poured, material, whole, over]) => {
+      const mesh = new Mesh(poured, material)
       mesh.castShadow = whole; mesh.receiveShadow = true
       if (whole) mesh.layers.enable(1)
-      mesh.userData.from = from; mesh.userData.place = place; mesh.userData.far = far; mesh.userData.whole = whole
+      mesh.userData.from = from; mesh.userData.place = place; mesh.userData.far = far; mesh.userData.whole = whole; mesh.userData.over = over
       scene.add(mesh)
       return mesh
     }))
@@ -202,19 +204,12 @@ export function create(host, options = {}) {
     })
     bits.material.uniforms.uWho.value = seat + 1
     place.position.copy(at)
-    // At the finish the camera goes round Pip on the same path, but far enough away to show the whole dance.
     const show = frame.ended && frame.delivered && !view.actor?.ended ? smooth(0, 1250, frame.at - frame.endAt) : 0
-    const since = frame.ended ? (frame.at - frame.endAt) / 1000 : null, rise = show * smooth(0.9, 7, since ?? 0) // Later it draws back slowly, and the bay comes in.
-    camera.position.set(at.x + mix(cam.x, runner.stands + 1.5, show) + 0.5 * rise, at.y + mix(cam.y, 1.22, show) + 0.70 * rise, at.z - cam.z * (1 + 0.22 * show) + 1.0 * rise)
-    camera.rotation.set(mix(-cam.pitch, people > 1 ? 0.13 : 0.19, show) - 0.05 * rise, mix(-cam.yaw, people > 1 ? 0.80 : 0.70, show), -(cam.roll ?? 0), 'YXZ')
+    const since = frame.ended ? (frame.at - frame.endAt) / 1000 : null, stand = eye => { camera.position.set(eye[0], eye[1], eye[2]); camera.rotation.set(eye[3], eye[4], eye[5], 'YXZ') }, eye = feast(cam, at, runner.stands, people, show, since)
+    stand(eye)
     if (frame.title) { const two = runners[1].waits; camera.position.set(at.x + view.pose.x - (two ? 0.95 : 1.35), at.y + 1.18, at.z + (two ? 4.1 : 3.4)); camera.rotation.set(0.015, 0, 0, 'YXZ'); if (!options.steady) { camera.position.x += 0.10 * Math.sin(clock * 0.31); camera.position.y += 0.035 * Math.sin(clock * 0.47); camera.position.z -= 0.14 * Math.sin(clock * 0.19); camera.rotation.y = 0.010 * Math.sin(clock * 0.31) } } // The title is a moving picture: the eye drifts a little.
-    // A lantern that went out: the eye comes close and stays low, beside Pip, and whatever was hit gets out of the way.
-    const sad = runner.out === null || runner.out === undefined ? 0 : smooth(0.25, 1.5, clock - runner.out)
-    if (sad > 0) {
-      const aside = Math.min(people > 1 ? 0.75 : 1.15, 1.35 - view.pose.x), turn = Math.atan2(aside, people > 1 ? 3.9 : 3.0) + (people > 1 ? 0.21 : 0.20), back = people > 1 ? 3.9 : 3.0
-      camera.position.set(mix(camera.position.x, at.x + view.pose.x + aside, sad), mix(camera.position.y, at.y + view.pose.deck + 1.02, sad), mix(camera.position.z, at.z + back, sad))
-      camera.rotation.set(mix(camera.rotation.x, 0.02, sad), mix(camera.rotation.y, turn, sad), 0, 'YXZ')
-    }
+    const sad = runner.out === null || runner.out === undefined ? 0 : smooth(0.25, 1.5, clock - runner.out) // A lantern went out. Whatever was hit gets out of the way, too.
+    if (sad > 0) stand(grief(eye, at, view.pose, people, sad, road))
     const part = Math.floor(width / people)
     camera.fov = cam.fov * 180 / Math.PI; camera.aspect = part / height; camera.updateProjectionMatrix(); camera.updateMatrixWorld()
     const here = view.distance
@@ -226,7 +221,7 @@ export function create(host, options = {}) {
     light.uTower.value = mood.storm * clamp((view.wave.depth ?? view.wave.rise) * (1 - view.wave.pushback / 5.4))
     const b0 = World.roadAt(here), b1 = World.roadAt(here + 14), b2 = World.roadAt(here + 28); light.uBend.value.set(b0, (4 * b1 - 3 * b0 - b2) / 28, (b2 - 2 * b1 + b0) / 392, here)
     for (const mesh of chunks) mesh.visible = mesh.userData.from < here + mesh.userData.far * (people > 1 && mesh.userData.far < 150 ? 0.84 : 1) && mesh.userData.from + 30 > here - 8
-    for (const mesh of chunks) if (mesh.material !== boards) mesh.material = mesh.userData.from < here - 3 && mesh.userData.from + 33 > here - 9 ? nearWood : wood // What comes near the eye dissolves; only the pieces around it pay for that.
+    for (const mesh of chunks) if (mesh.userData.over) mesh.material = mesh.userData.from < here - 3 && mesh.userData.from + 33 > here - 9 ? nearWood : wood // What hangs over the way dissolves before it touches the eye. What stands beside it never does: one could see the sea through a wall.
     for (const mesh of chunks) if (mesh.userData.whole && mesh.userData.far < 150) mesh.userData.from < here + (people > 1 ? 22 : 45) ? mesh.layers.enable(1) : mesh.layers.disable(1) // In the wood only what is near is seen in the water.
     far.move(clock, here)
     light.uKindle.value.x = frame.title ? 1e4 : here < PLACES.storm - 53 ? kindled(frame.clock / 1000) : here + (frame.ended ? 60 : 27); finish.show(seat, runner.out === null ? since : clock - runner.out, frame.delivered && runner.out === null, v.copy(pip.lampAt).add(at), plaza, frame.delivered ? since : null)
@@ -241,9 +236,9 @@ export function create(host, options = {}) {
     const close = obstacles.filter(one => one.kind !== 'open' && !one.breakAmount && !one.touch?.answered && one.z > -1.5 && one.z < 30).slice(0, 3)
     for (let k = 0; k < 3; k++) { const one = close[k]; one && one.kind !== 'boom' ? light.uFeet.value[3 + k].set(at.x + one.x, at.y + one.y, at.z - one.z, one.kind === 'wall' ? 0.85 : 0.55) : light.uFeet.value[3 + k].set(0, -99, 0, 0.1) }
     // The shadow window moves in whole steps of its own grain, so edges don't crawl.
-    const eye = sun.shadow.camera, grainSize = 54 / 4096
+    const from = sun.shadow.camera, grainSize = 54 / 4096
     sun.target.position.set(at.x, at.y, at.z - 19); sun.position.copy(light.uSunDir.value).multiplyScalar(45).add(sun.target.position); sun.updateMatrixWorld(); sun.target.updateMatrixWorld()
-    snap.lookAt(sun.position, sun.target.position, eye.up)
+    snap.lookAt(sun.position, sun.target.position, from.up)
     v.copy(sun.target.position).applyMatrix4(snap.clone().invert())
     const shift = new Vector3(Math.round(v.x / grainSize) * grainSize - v.x, Math.round(v.y / grainSize) * grainSize - v.y, 0).applyMatrix4(snap)
     sun.target.position.add(shift); sun.position.add(shift); sun.updateMatrixWorld(); sun.target.updateMatrixWorld()
@@ -273,7 +268,7 @@ export function create(host, options = {}) {
     scene.traverse(one => { if (!one.visible) { hide.push(one); one.visible = true } if (one.isMesh && one.frustumCulled) { all.push(one); one.frustumCulled = false } })
     setMood(PLACES.storm + 47); camera.position.set(0, 2, 0); camera.updateMatrixWorld(); camera.layers.set(0)
     picture.main.viewport.set(0, 0, 64, 36); gl.setRenderTarget(picture.main); gl.shadowMap.needsUpdate = true; gl.render(scene, camera); picture.main.viewport.set(0, 0, width, height)
-    const woods = chunks.filter(one => one.material === wood); for (const with2 of [nearWood, wood]) { for (const one of woods) one.material = with2; gl.shadowMap.needsUpdate = true; gl.render(scene, camera) } // Twice: three.js makes the shaders of a shadow for the number of lights of the picture before.
+    const woods = chunks.filter(one => one.userData.over); for (const with2 of [nearWood, wood]) { for (const one of woods) one.material = with2; gl.shadowMap.needsUpdate = true; gl.render(scene, camera) } // Twice: three.js makes the shaders of a shadow for the number of lights of the picture before.
     signs.warm(gl)
     for (const one of all) one.frustumCulled = true
     for (const one of hide) one.visible = false

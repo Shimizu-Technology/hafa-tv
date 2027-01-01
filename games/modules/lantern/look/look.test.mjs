@@ -57,14 +57,16 @@ test('at every pace the four places come when the course says so, and the run en
     await page.run(`load(${JSON.stringify(record({ pace, flare: true }))})`)
     assert.equal(await page.run(`open2(${JSON.stringify(size)})`), true)
     const at = ms => page.run(`(() => { until(${ms}, { quiet: 1, type: 'image/jpeg' }); const { chunks, runners, sky, far } = show2().stage, here = -runners[0].origin.z
-      return { here, ground: chunks.filter(one => one.visible && one.userData.place < 4 && one.userData.from <= here && one.userData.from + 30 > here).map(one => one.userData.place).at(-1), sky: sky.mesh.material.uniforms.uSky.value.toArray(), tower: far.goal.d - here } })()`)
+      return { here, ground: chunks.filter(one => one.visible && one.userData.place < 4 && one.userData.from <= here && one.userData.from + 30 > here).map(one => one.userData.place).at(-1), sky: sky.mesh.material.uniforms.uSky.value.toArray(), tower: far.goal.d - here, glass: chunks.filter(one => !one.userData.over && one.material.transparent).length } })()`)
     for (const [ms, place] of [[14_500, 0], [19_000, 1], [32_000, 1], [37_500, 2], [50_500, 2], [56_500, 3]]) {
-      const { ground, sky } = await at(ms)
+      const { ground, sky, glass } = await at(ms)
+      assert.equal(glass, 0, `${pace}, ${ms} ms: one can look through something beside the way`)
       assert.equal(ground, place, `${pace}, ${ms} ms: the ground`)
       assert.equal(sky[2] > 0.9, place === 2, `${pace}, ${ms} ms: the storm in the sky`)
       assert.equal(sky[3] > 0.9, place === 3, `${pace}, ${ms} ms: the evening after it`)
     }
-    const { tower } = await at(63_500)
+    const { tower, glass } = await at(63_500)
+    assert.equal(glass, 0)
     assert.ok(tower > 38 && tower < 44, `${pace}: ${tower} m from the tower at the end`)
   }
   // The pace may change while the title stands there. Nothing of the old course stays behind.
@@ -78,5 +80,5 @@ test('three.js is the one fixed version and nothing in the folder asks the net f
   const read = name => readFileSync(new URL(name, import.meta.url), 'utf8')
   assert.match(read('./three.js'), /188/)
   assert.match(read('./LICENSE.three.txt'), /MIT/)
-  for (const name of ['painter', 'pier', 'pip', 'sky', 'sea', 'far', 'things', 'folk', 'fx', 'light', 'picture', 'mood', 'storm', 'wave', 'weather', 'tower', 'finish', 'grove', 'leaflight', 'signs', 'spots']) assert.doesNotMatch(read(`./${name}.js`), /https?:|fetch\(|import\(/)
+  for (const name of ['painter', 'pier', 'pip', 'sky', 'sea', 'far', 'things', 'folk', 'fx', 'light', 'picture', 'mood', 'storm', 'wave', 'weather', 'tower', 'finish', 'grove', 'leaflight', 'signs', 'spots', 'apart', 'eye']) assert.doesNotMatch(read(`./${name}.js`), /https?:|fetch\(|import\(/)
 })

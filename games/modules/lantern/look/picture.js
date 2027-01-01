@@ -39,10 +39,10 @@ const LAST = /* glsl */`
       float wide = uLens.z > 1.5 ? 11.0 : 20.0, aside = smoothstep( 0.20, 0.44, abs( p.x - 0.5 ) ) * smoothstep( 0.20, 0.55, p.y );
       if ( aside * much > 0.005 ) for ( int i = 0; i < 2; i ++ ) {
         float f = float( i ), x = p.x * wide * ( 1.0 + 0.7 * f ) + uLens.w * 3.7 + 0.30 * sin( p.y * 9.0 + f * 2.0 + floor( p.x * wide ) ) + 0.10 * sin( p.y * 31.0 ), one = floor( x ), a = fract( sin( one * 12.99 + f * 4.1 + uLens.w ) * 43758.5 ), b = fract( a * 57.31 );
-        float top = 1.15 - ( 1.0 - much ) * ( 0.5 + 1.2 * a ), tall = 0.16 + 0.34 * b, along = clamp( ( p.y - top + tall ) / tall, 0.0, 1.0 ), inside = step( top - tall, p.y ) * step( p.y, top ) * step( 0.45, b );
+        float top = 1.15 - ( 1.0 - much ) * ( 0.5 + 1.2 * a ), tall = 0.16 + 0.34 * b, along = clamp( ( p.y - top + tall ) / tall, 0.0, 1.0 ), inside = smoothstep( top - tall, top - tall * 0.82, p.y ) * smoothstep( top, top - tall * 0.30, p.y ) * step( 0.45, b );
         float thick = mix( 0.46, 0.10, along ) * ( 0.5 + 0.5 * a ), side = ( fract( x ) - 0.5 ) / thick, l = side * side + pow( max( 0.12 - along, 0.0 ) / 0.12, 2.0 );
         float film = inside * smoothstep( 1.0, 0.45, l ) * ( 1.0 - along * along ) * aside * smoothstep( 0.0, 0.35, much );
-        at.x -= side * film * 0.0085; at.y += film * 0.012; shine += film * ( 0.035 + 0.05 * smoothstep( 0.2, 0.9, -side ) );
+        at.x -= side * film * 0.0042; at.y += film * 0.012; shine += film * ( 0.035 + 0.05 * smoothstep( 0.2, 0.9, -side ) );
       }
     }
     vec3 c = texture2D( uScene, at ).rgb + shine;

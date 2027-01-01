@@ -79,7 +79,10 @@ test('Gentle requires four moves spread through the thirds, and accepts small ge
     for (const at of [0, ...actions, RUN_MS]) play(round, [{
       here: true, side: 0, crouch: 0, left: 0, right: 0, seenAt: at, jumped: actions.includes(at),
     }], { at })
-    assert.equal(result(round).runners[0].delivered, actions.at(-1) > 40_000)
+    const [one] = result(round).runners
+    assert.equal(one.delivered, actions.at(-1) > 40_000)
+    assert.equal(one.almost, !one.delivered, 'there with every lantern, but moved too little')
+    assert.equal(one.health, 3)
   }
 
   for (let seed = 1; seed <= 30; seed++) {
