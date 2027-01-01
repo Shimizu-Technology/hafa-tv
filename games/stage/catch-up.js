@@ -7,6 +7,7 @@
   var steps = [35, 50, 80, 130, 200, 300, 450, 700, 1000, 1500]
 
   function create(player, options, clock) {
+    var calm = options.calm || 20000, most = options.most || Infinity
     var floor = options.floor, pace = options.pace, slack = options.slack
     var base = options.target, target = base, lastWait, blocked = false, calibrated = false
     var timer, burst, correction = 0, started, row, rows = [], rate = 1
@@ -39,7 +40,7 @@
         change(target, at)
       }
       if (blocked) return
-      if (target > base && at - lastWait >= 20000) {
+      if (target > base && at - lastWait >= calm) {
         lastWait = at
         var lower = steps.filter(function (step) { return step < target }).pop()
         change(Math.max(base, lower || base), at)
@@ -96,7 +97,7 @@
         burst = null
         blocked = true
         lastWait = clock.now()
-        var higher = steps.find(function (step) { return step > target }) || target
+        var higher = steps.find(function (step) { return step > target && step <= most }) || target
         if (higher !== target) change(higher, lastWait)
         else row.lastInRange = null
         return higher

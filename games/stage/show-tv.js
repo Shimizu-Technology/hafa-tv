@@ -12,7 +12,9 @@
   // How close behind the Mac the video is kept, in ms, and what's always kept in hand. Measured on the TV: evidence/p30.2g.
   var BEHIND_MS = 150
   var FLOOR_MS = 60
-  var SETTINGS = { fps: 60, behind: BEHIND_MS, floor: FLOOR_MS, pace: 2, start: 30, jump: 'on', steer: 'off', duration: 'live', group: 1, catch: 'rate' }
+  var MOST_BEHIND_MS = 300 // After it ran dry, for a while. Further behind is no game any more: then it's the canvas.
+  var CALM_MS = 4000
+  var SETTINGS = { most: MOST_BEHIND_MS, calm: CALM_MS, fps: 60, behind: BEHIND_MS, floor: FLOOR_MS, pace: 2, start: 30, jump: 'on', steer: 'off', duration: 'live', group: 1, catch: 'rate' }
   var ASK_MS = 300
   var OPEN_MS = 8000
   var STEADY_MS = 1000 // It came evenly for this long before a count-in, which is 3 s long itself.
@@ -40,9 +42,15 @@
     video.muted = true
     video.setAttribute('playsinline', '')
     video.className = 'show-video'
-    var style = { position: 'absolute', top: '0', left: '0', width: '100%', height: '100%', objectFit: 'contain', background: '#000' }
-    Object.keys(style).forEach(function (key) { video.style[key] = style[key] })
-    parent.insertBefore(video, parent.firstChild)
+    // It plays long before it's shown, and a hidden video may stop. So something lies over it until then: what's behind it on the page.
+    var curtain = document.createElement('div')
+    curtain.className = 'show-curtain'
+    var place = { position: 'absolute', top: '0', left: '0', width: '100%', height: '100%' }
+    Object.keys(place).forEach(function (key) { video.style[key] = curtain.style[key] = place[key] })
+    video.style.objectFit = 'contain'
+    video.style.background = '#000'
+    parent.insertBefore(curtain, parent.firstChild)
+    parent.insertBefore(video, curtain)
 
     function now() { return performance.now() }
     function say(body) { options.ask('said', body).catch(function () {}) }
@@ -61,6 +69,7 @@
     function show(yes) {
       if (isShown === yes) return
       isShown = yes
+      curtain.style.display = yes ? 'none' : ''
       options.changed(yes)
     }
 
@@ -183,13 +192,14 @@
       },
       isShown: function () { return isShown },
       // For a test and the log: how the player does.
-      state: function () { return { id: id, at: at, isShown: isShown, isEven: isEven(), head: video.currentTime } },
+      state: function () { return { id: id, at: at, isShown: isShown, isEven: isEven(), head: video.currentTime, line: line && line.pipeline ? line.pipeline.state() : null } },
       close: function () {
         closed = true
         clearTimeout(timer)
         clearInterval(watching)
         drop()
         if (video.parentNode) video.parentNode.removeChild(video)
+        if (curtain.parentNode) curtain.parentNode.removeChild(curtain)
       }
     }
   }

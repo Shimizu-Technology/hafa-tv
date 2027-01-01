@@ -280,6 +280,27 @@ describe('the camera page', base, () => {
   })
 })
 
+test('a game is drawn on this Mac only with GAMES_STAGE, at one of two sizes, and a version that cannot is left alone', base, async t => {
+  const mac = await installed(t, ...running)
+  const given = () => mac.jobs[gamesJob].env.HAFA_GAMES_STAGE
+  assert.equal(given(), undefined)
+  mac.configure({ GAMES_STAGE: '720' })
+  await does(mac, 'start', 'verify')
+  assert.equal(given(), '720')
+  mac.release('before')
+  mac.edit('games/server.mjs', text => text.replaceAll('HAFA_GAMES_STAGE', 'HAFA_GAMES_LATER'))
+  await does(mac, 'code')
+  assert.match((await works(mac, 'start')).text, /can't draw a game for the TV yet, so HAFA_GAMES_STAGE is left out/)
+  assert.equal(given(), undefined)
+  await does(mac, 'rollback')
+  assert.equal(given(), '720')
+  mac.configure({ GAMES_STAGE: '4320' })
+  await fails(mac, 'start', /GAMES_STAGE is missing or wrong/)
+  mac.configure({ GAMES_STAGE: '' })
+  await does(mac, 'start')
+  assert.equal(given(), undefined)
+})
+
 describe('the photos for the games', base, () => {
   const given = mac => Object.entries(mac.jobs[gamesJob].env).filter(([name]) => name.startsWith('HAFA_GAMES_PHOTOS')).map(([, value]) => value)
   const on = mac => [mac.gamePhotos, '360', '372']

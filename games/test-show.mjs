@@ -7,14 +7,16 @@
 //   node games/test-show.mjs --out folder --two         two people
 //   node games/test-show.mjs --out folder --film        also keeps the pictures of both pages, and then
 //   node games/test-show.mjs --out folder --cut         puts them side by side, the stage and the TV's own canvas at the same moment
+//   node games/test-show.mjs --out folder --watch       also keeps what the TV's whole page shows, and --cut makes tv-page.mp4 of it
+//   node games/test-show.mjs --out folder --kill 20     the Mac's Chrome is killed 20 s into the run
 //   ... --for 15 (seconds of the run, and not all of it)   --height 720   --profile clumsy   --pace easy
 //
 // Both pages use the game's own world.js, so what each of them was about to draw is written down there, with the time.
 
 import { execFileSync, spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { loadavg } from 'node:os'
+import { createWriteStream, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { loadavg, networkInterfaces } from 'node:os'
 import { join, resolve } from 'node:path'
 import { setTimeout as pause } from 'node:timers/promises'
 import { createIntent } from './camera/intent.mjs'
@@ -54,6 +56,14 @@ const WATCH = `(() => {
   EventSource.prototype.addEventListener = function (type, take) {
     return listen.call(this, type, type !== 'frame' ? take : ev => { came.push([Date.now(), Number(ev.lastEventId), JSON.parse(ev.data).t]); take(ev) })
   }
+  // On the stage: when each picture went to the encoder, [wall clock, round, step].
+  window.given = []
+  let sender
+  Object.defineProperty(window, 'HafaShowVideo', { get: () => sender, set(made) {
+    sender = made
+    const { create } = made
+    made.create = options => { const one = window.sender = create(options), { picture } = one; one.picture = (canvas, at, moment) => { given.push([clock(), ...moment]); picture(canvas, at, moment) }; return one }
+  } })
   // The pictures themselves, by Chrome's own encoder.
   let encoder = null, pieces = [], times = []
   window.take = canvas => {
@@ -75,7 +85,30 @@ const WATCH = `(() => {
 })()`
 
 // The TV's own canvas: the painter of the game as it is, and its copy() after every picture.
+// And its video: when each picture came on the screen, [wall clock, round, step, how long after the frame came], and when it took turns with the canvas.
 const WATCH_TV = `(() => {
+  window.glass = []; window.behind = null
+  let maker
+  Object.defineProperty(window, 'HafaShowTv', { get: () => maker, set(made) {
+    maker = made
+    const { open } = made
+    made.open = (parent, options) => { const { changed } = options; const one = window.video = open(parent, { ...options, changed(yes) { glass.push([performance.timeOrigin + performance.now(), yes ? 'video' : 'canvas']); changed(yes) } }); return one }
+  } })
+  let last = ''
+  const look = () => {
+    requestAnimationFrame(look)
+    const state = window.video && video.state()
+    if (!state || !state.isShown || !state.at) { behind = null; return }
+    if (String(state.at) === last) return
+    last = String(state.at)
+    const now = performance.timeOrigin + performance.now(), [round, step] = state.at
+    let i = came.length - 1
+    while (i > 0 && came[i][2] > step) i--
+    const after = came[i] ? now - came[i][0] - (step - came[i][2]) * 1000 / 30 : null
+    if (after !== null && after < 3000) behind = behind === null ? after : behind + (after - behind) * 0.1
+    glass.push([now, round, step, after])
+  }
+  requestAnimationFrame(look)
   let scene
   Object.defineProperty(window, 'HafaLanternScene', { get: () => scene, set(given) {
     scene = given
@@ -111,10 +144,10 @@ function compare(tv, stage) {
   return { pictures: n, mostApart: Object.fromEntries(Object.entries(far).map(([k, v]) => [k, +v.toFixed(3)])), differ }
 }
 
-// Both reels at sixty even pictures a second: at each moment the newest picture there was.
-async function even(path, times, [wide, high], from, to, out) {
+// Each reel at sixty even pictures a second: at each moment the newest picture there was.
+async function even(path, times, [wide, high], from, to, out, format = 'h264') {
   const size = wide * high * 1.5, slots = Math.floor((to - from) * 60 / 1000)
-  const reader = spawn('ffmpeg', ['-v', 'error', '-f', 'h264', '-i', path, '-fps_mode', 'passthrough', '-vf', `scale=${wide}:${high}:flags=area`, '-f', 'rawvideo', '-pix_fmt', 'yuv420p', '-'], { stdio: ['ignore', 'pipe', 'inherit'] })
+  const reader = spawn('ffmpeg', ['-v', 'error', '-f', format, '-i', path, '-fps_mode', 'passthrough', '-vf', `scale=${wide}:${high}:flags=area`, '-f', 'rawvideo', '-pix_fmt', 'yuv420p', '-'], { stdio: ['ignore', 'pipe', 'inherit'] })
   const writer = spawn('ffmpeg', ['-v', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'yuv420p', '-s', `${wide}x${high}`, '-r', '60', '-i', '-', '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '10', out], { stdio: ['pipe', 'inherit', 'inherit'] })
   const done = once(writer, 'close')
   let slot = 0, n = 0, parts = [], held = 0, before = null
@@ -140,13 +173,17 @@ async function even(path, times, [wide, high], from, to, out) {
 async function main() {
   const out = resolve(value('out', '.')), count = has('two') ? 2 : 1, height = Number(value('height', 1080)), pace = value('pace', 'standard'), isFilm = has('film')
   mkdirSync(out, { recursive: true })
+  // Two browsers find each other only over a real address of this computer, not over 127.0.0.1.
+  const lan = Object.values(networkInterfaces()).flat().find(one => one.family === 'IPv4' && !one.internal)
+  if (!lan) throw new Error('This computer has no address in a network')
   const after = [], lines = [], t = { after: run => after.push(run), diagnostic: console.error }
   const every = (ms, run) => { const timer = setInterval(run, ms); after.push(() => clearInterval(timer)) }
   const claim = (pid, why) => { if (process.env.LANTERN_LIFECYCLE) execFileSync('dev-lifecycle', ['claim', 'process', String(pid), '--session', process.env.LANTERN_LIFECYCLE, '--reason', why]) }
   const began = performance.now(), since = () => Math.round(performance.now() - began)
-  let stage = null, opened = null
+  let stage = null, opened = null, chrome = null
   const launch = async options => {
     const browser = await launchStageChrome(options), { pipe } = browser
+    chrome = browser.child
     pipe.open = async url => {
       const { targetId } = await pipe.send('Target.createTarget', { url: 'about:blank', newWindow: true })
       const { sessionId } = await pipe.send('Target.attachToTarget', { targetId, flatten: true })
@@ -163,12 +200,12 @@ async function main() {
   }
   try {
     const house = await startTvServer({
-      moduleDirs: [MODULES_DIR], config: { stage: String(height) }, report: line => { lines.push([since(), line]); console.log(`${since()} ${line}`) },
-      options: { showOptions: { launch, onProcess: pid => claim(pid, 'Lantern Run stage Chrome') } },
+      tv: lan.address, moduleDirs: [MODULES_DIR], config: { stage: String(height) }, report: line => { lines.push([since(), line]); console.log(`${since()} ${line}`) },
+      options: { address: () => ({ address: lan.address, netmask: lan.netmask }), allowedPeer: peer => peer === lan.address, showOptions: { launch, onProcess: pid => claim(pid, 'Lantern Run stage Chrome') } },
     })
     after.push(() => house.close())
     const { hub, origin, screenOrigin } = house.games
-    const browser = await openBrowser(t, { gpu: true, args: ['--mute-audio', '--use-angle=metal', `--host-resolver-rules=MAP ${HOST} 127.0.0.1`, '--ignore-certificate-errors'] })
+    const browser = await openBrowser(t, { gpu: true, args: ['--mute-audio', '--use-angle=metal', `--host-resolver-rules=MAP ${HOST} ${lan.address}`, '--ignore-certificate-errors'] })
     claim(browser.pid, 'Lantern Run TV page Chrome')
     const tv = await browser.page({ width: 1280, height: 720, url: 'about:blank' })
     await tv.send('Page.addScriptToEvaluateOnNewDocument', { source: WATCH + ';' + WATCH_TV })
@@ -180,11 +217,11 @@ async function main() {
     // The phone that is the camera, without a page: it joins through the same door as any other.
     const room = () => hub.getRoom()?.getState(), game = () => room()?.game?.state
     const headers = {}
-    const post = (path, body) => call(origin, path, { body, headers })
+    const post = (path, body) => call(origin, path, { body, headers, at: lan.address })
     headers.Cookie = (await post('/api/session', {})).headers['set-cookie'][0].split(';')[0]
     const joined = await post('/api/join', { code: room().code, avatar: room().avatars[0] })
     if (joined.status !== 200) throw new Error(`The phone didn't get in: ${joined.bytes}`)
-    const stream = await call(origin, '/api/stream', { method: 'GET', headers })
+    const stream = await call(origin, '/api/stream', { method: 'GET', headers, at: lan.address })
     after.push(() => stream.destroy())
     let connection = null, text = ''
     stream.on('data', chunk => { if (!connection) connection = /"connection":"([^"]+)"/.exec(text += chunk)?.[1] ?? null }).on('error', () => {})
@@ -192,8 +229,9 @@ async function main() {
     const command = ({ type, ...body }) => post('/api/do', { connection, type, ...(type !== 'end-games' && { stage: room().stageNumber }), ...body })
     every(2_000, () => void post('/api/here', { connection }).catch(() => {}))
 
-    // The made-up people see the rows of the newest frame, 150 ms late, as through a camera.
-    let newest = null, n = 0
+    // The made-up people go by what the TV shows, and the camera tells of them 150 ms later.
+    let newest = null, n = 0, behind = 0
+    every(200, () => void tv.run('behind').then(ms => { behind = ms ?? 60 }, () => {}))
     hub.letFarIn(new Proxy({ watching: () => true, picture: (_, json) => { newest = JSON.parse(json) } }, { get: (all, name) => all[name] ?? (() => undefined) }))
     const people = Array.from({ length: count }, (_, i) => ({ play: pilot(PROFILES[i ? 'good' : value('profile', 'good')], 23 + i, 'plan'), sees: createIntent(), jumps: false }))
     const camera = newCamera({ count, age: 150 })
@@ -204,7 +242,7 @@ async function main() {
       const poses = people.map((one, i) => {
         if (state.step !== 'play') return PEOPLE.stand()
         const runner = numbers?.[4][2][i]
-        const pose = one.play((runner?.[9] ?? []).map(([id, at, a, b, c, reward, spark]) => ({ id, at, lanes: [a, b, c], reward, spark, tier: pace })), clock - 150, runner?.[11])
+        const pose = one.play((runner?.[9] ?? []).map(([id, at, a, b, c, reward, spark]) => ({ id, at, lanes: [a, b, c], reward, spark, tier: pace })), clock - 150 - behind, runner?.[11])
         return clock > 36_300 && clock < 36_900 ? { ...pose, left: 1, right: 1 } : pose
       })
       const [x = 0, y = 0] = people.map((one, i) => {
@@ -220,6 +258,7 @@ async function main() {
     opened = since()
     const started = await command({ type: 'start-game', game: 'lantern' })
     if (started.status !== 200) throw new Error(`It didn't start: ${started.bytes}`)
+    const reel = has('watch') ? await watchPage(browser, tv, join(out, 'tv-page')) : null
     await until(() => stage, 'the stage')
     await until(() => lines.some(([, line]) => /gamesShow:lantern:(ready|painter|chrome)/.test(line)), 'the first picture of the stage', 60_000)
     if (isFilm) {
@@ -233,15 +272,28 @@ async function main() {
     await until(() => game()?.step === 'play', 'the run', 30_000); marks.play = since() - opened
     console.log(JSON.stringify(marks))
     const enough = since() + Number(value('for', 999)) * 1000
-    while (game()?.step === 'play' && since() < enough) await pause(200)
+    let killed = null
+    while (game()?.step === 'play' && since() < enough) {
+      if (has('kill') && killed === null && since() - opened - marks.play > Number(value('kill')) * 1000) { chrome.kill('SIGKILL'); killed = Date.now() }
+      await pause(50)
+    }
     load.push(loadavg()[0])
     const score = game().results?.at(-1)
-    await pause(isFilm ? 5_000 : 1_500)
+    await pause(isFilm || reel ? 5_000 : 1_500)
+    if (reel) await reel()
     if (isFilm) for (const [name, run] of [['stage', stage], ['tv', tv.run]]) {
       const data = []
       writeFileSync(join(out, `${name}.json`), JSON.stringify(await run('endReel()')))
       for (let piece; (piece = await run('reel()')) !== null;) data.push(Buffer.from(piece, 'base64'))
       writeFileSync(join(out, `${name}.h264`), Buffer.concat(data))
+    }
+    const glass = await tv.run('glass')
+    if (killed !== null) {
+      const shown = glass.filter(one => one[0] < killed + 1000 && one.length === 4).at(-1)
+      console.log(JSON.stringify({ killed: true, canvasAfterMs: Math.round((glass.find(one => one[1] === 'canvas' && one[0] > killed)?.[0] ?? NaN) - killed),
+        lastPictureAfterMs: Math.round(shown[0] - killed), score: score?.score, wrong: await tv.run('wrong'), said: lines.map(([, line]) => line).filter(line => line.startsWith('gamesShow')) }, null, 2))
+      await command({ type: 'end-games' })
+      return
     }
     const [seenTv, seenStage] = [await tv.run('drawn'), await stage('drawn')]
     const report = { people: count, height, pace, load: load.map(Math.round), marks, score: score?.score, same: compare(seenTv, seenStage),
@@ -258,6 +310,15 @@ async function main() {
     const beat = came.map(([, left, tick]) => left - tick * 1000 / 30), late = beat.map((ms, i) => ms - Math.min(...beat.slice(Math.max(0, i - 90), i + 1)))
     report.frames = { count: came.length, leftLateMs: [0.5, 0.95, 0.99, 1].map(part => Math.round(share(late, part))), onTheWayMs: [0.5, 0.95, 1].map(part => share(came.map(([at, left]) => at - left), part)) }
     console.log(JSON.stringify(report))
+    // From the server to the TV's glass, and the part of it from the finished picture on.
+    const left = new Map((await stage('came')).map(([, at, step]) => [step, at])), sinceServer = ([at, , step]) => at - left.get(Math.floor(step)) - (step % 1) * 1000 / 30
+    const given = new Map((await stage('given')).map(([at, round, step]) => [`${round} ${Math.round(step * 100)}`, at]))
+    const shown = glass.filter(one => one.length === 4 && one[2] > 120), drawnToGlass = shown.flatMap(([at, round, step]) => (given.has(`${round} ${Math.round(step * 100)}`) ? [at - given.get(`${round} ${Math.round(step * 100)}`)] : []))
+    const gaps = shown.slice(1).map((one, i) => one[0] - shown[i][0])
+    const parted = list => Object.fromEntries([0.05, 0.5, 0.95, 1].map(part => [`p${part * 100}`, Math.round(share(list, part))]))
+    report.video = { pictures: shown.length, fps: +(1000 * gaps.length / (shown.at(-1)?.[0] - shown[0]?.[0])).toFixed(1), serverToGlassMs: parted(shown.map(sinceServer).filter(ms => ms < 5_000)), drawnToGlassMs: parted(drawnToGlass),
+      gapMs: parted(gaps), changes: glass.filter(one => one.length === 2).map(([at, what]) => [what, Math.round(at - glass[0][0])]), sender: await stage(`({ ...sender.stats, encode: sender.stats.encode.length })`),
+      tv: await tv.run('video.state()'), encodeMs: parted(await stage('sender.stats.encode')) }
     const ends = lines.length, ending = performance.now()
     const ended = await command({ type: 'end-games' })
     if (ended.status !== 200) throw new Error(`It didn't end: ${ended.bytes}`)
@@ -271,8 +332,35 @@ async function main() {
   }
 }
 
+// What the page shows, as Chrome would put it on a screen, until the function it gives is called. --cut makes the .mp4.
+async function watchPage(browser, page, path) {
+  const times = [], file = createWriteStream(`${path}.mjpeg`)
+  browser.on(({ method, params }) => {
+    if (method !== 'Page.screencastFrame') return
+    void page.send('Page.screencastFrameAck', { sessionId: params.sessionId }).catch(() => {})
+    times.push(params.metadata.timestamp * 1000)
+    file.write(Buffer.from(params.data, 'base64'))
+  })
+  await page.send('Page.startScreencast', { format: 'jpeg', quality: 85 })
+  return async () => {
+    await page.send('Page.stopScreencast')
+    file.end()
+    await once(file, 'finish')
+    console.log(`${times.length} pictures of the page in ${Math.round((times.at(-1) - times[0]) / 1000)} s`)
+    writeFileSync(`${path}.json`, JSON.stringify(times))
+  }
+}
+
 // The film of what --film left in the folder.
 async function cut(out) {
+  const path = join(out, 'tv-page')
+  if (existsSync(`${path}.mjpeg`)) {
+    const times = JSON.parse(readFileSync(`${path}.json`))
+    await even(`${path}.mjpeg`, times, [1280, 720], times[0], times.at(-1), `${path}-even.mp4`, 'mjpeg')
+    execFileSync('ffmpeg', ['-v', 'error', '-y', '-i', `${path}-even.mp4`, '-an', '-c:v', 'libsvtav1', '-preset', '8', '-b:v', '1100k', '-g', '300', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', `${path}.mp4`], { stdio: 'ignore' })
+    for (const end of ['.mjpeg', '.json', '-even.mp4']) rmSync(path + end)
+  }
+  if (!existsSync(join(out, 'tv.h264'))) return
   const times = name => JSON.parse(readFileSync(join(out, `${name}.json`))), names = ['stage', 'tv'], all = names.map(times)
   const from = Math.max(...all.map(list => list[0])), to = Math.min(...all.map(list => list.at(-1)))
   await Promise.all(names.map((name, i) => even(join(out, `${name}.h264`), all[i], [960, 540], from, to, join(out, `${name}-even.mp4`))))
@@ -284,7 +372,7 @@ async function cut(out) {
 // `node --test` runs this file too, because of its name: without a folder it only says how to use it.
 if (process.argv[1] && resolve(process.argv[1]) === import.meta.filename) {
   if (!has('out')) {
-    console.log('node games/test-show.mjs --out folder [--two] [--film | --cut] [--for 15] [--height 720] [--profile good] [--pace standard]')
+    console.log('node games/test-show.mjs --out folder [--two] [--film | --cut] [--watch] [--kill 20] [--for 15] [--height 720] [--profile good] [--pace standard]')
   } else if (has('cut')) await cut(resolve(value('out')))
   else {
     await main()

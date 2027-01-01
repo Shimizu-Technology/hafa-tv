@@ -31,6 +31,11 @@ body {
   background: #08131c radial-gradient(120% 90% at 85% -10%, #173a52 0%, #0b1d2a 48%, #070f16 100%);
 }
 
+/* Over a game's video that isn't shown yet: the page as it is behind it (stage/show-tv.js). */
+.show-curtain {
+  background: #08131c radial-gradient(120% 90% at 85% -10%, #173a52 0%, #0b1d2a 48%, #070f16 100%) fixed;
+}
+
 /* Top bar */
 .topbar {
   position: absolute;

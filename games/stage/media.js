@@ -72,7 +72,8 @@
     var pacing = method === 'rate' || settings.steer === 'on'
     var controller = pacing && catchUp.create(video, {
       target: target, floor: settings.floor || Math.min(35, target), pace: settings.pace || 2,
-      slack: Math.max(20, 2000 / fps), onRate: onRate
+      slack: Math.max(20, 2000 / fps), onRate: onRate,
+      calm: settings.calm, most: settings.most // For a game: no further behind than `most`, and nearer again after `calm` ms without a stop.
     }, {
       now: function () { return performance.now() },
       setTimeout: function (fn, delay) { return setTimeout(fn, delay) },
@@ -367,7 +368,7 @@
     var timer = setInterval(function () { drain(); sample() }, 35)
     return {
       part: part, timing: timing, report: report,
-      state: function () { return { appendAt: appendAt, play: play } },
+      state: function () { return { appendAt: appendAt, play: play, jumps: jumps, steps: heldRows() } },
       target: function (step, nextTarget, hold) {
         if (!walking || !Number.isInteger(step) || step <= walkStep || step > wire.walkTargets.length ||
             !Number.isInteger(nextTarget) || wire.walkTargets.indexOf(nextTarget) < 0) return
