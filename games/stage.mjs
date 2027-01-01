@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { accessSync, readFileSync } from 'node:fs'
+import { accessSync, readFileSync, realpathSync } from 'node:fs'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { isIPv4 } from 'node:net'
@@ -212,7 +212,8 @@ export function startTvStage({
     const graphics = renders ? ['--enable-gpu', '--use-gl=angle', '--use-angle=metal'] : ['--disable-gpu']
     const child = spawn(chrome, ['--headless=new', ...graphics,
       '--remote-debugging-pipe', '--no-first-run', '--no-default-browser-check', '--no-proxy-server',
-      '--disable-background-networking', '--disable-sync', '--autoplay-policy=no-user-gesture-required',
+      // A service account has no keychain: without this, Chrome waits for one and never opens the page.
+      '--use-mock-keychain', '--disable-background-networking', '--disable-sync', '--autoplay-policy=no-user-gesture-required',
       '--disable-background-timer-throttling', '--disable-renderer-backgrounding', '--window-size=1280,720',
       `--user-data-dir=${profile}`, ...args, 'about:blank'], {
       stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'],
@@ -284,7 +285,7 @@ export function startTvStage({
   }
 }
 
-if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url && process.argv[2] === '--probe') {
+if (process.argv[1] && pathToFileURL(realpathSync(process.argv[1])).href === import.meta.url && process.argv[2] === '--probe') {
   const assets = loadStageAssets()
   let version
   try {
