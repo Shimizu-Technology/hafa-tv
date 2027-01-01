@@ -206,22 +206,22 @@ export class Signs {
     // Painting the whole card in one picture would hold that picture up. So its signs are painted one by one while nobody sees them yet.
     hide(); const due = turn => since > -0.9 + turn * 0.12 + index * 0.06, unseen = 0.005
     if (!due(0)) return
-    const best = Math.max(result.score, panel.eveningBest || 0), isBest = result.score > 0 && result.score >= (panel.eveningBest || 0), goal = Math.ceil((best + 1) / 500) * 500, next = result.endedAt < 33500 ? 445 : panel.courseLength || 907, k = people > 1 ? 0.70 : 1
+    const best = Math.max(result.score, panel.eveningBest || 0), isBest = result.score > 0 && result.score >= (panel.eveningBest || 0), goal = Math.ceil((best + 1) / 500) * 500, next = result.endedAt < 33500 ? 445 : panel.courseLength || 907, k = people > 1 ? 0.62 : 1 // With two, the card keeps to the left of its half: the tower and the runner have the right.
     const line = result.delivered ? `Next: ${count(goal)}` : `${count(Math.max(1, next - result.distance))} m to the ${next === 445 ? 'storm' : 'tower'}`
     one.card.paint(JSON.stringify([result, best, line, people]), (g, w) => {
       plate(g, 8, 8, w - 16, 800, 54, 'rgba(37,22,58,.90)'); g.strokeStyle = index ? TEAL : GOLD; g.lineWidth = 7; g.beginPath(); g.roundRect(20, 20, w - 40, 776, 44); g.stroke()
-      letters(g, result.delivered ? 'Lantern delivered!' : result.left ? 'Run ended' : 'Good run!', w / 2, 116, 78, { align: 'center', edge: 0.08, low: '#ffc24b', most: w - 110 })
+      letters(g, result.delivered ? 'Lantern delivered!' : result.left ? 'Run ended' : result.endedAt < STARTS[1] ? 'So close! Once more?' : 'What a run!', w / 2, 116, 78, { align: 'center', edge: 0.08, low: '#ffc24b', most: w - 110 })
       letters(g, 'points', w / 2, 508, 50, { align: 'center', edge: 0.06, low: '#ffe7b8' })
       flame(g, 104, 590, 34); letters(g, `${result.streak} in a row`, 152, 610, 54, { edge: 0.06, low: '#fff3d2', most: 262 }); star(g, 478, 592, 34, true); letters(g, `${result.sparks || 0} ${result.sparks === 1 ? 'spark' : 'sparks'}`, 526, 610, 54, { edge: 0.06, low: '#fff3d2', most: 180 })
       g.fillStyle = 'rgba(255,243,210,.22)'; g.fillRect(90, 650, w - 180, 4)
       letters(g, isBest ? 'Best of the evening!' : `Evening best ${count(best)}`, w / 2, 712, 52, { align: 'center', edge: 0.06, low: isBest ? GOLD : '#fff3d2', most: w - 120 }); letters(g, line, w / 2, 772, 52, { align: 'center', edge: 0.06, low: '#ffd98c', most: w - 120 })
     })
-    const come = this.steady ? smooth(0, 0.3, t) : spring(t * 1.7), x = left + (people > 1 ? 30 + 380 * k : 84 + 380), y = (people > 1 ? 500 : 478) + 46 * (1 - come), alpha = Math.max(unseen, smooth(0, 0.18, t))
+    const come = this.steady ? smooth(0, 0.3, t) : spring(t * 1.7), x = left + (people > 1 ? 18 + 380 * k : 84 + 380), y = (people > 1 ? 590 : 478) + 46 * (1 - come), alpha = Math.max(unseen, smooth(0, 0.18, t))
     one.card.put(x, y, { size: k, alpha })
     one.medals.forEach((sign, i) => { if (!due(1 + i)) return; const on = i < result.medal, late = t - 0.55 - i * 0.32, lit = on && late > 0; sign.paint(lit ? 'lit' : 'out', g => medal(g, 95, 14, 164, i, lit)); sign.put(x + (i - 1) * 178 * k, y - 196 * k - (i === 1 ? 14 : 0) * k, { size: k * (lit ? this.jump(late, 0.5) : 0.94), alpha, bright: lit && !this.steady ? 0.7 * Math.exp(-late * 7) : 0 }) })
     const shown = Math.round(result.score * smooth(0.25, 1.35, t) / 10) * 10, now = t > 1.35 ? result.score : Math.min(shown, result.score)
     if (due(4)) { one.points.paint(count(now), (g, w) => letters(g, count(now), w / 2, 152, 168, { align: 'center', edge: 0.10, low: '#ffb83c' })); one.points.put(x, y - 24 * k, { size: k * this.jump(t - 1.35 > 0 ? t - 1.35 : 9, 0.14), alpha }) }
-    if (lead && due(5)) { one.again.paint(`again${people}`, (g, w) => { plate(g, 8, 10, w - 16, 110, 55, people > 1 ? '#25163a' : PLATE); armsUp(g, 72, 70, 30); letters(g, 'Both hands up to run again', 138, 84, 54, { edge: 0.06, low: '#fff3d2', most: w - 180 }) }); const a = Math.max(unseen, smooth(1.6, 1.9, t)), ax = people > 1 ? 960 : x, size = people > 1 ? 1 : 0.9; one.again.put(ax, 980, { size, alpha: a }); if (t > 1.6) one.turn.put(ax - 378 * size, 980, 84 * size, 84 * size, a, clamp(frame.retryProgress || 0)) }
+    if (lead && due(5)) { one.again.paint(`again${people}`, (g, w) => { plate(g, 8, 10, w - 16, 110, 55, people > 1 ? '#25163a' : PLATE); armsUp(g, 72, 70, 30); letters(g, 'Both hands up to run again', 138, 84, 54, { edge: 0.06, low: '#fff3d2', most: w - 180 }) }); const a = Math.max(unseen, smooth(1.6, 1.9, t)), ax = people > 1 ? 960 : x, size = people > 1 ? 0.88 : 0.9; const ay = people > 1 ? 74 : 980; one.again.put(ax, ay, { size, alpha: a }); if (t > 1.6) one.turn.put(ax - 378 * size, ay, 84 * size, 84 * size, a, clamp(frame.retryProgress || 0)) }
   }
 
   warm(gl) { const all = this.scene.children, was = all.map(one => one.visible); for (const one of all) one.visible = true; this.draw(gl); all.forEach((one, i) => { one.visible = was[i] }) } // Every kind of sign once, before the run.

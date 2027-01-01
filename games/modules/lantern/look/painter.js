@@ -63,6 +63,7 @@ export function create(host, options = {}) {
   light.uTop.value.set(...topOf(World)); const plaza = new Vector3(World.roadAt(913), World.grade(913), -913)
   const origin = new Vector3(), v = new Vector3(), sunAt = new Vector3(), snap = new Matrix4()
   const pipLamp = light.uLamps.value
+  const there = [false, false] // Who stood in their ring at the last view().
   const stats = { loadMs: 0, frames: 0, calls: 0, triangles: 0 }
   let clock = 0, lastAt = null, first = true, finding = false, flag = null
 
@@ -133,11 +134,12 @@ export function create(host, options = {}) {
     const stands = runner.stands = mood === 'delivered' ? pose.x * (1 - 0.9 * smooth(0.1, 0.8, (frame.at - frame.endAt) / 1000)) : pose.x
     // What was touched last. Until the camera's word Pip leans against it; then it breaks or flies aside, and Pip is thrown back or only stumbles.
     const touch = view.obstacles.reduce((last, one) => one.touch && (!last || one.touch.age < last.age) ? one.touch : last, null), settled = touch?.answered ? touch : null
-    pip.update({ x: stands, deck: pose.deck, hop: pose.hop, speed: mood === 'run' ? Math.max(4, runner.speed) : 0, tuck: clamp(pose.dip / 0.29), knock: settled ? settled.after : 9e3, hurt: settled?.answered === 2 ? settled.after : 9e3, brace: Boolean(touch && !touch.answered), still: options.steady, arms: arms && mood === 'run', mood, bright, facing: frame.title ? -0.30 : undefined, face: options.face ?? (ember > 0.3 ? 'wonder' : undefined) }, dt)
+    const hello = one => clock - (one.hello ?? -99), hops = one => frame.title && hello(one) < 0.42 ? 0.30 * Math.sin(Math.PI * hello(one) / 0.42) : 0
+    pip.update({ x: stands, deck: pose.deck, hop: pose.hop + hops(runner), hello: hello(runner), speed: mood === 'run' ? Math.max(4, runner.speed) : 0, tuck: clamp(pose.dip / 0.29), knock: settled ? settled.after : 9e3, hurt: settled?.answered === 2 ? settled.after : 9e3, brace: Boolean(touch && !touch.answered), still: options.steady, arms: arms && mood === 'run', mood, bright, facing: frame.title ? -0.30 : undefined, face: options.face ?? (ember > 0.3 ? 'wonder' : undefined) }, dt)
     if (fresh && mood !== 'run') { pip.snapLook = true; pip.update({ x: stands, deck: pose.deck, hop: 0, speed: 0, tuck: 0, knock: 9e3, mood, bright, facing: frame.title ? -0.30 : undefined }, 1 / 60) }
     if (frame.title) { // Before the run both of them stand there, when two are playing.
       const two = (panel.people ?? 1) > 1, other = runners[1]
-      if (two) { other.pip.blow = 0; other.pip.update({ x: pose.x + 1.55, deck: 0, hop: 0, speed: 0, tuck: 0, knock: 9e3, mood, bright, facing: -0.42 }, dt) }
+      if (two) { other.pip.blow = 0; other.pip.update({ x: pose.x + 1.55, deck: 0, hop: hops(other), hello: hello(other), still: options.steady, speed: 0, tuck: 0, knock: 9e3, mood, bright, facing: -0.42 }, dt) }
       other.waits = two
     } else runners[1].waits = false
     for (const what of pip.events) {
@@ -176,8 +178,8 @@ export function create(host, options = {}) {
     const show = frame.ended && frame.delivered && !view.actor?.ended ? smooth(0, 1250, frame.at - frame.endAt) : 0
     const since = frame.ended ? (frame.at - frame.endAt) / 1000 : null, rise = show * smooth(0.9, 7, since ?? 0) // Later it draws back slowly, and the bay comes in.
     camera.position.set(at.x + mix(cam.x, runner.stands + 1.5, show) + 0.5 * rise, at.y + mix(cam.y, 1.22, show) + 0.70 * rise, at.z - cam.z * (1 + 0.22 * show) + 1.0 * rise)
-    camera.rotation.set(mix(-cam.pitch, 0.19, show) - 0.05 * rise, mix(-cam.yaw, 0.70, show), -(cam.roll ?? 0), 'YXZ')
-    if (frame.title) { const two = runners[1].waits; camera.position.set(at.x + view.pose.x - (two ? 0.95 : 1.35), at.y + 1.18, at.z + (two ? 4.1 : 3.4)); camera.rotation.set(0.015, 0, 0, 'YXZ') }
+    camera.rotation.set(mix(-cam.pitch, people > 1 ? 0.13 : 0.19, show) - 0.05 * rise, mix(-cam.yaw, people > 1 ? 0.80 : 0.70, show), -(cam.roll ?? 0), 'YXZ')
+    if (frame.title) { const two = runners[1].waits; camera.position.set(at.x + view.pose.x - (two ? 0.95 : 1.35), at.y + 1.18, at.z + (two ? 4.1 : 3.4)); camera.rotation.set(0.015, 0, 0, 'YXZ'); if (!options.steady) { camera.position.x += 0.10 * Math.sin(clock * 0.31); camera.position.y += 0.035 * Math.sin(clock * 0.47); camera.position.z -= 0.14 * Math.sin(clock * 0.19); camera.rotation.y = 0.010 * Math.sin(clock * 0.31) } } // The title is a moving picture: the eye drifts a little.
     // A lantern that went out: the eye comes close and stays low, beside Pip, and whatever was hit gets out of the way.
     const sad = runner.out === null || runner.out === undefined ? 0 : smooth(0.25, 1.5, clock - runner.out)
     if (sad > 0) {
@@ -200,7 +202,7 @@ export function create(host, options = {}) {
     for (const mesh of chunks) if (mesh.userData.whole && mesh.userData.far < 150) mesh.userData.from < here + (people > 1 ? 22 : 45) ? mesh.layers.enable(1) : mesh.layers.disable(1) // In the wood only what is near is seen in the water.
     far.move(clock, here)
     light.uKindle.value.x = here + (frame.ended ? 60 : 27); finish.show(seat, runner.out === null ? since : clock - runner.out, frame.delivered && runner.out === null, v.copy(pip.lampAt).add(at), plaza, frame.delivered ? since : null)
-    spots.show(frame.title ? 1 + Number(runners[1].waits) : 0, flag, at, here, clock, view.pose.x)
+    spots.show(frame.title ? 1 + Number(runners[1].waits) : 0, flag, at, here, clock, view.pose.x, runners.map(one => clock - (one.hello ?? -99)))
     const obstacles = sad > 0 ? view.obstacles.map(one => one.z < 0.3 && one.z > -4.5 && !one.touch ? { ...one, y: one.y - 5 * sad } : one) : view.obstacles
     things.stays = runner.out !== null && runner.out !== undefined
     things.show(obstacles, view.pickups, at, clock, v.copy(pip.lampAt).add(at).clone(), view.pose.x)
@@ -254,9 +256,12 @@ export function create(host, options = {}) {
     // While the players look for their places the title stands there with another word.
     view(next) {
       finding = next.step === 'meet' || next.step === 'camera'; panel = next
+      if (finding || next.step === 'ready') { (next.present ?? []).forEach((here, seat) => { if (here && !there[seat]) api.greet(seat); there[seat] = here }) } else there.fill(false)
       if (next.step !== 'rest') flag = next.bestDistance > 0 ? next.bestDistance : null // A new best only moves the flag for the next run.
       play.view(finding ? { ...next, step: 'ready' } : next); mount.hidden = !valid || !(finding || ['ready', 'play', 'rest'].includes(next.step))
     },
+    // Somebody has stepped into the ring of this seat (0 or 1): Pip hops and waves, and the ring lights up. The same happens when `present` of view() turns from false to true for a seat.
+    greet(seat = 0) { const runner = runners[seat]; if (!runner || options.steady) return; runner.hello = clock; const o = runner.origin ?? origin; bits.who = 0; bits.sparkle(o.x + (runner.pip.last?.x ?? 0), o.y + 0.5, o.z + 0.2, 16, null, seat ? [0.6, 1.9, 1.6] : [2.2, 1.5, 0.6]) },
     intent: (codes, at, ages) => play.intent(codes, at, ages),
     draw,
     metrics: () => ({ ...play.metrics(), tier: 3, batch: [stats.calls, stats.triangles], look: { ...stats, memory: { ...gl.info.memory }, programs: gl.info.programs?.length } }),

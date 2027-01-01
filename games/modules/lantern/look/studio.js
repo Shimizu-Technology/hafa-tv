@@ -122,11 +122,11 @@ const jpeg = (type, quality) => show.stage.canvas.toDataURL(type, quality).split
 // Runs on from where it was to `ms`, sixty pictures a second, drawing only the last ones, and gives back the picture.
 // `end: [when, delivered]` lets the run stop there, with the lantern delivered or out.
 window.until = (ms, options = {}) => { runTo(ms, options); return jpeg(options.type ?? 'image/png', 0.96) }
-const runTo = (ms, { clean = false, people = 1, only = null, quiet = 40, end = null, step = null } = {}) => {
+const runTo = (ms, { clean = false, people = 1, only = null, quiet = 40, end = null, step = null, greet = [] } = {}) => { // `greet`: [[when, seat], ...] while they look for their places.
   if (tape) end = [tape.end, null]
   while (showed < ms - 0.01) {
     const next = Math.min(ms, showed + 1000 / 60)
-    if (step) { show.stage.skip = ms - next > quiet; show.draw({ at: next, ms: 0, mix: 0 }); showed = next; continue } // The title, or looking for a place.
+    if (step) { for (const [when, seat] of greet) if (when > showed && when <= next) show.greet(seat); show.stage.skip = ms - next > quiet; show.draw({ at: next, ms: 0, mix: 0 }); showed = next; continue } // The title, or looking for a place.
     if (end && next >= end[0]) {
       if (showed < end[0]) show.view({ ...shown.play, step: 'rest', result: tape?.result ?? { runners: [{ delivered: end[1], health: 1, score: 1840, distance: 150, streak: 6, sparks: 2, endedAt: end[0] }] } })
       show.stage.skip = ms - next > quiet; when = next
