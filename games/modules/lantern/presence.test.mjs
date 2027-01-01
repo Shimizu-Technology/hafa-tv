@@ -11,7 +11,7 @@ const lengths = [50, 300, 1_500, 3_000, 7_900, 8_300, 20_000, 60_000]
 const positions = { 'count-in': -2_100, go: -300, 'between gates': 11_100, gate: 3_680, 'last gate': 59_180, finish: 59_950 }
 const THREE_COUNT_AND_RETURN_MS = 6_000
 
-function simulate({ people, phase, length, noise, mode = 'good', seed, pace = 'standard' }) {
+function simulate({ people, phase, length, noise, mode = 'good', seed, pace = 'standard', stagger = null }) {
   const watch = people - 1
   const round = begin({ people, options: { pace, course: 'fixed' } })
   const random = randomFor(seed)
@@ -44,7 +44,8 @@ function simulate({ people, phase, length, noise, mode = 'good', seed, pace = 's
         const evading = mode === 'evade' && runner.rows.some(row =>
           row.lanes.some(Boolean) && at > row.at - 300 && at < row.at + 250)
         const missedLook = random() < noise
-        const away = firstAbsence || scheduled && (runner.seat === watch || compound) || evading
+        const staggered = stagger !== null && began !== null && wallMs >= began && wallMs < began + length + runner.seat * stagger
+        const away = firstAbsence || staggered || scheduled && (stagger === null && (runner.seat === watch || compound)) || evading
         if (away || missedLook) {
           return { here: false }
         }
@@ -111,3 +112,14 @@ for (const people of [1, 2]) {
     t.diagnostic(`${cases} trials, longest completed return ${Math.round(maxWait)} ms`)
   })
 }
+
+test('staggered returns share the full eight-second allowance after a shared wait', { timeout: 60_000 }, t => {
+  let cases = 0
+  for (const phase of phases) for (const length of [2_000, 6_000, 9_000, 30_000, 60_000]) {
+    for (const stagger of [100, 500, 2_500, 4_000, 7_000]) {
+      const run = simulate({ phase, length, stagger, people: 2, noise: 0, seed: ++cases })
+      assert.ok(run.outcomes.every(one => !one.left), `${phase}: both away ${length} ms, second returns ${stagger} ms later`)
+    }
+  }
+  t.diagnostic(`${cases} staggered returns`)
+})

@@ -307,7 +307,7 @@ test('the last picture can be missing or stale without taking away a delivery', 
       runner.rows = []
       runner.nextStage = STAGES.length
       runner.score = 345
-      runner.gestured = true
+      runner.moves = [2, 1, 1]
     }
     const last = { ...place, seenAt: RUN_MS - 300 }
     play(round, [last, null], { at: RUN_MS })
@@ -494,7 +494,10 @@ test('fixed pace bot results spread by skill, with the median ordinary loss in t
   const rows = {}
   for (const tier of TIERS) {
     for (const profile of ['clumsy', 'ordinary', 'good', 'flat']) {
-      const replays = Array.from({ length: 36 }, (_, i) => race({ profile, tier, seed: i + 1 }))
+      // Gentle delivery now requires an attempt in every third. Use the player
+      // that pursues sparks instead of letting the safety route idle through.
+      const strategy = tier === 'easy' && profile !== 'flat' ? 'plan' : 'natural'
+      const replays = Array.from({ length: 36 }, (_, i) => race({ profile, tier, strategy, seed: i + 1 }))
       const runs = replays.map(replay => replay.results[0])
       const rate = (from, to) => {
         const gates = replays.flatMap(replay => replay.round.runners[0].rows)
