@@ -38,6 +38,7 @@ function personFrom({ person, name, avatar, colorSlot, little } = {}) {
 const MOST_KEPT = 9
 const GAME = /^[a-z0-9-]{1,32}$/
 const MOST_GAMES = 64
+const latest = played => Object.fromEntries(Object.entries(played).sort(([, [, a]], [, [, b]]) => b - a).slice(0, MOST_GAMES))
 const EMPTY = { people: [], tonight: { at: 0, in: [], won: {} }, last: [], medals: true, played: {} }
 
 // Without a folder they last as long as the server does.
@@ -74,7 +75,7 @@ export function createPeopleFile(dir, report = () => {}) {
         const games = Object.entries(played ?? {}).filter(([id, often]) => GAME.test(id) && Array.isArray(often) && often.length === 2 && often.every(isCount))
         return {
           people: read, tonight: { at: tonight.at, in: tonight.in, won: Object.fromEntries(won) }, last, medals: medals !== false,
-          played: Object.fromEntries(games.slice(0, MOST_GAMES)),
+          played: latest(Object.fromEntries(games)),
         }
       } catch (error) {
         if (error?.code !== 'ENOENT') keepBeside()
@@ -138,7 +139,7 @@ export function createPeople({ file = createPeopleFile(null), now = Date.now } =
 
     // What this house plays, as in shelf.mjs, and that a game has just begun.
     played: () => all.played,
-    plays(game) { keep({ played: playedOnce(all.played, game) }) },
+    plays(game) { keep({ played: latest(playedOnce(all.played, game)) }) },
 
     // How many games everybody has won tonight, { h0: 2 }, and null for a house that doesn't count.
     medals: () => (all.medals ? wonTonight() : null),

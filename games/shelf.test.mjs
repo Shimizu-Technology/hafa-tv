@@ -1,9 +1,13 @@
 // The shelf with more games than fit on one screen, and the moment before a game, both from game.json alone.
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { request } from 'node:http'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import test from 'node:test'
 import { startFixtureServer } from './fixture-server.mjs'
 import { HOW_TO_MS } from './how-to.mjs'
+import { startTvServer, until } from './live/tv-server.mjs'
 import { MODULES_DIR, loadModules, validateManifest } from './modules.mjs'
 import Screen from './screen/screen.js'
 import { createGames } from './registry.mjs'
@@ -95,6 +99,36 @@ test('what a house plays comes first: the last one, then what it played most, fo
   assert.deepEqual(['', 'a', 'ab', 'aab', 'aabc', 'abcdef', 'ffeeeab'].map(after), ['', 'a', 'ba', 'ba', 'cab', 'fedc', 'befa'])
   assert.deepEqual(againOf({ gone: [9, 9], b: [1, 1] }, games), ['b'], 'a game that is no longer there')
   assert.deepEqual(againOf(null, games), [])
+})
+
+test('a game that says it isn’t for the shelf is on no list, also when this house has played it most and last', async t => {
+  const [hidden, ...others] = SIX_MORE
+  const moduleDir = writeTestGames(t, { more: [hidden, ...others] })
+  const path = join(moduleDir, hidden.id, 'game.json')
+  writeFileSync(path, JSON.stringify({ ...JSON.parse(readFileSync(path, 'utf8')), shelf: false }))
+  const stateDir = mkdtempSync(join(tmpdir(), 'hs-'))
+  t.after(() => rmSync(stateDir, { recursive: true, force: true }))
+  const controlDir = join(stateDir, 'c')
+  mkdirSync(controlDir, { mode: 0o750 })
+  writeFileSync(join(stateDir, 'people.json'), JSON.stringify({ v: 1, people: [], tonight: { at: 0, in: [] }, last: [], played: { [hidden.id]: [99, 99], coconut: [2, 5] } }))
+
+  const house = await startTvServer({ moduleDirs: [moduleDir], config: { stateDir, controlDir } })
+  t.after(() => house.close())
+  await house.sign('focus')
+  house.matched()
+  await until(() => house.games.hub.getRoom(), 'the room')
+  const room = house.games.hub.getRoom()
+  const read = path => new Promise((resolve, reject) => request({ socketPath: house.games.controlSocket, path }, res => {
+    let text = ''
+    res.on('data', chunk => { text += chunk }).on('end', () => resolve(text))
+  }).on('error', reject).end())
+  const { setup } = room.view({ role: 'tv' })
+  assert.deepEqual([setup.chosen, setup.games.filter(({ again }) => again).map(({ id }) => id)], ['coconut', ['coconut']])
+  const shelf = await read('/shelf')
+  assert.deepEqual(JSON.parse(shelf).games.filter(({ again }) => again).map(({ id }) => id), ['coconut'])
+  assert.ok(setup.games.some(({ id }) => id === others[0].id), 'the others are there')
+  for (const [where, text] of Object.entries({ tv: JSON.stringify(setup), shelf, state: await read('/state') })) assert.ok(!text.includes(`"${hidden.id}"`), where)
+  assert.equal(house.games.hub.dispatch({ type: 'choose', game: hidden.id }).ok, false)
 })
 
 test('a game that has begun is the first on the TV, on the phone and for the family page, and nowhere twice', async t => {

@@ -48,6 +48,14 @@
     var shown = null
     var pressed = {} // What somebody pressed and the room hasn't answered yet, by chip.
 
+    // Somebody was pressed already, and only the answer isn't here: then it's them who play, and not the ones of last time.
+    function offered(view) {
+      return isAnybodyPressed() ? [] : lastOnes(view)
+    }
+    function isAnybodyPressed() {
+      return Object.keys(pressed).some(function (key) { return pressed[key] })
+    }
+
     function button(className, key, text) {
       var node = el('button', className, text)
       node.type = 'button'
@@ -148,7 +156,8 @@
         }
       }
       var focusable = []
-      var isNobodyIn = (view.players || []).length === 0 && Object.keys(pressed).every(function (person) { return !pressed[person] })
+      if ((view.players || []).length > 0) delete pressed.guest
+      var isNobodyIn = (view.players || []).length === 0 && !isAnybodyPressed()
       shown.layout.className = shown.layout.className.replace(' is-open', '') + (isNobodyIn ? ' is-open' : '')
       list.forEach(function (one) {
         var ref = shown.chipNodes[one.key]
@@ -296,7 +305,7 @@
         var choices = fillChoices(setup, before)
         var canStart = Boolean(game && game.ok) && setup.chosen === before.game
         // Nobody is in, and one press takes those of last time. On the phones they're asked for one then.
-        var again = state.isStarting ? [] : lastOnes(view)
+        var again = state.isStarting ? [] : offered(view)
         // Whoever has no phone sits out, and Start says so.
         var without = before.camera || !canStart ? [] : namesOf(view, before.noPhone)
         shown.startWord.textContent = state.isStarting ? 'Starting\u2026' : again.length > 0 && !canStart ? 'Same again' : 'Start'
@@ -305,7 +314,7 @@
         shown.startWho.hidden = !shown.startWho.textContent
         shown.start.setAttribute('aria-label', (shown.startWord.textContent + ' ' + shown.startWho.textContent).trim())
         shown.isReady = canStart
-        canStart = canStart || again.length > 0
+        canStart = canStart || again.length > 0 || (isAnybodyPressed() && (view.players || []).length === 0)
         shown.start.setAttribute('aria-disabled', !canStart || state.isStarting ? 'true' : 'false')
         shown.canStart = canStart
         shown.missing = before.noPhone || []
@@ -325,7 +334,7 @@
       // written nobody down just starts. While phones are missing there's nothing to start, and the ring is on the first
       // who has none: out, or in with a phone.
       firstKey: function (view) {
-        var somebody = (view.players || []).length > 0 || lastOnes(view).length > 0
+        var somebody = (view.players || []).length > 0 || offered(view).length > 0 || isAnybodyPressed()
         if (somebody && shown && !shown.canStart) {
           var seat = (view.players || []).filter(function (one) { return one.person && shown.missing.indexOf(one.id) >= 0 })[0]
           if (seat) return 'who:' + seat.person
@@ -338,7 +347,10 @@
       press: function (key, view) {
         var parts = key.split(':')
         if (parts[0] === 'who') {
-          if (parts[1] === 'guest') return tools.signal('Guest')
+          if (parts[1] === 'guest') {
+            if ((view.players || []).length === 0) pressed.guest = true
+            return tools.signal('Guest')
+          }
           var wasIn = (view.players || []).some(function (seat) { return seat.person === parts[1] })
           // Twice is back again, also before the room has answered.
           if (Object.prototype.hasOwnProperty.call(pressed, parts[1])) wasIn = pressed[parts[1]]
@@ -348,12 +360,13 @@
         } else if (parts[0] === 'set') {
           tools.set(parts[1], parts.slice(2).join(':'))
         } else {
-          var again = lastOnes(view)
+          var waits = isAnybodyPressed()
+          var again = offered(view)
           again.forEach(function (one) {
             pressed[one.person] = true
             tools.signal('In ' + one.person)
           })
-          if (shown.isReady || again.length === 0) tools.start()
+          if (shown.isReady || (again.length === 0 && !waits)) tools.start()
         }
       },
       // The room said no, or the packet never got there: what it says counts.

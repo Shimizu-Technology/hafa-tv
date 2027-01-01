@@ -19,6 +19,7 @@ const medals = (...won) => won.map((count, i) => ({ person: `h${i}`, name: NAMES
 const CASES = {
   'one': ended(bubbles([1, 35])),
   'two': ended(bubbles([1, 35], [2, 32]), { medals: medals(2, 1) }),
+  'wide-first': (view => ({ ...view, players: view.standings }))((view => ({ ...view, standings: view.standings.map((one, i) => ({ ...one, name: ['WWWWWWWWWWWW', 'Maximilian W', 'MMMMMMMMMMMM'][i] })) }))(ended(bubbles([1, 35], [2, 32], [3, 29])))),
   'two-first': ended(bubbles([1, 35], [1, 35])),
   'three': ended([[1, 4200, '7 right'], [2, 3100, '5 right'], [3, 900]], { medals: medals(3, 1, 12) }),
   'five': ended(bubbles([1, 35], [2, 32], [3, 29], [4, 26], [5, 3])),
@@ -44,7 +45,7 @@ const WRONG = `(() => {
     const plate = one.node.closest('.standing-name, .standing-deed, .results-medal, .newcomer-chip, .tv-cta-btn, .standing-row')
     if (plate) { const at = plate.getBoundingClientRect(); if (one.left < at.left - 1 || one.right > at.right + 1) wrong.push('cut: ' + one.text) }
     boxes.slice(i + 1).forEach(two => {
-      if (one.node.parentNode !== two.node.parentNode && Math.min(one.right, two.right) - Math.max(one.left, two.left) > 2 && Math.min(one.bottom, two.bottom) - Math.max(one.top, two.top) > 2) wrong.push('over: ' + one.text + ' / ' + two.text)
+      if (!one.node.contains(two.node) && !two.node.contains(one.node) && Math.min(one.right, two.right) - Math.max(one.left, two.left) > 2 && Math.min(one.bottom, two.bottom) - Math.max(one.top, two.top) > 2) wrong.push('over: ' + one.text + ' / ' + two.text)
     })
   })
   return wrong

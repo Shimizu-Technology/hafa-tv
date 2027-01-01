@@ -486,7 +486,7 @@ export function createGamesClient(config = {}, {
   let shelf = null // What the game server says about each game. An older one says nothing.
   let askShelfAt = -Infinity
   let learning = false
-  let order = null // Of the games, as the state had them last.
+  let order = null // Of the games, and which one is on, as the state had them last.
   const pictures = new Map() // game -> svg: only what the shelf names now and this server doesn't have itself.
 
   const isOwn = (id, mark) => icons.has(id) && markOf(icons.get(id)) === mark
@@ -553,9 +553,10 @@ export function createGamesClient(config = {}, {
       try {
         const state = await callSocket('GET', '/state', undefined, { lane: 'state' })
         outdated = false
-        const ids = state.games.map(({ id }) => id).join()
-        if (order !== null && ids !== order) askShelfAt = -Infinity // A game began, so what comes first is another one.
-        order = ids
+        // A game began, so "Again?" has another one in it. The first ever may have been the first on the list already.
+        const now = [state.room?.game, ...state.games.map(({ id }) => id)].join()
+        if (order !== null && now !== order) askShelfAt = -Infinity
+        order = now
         void learnShelf()
         if (state.room || !passes) seats = await readSeats(seats)
         await lookNow()

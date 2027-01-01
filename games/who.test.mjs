@@ -489,7 +489,7 @@ test('eight for bowling: six have a lane, the screen before it says who watches,
   for (const person of ['h1', 'h2']) t.must({ type: 'operator-out', person })
   named(['h1', 'Lena'], ['h2', 'Lani'])
   t.comes('h1', 'h2')
-  assert.deepEqual([1, 2].map(n => [t.tv().panel.roster[n], t.tv().panel.names[n]]), [[t.id('h1'), 'Lena'], [t.id('h2'), 'Lani']])
+  assert.deepEqual([t.tv().panel.roster.slice(1, 3), names(t, t.tv().panel.roster.slice(1, 3))], [[t.id('h1'), t.id('h2')], ['Lena', 'Lani']])
   for (const person of ['h1', 'h2']) t.must({ type: 'operator-out', person })
   named()
   t.comes('h1', 'h2')
@@ -531,6 +531,58 @@ test('tonight’s medals: one for whoever won, none alone or when all did the sa
   assert.equal(JSON.stringify(t.phone('a')).includes('medals'), false)
   t.must({ type: 'people', people: PEOPLE, medals: null })
   assert.equal(play(8, 2), undefined, 'nobody counts')
+})
+
+test('bowling: whoever gets the place of somebody who’s off the list, or of a guest who left, doesn’t get their lane', () => {
+  const t = evening()
+  t.comes('h0', 'h1')
+  t.must({ type: 'operator-guest' })
+  t.start('bowling')
+  t.toPlay()
+  const panel = () => t.tv().panel
+  const lanes = panel().roster
+  const people = (...list) => t.must({ type: 'people', people: list })
+
+  // Another name isn't another person, also while they're out.
+  t.must({ type: 'operator-out', person: 'h1' })
+  people(PEOPLE[0], person(1, 'Lena'))
+  t.comes('h1')
+  assert.deepEqual([panel().out, panel().roster[1]], [[], t.id('h1')])
+
+  // Off the list, and somebody else is written down in the same place: with another name, and then with the very same one.
+  for (const name of ['Nalu', 'Lena']) {
+    people(PEOPLE[0])
+    people(PEOPLE[0], person(1, name))
+    t.comes('h1')
+    assert.deepEqual([panel().out, panel().later, names(t, panel().later)], [[1], [t.id('h1')], [name]])
+    assert.ok(!panel().roster.includes(t.id('h1')))
+  }
+
+  // Nobody knows whether the next guest is the same one.
+  t.must({ type: 'operator-out', person: 'g0' })
+  t.must({ type: 'operator-guest' })
+  assert.equal(t.state().noPhone.at(-1).person, 'g0')
+  assert.deepEqual([panel().out, panel().roster[2], panel().later], [[1, 2], lanes[2], [t.id('h1'), t.id('g0')]])
+})
+
+test('bowling never hears a name: the results and the lane of whoever left have them from the room', () => {
+  const heard = []
+  const listens = rules => Object.fromEntries(Object.entries(rules).map(([name, rule]) =>
+    [name, typeof rule === 'function' ? (...given) => { heard.push(JSON.stringify(given)); return rule(...given) } : rule]))
+  const t = evening({ modules: modules.map(module => (module.manifest.id === 'bowling' ? { ...module, rules: listens(module.rules) } : module)) })
+  t.comes('h0', 'h1', 'h2')
+  t.start('bowling')
+  t.toPlay()
+  t.must({ type: 'people', people: [PEOPLE[0], person(1, 'Lena'), PEOPLE[2]] })
+  t.must({ type: 'operator-out', person: 'h1' })
+  assert.deepEqual(Object.values(t.tv().panel.names), ['Lena'])
+  const scores = [30, 12, 30]
+  t.over({ why: 'done', quiet: false, result: { score: 30, scores, each: [30, 12], cards: scores.map(() => [[3, 4]]), frames: 5, done: true, rolls: 20, pinfall: 72, bowler: 0, frameNo: 5, mask: 1023, phase: 0 } })
+  t.wait(50_000)
+  if (t.state().status === 'playing') t.over({ why: 'enough', quiet: false })
+  assert.deepEqual([t.tv().status, t.tv().moment.title, t.tv().moment.text], ['results', 'Tie for first!', 'Kai 30  ·  Tano 30'])
+  assert.ok(heard.length > 10)
+  assert.deepEqual(heard.filter(text => /Kai|Lani|Lena|Tano/.test(text)), [])
 })
 
 test('bowling: no place without a roll, and who wins is one of those who are still in', () => {

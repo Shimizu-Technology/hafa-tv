@@ -129,6 +129,40 @@ test('written down once, one tap is in, and the phone that started it is nobodyâ
   await until(() => list()[1].in, 'in')
   await phone.until(isOn('h1'))
 
+  // Two people go out, and the second one's word is there first. Whichever answer comes first after that, both are out, and the
+  // next tap on the first brings them in. Nothing else is asked meanwhile that could put it right.
+  for (const first of [0, 1]) {
+    await phone.until(`${isOn('h0')} && ${isOn('h1')}`)
+    await phone.run(`window.real = window.fetch; window.held = []; window.answers = []; window.sent = []; window.fetch = (path, options) => {
+      if (!String(path).includes('/games/people')) return real(path, options)
+      if (String(path).endsWith('/people')) return Promise.reject(new Error('not now'))
+      sent.push(String(path).split('/').at(-1))
+      return new Promise((done, no) => held.push(() => real(path, options).then(reply => answers.push(() => done(reply)), no)))
+    }`)
+    await phone.until(tap('person:h0'))
+    await phone.until(tap('person:h1'))
+    await phone.until('held.length === 2')
+    await phone.run('held[1]()')
+    await until(() => !list()[1].in, 'the second')
+    await phone.until('answers.length === 1')
+    await phone.run('held[0]()')
+    await until(() => !list()[0].in, 'and then the first')
+    await phone.until('answers.length === 2')
+    for (const n of [first, 1 - first]) {
+      await phone.run(`answers[${n}]()`)
+      await pause(150)
+      assert.deepEqual([await phone.run(isOn('h0')), await phone.run(isOn('h1'))], [false, false], `answer ${n}, and ${first} came first`)
+    }
+    await phone.until(tap('person:h0'))
+    await phone.until('held.length === 3')
+    assert.equal(await phone.run('sent[2]'), 'in', 'a tap on somebody whoâ€™s out')
+    await phone.run('window.fetch = real; held[2]()')
+    await phone.until('answers.length === 3')
+    await phone.run('answers[2]()')
+    await until(() => list()[0].in, 'in again')
+    house.games.hub.people.come('h1')
+  }
+
   // The list can be changed, and somebody taken off it. That takes two taps.
   await phone.until(tap('people-list'))
   const medals = on => `document.querySelector('[data-control="people-medals"]')?.getAttribute('aria-checked') === '${on}'`
@@ -175,6 +209,15 @@ test('written down once, one tap is in, and the phone that started it is nobodyâ
   // Who plays stands once on the page: now with what it says about the TV, and not in a list of players below it as well.
   await phone.until(`document.querySelector('.games-room .games-people') && !document.querySelector('.games-setup .games-people') && !document.querySelector('.games-players')?.offsetParent && ${says('The TV is ready')}`)
   await fits('the-tv-is-ready')
+  // A guest with a phone who has the same name isn't the one the chip is for, so they have their line, where they can be removed.
+  const { code } = state()
+  assert.ok(house.games.hub.dispatch({ type: 'join', code, tokenHash: 'guest', person: 'guest' }).ok)
+  assert.ok(house.games.hub.dispatch({ type: 'set-name', tokenHash: 'guest', name: 'Kai' }).ok)
+  const { id } = state().players[0]
+  await phone.until(`[...document.querySelectorAll('.games-players li')].filter(row => row.offsetParent).map(row => row.dataset.playerId).join() === '${id}'`)
+  assert.ok(await phone.run(`Boolean(document.querySelector('[data-control="games-remove:${id}"]')?.offsetParent)`))
+  assert.ok(house.games.hub.dispatch({ type: 'leave', tokenHash: 'guest' }).ok)
+  await phone.until(`!document.querySelector('.games-players')?.offsetParent`)
   const { pass } = house.games.hub.givePass(state().id, 'h'.repeat(64), house.control.origin + '/', true)
   await phone.send('Page.navigate', { url: `${house.games.origin}/#pass=${pass}` })
   await phone.until(says('The remote'))

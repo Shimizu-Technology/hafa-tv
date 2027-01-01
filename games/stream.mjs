@@ -1125,6 +1125,11 @@ export function createRoomHub({
   // open they come in there, and otherwise they're in for the next one.
 
   const isOpen = () => room !== null && room.getState().status !== 'closed'
+  // A game that's over by now gives its medal first. What the room hears after this is about the same moment.
+  function catchUp() {
+    processOverdue(now())
+    schedule()
+  }
   const ofPeople = people && {
     state() {
       const state = isOpen() ? room.getState() : null
@@ -1137,11 +1142,13 @@ export function createRoomHub({
       }
     },
     countMedals(on) {
+      catchUp()
       const result = people.countMedals(on)
       if (result.ok && isOpen()) dispatch({ type: 'people', people: people.list(), medals: people.medals() })
       return result.ok ? { ok: true, status: 200, reply: {} } : refusedChange(result.code)
     },
     edit(what, { person, ...rest }) {
+      catchUp()
       const result = what === 'add' ? people.add(rest) : what === 'change' ? people.change(person, rest) : people.remove(person)
       if (result.ok && isOpen()) dispatch({ type: 'people', people: people.list(), medals: people.medals() })
       // Whoever was just written down is here.

@@ -884,10 +884,12 @@ test('what each game is played with, by how many and its picture come from the g
   const f = client(control)
   const look = async () => {
     // Right after the clock jumps, what it knew is too old to say, until the next answer.
-    for (let state; ;) {
+    for (const end = performance.now() + 5_000; performance.now() < end;) {
       await delay(5)
-      if (state = (await f.http('/api/games', { cookie: owner.browser })).data.state) return Object.fromEntries(state.games.map(game => [game.id, game]))
+      const { state } = (await f.http('/api/games', { cookie: owner.browser })).data
+      if (state) return Object.fromEntries(state.games.map(game => [game.id, game]))
     }
+    assert.fail('never came: the state of the games')
   }
   const asked = path => srv.calls.filter(call => call.path === path).length
 
@@ -991,6 +993,21 @@ test('the state and every command go on while the shelf or a picture gets no ans
   f.later()
   await f.until('the picture that failed', async () => (await f.addresses()).kites === addressOf('kites', pictures.kites))
   assert.equal(f.asked('/picture/reef'), 1)
+})
+
+test('the first game a house ever starts is under “Again?” at once, also when it was the first on the list already', { timeout: 20_000 }, async t => {
+  const f = await shelfClient(t, { kites: drawn(1), reef: drawn(2) })
+  const again = async () => (await f.games.readState()).state.games.filter(game => game.again).map(({ id }) => id)
+  await f.until('what it says about each game', async () => (await f.games.readState()).state.games[0].uses)
+  f.srv.games.openRoom()
+  await f.until('the room', async () => (await f.games.readState()).state.room)
+  assert.deepEqual([await again(), f.asked('/shelf')], [[], 1], 'a room alone is no game')
+
+  Object.assign(f.srv.games.room, { status: 'playing', game: 'kites' })
+  f.shelf[0].again = true
+  await f.until('the game above the others', async () => (await again()).join() === 'kites')
+  for (let i = 0; i < 20; i++) await f.games.readState()
+  assert.equal(f.asked('/shelf'), 2, 'asked once for it')
 })
 
 test('only a drawing with something in it and the very mark the shelf names is used, and the own one until it is here', { timeout: 20_000 }, async t => {

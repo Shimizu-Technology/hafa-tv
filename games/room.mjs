@@ -870,6 +870,7 @@ export function createRoomState({ now, random, packs: rawPacks, avatars = DEFAUL
     noPhone: [],
     remotes: [],
     people, // Of the house: [{ person, name, avatar, colorSlot, little }].
+    known: {}, // Who has which place: who.mjs.
     lastPlayed, // Who of them played last time.
     played, // What this house plays, as in shelf.mjs. null: nobody keeps it.
     medals, // How many games each of them has won tonight, { h0: 2 }. null: nobody counts.

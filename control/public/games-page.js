@@ -1388,7 +1388,7 @@ export function gamesScreen({
     // Some games have no points. Then there are only names, also in the results.
     const hasScores = room?.status !== 'lobby' && all.some(player => player.score !== null)
     // Without points nobody is there twice: whoever of the house is in, `people` says.
-    const list = hasScores ? all : all.filter(player => !people.isIn(player.name))
+    const list = hasScores ? all : all.filter(player => !people.isIn(player))
     playersBox.hidden = !room || (list.length === 0 && all.length > 0)
     setTextIfChanged(playersHeading, hasScores && room.status === 'results' ? 'Scores' : 'Players')
     playersEmpty.hidden = list.length > 0

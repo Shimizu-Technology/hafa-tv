@@ -106,6 +106,15 @@ test('which games the house plays stays for good, and nothing wrong in the file 
   assert.deepEqual(open().played(), {}, 'a file from before')
 })
 
+test('the game played last is still known after a restart, however many there were before it', t => {
+  const dir = folder(t)
+  const open = () => createPeople({ file: createPeopleFile(dir), now: () => 5 })
+  const people = open()
+  for (let n = 1; n <= 70; n++) people.plays(`game-${n}`)
+  const played = open().played()
+  assert.deepEqual([Object.keys(played).length, played['game-70'], played['game-1']], [64, [1, 70], undefined])
+})
+
 test('medals stay for the evening, also over a restart, and go with it, with their person and with the switch', t => {
   const dir = folder(t)
   let time = 5
@@ -166,6 +175,7 @@ function house({ open = true } = {}) {
   const state = () => hub.getRoom().getState()
   return {
     people, hub, reports, state, begin,
+    later(ms) { time += ms },
     comes(name, { holder = 'a'.repeat(32), runs = true, ...given } = {}) {
       const { pass } = hub.givePass(state().id, holder, 'https://house.example.test/', runs)
       return hub.joinWithPass(hashToken(name), pass, given)
@@ -233,6 +243,30 @@ test('from a phone only the one that chooses and runs games changes the list; th
   assert.equal(t.state().players[0].name, 'Xan')
   assert.equal(edit('mom', again, 'remove', { person: 'h2' }).ok, true)
   assert.deepEqual([t.state().players.length, t.state().remotes.length], [0, 2], 'their phone is nobody’s')
+})
+
+test('a change of the list that comes just when a game is over doesn’t take away the medal for it', () => {
+  for (const change of [people => people.edit('change', { person: 'h2', name: 'Xan' }), people => people.edit('remove', { person: 'h2' })]) {
+    const t = house({ open: false })
+    const room = createRoom({ now: 10_000, random: mulberry32(5), packs: [makeKidsPack(), makeWordsPack()], people: t.people.list(), medals: t.people.medals() })
+    let time = 10_000
+    const does = command => assert.ok(room.dispatch(command, time).ok, command.type)
+    for (const [n, name] of ['mom', 'dad'].entries()) does({ type: 'join', code: room.getState().code, tokenHash: hashToken(name), person: `h${n}` })
+    does({ type: 'choose', game: 'match' })
+    does({ type: 'operator-start', stage: room.getState().stageNumber })
+    // Mom knows all of it, up to the last answer on the screen.
+    for (let tv = room.view({ role: 'tv' }, time); tv.stage !== 'reveal' || tv.questionNumber < tv.totalQuestions; tv = room.view({ role: 'tv' }, time)) {
+      const { stageNumber: stage, game } = room.getState()
+      if (tv.stage === 'question') does({ type: 'answer', tokenHash: hashToken('mom'), stage, choice: game.question.answerIndex })
+      time = room.stepEndsAt()
+      does({ type: 'tick' })
+    }
+    t.hub.setRoom(room, { address: 'https://games.example.test:8756/', code: 'none', qr: [] })
+    t.later(room.stepEndsAt() - 10_000)
+    assert.deepEqual([t.state().status, t.people.medals()], ['playing', {}])
+    assert.ok(change(t.hub.people).ok)
+    assert.deepEqual([t.state().status, t.people.medals(), t.state().medals], ['results', { h0: 1 }, { h0: 1 }])
+  }
 })
 
 test('somebody leaves with their phone: they aren’t in tonight any more, also in the next room', () => {

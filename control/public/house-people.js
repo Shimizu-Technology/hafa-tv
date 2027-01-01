@@ -6,7 +6,7 @@ import { can } from './rights.js'
 // nothing of this shows.
 //
 //   place            goes above the games
-//   isIn(name)       whether somebody of that name is one of those who play here
+//   isIn(player)     whether that player of the room is one of those who play here, by name and animal
 //   refresh(), stop()
 
 const PEOPLE_POLL_MS = 3_000
@@ -39,6 +39,8 @@ export function housePeople({ api, awake, viewer, openModal, closeModal, onAcces
   let stopped = false
   let turn = 0 // What was asked before or during a change says nothing any more.
   let sends = 0
+  let clock = 0
+  const made = new Map() // What a change that went through has made true, by person: { isIn, at }.
   const going = new Set() // People whose change is on its way.
   let sheet = null
   const tapped = new Map() // What was tapped and nobody has answered yet, by person.
@@ -48,6 +50,13 @@ export function housePeople({ api, awake, viewer, openModal, closeModal, onAcces
     people = answer
     failed = false
     draw()
+  }
+
+  // Two changes on their way can reach the games the other way round, or be answered so. Then an answer may not know of the
+  // other one: what has gone through since it was asked for (`at`) is put into it.
+  function withMade(all, at) {
+    const now = person => { const one = made.get(person); return one && one.at > at ? one.isIn : null }
+    return { ...all, people: all.people.map(one => ({ ...one, in: now(one.person) ?? one.in })), guests: all.guests.filter(person => now(person) !== false) }
   }
 
   async function look() {
@@ -79,13 +88,17 @@ export function housePeople({ api, awake, viewer, openModal, closeModal, onAcces
     turn += 1
     sends += 1
     const mine = sends
+    const at = ++clock
     const tap = tapped.get(body.person)
     try {
       const answer = await api('/api/games/people/' + what, body)
       if (stopped) return true
       turn += 1
+      if (what === 'in' || what === 'out') made.set(body.person, { isIn: what === 'in', at: ++clock })
+      const isLast = mine === sends
       settle(body.person, tap)
-      if (mine === sends) hear(answer)
+      hear(withMade(isLast || !people ? answer : people, at))
+      if (!isLast) void look() // And then what's true, from the house itself.
       return true
     } catch (error) {
       if (stopped) return false
@@ -285,7 +298,7 @@ export function housePeople({ api, awake, viewer, openModal, closeModal, onAcces
   void look()
   return {
     place,
-    isIn: name => Boolean(name) && !place.hidden && people.people.some(one => one.in && one.name === name),
+    isIn: ({ name, avatar }) => Boolean(name) && !place.hidden && people.people.some(one => one.in && one.name === name && one.avatar === avatar),
     refresh: () => void look(),
     stop() {
       stopped = true

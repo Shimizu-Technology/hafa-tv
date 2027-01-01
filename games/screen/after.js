@@ -93,6 +93,8 @@
         var home = i < steps ? shell.steps : shell.rest
         var at = home.children[i < steps ? i : i - steps] || null
         if (at !== ref.row) home.insertBefore(ref.row, at)
+        // Twelve wide letters are wider than the step: then they're on two lines.
+        if (i < steps && ref.name.scrollWidth > ref.name.clientWidth) ref.row.className += ' is-wide'
       })
     }
 

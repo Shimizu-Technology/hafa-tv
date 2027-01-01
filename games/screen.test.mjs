@@ -2157,11 +2157,14 @@ test('Back right after Start ends that game, also when somebody sat out or a set
     let { id, challenge, signer } = await h.openAndActivate(ATTEMPT_1, TV_IP)
     const status = () => h.hub.getRoom().getState().status
     for (const n of [1, 2]) h.hub.join(hashToken('p' + n), h.hub.getRoom().getState().code, 'avatar-0' + n)
+    h.hub.dispatch({ type: 'people', people: [{ person: 'h7', name: 'Kai', avatar: 'avatar-09', colorSlot: 7, little: false }] })
+    h.hub.dispatch({ type: 'operator-in', person: 'h7' })
     for (const signal of ['Open draw', 'Start draw', ...between, 'Close game', 'Start draw']) {
       const res = await h.call('/event', { method: 'POST', body: signer.signPacket(id, challenge, signal) })
       assert.deepEqual([res.status, res.data.state], [200, 'active'], signal)
       challenge = res.data.challenge
       assert.equal(status(), ['Open draw', 'Close game'].includes(signal) ? 'lobby' : 'playing', `${between}: ${signal}`)
+      if (signal === 'Out h7') assert.equal(h.hub.getRoom().getState().noPhone.length, 0, 'they’re out')
     }
   }
 })

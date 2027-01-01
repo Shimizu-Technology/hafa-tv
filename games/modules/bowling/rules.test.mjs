@@ -533,8 +533,8 @@ test('an unattended match reaches its final rest with no rolls', async () => {
 
 test('a tie credits neither bowler above the other and includes both scores', () => {
   const state = { step: 'over', roster: ['p1', 'p2'], results: [{ rolls: 12, scores: [42, 42] }] }
-  const seats = [{ id: 'p1', name: 'Alexandria W' }, { id: 'p2', name: 'Ben' }]
+  const seats = [{ id: 'p1' }, { id: 'p2' }]
   assert.deepEqual(finished(state, { seats }).moment, {
-    title: 'Tie for first!', text: 'Alexandria W 42  ·  Ben 42', ids: [],
+    title: 'Tie for first!', text: ['', { id: 'p1', or: 'Player 1' }, ' 42', '  ·  ', { id: 'p2', or: 'Player 2' }, ' 42'], ids: [],
   })
 })

@@ -3777,8 +3777,10 @@
         endGameBtn.hidden = (screen === 'replaced' || screen === 'ended')
       }
 
-      // In front of the drawing: names and the wall are measured in the look they're shown in. Results are painted on first.
+      // In front of the drawing: names and the wall are measured in the look they're shown in. Results are painted on, so
+      // the rest of theirs comes after it.
       if (screen !== 'results') dress()
+      else if (root.HafaWarm) root.HafaWarm.show(stageEl, true)
       if (screen === 'ended') {
         timerSync = null
         if (onClosedRender) onClosedRender()

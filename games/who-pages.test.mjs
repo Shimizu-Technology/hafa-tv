@@ -194,8 +194,24 @@ test('another evening: OK on the game of last time and OK on Start, and the two 
   assert.deepEqual(state().noPhone.map(({ person }) => person), ['h1', 'h2'])
   room.hub.dispatch({ type: 'operator-stop', game: 'bubbles', stage: state().stageNumber })
 
-  // On the phones it asks for theirs, and doesn't begin.
+  // Somebody else is pressed, and Start before the room has said that they're in: then they play alone.
   for (const person of ['h1', 'h2']) room.hub.dispatch({ type: 'operator-out', person })
+  room.hub.dispatch({ type: 'operator-open', game: 'bubbles' })
+  await room.at('before')
+  await tv.until(startSays('Start with Lani and Tano'))
+  await pause(GUARD)
+  await tv.run(`window.real = window.fetch; window.held = []; window.fetch = (...all) => new Promise((done, no) => window.held.push(() => window.real(...all).then(done, no)))`)
+  await tv.run(`document.querySelector('[data-focus-key="who:h0"]').click()`)
+  await tv.until(startSays('Start'))
+  await tv.run(`document.querySelector('[data-focus-key="before:start"]').click()`)
+  assert.equal(state().noPhone.length, 0, 'nobody is in yet')
+  await tv.run(`window.fetch = window.real; window.held.splice(0).forEach(go => go())`)
+  await until(() => state().status === 'playing', 'the game')
+  assert.deepEqual(state().noPhone.map(({ person }) => person), ['h0'])
+  room.hub.dispatch({ type: 'operator-stop', game: 'bubbles', stage: state().stageNumber })
+
+  // On the phones it asks for theirs, and doesn't begin.
+  room.hub.dispatch({ type: 'operator-out', person: 'h0' })
   room.hub.dispatch({ type: 'operator-open', game: 'coconut' })
   await room.at('before')
   await tv.until(startSays('Same again with Lani and Tano'))
