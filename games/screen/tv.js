@@ -318,12 +318,14 @@
       }
       signalQueue.push(item)
     } else if (item.kind === 'start' || item.kind === 'continue' || item.kind === 'skip' || item.kind === 'stop' ||
-        item.kind === 'pause' || item.kind === 'go-on' || item.kind === 'play' || item.kind === 'close') {
+        item.kind === 'pause' || item.kind === 'go-on' || item.kind === 'play') {
       for (var k = signalQueue.length - 1; k >= 0; k--) {
         if (signalQueue[k].kind === item.kind) signalQueue.splice(k, 1)
       }
       signalQueue.push(item)
     } else {
+      // Back from the screen before a game: what was still to be opened or started there isn't wanted any more.
+      if (item.kind === 'close') signalQueue = signalQueue.filter(function (one) { return ['close', 'choose', 'start'].indexOf(one.kind) < 0 })
       signalQueue.push(item)
     }
     if (!sending) {

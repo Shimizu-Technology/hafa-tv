@@ -34,6 +34,8 @@
     return names.slice(0, -1).join(', ') + ' and ' + names[names.length - 1]
   }
 
+  var NUMBERS = { 4: 'Four', 5: 'Five', 6: 'Six', 7: 'Seven' }
+
   // `tools` are the page's own: el, art, name, color, drawing, qr and updateQr, signal, start, notice.
   function create(tools) {
     var el = tools.el
@@ -126,6 +128,7 @@
         var looksIn = Object.prototype.hasOwnProperty.call(pressed, one.person) ? pressed[one.person] : isIn
         var text = tools.name(one.who)
         ref.name.textContent = text
+        ref.name.className = 'before-name' + (text.length > 8 ? ' is-long' : '')
         ref.node.className = 'before-chip' + (looksIn ? ' is-in' : '') + (one.seat && one.seat.away ? ' is-away' : '')
         ref.node.style.borderColor = looksIn ? tools.color(one.seat || one.who) : ''
         if (!one.person) return
@@ -148,6 +151,7 @@
       if (shown.turnsSig === sig) return
       shown.turnsSig = sig
       while (shown.turns.firstChild) shown.turns.removeChild(shown.turns.firstChild)
+      if (groups.length === 0) return
       var withNames = groups.length * groups[0].length <= 4
       groups.forEach(function (ids, i) {
         var turn = el('div', 'before-turn' + (i === 0 ? ' is-first' : ''))
@@ -206,6 +210,16 @@
       })
     }
 
+    function namesOf(view, ids) {
+      return view.players.filter(function (seat) { return ids.indexOf(seat.id) >= 0 }).map(tools.name)
+    }
+
+    // More are in than the game has places for.
+    function watching(view, before) {
+      var names = namesOf(view, before.watch || [])
+      return names.length === 0 ? '' : (NUMBERS[before.most] || before.most) + ' can play. ' + listed(names) + (names.length === 1 ? ' watches' : ' watch') + ' this one.'
+    }
+
     // The ring's rows, from top to bottom. The names stand in lines of however many fit.
     function inLines(items) {
       var lines = []
@@ -238,9 +252,12 @@
         var choices = fillChoices(setup, before)
         var canStart = Boolean(game && game.ok) && setup.chosen === before.game
         shown.start.setAttribute('aria-disabled', !canStart || state.isStarting ? 'true' : 'false')
-        shown.start.textContent = state.isStarting ? 'Starting\u2026' : 'Start'
-        var sitsOut = !before.camera && canStart && before.noPhone.length > 0
-        var words2 = state.notice || (canStart ? (sitsOut ? 'Or start, and whoever has no phone sits out.' : '')
+        // Whoever has no phone sits out, and Start says so.
+        var without = before.camera || !canStart ? [] : namesOf(view, before.noPhone)
+        shown.start.textContent = state.isStarting ? 'Starting\u2026' : without.length === 0 ? 'Start' : 'Start without ' + (without.length > 2 ? 'them' : listed(without))
+        shown.canStart = canStart
+        shown.missing = before.noPhone || []
+        var words2 = state.notice || (canStart ? watching(view, before)
           : game && game.why === 'players' ? '' : tools.whyNot(game, setup)) // What's missing stands beside the code already.
         shown.say.textContent = words2
         shown.say.hidden = !words2
@@ -249,11 +266,18 @@
         shown.rows = inLines(who).concat(choices, [last.concat({ key: 'before:start', el: shown.start })])
         return shown.rows
       },
-      // With nobody in, the first thing to do is to say who plays. A house that has written nobody down just starts.
+      canStart: function () { return Boolean(shown && shown.canStart) },
+      // With nobody in, the first thing to do is to say who plays. A house that has written nobody down just starts. While
+      // phones are missing there's nothing to start, and the ring is on the first who has none: out, or in with a phone.
       firstKey: function (view) {
         var somebody = (view.players || []).length > 0
+        if (somebody && shown && !shown.canStart) {
+          var seat = view.players.filter(function (one) { return one.person && shown.missing.indexOf(one.id) >= 0 })[0]
+          if (seat) return 'who:' + seat.person
+          somebody = false
+        }
         var first = !somebody && shown && shown.rows.length > 1 ? shown.rows[0][0].key : ''
-        return first.indexOf('who:') === 0 && first !== 'who:guest' ? first : 'before:start'
+        return first.indexOf('who:') === 0 && (first !== 'who:guest' || !shown.canStart) ? first : 'before:start'
       },
       press: function (key, view) {
         var parts = key.split(':')

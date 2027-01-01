@@ -426,9 +426,14 @@
     return id ? 'Continue ' + id : ((setup && setup.v === 2) ? 'Continue' : 'Start game')
   }
 
+  // A game without points sends null for every score. Somebody who only watched has none either, and takes nobody else's away.
+  function hasPlaces(standings) {
+    return standings.length === 0 || standings.some(function (entry) { return entry.score !== null })
+  }
+
   function resultsWinnerLine(view) {
     var standings = (view && Array.isArray(view.standings)) ? view.standings : []
-    var hasPoints = !standings.some(function (entry) { return entry.score === null })
+    var hasPoints = hasPlaces(standings)
     var winners = []
     var i
     if (view && view.moment && Array.isArray(view.moment.ids) && view.moment.ids.length > 0) {
@@ -956,6 +961,7 @@
       if (resync && had) {
         if (mountedLobby) syncMountedWall()
         if (mountedResults && !resultsChoosing) syncMountedResults()
+        if (currentScreen === 'before') renderBefore(currentView)
       }
     }
 
@@ -2113,7 +2119,7 @@
       if (!game || !onSignal) return
       if (currentScreen === 'choosing') {
         if (game.id === currentView.game) keepPlaying()
-        else if (!game.ok) {
+        else if (!game.ok && game.why !== 'players') { // Whoever is missing is asked for on the screen before it.
           playSound('oops')
           flashNotice(whyNotFullText(game, setup.connected))
         } else if (onSwitch) {
@@ -2178,6 +2184,7 @@
       var setup = normalizeTvSetup(view)
       clearStalePending(setup)
       focusRows = beforeScreen.render(screenRoot, view, setup, { isStarting: Boolean(pendingStart), notice: statusNotice })
+      if (focusKey === 'before:start' && !beforeScreen.canStart() && !pendingStart) focusKey = beforeScreen.firstKey(view)
       ensureValidFocus(beforeScreen.firstKey(view), false)
     }
 
@@ -3438,7 +3445,7 @@
       clearStalePending(setup)
       var standings = view.standings || []
       // A game without points sends null for every score, and nobody has a place.
-      var hasPoints = !standings.some(function (entry) { return entry.score === null })
+      var hasPoints = hasPlaces(standings)
 
       // If Play again chose the finished game and server just confirmed it, start now!
       if (pendingPlayAgain && pendingPlayAgain.stage === view.stageNumber && setup.chosen === pendingPlayAgain.game) {
@@ -3579,7 +3586,7 @@
 
           // "14 bubbles" has said it.
           var isSaid = typeof entry.note === 'string' && entry.note.indexOf(entry.score + ' ') === 0
-          if (hasPoints && !isSaid) {
+          if (hasPoints && !isSaid && entry.score !== null) {
             var scoreText = String(entry.score || 0)
             if (!ref.scoreEl) {
               ref.scoreEl = el('div', 'standing-score', scoreText)
