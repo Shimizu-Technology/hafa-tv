@@ -1,5 +1,5 @@
 // The few things a mix needs, on plain Float32Arrays at 48 kHz with one channel: reading, filters, room, loudness, writing.
-// Only for make.mjs and check.mjs. Nothing here can be heard: everything goes from file to file.
+// Only for the tools and tests here. Nothing here can be heard: everything goes from file to file.
 import { execFileSync } from 'node:child_process'
 
 export const RATE = 48_000
@@ -23,7 +23,6 @@ export function filter(data, type, hz, { q = Math.SQRT1_2, db: lift = 0 } = {}) 
     low: () => [(1 - c) / 2, 1 - c, (1 - c) / 2, 1 + a, -2 * c, 1 - a],
     high: () => [(1 + c) / 2, -(1 + c), (1 + c) / 2, 1 + a, -2 * c, 1 - a],
     bell: () => [1 + a * A, -2 * c, 1 - a * A, 1 + a / A, -2 * c, 1 - a / A],
-    lowshelf: () => [A * (A + 1 - (A - 1) * c + r), 2 * A * (A - 1 - (A + 1) * c), A * (A + 1 - (A - 1) * c - r), A + 1 + (A - 1) * c + r, -2 * (A - 1 + (A + 1) * c), A + 1 + (A - 1) * c - r],
     highshelf: () => [A * (A + 1 + (A - 1) * c + r), -2 * A * (A - 1 + (A + 1) * c), A * (A + 1 + (A - 1) * c - r), A + 1 - (A - 1) * c + r, 2 * (A - 1 - (A + 1) * c), A + 1 - (A - 1) * c - r],
   }[type]()
   const out = new Float32Array(data.length)
@@ -89,7 +88,6 @@ export function faster(data, by, from = 0, most = Infinity) {
   }
   return out
 }
-export const warm = (data, drive) => { for (let i = 0; i < data.length; i++) data[i] = Math.tanh(data[i] * drive) / drive; return data } // Overtones, so that a small speaker tells of a low note.
 // Turns down what sticks out above `top` dB, a little before it comes.
 export function limit(data, top, release = 0.12) {
   const most = gain(top), ahead = Math.round(0.004 * RATE), back = Math.exp(-1 / (release * RATE)), need = new Float32Array(data.length)
@@ -157,11 +155,12 @@ export function room(seconds = 1.3, seed = 7) {
   return scale(made, 1 / Math.sqrt(made.reduce((sum, one) => sum + one * one, 0)))
 }
 
-export function wav(data, rate = RATE) {
-  const bytes = Buffer.alloc(44 + data.length * 4)
-  bytes.write('RIFF', 0); bytes.writeUInt32LE(36 + data.length * 4, 4); bytes.write('WAVEfmt ', 8); bytes.writeUInt32LE(16, 16)
-  bytes.writeUInt16LE(3, 20); bytes.writeUInt16LE(1, 22); bytes.writeUInt32LE(rate, 24); bytes.writeUInt32LE(rate * 4, 28); bytes.writeUInt16LE(4, 32); bytes.writeUInt16LE(32, 34)
-  bytes.write('data', 36); bytes.writeUInt32LE(data.length * 4, 40)
-  for (let i = 0; i < data.length; i++) bytes.writeFloatLE(data[i], 44 + i * 4)
+// A file with a channel for each of `sides`.
+export function wav(...sides) {
+  const many = sides.length, size = sides[0].length * many * 4, bytes = Buffer.alloc(44 + size)
+  bytes.write('RIFF', 0); bytes.writeUInt32LE(36 + size, 4); bytes.write('WAVEfmt ', 8); bytes.writeUInt32LE(16, 16)
+  bytes.writeUInt16LE(3, 20); bytes.writeUInt16LE(many, 22); bytes.writeUInt32LE(RATE, 24); bytes.writeUInt32LE(RATE * many * 4, 28); bytes.writeUInt16LE(many * 4, 32); bytes.writeUInt16LE(32, 34)
+  bytes.write('data', 36); bytes.writeUInt32LE(size, 40)
+  sides.forEach((data, c) => { for (let i = 0; i < data.length; i++) bytes.writeFloatLE(data[i], 44 + (i * many + c) * 4) })
   return bytes
 }

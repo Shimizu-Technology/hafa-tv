@@ -57,9 +57,18 @@ export const NOTES = {
   count: { loud: -18, long: 0.7, notes: [['marimba', 67, 1], ['block', null, 1]] },
   strum: { loud: -17, long: 1.5, notes: [60, 64, 67, 72].map((note, i) => ['guitar', note, 4, i * 0.07]).concat([['marimba', 72, 2]]) }
 }
-// What lies under the music: [file, from, seconds, lowest Hz, highest Hz, dB].
+// Who plays them. `after`: how long it rings once it's let go. `eq`: what makes it sit in a small speaker. `which` of its recordings, or any.
+export const PLAYERS = {
+  guitar: { after: 0.35, eq: [['high', 140], ['bell', 260, { db: -3, q: 0.9 }], ['bell', 2_800, { db: 2.5, q: 0.8 }]] },
+  marimba: { after: 1.2, eq: [['high', 130], ['bell', 1_900, { db: 3, q: 0.7 }]], which: /_loud_/ },
+  harp: { after: 1.1, eq: [['high', 170], ['highshelf', 3_000, { db: 2 }]] },
+  glock: { after: 1, eq: [['high', 600], ['highshelf', 5_500, { db: -5 }]] },
+  handchime: { after: 0.9, eq: [['high', 250]] },
+  claves: { after: 0.2, eq: [['high', 400]] },
+  block: { after: 0.2, eq: [['high', 300]], which: /click_f_/ }
+}
+// What lies under the music, for cut.mjs: [file, from, seconds, lowest Hz, highest Hz, dB].
 export const BEDS = {
   sea: [[fs(518467), 2, 30, 250, 5_000, 0]],
-  frogs: [[fs(462889), 8, 30, 450, 6_000, 0]],
   storm: [[fs(646874), 2, 30, 170, 4_500, 0], [fs(620213), 2, 30, 200, 4_000, -1], [fs(870414), 4, 30, 400, 6_000, -6]]
 }

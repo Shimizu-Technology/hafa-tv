@@ -1,4 +1,4 @@
-/* The music and sound of Lantern Run, from the files in sound/ (made by sound/make.mjs; the why is in sound/README.md).
+/* The music and sound of Lantern Run, from the files in sound/ (made by make.mjs and cut.mjs there; the why is in sound/README.md).
  *
  *   HafaLanternAudio.load()          gets and decodes the files -> a promise. player() does it by itself.
  *   HafaLanternAudio.player()        what the scene plays its cues on: emit(name, level), and emit.close()

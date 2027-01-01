@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { runInNewContext } from 'node:vm'
 import { judged } from '../look/real.mjs'
-import { GAME } from './piece.mjs'
+import { GAME, layered } from './piece.mjs'
 import { room } from './room.mjs'
 
 const STEP = 1000 / 30, TURN = 30 // ms from one turn of the TV's page to the next, about.
@@ -118,7 +118,7 @@ test('scene.js tells the sound how far the picture goes on before a gesture that
   assert.deepEqual(said, [700, 'rise', 'duck'])
 })
 
-const warm = window.HafaLanternMusic.run.layers.find(one => one.lanterns) // Not in every piece.
+const music = layered(), warm = music.run.layers.find(one => one.lanterns)
 // A picture of the run with other numbers for its runners: [lanterns, streak] of each.
 const picture = (k, ...runners) => [tape.frames[k][0], tape.frames[k][1], runners.map(([lanterns, streak], seat) => Object.assign([...tape.frames[k][2][0]], { 0: lanterns, 2: streak, 20: seat }))]
 const show = (world, k, frame, at = k * STEP) => world.draw({ from: frame, to: frame, newest: frame, mix: 0, ms: k * STEP, at, isStill: false })
@@ -140,9 +140,9 @@ test('a streak of six has higher notes than one of three, and each runner hears 
   assert.deepEqual(await notes([[3, 7], [3, 2]], [[3, 7], [3, 3]], [[3, 7], [3, 5]], [[3, 7], [3, 6]]), [[], three, [], six])
 })
 
-test('a page that comes in the middle of a run has the music of the lanterns that are left', { skip: !warm }, async () => {
+test('a page that comes in the middle of a run has the music of the lanterns that are left', async () => {
   for (const [runners, left] of [[[[3, 0]], 3], [[[1, 0]], 1], [[[2, 0], [3, 0]], 2], [[[2, 0], [2, 0]], 1], [[[0, 0], [3, 0]], 1]]) {
-    const one = await room(), pulse = one.window.HafaLanternAudio.pulse(one.player), world = window.HafaLanternWorld.create({ sound: one.player, beat: pulse.tick, resetBeat: pulse.reset })
+    const one = await room({ music }), pulse = one.window.HafaLanternAudio.pulse(one.player), world = window.HafaLanternWorld.create({ sound: one.player, beat: pulse.tick, resetBeat: pulse.reset })
     world.view({ stageNumber: 1, step: 'play', people: runners.length, courseLength: 907, pace: 'standard' })
     for (let k = 600; k < 630; k++) { show(world, k, picture(k, ...runners)); one.pass(30) }
     const { gain } = one.sources.findLast(source => source.buffer.name === warm.file).to
@@ -150,8 +150,8 @@ test('a page that comes in the middle of a run has the music of the lanterns tha
   }
 })
 
-test('a hit takes one lantern from the music, not two', { skip: !warm }, async () => {
-  const lost = judged({ seed: 5, profile: 'clumsy', centre: null }), one = await room(), heard = []
+test('a hit takes one lantern from the music, not two', async () => {
+  const lost = judged({ seed: 5, profile: 'clumsy', centre: null }), one = await room({ music }), heard = []
   const emit = (name, level) => { heard.push([name, level]); one.player(name, level) }, pulse = one.window.HafaLanternAudio.pulse(emit), world = window.HafaLanternWorld.create({ sound: emit, beat: pulse.tick, resetBeat: pulse.reset })
   const levels = new Set()
   world.view({ stageNumber: 1, step: 'play', people: 1, courseLength: 907, pace: 'standard' })

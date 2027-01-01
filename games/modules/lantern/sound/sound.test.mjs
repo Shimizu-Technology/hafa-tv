@@ -5,7 +5,8 @@ import test from 'node:test'
 import { BIG, middle, openSound, render } from './mix.mjs'
 import { RATE, filter, loudest, loudness } from './dsp.mjs'
 import { piece } from './check.mjs'
-import { EFFECTS, NOTES } from './effects.mjs'
+import { BEDS, EFFECTS, NOTES, PLAYERS } from './effects.mjs'
+import { SONG } from './make.mjs'
 import { pieceOf } from './piece.mjs'
 import { distanceAt } from '../course.mjs'
 
@@ -20,12 +21,15 @@ test('the sounds weigh little, are all listed, and every recording says where it
   assert.deepEqual(files.map(name => name.slice(0, -4)).sort(), ['effects', ...pieceOf().files].sort())
   const samples = Object.entries(JSON.parse(read('samples.json'))), said = read('SOURCES.md').split('\n')
   for (const [name, { at, sha256 }] of samples) {
-    assert.match(at, /^https:\/\/(raw\.githubusercontent\.com\/sgossner\/(VCSL|VSCO-2-CE)\/[0-9a-f]{40}\/|freepats\.zenvoid\.org\/|opengameart\.org\/|cdn\.freesound\.org\/previews\/)/, name)
+    assert.match(at, /^https:\/\/(raw\.githubusercontent\.com\/sgossner\/VCSL\/[0-9a-f]{40}\/|freepats\.zenvoid\.org\/|opengameart\.org\/|cdn\.freesound\.org\/previews\/)/, name)
     assert.match(sha256, /^[0-9a-f]{64}$/)
     const line = said.find(one => one.startsWith(`| \`${name}\``))
     assert.ok(line?.includes(at) && line.endsWith('| CC0 1.0 |'), `${name} in SOURCES.md`)
   }
-  for (const [file] of Object.values(EFFECTS).flatMap(one => one.takes.flat())) assert.ok(samples.some(([name]) => name === file), file)
+  const needed = new Set([...Object.values(EFFECTS).flatMap(one => one.takes.flat()), ...Object.values(BEDS).flat()].map(([file]) => file)), names = samples.map(([name]) => name)
+  for (const file of needed) assert.ok(names.includes(file), file)
+  for (const name of names) assert.ok(needed.has(name) || PLAYERS[name.split('/')[0]], `nothing needs ${name}`)
+  for (const word of [SONG.title, SONG.by, SONG.page, SONG.sha256, 'CC0 1.0']) assert.ok(read('SOURCES.md').split('## The effects')[0].includes(word), `${word} in SOURCES.md`)
 })
 
 test('each effect is in the file as often as its recipe says, and the frequent ones at least three times', () => {

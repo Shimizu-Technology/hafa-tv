@@ -2,62 +2,48 @@
 
 | File | What it is |
 | --- | --- |
-| `score.mjs` | The music, as notes: who plays what, when, and how loud |
-| `play.mjs` | The band: plays those notes on recordings of real instruments |
+| `cut.mjs` | Cuts the music out of one finished recording: title, run, both endings |
 | `effects.mjs` | The effects, each as the recordings it is made of |
-| `../music.js` | Which piece it is, and how it lies under the course |
-| `piece.mjs` | Puts in another piece |
-| `make.mjs` | Makes the `.m4a` files here, and the table of effects in `../audio.js` |
-| `dsp.mjs` | Filters, room, loudness |
-| `check.mjs` | How loud each place is, in which layers |
-| `mix.mjs` | What a whole run sounds like, as a file. It never plays anything |
+| `make.mjs` | Gets the recordings, makes `effects.m4a` and its table in `../audio.js`, and writes `SOURCES.md` |
 | `samples.json`, `SOURCES.md` | Every recording: its address, checksum and licence. All are CC0 |
+| `../music.js` | Which piece the game has, and how it lies under the course |
 | `../audio.js` | Plays it all on the TV |
-| `room.mjs` | A made-up browser for the tests, where the sound is a list |
+| `dsp.mjs` | Filters, room, loudness |
+| `check.mjs` | How loud each place is |
+| `mix.mjs` | What a whole run sounds like, as a file. It never plays anything |
+| `piece.mjs`, `room.mjs` | For the tests: the piece that the game has, and a made-up browser where the sound is a list |
 
-To make it again: `make.mjs fetch <folder>`, then `make.mjs all <folder>`. The packs of OpenGameArt and FreePats are unpacked by hand, and `fetch` says what goes where. It needs ffmpeg. The files here were encoded with Apple's AAC (`aac_at`); elsewhere ffmpeg's own is used.
+To make it again:
 
-Three things in `score.mjs` and `play.mjs` aren't as they were meant. The recordings here were made and chosen with them, so they stay until the music is made again:
+    node games/modules/lantern/sound/make.mjs fetch <folder>
+    node games/modules/lantern/sound/make.mjs effects <folder>
+    node games/modules/lantern/sound/cut.mjs <the MP3 of the music> <folder>
 
-- `'Lo'` finds both slit drums, because their names begin with `Log`. The low strokes of the Mangrove Cut go back and forth between the two.
-- A background like the sea doesn't get the `starts` of its piece. In `home` it begins 0.8 s earlier than written, already half faded in.
-- `beat()` always plays its last bar to the end. The shaker of the Mangrove Cut goes on softly until 31.9 s, into the second breath.
+The packs of OpenGameArt and FreePats are unpacked by hand, and the MP3 is fetched by hand from its page: `fetch` says what goes where. It needs ffmpeg. The files here were encoded with Apple's AAC (`aac_at`), and on a Mac the same folder gives the same files, byte for byte. Elsewhere ffmpeg's own encoder is used.
 
-## The tune
+## The piece
 
-In C, 120 to the minute, lengths in eighths:
+"Beatboxin' Whistlin' And Clickin'" by John Bartmann: whistling over a beatbox, in C. It was chosen by ear, out of four ([`evidence/p30.5/choices`](../../../../evidence/p30.5/choices/README.md), film D).
 
-```
-G4:3 A4:3 C5:2 | G5:3 E5:1 D5:2 C5:2 | A4:3 C5:3 D5:2 | F5:3 E5:1 D5:4
-G4:3 A4:3 C5:2 | A5:3 G5:1 E5:2 C5:2 | D5:3 C5:1 D5:2 E5:2 | C5:6 -:2
-```
+It runs at 120 beats a minute, as the course does, so a bar is 2 s and every place begins on one. The recording is made of parts of four bars, and `cut.mjs` puts them in another order:
 
-It is the third one. Judged on paper and by measurement, because nobody could listen while it was made:
+| Where | Bars of the recording | What is heard |
+| --- | --- | --- |
+| Title | 1–8, round and round | The part without a bass |
+| Market Pier | 9–16 | The groove |
+| Mangrove Cut | 37–44 | The other chords |
+| Second breath, Storm Wall | 18–24 | The lighter part. Most of the bass is gone when the wave rises, and it's back at 38 s |
+| From 46 s on, Lantern Tower | 61–69 | Its own end, in one piece |
+| The light in the tower (`home`) | from 68 to its last chord | The chord comes 5 s after the finish |
+| The kind ending (`lost`) | from 69 to the same chord | Softer and darker. The chord comes after 3 s |
 
-- **It has one idea.** Three notes go up (G A C), and then it leaps and walks back down. Each time the motif returns the leap is another one: a fifth, a third, and then a sixth up to A5. That is a light being lifted. The A5 comes once, in bar 6 of 8, where a tune wants its top.
-- **It can be sung.** The range is a ninth, G4 to A5. Nearly everything between the leaps is a step or a third.
-- **It has a rhythm of its own**, 3 + 3 + 2, which island strumming has too, and it is the same in every place.
-- **It asks and answers.** Bar 4 stops on D, over G. Bar 8 comes home.
+The sea lies under the title and the first half of the run, the storm under the rest. The effects with a note take it from five notes that fit all of the piece, and each cleared row is one step higher while the streak lasts.
 
-Thrown away: the first (`G4 E5 D5 C5 ...`) opens just like "My Bonnie". The second (`G4 A4 C5 | E5 D5 C5 A4 ...`) had only steps and thirds, so nothing to remember it by.
-
-## One piece in four places
-
-A bar is 2 s, so the places of the course begin on bars 0, 8, 17 and 26, and the gate is at bar 30.
-
-| Place | How it goes |
-| --- | --- |
-| Market Pier | The tune on a nylon guitar with marimba, strummed like a ukulele, plucked bass, shaker, conga |
-| Mangrove Cut | The same tune in A minor on marimba and balafon, over log drums that come off the beat, and frogs |
-| Storm Wall | Horns and violins have it, over low strings in eighths, large drums, wind and rain. Then it climbs to A major |
-| Lantern Tower | In D, a step higher than the pier: guitar, marimba and violins, then trumpet and bells, and everybody else |
-| The three breaths | The beat stops. One voice and the place are left |
-
-The run is four recordings that play together: `core` always, `lead` has the tune, `warm` (strings, horns) gets less with each lantern that is lost (two runners carry them together), and `glow` (harp, bells) comes with a streak of 3 and again with 6. The effects with a note take it from five notes that fit every chord of the place, and each cleared row is one step higher while the streak lasts.
+The run is one finished recording, so lanterns and streak can't be heard in the music. `audio.js` can do that for a piece that has more layers (`../music.js` says how), and the tests try it with a made-up one.
 
 ## The music leads
 
-What comes all the time (feet, moves, warnings, touches, the weather) is texture: together it stays at least 2.5 dB under the music, and 1.5 in the breaths. A hit, a shield, a flare, a streak and a spark stand at least 3 dB over it. No place is more than 1 LU from the pier. `music.test.mjs` measures all of that in a whole run, and `balance()` in `mix.mjs` gives the numbers.
+What comes all the time (feet, moves, warnings, touches, the weather) is texture: together it stays at least 2.5 dB under the music, and 1.5 in the breaths. A hit, a shield, a flare, a streak and a spark stand at least 3 dB over it. No place is more than 1.4 LU from the pier: the tower is the loudest, 1.3 over it. `music.test.mjs` measures all of that in a whole run, and `balance()` in `mix.mjs` gives the numbers.
 
 ## How it plays
 
@@ -85,10 +71,4 @@ Each file begins with a click that nobody hears, so that the silence a codec add
 
 ## Another piece
 
-Everything about the piece is in `../music.js`: its recordings, bars and places, the loop of the title, the notes that fit it, and both endings. `audio.js` plays whatever is there. To change it:
-
-    node games/modules/lantern/sound/piece.mjs <folder with another music.js and its recordings>
-
-That changes `music.js`, its recordings here and their names in `game.json`, and nothing else. `music.test.mjs` checks any piece. `score.test.mjs` is only for our own tune and goes with `score.mjs`, `play.mjs` and `make.mjs`'s part for the music.
-
-Film D is cut and waits in [`evidence/p30.5/music-D`](../../../../evidence/p30.5/music-D/README.md), which no server loads and nothing installs. For B or C the same has to be made from its recording.
+Everything about the piece is in `../music.js`: its recordings, bars and places, the loop of the title, the notes that fit it, and both endings. `audio.js` plays whatever is there. Another piece is another `music.js`, its recordings here, their names in `game.json`, and where it's from in `make.mjs` (`SONG`). `music.test.mjs` then says whether it goes round, lasts long enough, and is as loud as it should be.

@@ -2,14 +2,14 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { runInNewContext } from 'node:vm'
-import { GAME } from './piece.mjs'
+import { GAME, pieceOf } from './piece.mjs'
 
 const code = readFileSync(join(GAME, 'audio.js'), 'utf8')
 const settled = () => new Promise(resolve => setImmediate(resolve))
 
 // `now` is in seconds and only goes on by pass(). `late`: files that only come when the test says so, by arrive().
-// `folder`: whose music.js. `early`: HafaSound.early. `says`: what this browser tells about its sound.
-export async function room({ files = true, bus = true, options, late = [], folder = GAME, early = 0, says = {} } = {}) {
+// `music`: another piece than the game's own, as in piece.mjs. `early`: HafaSound.early. `says`: what this browser tells about its sound.
+export async function room({ files = true, bus = true, options, late = [], music = pieceOf().music, early = 0, says = {} } = {}) {
   const sources = [], timers = new Map(), asked = [], gains = [], waiting = new Map()
   let now = 10, timer = 0, on = bus
   const param = value => ({ value, last: value, steps: [], setValueAtTime(to, at) { this.last = to; this.steps.push([at, to]) }, linearRampToValueAtTime(to) { this.last = to }, setTargetAtTime() {}, cancelScheduledValues() {} })
@@ -41,7 +41,7 @@ export async function room({ files = true, bus = true, options, late = [], folde
   }
   const window = { OfflineAudioContext: Offline, performance: { now: () => now * 1000 }, setInterval: (run, ms) => { timers.set(++timer, { run, ms, next: now * 1000 + ms }); return timer }, clearInterval: id => timers.delete(id),
     HafaSound: { early, bus: () => on ? { audio, out } : null } }
-  runInNewContext(readFileSync(join(folder, 'music.js'), 'utf8'), { window })
+  runInNewContext(`window.HafaLanternMusic = ${JSON.stringify(music)}`, { window })
   runInNewContext(code, { window, XMLHttpRequest: Request, Promise, Math, Float32Array })
   const player = window.HafaLanternAudio.player(options), pulse = window.HafaLanternAudio.pulse(player)
   await settled(); await settled()

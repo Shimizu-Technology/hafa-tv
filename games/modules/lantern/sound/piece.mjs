@@ -1,30 +1,20 @@
-// Which music the game has: music.js, its recordings, and their names in game.json. Nothing else knows.
-//
-//   node games/modules/lantern/sound/piece.mjs <folder>      puts in another one: a folder with its own music.js and recordings
-import { copyFileSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+// The music that the game has, as ../music.js says: for the tests and tools here. `path`: where a recording of it is.
+import { readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
 
 export const GAME = resolve(dirname(fileURLToPath(import.meta.url)), '..')
-// The piece of a folder, and where its recordings are: the game keeps them in sound/.
-export function pieceOf(folder = GAME) {
+export const path = name => join(GAME, 'sound', `${name}.m4a`)
+export function pieceOf() {
   const window = {}
-  runInNewContext(readFileSync(join(folder, 'music.js'), 'utf8'), { window })
-  const music = JSON.parse(JSON.stringify(window.HafaLanternMusic)), files = [music.title.file, ...music.run.layers.map(one => one.file), music.home.file, music.nearly.file]
-  return { music, files, path: name => join(folder, resolve(folder) === GAME || folder.endsWith('/lantern') ? 'sound' : '', `${name}.m4a`) }
+  runInNewContext(readFileSync(join(GAME, 'music.js'), 'utf8'), { window })
+  const music = JSON.parse(JSON.stringify(window.HafaLanternMusic))
+  return { music, files: [music.title.file, ...music.run.layers.map(one => one.file), music.home.file, music.nearly.file] }
 }
-export function putIn(folder, game = GAME) {
-  const before = pieceOf(game), next = pieceOf(folder), list = files => files.map(name => `"sound/${name}.m4a"`).join(', '), path = join(game, 'game.json'), text = readFileSync(path, 'utf8')
-  if (!text.includes(list(before.files))) throw new Error('game.json has other recordings than music.js')
-  for (const name of next.files) readFileSync(next.path(name)) // All of them, or nothing is changed.
-  for (const name of next.files) copyFileSync(next.path(name), join(game, 'sound', `${name}.m4a`))
-  copyFileSync(join(folder, 'music.js'), join(game, 'music.js'))
-  writeFileSync(path, text.replace(list(before.files), list(next.files)))
-  for (const name of before.files) if (!next.files.includes(name)) rmSync(before.path(name), { force: true }) // Last, so that it can be tried again when something goes wrong.
-}
-
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  if (!process.argv[2]) { console.error('piece.mjs <folder with music.js and its recordings>'); process.exit(2) }
-  putIn(resolve(process.argv[2]))
+// The same with more layers, as another piece may have: a tune of its own, one for the lanterns that are left, and one for the streak.
+export function layered() {
+  const { music } = pieceOf()
+  music.run.layers.push({ file: 'tune' }, { file: 'warm', lanterns: [0, 0, 0.7, 1.3] }, { file: 'glow', streak: [0, 0.95, 1.5] })
+  return music
 }

@@ -1,11 +1,18 @@
 # Where the sounds of Lantern Run come from
 
-Made by `make.mjs sources` from `samples.json`, which also has the checksum of each recording. The music was written for this game (`score.mjs`). Every recording it and the effects are played on is in the public domain under [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/), so nobody has to be named. They are named all the same.
+Made by `make.mjs sources` from `samples.json`, which also has the checksum of each recording. Every recording is in the public domain under [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/), so nobody has to be named. They are named all the same.
+
+## The music
+
+["Beatboxin' Whistlin' And Clickin'"](https://freemusicarchive.org/music/John_Bartmann/beachy-beatbox-ukulele-music/beatboxin-whistlin-and-clickin/) by John Bartmann, from the album *Beachy Beatbox Ukulele Music*. CC0 1.0: the page was read on 1 January 2027, and it also says "AI generated? No". The game has parts of it, cut by `cut.mjs`.
+
+SHA-256 of the MP3: `09a6271b8b9181be1687870ab49844924cc51c726132e2dd3ab7f10bab258b96`
+
+## The effects, and the sea and the storm under the music
 
 | Collection | By | Licence | Says so | Recordings |
 | --- | --- | --- | --- | --- |
-| [Versilian Community Sample Library](https://github.com/sgossner/VCSL) | Versilian Studios | CC0 1.0 | [LICENSE](https://github.com/sgossner/VCSL/blob/master/LICENSE) | 93 |
-| [VSCO 2 Community Edition](https://github.com/sgossner/VSCO-2-CE) | Versilian Studios | CC0 1.0 | [LICENSE](https://github.com/sgossner/VSCO-2-CE/blob/master/LICENSE) | 201 |
+| [Versilian Community Sample Library](https://github.com/sgossner/VCSL) | Versilian Studios | CC0 1.0 | [LICENSE](https://github.com/sgossner/VCSL/blob/master/LICENSE) | 57 |
 | [FreePats Spanish Classical Guitar](https://freepats.zenvoid.org/Guitar/acoustic-guitar.html) | FreePats project | CC0 1.0 | cc0.txt in the pack | 48 |
 | [100 CC0 SFX](https://opengameart.org/content/100-cc0-sfx) | rubberduck | CC0 1.0 | on the page | 7 |
 | [100 CC0 SFX #2](https://opengameart.org/content/100-cc0-sfx-2) | rubberduck | CC0 1.0 | on the page | 18 |
@@ -13,154 +20,19 @@ Made by `make.mjs sources` from `samples.json`, which also has the checksum of e
 | [25 CC0 bang / firework SFX](https://opengameart.org/content/25-cc0-bang-firework-sfx) | rubberduck | CC0 1.0 | on the page | 2 |
 | [40 CC0 water / splash / slime SFX](https://opengameart.org/content/40-cc0-water-splash-slime-sfx) | rubberduck | CC0 1.0 | on the page | 4 |
 | [Different steps on wood, stone, leaves, gravel and mud](https://opengameart.org/content/different-steps-on-wood-stone-leaves-gravel-and-mud) | TinyWorlds | CC0 1.0 | on the page | 5 |
-| [Freesound](https://freesound.org) | named below | CC0 1.0 | on each page | 24 |
+| [Freesound](https://freesound.org) | named below | CC0 1.0 | on each page | 23 |
 
 The instruments play each note on one of several recordings, so some of those listed may not sound in the end.
 
 | Recording | Address | Licence |
 | --- | --- | --- |
-| `balafon/EthnicXylo_tradM_C#3_vl3_rr1_Mid.wav` | https://raw.githubusercontent.com/sgossner/VCSL/7f9e4b50cf48d03092cbcb8091c77bc67cd81409/Idiophones/Struck%20Idiophones/Balafon/Traditional%20Mallet/EthnicXylo_tradM_C%233_vl3_rr1_Mid.wav | CC0 1.0 |
-| `balafon/EthnicXylo_tradM_C4_vl3_rr1_Mid.wav` | https://raw.githubusercontent.com/sgossner/VCSL/7f9e4b50cf48d03092cbcb8091c77bc67cd81409/Idiophones/Struck%20Idiophones/Balafon/Traditional%20Mallet/EthnicXylo_tradM_C4_vl3_rr1_Mid.wav | CC0 1.0 |
-| `balafon/EthnicXylo_tradM_C5_vl3_rr1_Mid.wav` | https://raw.githubusercontent.com/sgossner/VCSL/7f9e4b50cf48d03092cbcb8091c77bc67cd81409/Idiophones/Struck%20Idiophones/Balafon/Traditional%20Mallet/EthnicXylo_tradM_C5_vl3_rr1_Mid.wav | CC0 1.0 |
-| `balafon/EthnicXylo_tradM_F3_vl3_rr1_Mid.wav` | https://raw.githubusercontent.com/sgossner/VCSL/7f9e4b50cf48d03092cbcb8091c77bc67cd81409/Idiophones/Struck%20Idiophones/Balafon/Traditional%20Mallet/EthnicXylo_tradM_F3_vl3_rr1_Mid.wav | CC0 1.0 |
-| `balafon/EthnicXylo_tradM_F4_vl3_rr1_Mid.wav` | https://raw.githubusercontent.com/sgossner/VCSL/7f9e4b50cf48d03092cbcb8091c77bc67cd81409/Idiophones/Struck%20Idiophones/Balafon/Traditional%20Mallet/EthnicXylo_tradM_F4_vl3_rr1_Mid.wav | CC0 1.0 |
-| `balafon/EthnicXylo_tradM_F5_vl3_rr1_Mid.wav` | https://raw.githubusercontent.com/sgossner/VCSL/7f9e4b50cf48d03092cbcb8091c77bc67cd81409/Idiophones/Struck%20Idiophones/Balafon/Traditional%20Mallet/EthnicXylo_tradM_F5_vl3_rr1_Mid.wav | CC0 1.0 |
-| `bass/BKCtbss_SusVib_A#0_v3_rr1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Solo%20Contrabass/SusVib/BKCtbss_SusVib_A%230_v3_rr1.wav | CC0 1.0 |
-| `bass/BKCtbss_SusVib_A1_v3_rr1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Solo%20Contrabass/SusVib/BKCtbss_SusVib_A1_v3_rr1.wav | CC0 1.0 |
-| `bass/BKCtbss_SusVib_B2_v3_rr1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Solo%20Contrabass/SusVib/BKCtbss_SusVib_B2_v3_rr1.wav | CC0 1.0 |
-| `bass/BKCtbss_SusVib_C#2_v3_rr1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Solo%20Contrabass/SusVib/BKCtbss_SusVib_C%232_v3_rr1.wav | CC0 1.0 |
-| `bass/BKCtbss_SusVib_C1_v3_rr1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Solo%20Contrabass/SusVib/BKCtbss_SusVib_C1_v3_rr1.wav | CC0 1.0 |
-| `bass/BKCtbss_SusVib_D1_v3_rr1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Solo%20Contrabass/SusVib/BKCtbss_SusVib_D1_v3_rr1.wav | CC0 1.0 |
-| `bass/BKCtbss_SusVib_E1_v3_rr1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Solo%20Contrabass/SusVib/BKCtbss_SusVib_E1_v3_rr1.wav | CC0 1.0 |
-| `bass/BKCtbss_SusVib_E2_v3_rr1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Solo%20Contrabass/SusVib/BKCtbss_SusVib_E2_v3_rr1.wav | CC0 1.0 |
-| `bass/BKCtbss_SusVib_F#0_v3_rr1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Solo%20Contrabass/SusVib/BKCtbss_SusVib_F%230_v3_rr1.wav | CC0 1.0 |
-| `bass/BKCtbss_SusVib_F#1_v3_rr1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Solo%20Contrabass/SusVib/BKCtbss_SusVib_F%231_v3_rr1.wav | CC0 1.0 |
-| `bass/BKCtbss_SusVib_G#1_v3_rr1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Solo%20Contrabass/SusVib/BKCtbss_SusVib_G%231_v3_rr1.wav | CC0 1.0 |
-| `bass/BKCtbss_SusVib_G#2_v3_rr1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Solo%20Contrabass/SusVib/BKCtbss_SusVib_G%232_v3_rr1.wav | CC0 1.0 |
-| `bass/BKCtbss_SusVib_G0_v3_rr1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Solo%20Contrabass/SusVib/BKCtbss_SusVib_G0_v3_rr1.wav | CC0 1.0 |
-| `basspizz/BKCtbss_Pizz_A#0_v1_rr1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Solo%20Contrabass/Pizz/BKCtbss_Pizz_A%230_v1_rr1.wav | CC0 1.0 |
-| `basspizz/BKCtbss_Pizz_A#0_v1_rr2.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Solo%20Contrabass/Pizz/BKCtbss_Pizz_A%230_v1_rr2.wav | CC0 1.0 |
-| `basspizz/BKCtbss_Pizz_A1_v1_rr1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Solo%20Contrabass/Pizz/BKCtbss_Pizz_A1_v1_rr1.wav | CC0 1.0 |
-| `basspizz/BKCtbss_Pizz_A1_v1_rr2.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Solo%20Contrabass/Pizz/BKCtbss_Pizz_A1_v1_rr2.wav | CC0 1.0 |
-| `basspizz/BKCtbss_Pizz_B2_v1_rr1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Solo%20Contrabass/Pizz/BKCtbss_Pizz_B2_v1_rr1.wav | CC0 1.0 |
-| `basspizz/BKCtbss_Pizz_B2_v1_rr2.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Solo%20Contrabass/Pizz/BKCtbss_Pizz_B2_v1_rr2.wav | CC0 1.0 |
-| `basspizz/BKCtbss_Pizz_C#2_v1_rr1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Solo%20Contrabass/Pizz/BKCtbss_Pizz_C%232_v1_rr1.wav | CC0 1.0 |
-| `basspizz/BKCtbss_Pizz_C#2_v1_rr2.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Solo%20Contrabass/Pizz/BKCtbss_Pizz_C%232_v1_rr2.wav | CC0 1.0 |
-| `basspizz/BKCtbss_Pizz_C1_v1_rr1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Solo%20Contrabass/Pizz/BKCtbss_Pizz_C1_v1_rr1.wav | CC0 1.0 |
-| `basspizz/BKCtbss_Pizz_C1_v1_rr2.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Solo%20Contrabass/Pizz/BKCtbss_Pizz_C1_v1_rr2.wav | CC0 1.0 |
-| `basspizz/BKCtbss_Pizz_D1_v1_rr1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Solo%20Contrabass/Pizz/BKCtbss_Pizz_D1_v1_rr1.wav | CC0 1.0 |
-| `basspizz/BKCtbss_Pizz_D1_v1_rr2.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Solo%20Contrabass/Pizz/BKCtbss_Pizz_D1_v1_rr2.wav | CC0 1.0 |
-| `basspizz/BKCtbss_Pizz_E0_v1_rr1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Solo%20Contrabass/Pizz/BKCtbss_Pizz_E0_v1_rr1.wav | CC0 1.0 |
-| `basspizz/BKCtbss_Pizz_E0_v1_rr2.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Solo%20Contrabass/Pizz/BKCtbss_Pizz_E0_v1_rr2.wav | CC0 1.0 |
-| `basspizz/BKCtbss_Pizz_E1_v1_rr1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Solo%20Contrabass/Pizz/BKCtbss_Pizz_E1_v1_rr1.wav | CC0 1.0 |
-| `basspizz/BKCtbss_Pizz_E1_v1_rr2.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Solo%20Contrabass/Pizz/BKCtbss_Pizz_E1_v1_rr2.wav | CC0 1.0 |
-| `basspizz/BKCtbss_Pizz_E2_v1_rr1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Solo%20Contrabass/Pizz/BKCtbss_Pizz_E2_v1_rr1.wav | CC0 1.0 |
-| `basspizz/BKCtbss_Pizz_E2_v1_rr2.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Solo%20Contrabass/Pizz/BKCtbss_Pizz_E2_v1_rr2.wav | CC0 1.0 |
-| `basspizz/BKCtbss_Pizz_F#0_v1_rr1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Solo%20Contrabass/Pizz/BKCtbss_Pizz_F%230_v1_rr1.wav | CC0 1.0 |
-| `basspizz/BKCtbss_Pizz_F#0_v1_rr2.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Solo%20Contrabass/Pizz/BKCtbss_Pizz_F%230_v1_rr2.wav | CC0 1.0 |
-| `basspizz/BKCtbss_Pizz_F#1_v1_rr1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Solo%20Contrabass/Pizz/BKCtbss_Pizz_F%231_v1_rr1.wav | CC0 1.0 |
-| `basspizz/BKCtbss_Pizz_F#1_v1_rr2.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Solo%20Contrabass/Pizz/BKCtbss_Pizz_F%231_v1_rr2.wav | CC0 1.0 |
-| `basspizz/BKCtbss_Pizz_G#1_v1_rr1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Solo%20Contrabass/Pizz/BKCtbss_Pizz_G%231_v1_rr1.wav | CC0 1.0 |
-| `basspizz/BKCtbss_Pizz_G#1_v1_rr2.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Solo%20Contrabass/Pizz/BKCtbss_Pizz_G%231_v1_rr2.wav | CC0 1.0 |
-| `basspizz/BKCtbss_Pizz_G#2_v1_rr1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Solo%20Contrabass/Pizz/BKCtbss_Pizz_G%232_v1_rr1.wav | CC0 1.0 |
-| `basspizz/BKCtbss_Pizz_G#2_v1_rr2.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Solo%20Contrabass/Pizz/BKCtbss_Pizz_G%232_v1_rr2.wav | CC0 1.0 |
-| `basspizz/BKCtbss_Pizz_G0_v1_rr1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Solo%20Contrabass/Pizz/BKCtbss_Pizz_G0_v1_rr1.wav | CC0 1.0 |
-| `basspizz/BKCtbss_Pizz_G0_v1_rr2.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Solo%20Contrabass/Pizz/BKCtbss_Pizz_G0_v1_rr2.wav | CC0 1.0 |
 | `block/wood_click_f_rr1.wav` | https://raw.githubusercontent.com/sgossner/VCSL/7f9e4b50cf48d03092cbcb8091c77bc67cd81409/Idiophones/Struck%20Idiophones/Woodblock/wood_click_f_rr1.wav | CC0 1.0 |
 | `block/wood_click_f_rr2.wav` | https://raw.githubusercontent.com/sgossner/VCSL/7f9e4b50cf48d03092cbcb8091c77bc67cd81409/Idiophones/Struck%20Idiophones/Woodblock/wood_click_f_rr2.wav | CC0 1.0 |
-| `cellos/susvib_A2_v3_1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Cello%20Section/susvib/susvib_A2_v3_1.wav | CC0 1.0 |
-| `cellos/susvib_B1_v3_1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Cello%20Section/susvib/susvib_B1_v3_1.wav | CC0 1.0 |
-| `cellos/susvib_B3_v3_1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Cello%20Section/susvib/susvib_B3_v3_1.wav | CC0 1.0 |
-| `cellos/susvib_C1_v3_1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Cello%20Section/susvib/susvib_C1_v3_1.wav | CC0 1.0 |
-| `cellos/susvib_C3_v3_1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Cello%20Section/susvib/susvib_C3_v3_1.wav | CC0 1.0 |
-| `cellos/susvib_D2_v3_1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Cello%20Section/susvib/susvib_D2_v3_1.wav | CC0 1.0 |
-| `cellos/susvib_D4_v3_1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Cello%20Section/susvib/susvib_D4_v3_1.wav | CC0 1.0 |
-| `cellos/susvib_E1_v3_1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Cello%20Section/susvib/susvib_E1_v3_1.wav | CC0 1.0 |
-| `cellos/susvib_E3_v3_1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Cello%20Section/susvib/susvib_E3_v3_1.wav | CC0 1.0 |
-| `cellos/susvib_F2_v3_1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Cello%20Section/susvib/susvib_F2_v3_1.wav | CC0 1.0 |
-| `cellos/susvib_F4_v3_1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Cello%20Section/susvib/susvib_F4_v3_1.wav | CC0 1.0 |
-| `cellos/susvib_G1_v3_1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Cello%20Section/susvib/susvib_G1_v3_1.wav | CC0 1.0 |
-| `cellos/susvib_G3_v3_1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Cello%20Section/susvib/susvib_G3_v3_1.wav | CC0 1.0 |
-| `cellospic/spic_A2_v2_RR1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Cello%20Section/spic/spic_A2_v2_RR1.wav | CC0 1.0 |
-| `cellospic/spic_A2_v2_RR2.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Cello%20Section/spic/spic_A2_v2_RR2.wav | CC0 1.0 |
-| `cellospic/spic_B1_v2_RR1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Cello%20Section/spic/spic_B1_v2_RR1.wav | CC0 1.0 |
-| `cellospic/spic_B1_v2_RR2.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Cello%20Section/spic/spic_B1_v2_RR2.wav | CC0 1.0 |
-| `cellospic/spic_B3_v2_RR1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Cello%20Section/spic/spic_B3_v2_RR1.wav | CC0 1.0 |
-| `cellospic/spic_B3_v2_RR2.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Cello%20Section/spic/spic_B3_v2_RR2.wav | CC0 1.0 |
-| `cellospic/spic_C1_v2_RR1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Cello%20Section/spic/spic_C1_v2_RR1.wav | CC0 1.0 |
-| `cellospic/spic_C1_v2_RR2.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Cello%20Section/spic/spic_C1_v2_RR2.wav | CC0 1.0 |
-| `cellospic/spic_C3_v2_RR1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Cello%20Section/spic/spic_C3_v2_RR1.wav | CC0 1.0 |
-| `cellospic/spic_C3_v2_RR2.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Cello%20Section/spic/spic_C3_v2_RR2.wav | CC0 1.0 |
-| `cellospic/spic_D2_v2_RR1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Cello%20Section/spic/spic_D2_v2_RR1.wav | CC0 1.0 |
-| `cellospic/spic_D2_v2_RR2.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Cello%20Section/spic/spic_D2_v2_RR2.wav | CC0 1.0 |
-| `cellospic/spic_D4_v2_RR1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Cello%20Section/spic/spic_D4_v2_RR1.wav | CC0 1.0 |
-| `cellospic/spic_D4_v2_RR2.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Cello%20Section/spic/spic_D4_v2_RR2.wav | CC0 1.0 |
-| `cellospic/spic_E1_v2_RR1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Cello%20Section/spic/spic_E1_v2_RR1.wav | CC0 1.0 |
-| `cellospic/spic_E1_v2_RR2.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Cello%20Section/spic/spic_E1_v2_RR2.wav | CC0 1.0 |
-| `cellospic/spic_E3_v2_RR1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Cello%20Section/spic/spic_E3_v2_RR1.wav | CC0 1.0 |
-| `cellospic/spic_E3_v2_RR2.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Cello%20Section/spic/spic_E3_v2_RR2.wav | CC0 1.0 |
-| `cellospic/spic_F2_v2_RR1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Cello%20Section/spic/spic_F2_v2_RR1.wav | CC0 1.0 |
-| `cellospic/spic_F2_v2_RR2.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Cello%20Section/spic/spic_F2_v2_RR2.wav | CC0 1.0 |
-| `cellospic/spic_F4_v2_RR1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Cello%20Section/spic/spic_F4_v2_RR1.wav | CC0 1.0 |
-| `cellospic/spic_F4_v2_RR2.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Cello%20Section/spic/spic_F4_v2_RR2.wav | CC0 1.0 |
-| `cellospic/spic_G1_v2_RR1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Cello%20Section/spic/spic_G1_v2_RR1.wav | CC0 1.0 |
-| `cellospic/spic_G1_v2_RR2.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Cello%20Section/spic/spic_G1_v2_RR2.wav | CC0 1.0 |
-| `cellospic/spic_G3_v2_RR1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Cello%20Section/spic/spic_G3_v2_RR1.wav | CC0 1.0 |
-| `cellospic/spic_G3_v2_RR2.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Cello%20Section/spic/spic_G3_v2_RR2.wav | CC0 1.0 |
-| `cellotrem/trem_A2_v2_1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Cello%20Section/trem/trem_A2_v2_1.wav | CC0 1.0 |
-| `cellotrem/trem_B2_v2_1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Cello%20Section/trem/trem_B2_v2_1.wav | CC0 1.0 |
-| `cellotrem/trem_B3_v2_1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Cello%20Section/trem/trem_B3_v2_1.wav | CC0 1.0 |
-| `cellotrem/trem_C1_v2_1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Cello%20Section/trem/trem_C1_v2_1.wav | CC0 1.0 |
-| `cellotrem/trem_C3_v2_1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Cello%20Section/trem/trem_C3_v2_1.wav | CC0 1.0 |
-| `cellotrem/trem_D2_v2_1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Cello%20Section/trem/trem_D2_v2_1.wav | CC0 1.0 |
-| `cellotrem/trem_D4_v2_1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Cello%20Section/trem/trem_D4_v2_1.wav | CC0 1.0 |
-| `cellotrem/trem_E1_v2_1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Cello%20Section/trem/trem_E1_v2_1.wav | CC0 1.0 |
-| `cellotrem/trem_E3_v2_1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Cello%20Section/trem/trem_E3_v2_1.wav | CC0 1.0 |
-| `cellotrem/trem_F2_v2_1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Cello%20Section/trem/trem_F2_v2_1.wav | CC0 1.0 |
-| `cellotrem/trem_F4_v2_1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Cello%20Section/trem/trem_F4_v2_1.wav | CC0 1.0 |
-| `cellotrem/trem_G1_v2_1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Cello%20Section/trem/trem_G1_v2_1.wav | CC0 1.0 |
-| `cellotrem/trem_G3_v2_1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Cello%20Section/trem/trem_G3_v2_1.wav | CC0 1.0 |
-| `clap/Clap_rr1.wav` | https://raw.githubusercontent.com/sgossner/VCSL/7f9e4b50cf48d03092cbcb8091c77bc67cd81409/Idiophones/Struck%20Idiophones/Claps/Clap_rr1.wav | CC0 1.0 |
-| `clap/Clap_rr2.wav` | https://raw.githubusercontent.com/sgossner/VCSL/7f9e4b50cf48d03092cbcb8091c77bc67cd81409/Idiophones/Struck%20Idiophones/Claps/Clap_rr2.wav | CC0 1.0 |
-| `clap/Clap_rr3.wav` | https://raw.githubusercontent.com/sgossner/VCSL/7f9e4b50cf48d03092cbcb8091c77bc67cd81409/Idiophones/Struck%20Idiophones/Claps/Clap_rr3.wav | CC0 1.0 |
-| `clap/Clap_rr4.wav` | https://raw.githubusercontent.com/sgossner/VCSL/7f9e4b50cf48d03092cbcb8091c77bc67cd81409/Idiophones/Struck%20Idiophones/Claps/Clap_rr4.wav | CC0 1.0 |
-| `clap/Clap_rr5.wav` | https://raw.githubusercontent.com/sgossner/VCSL/7f9e4b50cf48d03092cbcb8091c77bc67cd81409/Idiophones/Struck%20Idiophones/Claps/Clap_rr5.wav | CC0 1.0 |
-| `clap/Clap_rr6.wav` | https://raw.githubusercontent.com/sgossner/VCSL/7f9e4b50cf48d03092cbcb8091c77bc67cd81409/Idiophones/Struck%20Idiophones/Claps/Clap_rr6.wav | CC0 1.0 |
 | `claves/Claves1_Hit_v2_rr1_Mid.wav` | https://raw.githubusercontent.com/sgossner/VCSL/7f9e4b50cf48d03092cbcb8091c77bc67cd81409/Idiophones/Struck%20Idiophones/Claves/Claves1_Hit_v2_rr1_Mid.wav | CC0 1.0 |
-| `conga/Conga_HitFM_v2_rr1_Sum.wav` | https://raw.githubusercontent.com/sgossner/VCSL/7f9e4b50cf48d03092cbcb8091c77bc67cd81409/Membranophones/Struck%20Membranophones/Conga/Conga_HitFM_v2_rr1_Sum.wav | CC0 1.0 |
-| `conga/Conga_HitFM_v2_rr2_Sum.wav` | https://raw.githubusercontent.com/sgossner/VCSL/7f9e4b50cf48d03092cbcb8091c77bc67cd81409/Membranophones/Struck%20Membranophones/Conga/Conga_HitFM_v2_rr2_Sum.wav | CC0 1.0 |
-| `conga/Conga_HitN_v3_rr1_Sum.wav` | https://raw.githubusercontent.com/sgossner/VCSL/7f9e4b50cf48d03092cbcb8091c77bc67cd81409/Membranophones/Struck%20Membranophones/Conga/Conga_HitN_v3_rr1_Sum.wav | CC0 1.0 |
-| `conga/Conga_HitN_v3_rr2_Sum.wav` | https://raw.githubusercontent.com/sgossner/VCSL/7f9e4b50cf48d03092cbcb8091c77bc67cd81409/Membranophones/Struck%20Membranophones/Conga/Conga_HitN_v3_rr2_Sum.wav | CC0 1.0 |
-| `conga/Quinto_HitN_v3_rr1_Sum.wav` | https://raw.githubusercontent.com/sgossner/VCSL/7f9e4b50cf48d03092cbcb8091c77bc67cd81409/Membranophones/Struck%20Membranophones/Conga/Quinto_HitN_v3_rr1_Sum.wav | CC0 1.0 |
-| `conga/Quinto_HitN_v3_rr2_Sum.wav` | https://raw.githubusercontent.com/sgossner/VCSL/7f9e4b50cf48d03092cbcb8091c77bc67cd81409/Membranophones/Struck%20Membranophones/Conga/Quinto_HitN_v3_rr2_Sum.wav | CC0 1.0 |
-| `crash/crash_hit_ff_loose.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/VSCO%201%20Percussion/varMetal/Cymbals/clash/crash_hit_ff_loose.wav | CC0 1.0 |
-| `crash/crash_hit_fff_loose.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/VSCO%201%20Percussion/varMetal/Cymbals/clash/crash_hit_fff_loose.wav | CC0 1.0 |
-| `cymbal/susCymb1_cresc_1.5s.wav` | https://raw.githubusercontent.com/sgossner/VCSL/7f9e4b50cf48d03092cbcb8091c77bc67cd81409/Idiophones/Struck%20Idiophones/Suspended%20Cymbal%201/susCymb1_cresc_1.5s.wav | CC0 1.0 |
-| `cymbal/susCymb1_cresc_2s.wav` | https://raw.githubusercontent.com/sgossner/VCSL/7f9e4b50cf48d03092cbcb8091c77bc67cd81409/Idiophones/Struck%20Idiophones/Suspended%20Cymbal%201/susCymb1_cresc_2s.wav | CC0 1.0 |
-| `cymbal/susCymb1_cresc_4s.wav` | https://raw.githubusercontent.com/sgossner/VCSL/7f9e4b50cf48d03092cbcb8091c77bc67cd81409/Idiophones/Struck%20Idiophones/Suspended%20Cymbal%201/susCymb1_cresc_4s.wav | CC0 1.0 |
-| `cymbal/susCymb1_cresc_7.5s.wav` | https://raw.githubusercontent.com/sgossner/VCSL/7f9e4b50cf48d03092cbcb8091c77bc67cd81409/Idiophones/Struck%20Idiophones/Suspended%20Cymbal%201/susCymb1_cresc_7.5s.wav | CC0 1.0 |
-| `flute/LDFlute_susvib_A3_v1_1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Woodwinds/Flute/susvib/LDFlute_susvib_A3_v1_1.wav | CC0 1.0 |
-| `flute/LDFlute_susvib_A4_v1_1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Woodwinds/Flute/susvib/LDFlute_susvib_A4_v1_1.wav | CC0 1.0 |
-| `flute/LDFlute_susvib_A5_v1_1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Woodwinds/Flute/susvib/LDFlute_susvib_A5_v1_1.wav | CC0 1.0 |
-| `flute/LDFlute_susvib_C3_v1_1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Woodwinds/Flute/susvib/LDFlute_susvib_C3_v1_1.wav | CC0 1.0 |
-| `flute/LDFlute_susvib_C4_v1_1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Woodwinds/Flute/susvib/LDFlute_susvib_C4_v1_1.wav | CC0 1.0 |
-| `flute/LDFlute_susvib_C4_v1_2.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Woodwinds/Flute/susvib/LDFlute_susvib_C4_v1_2.wav | CC0 1.0 |
-| `flute/LDFlute_susvib_C5_v1_1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Woodwinds/Flute/susvib/LDFlute_susvib_C5_v1_1.wav | CC0 1.0 |
-| `flute/LDFlute_susvib_C6_v1_1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Woodwinds/Flute/susvib/LDFlute_susvib_C6_v1_1.wav | CC0 1.0 |
-| `flute/LDFlute_susvib_E3_v1_1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Woodwinds/Flute/susvib/LDFlute_susvib_E3_v1_1.wav | CC0 1.0 |
-| `flute/LDFlute_susvib_E4_v1_1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Woodwinds/Flute/susvib/LDFlute_susvib_E4_v1_1.wav | CC0 1.0 |
-| `flute/LDFlute_susvib_E4_v1_2.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Woodwinds/Flute/susvib/LDFlute_susvib_E4_v1_2.wav | CC0 1.0 |
-| `flute/LDFlute_susvib_E5_v1_1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Woodwinds/Flute/susvib/LDFlute_susvib_E5_v1_1.wav | CC0 1.0 |
-| `flute/LDFlute_susvib_E5_v1_2.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Woodwinds/Flute/susvib/LDFlute_susvib_E5_v1_2.wav | CC0 1.0 |
-| `frame/HDrumL_Hit_v3_rr1_Sum.wav` | https://raw.githubusercontent.com/sgossner/VCSL/7f9e4b50cf48d03092cbcb8091c77bc67cd81409/Membranophones/Struck%20Membranophones/Frame%20Drum/HDrumL_Hit_v3_rr1_Sum.wav | CC0 1.0 |
-| `frame/HDrumL_Hit_v3_rr2_Sum.wav` | https://raw.githubusercontent.com/sgossner/VCSL/7f9e4b50cf48d03092cbcb8091c77bc67cd81409/Membranophones/Struck%20Membranophones/Frame%20Drum/HDrumL_Hit_v3_rr2_Sum.wav | CC0 1.0 |
-| `frame/HDrumS_Hit_v3_rr1_Sum.wav` | https://raw.githubusercontent.com/sgossner/VCSL/7f9e4b50cf48d03092cbcb8091c77bc67cd81409/Membranophones/Struck%20Membranophones/Frame%20Drum/HDrumS_Hit_v3_rr1_Sum.wav | CC0 1.0 |
-| `frame/HDrumS_Hit_v3_rr2_Sum.wav` | https://raw.githubusercontent.com/sgossner/VCSL/7f9e4b50cf48d03092cbcb8091c77bc67cd81409/Membranophones/Struck%20Membranophones/Frame%20Drum/HDrumS_Hit_v3_rr2_Sum.wav | CC0 1.0 |
 | `freesound/146805.mp3` "Wood Chest Slid.3.wav" by kforetek, https://freesound.org/s/146805/ | https://cdn.freesound.org/previews/146/146805_583328-hq.mp3 | CC0 1.0 |
 | `freesound/169014.mp3` "Firework Water Tower Echo" by timsc, https://freesound.org/s/169014/ | https://cdn.freesound.org/previews/169/169014_266678-hq.mp3 | CC0 1.0 |
 | `freesound/431851.mp3` "onegentlewavecrash_at30secs.wav" by nofeedbak, https://freesound.org/s/431851/ | https://cdn.freesound.org/previews/431/431851_87792-hq.mp3 | CC0 1.0 |
 | `freesound/461086.mp3` "1.6_firework.wav" by 15GKovacovaJulie, https://freesound.org/s/461086/ | https://cdn.freesound.org/previews/461/461086_9676039-hq.mp3 | CC0 1.0 |
-| `freesound/462889.mp3` "Frogs croaking & crickets at night in jungle swamp Africa" by mycompasstv, https://freesound.org/s/462889/ | https://cdn.freesound.org/previews/462/462889_3902754-hq.mp3 | CC0 1.0 |
 | `freesound/476739.mp3` "thunder 5 dry.wav" by elmoustachio, https://freesound.org/s/476739/ | https://cdn.freesound.org/previews/476/476739_10180177-hq.mp3 | CC0 1.0 |
 | `freesound/486234.mp3` "Whoosh For Whip Zoom" by BennettFilmTeacher, https://freesound.org/s/486234/ | https://cdn.freesound.org/previews/486/486234_7254895-hq.mp3 | CC0 1.0 |
 | `freesound/500902.mp3` "Wood Crate Destory 1" by Bertsz, https://freesound.org/s/500902/ | https://cdn.freesound.org/previews/500/500902_6714882-hq.mp3 | CC0 1.0 |
@@ -180,13 +52,6 @@ The instruments play each note on one of several recordings, so some of those li
 | `freesound/847909.mp3` "Waves crashing into sea wall, Freshwater Bay, Isle of Wight" by richwise, https://freesound.org/s/847909/ | https://cdn.freesound.org/previews/847/847909_1481531-hq.mp3 | CC0 1.0 |
 | `freesound/856630.mp3` "crate_break3" by K-Forces, https://freesound.org/s/856630/ | https://cdn.freesound.org/previews/856/856630_18864416-hq.mp3 | CC0 1.0 |
 | `freesound/870414.mp3` "Thunderstorm Baltic Sea" by Borgory, https://freesound.org/s/870414/ | https://cdn.freesound.org/previews/870/870414_801011-hq.mp3 | CC0 1.0 |
-| `giant/EthnicLargeMallet_hit_f_1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/VSCO%201%20Percussion/drums/other/ethnic/giant/mallet/EthnicLargeMallet_hit_f_1.wav | CC0 1.0 |
-| `giant/EthnicLargeMallet_hit_ff_1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/VSCO%201%20Percussion/drums/other/ethnic/giant/mallet/EthnicLargeMallet_hit_ff_1.wav | CC0 1.0 |
-| `giant/EthnicLargeMallet_hit_ff_2.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/VSCO%201%20Percussion/drums/other/ethnic/giant/mallet/EthnicLargeMallet_hit_ff_2.wav | CC0 1.0 |
-| `giant/EthnicLargeSticks_hit_f_1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/VSCO%201%20Percussion/drums/other/ethnic/giant/sticks/EthnicLargeSticks_hit_f_1.wav | CC0 1.0 |
-| `giant/EthnicLargeSticks_hit_f_2.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/VSCO%201%20Percussion/drums/other/ethnic/giant/sticks/EthnicLargeSticks_hit_f_2.wav | CC0 1.0 |
-| `giant/EthnicLargeSticks_hit_mf_1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/VSCO%201%20Percussion/drums/other/ethnic/giant/sticks/EthnicLargeSticks_hit_mf_1.wav | CC0 1.0 |
-| `giant/EthnicLargeSticks_hit_mf_2.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/VSCO%201%20Percussion/drums/other/ethnic/giant/sticks/EthnicLargeSticks_hit_mf_2.wav | CC0 1.0 |
 | `glock/glock_medium_C5_01.wav` | https://raw.githubusercontent.com/sgossner/VCSL/7f9e4b50cf48d03092cbcb8091c77bc67cd81409/Idiophones/Struck%20Idiophones/Glockenspiel/glock_medium_C5_01.wav | CC0 1.0 |
 | `glock/glock_medium_C6_01.wav` | https://raw.githubusercontent.com/sgossner/VCSL/7f9e4b50cf48d03092cbcb8091c77bc67cd81409/Idiophones/Struck%20Idiophones/Glockenspiel/glock_medium_C6_01.wav | CC0 1.0 |
 | `glock/glock_medium_C7_01.wav` | https://raw.githubusercontent.com/sgossner/VCSL/7f9e4b50cf48d03092cbcb8091c77bc67cd81409/Idiophones/Struck%20Idiophones/Glockenspiel/glock_medium_C7_01.wav | CC0 1.0 |
@@ -279,24 +144,6 @@ The instruments play each note on one of several recordings, so some of those li
 | `harp/KSHarp_F6_mf1.wav` | https://raw.githubusercontent.com/sgossner/VCSL/7f9e4b50cf48d03092cbcb8091c77bc67cd81409/Chordophones/Composite%20Chordophones/Concert%20Harp/KSHarp_F6_mf1.wav | CC0 1.0 |
 | `harp/KSHarp_G3_mf1.wav` | https://raw.githubusercontent.com/sgossner/VCSL/7f9e4b50cf48d03092cbcb8091c77bc67cd81409/Chordophones/Composite%20Chordophones/Concert%20Harp/KSHarp_G3_mf1.wav | CC0 1.0 |
 | `harp/KSHarp_G5_mf1.wav` | https://raw.githubusercontent.com/sgossner/VCSL/7f9e4b50cf48d03092cbcb8091c77bc67cd81409/Chordophones/Composite%20Chordophones/Concert%20Harp/KSHarp_G5_mf1.wav | CC0 1.0 |
-| `horn/MOHorn_sus_A#1_v3_1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Brass/F%20Horn/sus/MOHorn_sus_A%231_v3_1.wav | CC0 1.0 |
-| `horn/MOHorn_sus_A2_v3_1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Brass/F%20Horn/sus/MOHorn_sus_A2_v3_1.wav | CC0 1.0 |
-| `horn/MOHorn_sus_C1_v3_1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Brass/F%20Horn/sus/MOHorn_sus_C1_v3_1.wav | CC0 1.0 |
-| `horn/MOHorn_sus_C3_v3_1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Brass/F%20Horn/sus/MOHorn_sus_C3_v3_1.wav | CC0 1.0 |
-| `horn/MOHorn_sus_D#1_v3_1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Brass/F%20Horn/sus/MOHorn_sus_D%231_v3_1.wav | CC0 1.0 |
-| `horn/MOHorn_sus_D2_v3_1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Brass/F%20Horn/sus/MOHorn_sus_D2_v3_1.wav | CC0 1.0 |
-| `horn/MOHorn_sus_D4_v1_1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Brass/F%20Horn/sus/MOHorn_sus_D4_v1_1.wav | CC0 1.0 |
-| `horn/MOHorn_sus_F2_v3_1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Brass/F%20Horn/sus/MOHorn_sus_F2_v3_1.wav | CC0 1.0 |
-| `horn/MOHorn_sus_F4_v1_1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Brass/F%20Horn/sus/MOHorn_sus_F4_v1_1.wav | CC0 1.0 |
-| `horn/MOHorn_sus_G1_v3_1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Brass/F%20Horn/sus/MOHorn_sus_G1_v3_1.wav | CC0 1.0 |
-| `logdrum/slitdrum0_ff_1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/VSCO%201%20Percussion/varWood/log_drum/slitdrum0_ff_1.wav | CC0 1.0 |
-| `logdrum/slitdrum0_ff_2.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/VSCO%201%20Percussion/varWood/log_drum/slitdrum0_ff_2.wav | CC0 1.0 |
-| `logdrum/slitdrum1_ff_1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/VSCO%201%20Percussion/varWood/log_drum/slitdrum1_ff_1.wav | CC0 1.0 |
-| `logdrum/slitdrum1_ff_2.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/VSCO%201%20Percussion/varWood/log_drum/slitdrum1_ff_2.wav | CC0 1.0 |
-| `logdrum/slitdrum2_ff_1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/VSCO%201%20Percussion/varWood/log_drum/slitdrum2_ff_1.wav | CC0 1.0 |
-| `logdrum/slitdrum2_ff_2.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/VSCO%201%20Percussion/varWood/log_drum/slitdrum2_ff_2.wav | CC0 1.0 |
-| `logdrum/slitdrum3_ff_1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/VSCO%201%20Percussion/varWood/log_drum/slitdrum3_ff_1.wav | CC0 1.0 |
-| `logdrum/slitdrum3_ff_2.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/VSCO%201%20Percussion/varWood/log_drum/slitdrum3_ff_2.wav | CC0 1.0 |
 | `marimba/Marimba_hit_Outrigger_B2_loud_01.wav` | https://raw.githubusercontent.com/sgossner/VCSL/7f9e4b50cf48d03092cbcb8091c77bc67cd81409/Idiophones/Struck%20Idiophones/Marimba/Marimba_hit_Outrigger_B2_loud_01.wav | CC0 1.0 |
 | `marimba/Marimba_hit_Outrigger_B4_loud_01.wav` | https://raw.githubusercontent.com/sgossner/VCSL/7f9e4b50cf48d03092cbcb8091c77bc67cd81409/Idiophones/Struck%20Idiophones/Marimba/Marimba_hit_Outrigger_B4_loud_01.wav | CC0 1.0 |
 | `marimba/Marimba_hit_Outrigger_C2_loud_01.wav` | https://raw.githubusercontent.com/sgossner/VCSL/7f9e4b50cf48d03092cbcb8091c77bc67cd81409/Idiophones/Struck%20Idiophones/Marimba/Marimba_hit_Outrigger_C2_loud_01.wav | CC0 1.0 |
@@ -358,81 +205,3 @@ The instruments play each note on one of several recordings, so some of those li
 | `opengameart/water/splash_09.ogg` | https://opengameart.org/sites/default/files/water-splash-slime-sfx.zip (`splash_09.ogg`) | CC0 1.0 |
 | `opengameart/water/splash_11.ogg` | https://opengameart.org/sites/default/files/water-splash-slime-sfx.zip (`splash_11.ogg`) | CC0 1.0 |
 | `opengameart/water/splash_13.ogg` | https://opengameart.org/sites/default/files/water-splash-slime-sfx.zip (`splash_13.ogg`) | CC0 1.0 |
-| `shaker/Mid_ShakerLowFaster_Down_rr1.wav` | https://raw.githubusercontent.com/sgossner/VCSL/7f9e4b50cf48d03092cbcb8091c77bc67cd81409/Idiophones/Struck%20Idiophones/Shaker%2C%20Small/Mid_ShakerLowFaster_Down_rr1.wav | CC0 1.0 |
-| `shaker/Mid_ShakerLowFaster_Down_rr2.wav` | https://raw.githubusercontent.com/sgossner/VCSL/7f9e4b50cf48d03092cbcb8091c77bc67cd81409/Idiophones/Struck%20Idiophones/Shaker%2C%20Small/Mid_ShakerLowFaster_Down_rr2.wav | CC0 1.0 |
-| `shaker/Mid_ShakerLowFaster_Up_rr1.wav` | https://raw.githubusercontent.com/sgossner/VCSL/7f9e4b50cf48d03092cbcb8091c77bc67cd81409/Idiophones/Struck%20Idiophones/Shaker%2C%20Small/Mid_ShakerLowFaster_Up_rr1.wav | CC0 1.0 |
-| `shaker/Mid_ShakerLowFaster_Up_rr2.wav` | https://raw.githubusercontent.com/sgossner/VCSL/7f9e4b50cf48d03092cbcb8091c77bc67cd81409/Idiophones/Struck%20Idiophones/Shaker%2C%20Small/Mid_ShakerLowFaster_Up_rr2.wav | CC0 1.0 |
-| `slit/LogDrumHi_MedM_v3_rr1_Sum.wav` | https://raw.githubusercontent.com/sgossner/VCSL/7f9e4b50cf48d03092cbcb8091c77bc67cd81409/Idiophones/Struck%20Idiophones/Slit%20Drum/LogDrumHi_MedM_v3_rr1_Sum.wav | CC0 1.0 |
-| `slit/LogDrumLo_MedM_v3_rr1_Sum.wav` | https://raw.githubusercontent.com/sgossner/VCSL/7f9e4b50cf48d03092cbcb8091c77bc67cd81409/Idiophones/Struck%20Idiophones/Slit%20Drum/LogDrumLo_MedM_v3_rr1_Sum.wav | CC0 1.0 |
-| `timpani/Timpani1_Hit_v3_rr1_Sum.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Percussion/Timpani/Timpani1_Hit_v3_rr1_Sum.wav | CC0 1.0 |
-| `timpani/Timpani1_Hit_v3_rr2_Sum.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Percussion/Timpani/Timpani1_Hit_v3_rr2_Sum.wav | CC0 1.0 |
-| `timpani/Timpani2_Hit_v4_rr1_Sum.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Percussion/Timpani/Timpani2_Hit_v4_rr1_Sum.wav | CC0 1.0 |
-| `timpani/Timpani2_Hit_v4_rr2_Sum.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Percussion/Timpani/Timpani2_Hit_v4_rr2_Sum.wav | CC0 1.0 |
-| `timpani/Timpani3_Hit_v4_rr1_Sum.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Percussion/Timpani/Timpani3_Hit_v4_rr1_Sum.wav | CC0 1.0 |
-| `timpani/Timpani3_Hit_v4_rr2_Sum.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Percussion/Timpani/Timpani3_Hit_v4_rr2_Sum.wav | CC0 1.0 |
-| `timpani/Timpani4_Hit_v4_rr1_Sum.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Percussion/Timpani/Timpani4_Hit_v4_rr1_Sum.wav | CC0 1.0 |
-| `timpani/Timpani4_Hit_v4_rr2_Sum.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Percussion/Timpani/Timpani4_Hit_v4_rr2_Sum.wav | CC0 1.0 |
-| `timpani/Timpani5_Hit_v4_rr1_Sum.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Percussion/Timpani/Timpani5_Hit_v4_rr1_Sum.wav | CC0 1.0 |
-| `timpani/Timpani5_Hit_v4_rr2_Sum.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Percussion/Timpani/Timpani5_Hit_v4_rr2_Sum.wav | CC0 1.0 |
-| `tom/TomH_HitM_v4_rr1_Mid.wav` | https://raw.githubusercontent.com/sgossner/VCSL/7f9e4b50cf48d03092cbcb8091c77bc67cd81409/Membranophones/Struck%20Membranophones/Tom%201/Mallet/TomH_HitM_v4_rr1_Mid.wav | CC0 1.0 |
-| `tom/TomH_HitM_v4_rr2_Mid.wav` | https://raw.githubusercontent.com/sgossner/VCSL/7f9e4b50cf48d03092cbcb8091c77bc67cd81409/Membranophones/Struck%20Membranophones/Tom%201/Mallet/TomH_HitM_v4_rr2_Mid.wav | CC0 1.0 |
-| `tom/TomL_HitM_v4_rr1_Mid.wav` | https://raw.githubusercontent.com/sgossner/VCSL/7f9e4b50cf48d03092cbcb8091c77bc67cd81409/Membranophones/Struck%20Membranophones/Tom%202/Mallet/TomL_HitM_v4_rr1_Mid.wav | CC0 1.0 |
-| `tom/TomL_HitM_v4_rr2_Mid.wav` | https://raw.githubusercontent.com/sgossner/VCSL/7f9e4b50cf48d03092cbcb8091c77bc67cd81409/Membranophones/Struck%20Membranophones/Tom%202/Mallet/TomL_HitM_v4_rr2_Mid.wav | CC0 1.0 |
-| `trumpet/Sum_SHTrumpet_sus_A#3_v3_rr1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Brass/Trumpet/sus/Sum_SHTrumpet_sus_A%233_v3_rr1.wav | CC0 1.0 |
-| `trumpet/Sum_SHTrumpet_sus_A2_v3_rr1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Brass/Trumpet/sus/Sum_SHTrumpet_sus_A2_v3_rr1.wav | CC0 1.0 |
-| `trumpet/Sum_SHTrumpet_sus_A4_v3_rr1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Brass/Trumpet/sus/Sum_SHTrumpet_sus_A4_v3_rr1.wav | CC0 1.0 |
-| `trumpet/Sum_SHTrumpet_sus_C3_v3_rr1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Brass/Trumpet/sus/Sum_SHTrumpet_sus_C3_v3_rr1.wav | CC0 1.0 |
-| `trumpet/Sum_SHTrumpet_sus_C5_v3_rr1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Brass/Trumpet/sus/Sum_SHTrumpet_sus_C5_v3_rr1.wav | CC0 1.0 |
-| `trumpet/Sum_SHTrumpet_sus_D#3_v3_rr1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Brass/Trumpet/sus/Sum_SHTrumpet_sus_D%233_v3_rr1.wav | CC0 1.0 |
-| `trumpet/Sum_SHTrumpet_sus_D4_v3_rr1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Brass/Trumpet/sus/Sum_SHTrumpet_sus_D4_v3_rr1.wav | CC0 1.0 |
-| `trumpet/Sum_SHTrumpet_sus_F2_v3_rr1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Brass/Trumpet/sus/Sum_SHTrumpet_sus_F2_v3_rr1.wav | CC0 1.0 |
-| `trumpet/Sum_SHTrumpet_sus_F4_v3_rr1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Brass/Trumpet/sus/Sum_SHTrumpet_sus_F4_v3_rr1.wav | CC0 1.0 |
-| `trumpet/Sum_SHTrumpet_sus_G3_v3_rr1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Brass/Trumpet/sus/Sum_SHTrumpet_sus_G3_v3_rr1.wav | CC0 1.0 |
-| `violas/ViolaEns_susvib_A3_v2_1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Viola%20Section/susvib/ViolaEns_susvib_A3_v2_1.wav | CC0 1.0 |
-| `violas/ViolaEns_susvib_B2_v2_1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Viola%20Section/susvib/ViolaEns_susvib_B2_v2_1.wav | CC0 1.0 |
-| `violas/ViolaEns_susvib_B4_v2_1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Viola%20Section/susvib/ViolaEns_susvib_B4_v2_1.wav | CC0 1.0 |
-| `violas/ViolaEns_susvib_C2_v2_1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Viola%20Section/susvib/ViolaEns_susvib_C2_v2_1.wav | CC0 1.0 |
-| `violas/ViolaEns_susvib_C4_v2_1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Viola%20Section/susvib/ViolaEns_susvib_C4_v2_1.wav | CC0 1.0 |
-| `violas/ViolaEns_susvib_D2_v2_1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Viola%20Section/susvib/ViolaEns_susvib_D2_v2_1.wav | CC0 1.0 |
-| `violas/ViolaEns_susvib_D3_v2_1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Viola%20Section/susvib/ViolaEns_susvib_D3_v2_1.wav | CC0 1.0 |
-| `violas/ViolaEns_susvib_D5_v2_1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Viola%20Section/susvib/ViolaEns_susvib_D5_v2_1.wav | CC0 1.0 |
-| `violas/ViolaEns_susvib_E2_v2_1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Viola%20Section/susvib/ViolaEns_susvib_E2_v2_1.wav | CC0 1.0 |
-| `violas/ViolaEns_susvib_E4_v2_1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Viola%20Section/susvib/ViolaEns_susvib_E4_v2_1.wav | CC0 1.0 |
-| `violas/ViolaEns_susvib_F3_v2_1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Viola%20Section/susvib/ViolaEns_susvib_F3_v2_1.wav | CC0 1.0 |
-| `violas/ViolaEns_susvib_G2_v2_1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Viola%20Section/susvib/ViolaEns_susvib_G2_v2_1.wav | CC0 1.0 |
-| `violas/ViolaEns_susvib_G4_v2_1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Viola%20Section/susvib/ViolaEns_susvib_G4_v2_1.wav | CC0 1.0 |
-| `violaspic/Violas_spic_A3_v2_rr1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Viola%20Section/spic/Violas_spic_A3_v2_rr1.wav | CC0 1.0 |
-| `violaspic/Violas_spic_A3_v2_rr2.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Viola%20Section/spic/Violas_spic_A3_v2_rr2.wav | CC0 1.0 |
-| `violaspic/Violas_spic_B2_v2_rr1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Viola%20Section/spic/Violas_spic_B2_v2_rr1.wav | CC0 1.0 |
-| `violaspic/Violas_spic_B2_v2_rr2.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Viola%20Section/spic/Violas_spic_B2_v2_rr2.wav | CC0 1.0 |
-| `violaspic/Violas_spic_B4_v2_rr1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Viola%20Section/spic/Violas_spic_B4_v2_rr1.wav | CC0 1.0 |
-| `violaspic/Violas_spic_B4_v2_rr2.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Viola%20Section/spic/Violas_spic_B4_v2_rr2.wav | CC0 1.0 |
-| `violaspic/Violas_spic_C2_v2_rr1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Viola%20Section/spic/Violas_spic_C2_v2_rr1.wav | CC0 1.0 |
-| `violaspic/Violas_spic_C2_v2_rr2.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Viola%20Section/spic/Violas_spic_C2_v2_rr2.wav | CC0 1.0 |
-| `violaspic/Violas_spic_C4_v2_rr1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Viola%20Section/spic/Violas_spic_C4_v2_rr1.wav | CC0 1.0 |
-| `violaspic/Violas_spic_C4_v2_rr2.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Viola%20Section/spic/Violas_spic_C4_v2_rr2.wav | CC0 1.0 |
-| `violaspic/Violas_spic_D3_v2_rr1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Viola%20Section/spic/Violas_spic_D3_v2_rr1.wav | CC0 1.0 |
-| `violaspic/Violas_spic_D3_v2_rr2.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Viola%20Section/spic/Violas_spic_D3_v2_rr2.wav | CC0 1.0 |
-| `violaspic/Violas_spic_D5_v2_rr1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Viola%20Section/spic/Violas_spic_D5_v2_rr1.wav | CC0 1.0 |
-| `violaspic/Violas_spic_D5_v2_rr2.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Viola%20Section/spic/Violas_spic_D5_v2_rr2.wav | CC0 1.0 |
-| `violaspic/Violas_spic_E2_v2_rr1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Viola%20Section/spic/Violas_spic_E2_v2_rr1.wav | CC0 1.0 |
-| `violaspic/Violas_spic_E2_v2_rr2.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Viola%20Section/spic/Violas_spic_E2_v2_rr2.wav | CC0 1.0 |
-| `violaspic/Violas_spic_E4_v2_rr1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Viola%20Section/spic/Violas_spic_E4_v2_rr1.wav | CC0 1.0 |
-| `violaspic/Violas_spic_E4_v2_rr2.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Viola%20Section/spic/Violas_spic_E4_v2_rr2.wav | CC0 1.0 |
-| `violaspic/Violas_spic_F3_v2_rr1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Viola%20Section/spic/Violas_spic_F3_v2_rr1.wav | CC0 1.0 |
-| `violaspic/Violas_spic_F3_v2_rr2.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Viola%20Section/spic/Violas_spic_F3_v2_rr2.wav | CC0 1.0 |
-| `violaspic/Violas_spic_G2_v2_rr1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Viola%20Section/spic/Violas_spic_G2_v2_rr1.wav | CC0 1.0 |
-| `violaspic/Violas_spic_G2_v2_rr2.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Viola%20Section/spic/Violas_spic_G2_v2_rr2.wav | CC0 1.0 |
-| `violaspic/Violas_spic_G4_v2_rr1.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Viola%20Section/spic/Violas_spic_G4_v2_rr1.wav | CC0 1.0 |
-| `violaspic/Violas_spic_G4_v2_rr2.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Viola%20Section/spic/Violas_spic_G4_v2_rr2.wav | CC0 1.0 |
-| `violins/VlnEns_susVib_A2_v2.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Violin%20Section/susVib/VlnEns_susVib_A2_v2.wav | CC0 1.0 |
-| `violins/VlnEns_susVib_A3_v2.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Violin%20Section/susVib/VlnEns_susVib_A3_v2.wav | CC0 1.0 |
-| `violins/VlnEns_susVib_B2_v2.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Violin%20Section/susVib/VlnEns_susVib_B2_v2.wav | CC0 1.0 |
-| `violins/VlnEns_susVib_B4_v2.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Violin%20Section/susVib/VlnEns_susVib_B4_v2.wav | CC0 1.0 |
-| `violins/VlnEns_susVib_C4_v2.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Violin%20Section/susVib/VlnEns_susVib_C4_v2.wav | CC0 1.0 |
-| `violins/VlnEns_susVib_D3_v2.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Violin%20Section/susVib/VlnEns_susVib_D3_v2.wav | CC0 1.0 |
-| `violins/VlnEns_susVib_D5_v2.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Violin%20Section/susVib/VlnEns_susVib_D5_v2.wav | CC0 1.0 |
-| `violins/VlnEns_susVib_E4_v2.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Violin%20Section/susVib/VlnEns_susVib_E4_v2.wav | CC0 1.0 |
-| `violins/VlnEns_susVib_F#3_v2.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Violin%20Section/susVib/VlnEns_susVib_F%233_v2.wav | CC0 1.0 |
-| `violins/VlnEns_susVib_G2_v2.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Violin%20Section/susVib/VlnEns_susVib_G2_v2.wav | CC0 1.0 |
-| `violins/VlnEns_susVib_G4_v2.wav` | https://raw.githubusercontent.com/sgossner/VSCO-2-CE/52ceb8232052f43e60090dbdccc6eff7d0252ac2/Strings/Violin%20Section/susVib/VlnEns_susVib_G4_v2.wav | CC0 1.0 |
