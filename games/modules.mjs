@@ -34,11 +34,13 @@ export const MAX_DOING_LETTERS = 60
 export const MAX_FILE_BYTES = 128 * 1024
 export const MAX_MODULE_BYTES = 512 * 1024
 export const MAX_SOUND_BYTES = 1024 * 1024 // Music and sounds of one game, on top of that.
+export const MAX_STILL_BYTES = 150 * 1024 // A painter's picture of the title, which the TV has until the video is there.
 export const MAX_PAINTER_BYTES = 2 * 1024 * 1024 // What a game's painter and everything it imports weigh. No TV loads it.
 
 const ID_RE = /^[a-z][a-z0-9-]{1,19}$/
 const KEY_RE = /^[a-z][a-z0-9-]{0,15}$/
 const FILE_RE = /^(?:[a-z0-9-]+\/)?[a-z0-9-]+\.[a-z][a-z0-9]*$/
+const STILL_RE = /^look\/[a-z0-9-]+\.jpg$/
 const PAINTER_RE = /^look\/[a-z0-9-]+\.js$/
 const TEXT_RE = /^[^\p{C}<>&]+$/u
 const SHARED_ART_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
@@ -70,6 +72,7 @@ const TYPES = {
   css: 'text/css; charset=utf-8',
   svg: 'image/svg+xml; charset=utf-8',
   mp3: 'audio/mpeg',
+  jpg: 'image/jpeg',
 }
 
 class Refusal extends Error {
@@ -112,9 +115,11 @@ export function validateManifest(manifest, folder) {
     (hasKeys(body, ['sit']) || (hasKeys(body, ['sit', 'mirror']) && body.mirror === 'large'))),
     'body needs a live game, a boolean sit, and may ask for a large camera picture')
   check(look === undefined || (typeof look === 'string' && Object.hasOwn(LOOKS, look) && body), `look is for a body game, and one of ${Object.keys(LOOKS).join(', ')}`)
-  check(stage === undefined || (body && hasKeys(stage, ['painter', 'scripts']) && PAINTER_RE.test(stage.painter) && Array.isArray(stage.scripts) &&
+  const { still = [], ...drawn } = isObject(stage) ? stage : {}
+  check(stage === undefined || (body && hasKeys(drawn, ['painter', 'scripts']) && PAINTER_RE.test(stage.painter) && Array.isArray(stage.scripts) &&
     stage.scripts.every(file => ending(String(file)) === 'js' && file !== 'screen.js' && manifest.tv?.includes?.(file))),
   'stage is for a body game: { painter: "look/<name>.js", scripts: [ ] }, and its scripts are some of those in tv')
+  check(Array.isArray(still) && still.length <= 2 && still.every(file => STILL_RE.test(file)), 'still in stage is a list of one or two "look/<name>.jpg"')
   check(Array.isArray(options) && options.length <= 3 && new Set(options.map(row => row?.key)).size === options.length,
     'options must be at most 3 different rows')
   for (const [i, all] of options.entries()) {
@@ -219,6 +224,16 @@ function painterFiles(dir, painter) {
   return files
 }
 
+// The stills of its title, for the TV.
+function addStills(dir, { id, stage }, tv) {
+  for (const file of stage.still ?? []) {
+    const path = join(dir, file)
+    must(existsSync(path) && lstatSync(path).isFile(), 'missing-file', `${file} is listed but isn't there`)
+    must(lstatSync(path).size <= MAX_STILL_BYTES, 'too-big', `${file} is over ${MAX_STILL_BYTES} bytes`)
+    tv.set(`/games/${id}/${file}`, { type: TYPES.jpg, bytes: readFileSync(path) })
+  }
+}
+
 function parseJson(bytes, file) {
   try {
     return JSON.parse(bytes.toString('utf8'))
@@ -284,6 +299,7 @@ export async function loadModule(dir, folder) {
   const files = { phone: web(manifest.phone), tv: web(manifest.tv) }
   if (manifest.stage) {
     files.stage = new Map([...manifest.stage.scripts.map(file => [file, { type: TYPES.js, bytes: bytes.get(file) }]), ...painterFiles(dir, manifest.stage.painter)])
+    addStills(dir, manifest, files.tv)
   }
   if (manifest.body) addBodyFiles(manifest, files, LOOKS[manifest.look])
   // The manifest is the single switch for both ends. Only the camera phone learns its upload format.

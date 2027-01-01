@@ -1,11 +1,17 @@
 /* On the TV: the video of a game that the Mac draws (show.js, show-video.js). It asks for it as soon as the game is opened,
- * under the title, so that it runs long before anybody does. From a count-in on it's what people see, in place of the game's
- * canvas, and if it stands still the canvas is back. Old-browser-safe style.
+ * so that it runs long before anybody does. Until it does, a still of the same title lies over it. If it stands still in a
+ * run the game's own canvas is back. Old-browser-safe style.
  *
- *   var video = HafaShowTv.open(parent, { ask(path, body) -> promise, delay() -> ms, changed(isShown) })
- *   video.take(round)   a round begins: from its first picture on the video is shown, if it has been coming evenly
- *   video.glass()       [round, step] of the picture on the screen, or null while the game's own canvas is there
- *   video.leave()       back to the canvas, because what comes next isn't a run
+ *   var video = HafaShowTv.open(parent, { ask(path, body) -> promise, delay() -> ms, ahead([round, step]) -> ms, changed(isShown) })
+ *   video.cover(src)          the still that lies over it until it's shown, or null for the page behind it
+ *   video.wait(round)         the title, and looking for a place: shown as soon as it has been coming evenly, however long that takes
+ *   video.take(round)         a run begins: from its first picture on the video is shown, if it has been coming evenly, or else the canvas
+ *   video.follow(round)       the result: whichever it is, it stays
+ *   video.glass()             [round, step] of the picture on the screen, or null while there's something else
+ *   video.leave()             away, because what comes next isn't in it
+ *
+ * `ahead` is how much of the game this TV has heard of that isn't in that picture yet. So a video that goes on and shows the same
+ * moment for too long stands still like any other, but not while the game itself does.
  */
 (function (root, media) {
   'use strict'
@@ -20,6 +26,7 @@
   var STEADY_MS = 1000 // It came evenly for this long before a count-in, which is 3 s long itself.
   var EVEN_MS = 300 // Longer than this without a new picture: nobody is hit from here on.
   var LOST_MS = 1000 // And this long: the canvas.
+  var AHEAD_MS = 100 // The game went on by more than this, and the picture didn't.
   var SAY_MS = 1000
   var MOST_DELAY_MS = 400
 
@@ -32,9 +39,12 @@
     var at = null // [round, step] of the newest picture that was on the screen.
     var id = 0
     var changedAt = 0
+    var movedAt = 0 // When the game last went on in the picture, or had nowhere to go.
     var evenSince = null
     var taken = null // The round from whose first picture on it's shown.
     var takenAt = 0
+    var waits = false // Something else is there that looks the same, so it may take its time.
+    var run = null // What's counted of the run that's on.
     var isShown = false
     var isStill = false
     var saidAt = 0
@@ -73,14 +83,37 @@
       options.changed(yes)
     }
 
-    // The canvas is back. Once in a run: only the next count-in can take the video again.
+    // The canvas is back. Once in a run: only the next count-in can take the video again. The still lets it come back.
     function back(word) {
       var wasShown = isShown, round = taken
-      taken = null
+      tell()
+      if (!waits) taken = null
       isStill = false
       delay = null
       show(false)
       say({ round: round, word: wasShown ? word : 'none' })
+    }
+
+    // --- How a run went on this TV, in whole numbers for the log: TV_NUMBERS in games/show.mjs has their names ---
+
+    function count() { return line && line.pipeline ? line.pipeline.state() : { waits: 0, drops: 0, jumps: 0, faster: 0 } }
+
+    function share(list, part) {
+      var sorted = list.slice().sort(function (a, b) { return a - b })
+      return Math.max(0, Math.round(sorted[Math.max(0, Math.ceil(sorted.length * part) - 1)] || 0))
+    }
+
+    function begin() { run = { from: null, since: 0, pictures: 0, gaps: [], delays: [], turns: [], turnAt: null, before: count() } }
+
+    function tell() {
+      var mine = run
+      run = null
+      if (!mine || mine.from === null || mine.pictures < 30) return
+      var after = count(), most = Math.max.apply(null, mine.gaps)
+      function since(key) { return Math.max(0, after[key] - mine.before[key]) }
+      say({ round: taken, run: [mine.from, mine.pictures, Math.round(10000 * mine.gaps.length / (changedAt - mine.since)),
+        share(mine.gaps, 0.5), share(mine.gaps, 0.95), Math.round(most), share(mine.delays, 0.5), share(mine.delays, 0.95), share(mine.delays, 1),
+        since('waits'), since('drops'), since('jumps'), since('faster'), share(mine.turns, 0.5), share(mine.turns, 0.95), share(mine.turns, 1)] })
     }
 
     function look() {
@@ -89,32 +122,52 @@
       if (!seen || seen.id === null || seen.id === id) return
       if (seen.id > id) {
         id = seen.id
+        if (!at || at[0] !== seen.moment[0] || at[1] !== seen.moment[1]) movedAt = now()
         at = seen.moment
+        if (run && isShown && at[0] === taken) {
+          if (run.from === null) { run.from = Math.round(at[1]); run.since = now() }
+          else run.gaps.push(now() - changedAt)
+          run.pictures++
+        }
       }
       if (evenSince === null || now() - changedAt > EVEN_MS) evenSince = now()
       changedAt = now()
     }
 
-    function isEven() { return evenSince !== null && now() - evenSince >= STEADY_MS && now() - changedAt < EVEN_MS }
+    function goneBy() { return now() - Math.min(changedAt, movedAt) }
+    function isEven() { return evenSince !== null && now() - evenSince >= STEADY_MS && goneBy() < EVEN_MS }
+
+    function appear() {
+      if (isShown || !at || at[0] < taken || (waits && !isEven())) return
+      show(true)
+      say({ round: taken, word: 'shown' })
+    }
 
     function watch() {
       look()
       var time = now()
+      if (!at || options.ahead(at) <= AHEAD_MS) movedAt = time
+      if (goneBy() > EVEN_MS) evenSince = null
       if (line && !line.pipeline && time - line.began > OPEN_MS) drop()
       if (taken === null) return
-      if (!line || time - Math.max(changedAt, takenAt) > LOST_MS) { back(line ? 'still' : 'gone'); drop(); return }
+      if (waits && !isShown) { appear(); return }
+      var stands = Math.min(goneBy(), time - takenAt)
+      if (!line || stands > LOST_MS) { back(line ? 'still' : 'gone'); drop(); return }
       if (!isShown) {
         if (time - takenAt > LOST_MS) back('late')
         return
       }
-      var still = time - changedAt > EVEN_MS
+      if (waits) return // Nobody runs yet, so it's nothing to the game.
+      var still = stands > EVEN_MS
       if (still !== isStill) {
         isStill = still
         say({ round: taken, still: still })
       }
+      var behind = Math.max(0, options.delay())
+      if (run && run.from !== null && !still) run.delays.push(behind)
       if (still || time - saidAt < SAY_MS) return
       saidAt = time
-      var behind = Math.max(0, Math.min(MOST_DELAY_MS, options.delay()))
+      behind = Math.min(MOST_DELAY_MS, behind)
       delay = delay === null ? behind : delay + (behind - delay) * 0.3
       say({ round: taken, delay: Math.round(delay) })
     }
@@ -168,24 +221,44 @@
     var watching = setInterval(watch, 50)
     ask()
     return {
+      cover: function (src) { curtain.style.background = src ? '#25163a url("' + src + '") center / contain no-repeat' : '' },
+      wait: function (round) {
+        tell()
+        if (taken !== round) takenAt = now()
+        taken = round
+        waits = true
+        isStill = false
+      },
       take: function (round) {
-        if (taken !== null) return
-        if (!isEven()) { say({ round: round, word: 'none' }); return }
+        tell()
+        waits = false
+        if (!isShown && !isEven()) { taken = null; say({ round: round, word: 'none' }); return }
+        taken = round
+        takenAt = now()
+        begin()
+      },
+      follow: function (round) {
+        tell()
+        if (taken === null) return
         taken = round
         takenAt = now()
       },
       glass: function () {
-        if (taken === null) return null
+        if (taken === null || (waits && !isShown)) return null
         look()
-        if (!at) return [0, 0]
-        if (!isShown && at[0] >= taken) {
-          show(true)
-          say({ round: taken, word: 'shown' })
+        var time = now()
+        if (run && isShown) {
+          if (run.turnAt !== null) run.turns.push(time - run.turnAt)
+          run.turnAt = time
         }
+        if (!at) return [0, 0]
+        appear()
         return at
       },
       leave: function () {
+        tell()
         taken = null
+        waits = false
         isStill = false
         delay = null
         show(false)
@@ -194,6 +267,7 @@
       // For a test and the log: how the player does.
       state: function () { return { id: id, at: at, isShown: isShown, isEven: isEven(), head: video.currentTime, line: line && line.pipeline ? line.pipeline.state() : null } },
       close: function () {
+        tell()
         closed = true
         clearTimeout(timer)
         clearInterval(watching)

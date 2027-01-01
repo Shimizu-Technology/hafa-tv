@@ -11,7 +11,7 @@
   "icon": "icon.svg",
   "points": false,
   "body": { "sit": true },
-  "stage": { "painter": "look/painter.js", "scripts": ["world.js"] },
+  "stage": { "painter": "look/painter.js", "scripts": ["world.js"], "still": ["look/title.jpg", "look/title-two.jpg"] },
   "thumb": "steer",
   "doing": {
     "ready": "Everybody: carry the lantern through the storm",

@@ -46,6 +46,7 @@
     var paints = []
     var emptied = false // With no panel: one that still comes has nothing to start from.
     var coming = null // The next round, while the video still shows the one before.
+    var comingAt = 0
     var held = [] // What came meanwhile, in order.
     var cues = [] // They wait for their picture too.
     var mirror = null // What was last said about the camera's picture.
@@ -185,7 +186,16 @@
         if (number === coming) return
         var waits = number !== null && loop !== null && Boolean(glass())
         coming = number
+        comingAt = now()
         if (!waits) enter()
+      },
+      // Whether the video still shows the round before: then it's too early for what belongs to this one.
+      isWaiting: function () { return coming !== stage },
+      // How many ms of the game are here that a picture of this moment, [round, step], doesn't have yet.
+      ahead: function (at) {
+        if (coming === null || at[0] > coming) return 0
+        if (at[0] < coming) return now() - comingAt
+        return stage === coming && newest ? Math.max(0, (newest.t - at[1]) * STEP_MS) : 0
       },
       // For the panel's view: at once, or when the video is at that round.
       when: function (then) {

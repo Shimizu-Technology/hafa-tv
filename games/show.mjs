@@ -41,14 +41,18 @@ export function showLine(said) {
   return null
 }
 
-// What the TV may say: the delay of its video, that it stands still or goes on, or one of these words.
+// What the TV may say: the delay of its video, that it stands still or goes on, one of these words, or how a run went there.
+// That's: the moment of the run from which on people saw the video, in steps. Pictures, and how many a second. ms from one to the next. How old
+// they were. How often it ran dry, pictures that were dropped, jumps, catching up. And ms between two turns of the page itself.
 const WORDS = ['shown', 'none', 'still', 'gone']
+export const TV_NUMBERS = ['from', 'pictures', 'fps10', 'gap', 'gap95', 'gapMost', 'delay', 'delay95', 'delayMost', 'dry', 'drops', 'jumps', 'faster', 'turn', 'turn95', 'turnMost']
+const isRun = value => Array.isArray(value) && value.length === TV_NUMBERS.length && value.every(isCount)
 export function tvSaid(said) {
   const { round, ...one } = said ?? {}
   const [[key, value] = [], more] = Object.entries(one)
   if (!Number.isSafeInteger(round) || more) return null
   const isFine = key === 'delay' ? Number.isInteger(value) && value >= 0 && value <= 400
-    : key === 'still' ? typeof value === 'boolean' : key === 'word' && WORDS.includes(value)
+    : key === 'still' ? typeof value === 'boolean' : key === 'run' ? isRun(value) : key === 'word' && WORDS.includes(value)
   return isFine ? { round, [key]: value } : null
 }
 
@@ -124,8 +128,9 @@ function startShow({ game, painter, files, height, local, report, launch, onWatc
     return asset ? reply(200, asset.type, asset.bytes) : reply(404)
   })
 
+  const listens = new Promise((resolve, reject) => server.once('error', reject).listen(0, '127.0.0.1', resolve))
   async function start() {
-    await new Promise((resolve, reject) => server.once('error', reject).listen(0, '127.0.0.1', resolve))
+    await listens
     if (stopping) return
     origin = new URL(`http://127.0.0.1:${server.address().port}`)
     browser = await launch({
@@ -147,6 +152,7 @@ function startShow({ game, painter, files, height, local, report, launch, onWatc
   function stop() {
     return stopping ??= (async () => {
       const ending = performance.now()
+      await listens.catch(() => {}) // Closed before that, it would never say that it listens, and the next show would wait for ever.
       server.close()
       server.closeAllConnections()
       feed = null
@@ -227,15 +233,20 @@ export function createShow({ modules, height = SHOW_HEIGHTS[0], local = '127.0.0
     // { n, sdp } of a video that waits for the TV's answer, or {} while there's none.
     offer: () => on?.now?.offer() ?? {},
     answer: (body, tv) => on?.now?.answer(body, tv) ?? false,
-    // What the TV says of the video on its screen. The rules of the game hear it too: live/world.mjs.
+    // What the TV says of the video on its screen. The rules of the game hear it too: live/world.mjs. False when it says anything
+    // else, or speaks of a round that isn't on.
     said(body) {
       const said = on && tvSaid(body)
       if (!said) return false
+      if (said.run) {
+        report(`gamesShow:${on.game}:tv:run:${said.run.map((n, i) => `${TV_NUMBERS[i]}=${n}`).join(':')}`)
+        return true
+      }
+      const isHeard = onTv(said) !== false
       if (said.word) report(`gamesShow:${on.game}:tv:${said.word}${delays.length ? `:delay=${delays.sort((a, b) => a - b)[delays.length >> 1]}:most=${delays.at(-1)}` : ''}`)
       if (said.word) delays = []
-      else if (said.delay !== undefined && delays.length < 600) delays.push(said.delay)
-      onTv(said)
-      return true
+      else if (isHeard && said.delay !== undefined && delays.length < 600) delays.push(said.delay)
+      return isHeard || said.word === 'shown' // That one is for the log alone, also before anybody runs.
     },
     onTv(run) { onTv = run },
     onWatcher(run) { onWatcher = run },

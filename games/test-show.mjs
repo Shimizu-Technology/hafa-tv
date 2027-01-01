@@ -9,7 +9,7 @@
 //   node games/test-show.mjs --out folder --cut         puts them side by side, the stage and the TV's own canvas at the same moment
 //   node games/test-show.mjs --out folder --watch       also keeps what the TV's whole page shows, and --cut makes tv-page.mp4 of it
 //   node games/test-show.mjs --out folder --kill 20     the Mac's Chrome is killed 20 s into the run
-//   ... --journey (the first run is lost, and then there's another)   --for 15 (seconds of the run, and not all of it)   --height 720   --profile clumsy   --pace easy
+//   ... --journey (the first run is lost, and OK begins another)   --for 15 (seconds of the run, and not all of it)   --height 720   --profile clumsy   --pace easy
 //
 // Both pages use the game's own world.js, so what each of them was about to draw is written down there, with the time.
 
@@ -94,10 +94,25 @@ const WATCH_TV = `(() => {
     const { open } = made
     made.open = (parent, options) => { const { changed } = options; const one = window.video = open(parent, { ...options, changed(yes) { glass.push([performance.timeOrigin + performance.now(), yes ? 'video' : 'canvas']); changed(yes) } }); return one }
   } })
+  // OK in the very moment in which this page hears that the run is over, which the video doesn't show yet. And when the words for it come.
+  const words = () => document.querySelector('.back-text').textContent, press = type => document.body.dispatchEvent(new KeyboardEvent(type, { key: 'Enter', bubbles: true, cancelable: true }))
+  window.ok = () => { press('keydown'); press('keyup') }
+  window.early = null
+  const { addEventListener: listen } = EventSource.prototype
+  EventSource.prototype.addEventListener = function (type, take) {
+    return listen.call(this, type, type !== 'state' ? take : ev => {
+      take(ev)
+      const { stageNumber, panel } = JSON.parse(ev.data)
+      if (early || panel?.step !== 'rest' || !window.video?.isShown()) return
+      early = { rest: stageNumber, glass: video.state().at[0], words: words(), wordsAt: null }
+      ok()
+    })
+  }
   let last = ''
   const look = () => {
     requestAnimationFrame(look)
     const state = window.video && video.state()
+    if (early && early.wordsAt === null && words() === 'Next round') early.wordsAt = state.at && state.at[0]
     if (!state || !state.isShown || !state.at) { behind = null; return }
     if (String(state.at) === last) return
     last = String(state.at)
@@ -279,10 +294,15 @@ export async function playShow({ out = null, count = 1, height = 1080, pace = 's
     await until(() => game()?.step === 'meet', 'the hello'); marks.hello = since() - opened
     await until(() => game()?.step === 'play', 'the run', 30_000); marks.play = since() - opened
     runs = 1
-    let lost = null
+    let lost = null, early = null
     if (journey) {
       await until(() => game()?.step === 'rest', 'the run that is lost', 60_000); marks.lost = since() - opened
       lost = { score: game().results.at(-1).score }
+      const rest = room().stageNumber
+      for (const end = since() + 5_000; since() < end && (await tv.run('early?.wordsAt ?? null')) === null;) await pause(20)
+      await pause(300)
+      early = { ...(await tv.run('early')), stayed: room().stageNumber === rest }
+      await tv.run('ok()')
       await until(() => game()?.step === 'play', 'the next run', 30_000); marks.again = since() - opened
       runs = 2
     }
@@ -308,7 +328,7 @@ export async function playShow({ out = null, count = 1, height = 1080, pace = 's
     if (killed !== null) {
       const shown = glass.filter(one => one[0] < killed + 1000 && one.length === 4).at(-1)
       const back = glass.find(one => one[1] === 'canvas' && one[0] > killed)?.[0] ?? Infinity
-      const seen = { people: count, height, load: load.map(Math.round), marks, lost, canvasAfterMs: Math.round(back - killed), lastPictureAfterMs: Math.round(shown[0] - killed),
+      const seen = { people: count, height, load: load.map(Math.round), marks, lost, early, canvasAfterMs: Math.round(back - killed), lastPictureAfterMs: Math.round(shown[0] - killed),
         // When somebody lost a pip, counted from the last picture of the video.
         hitsAfterMs: pips.slice(1).filter(([, now], i) => now.some((n, who) => n < pips[i][1][who])).map(([at]) => Math.round(at - shown[0])),
         took: glass.filter(one => one.length === 2).map(([, what]) => what), startedAt: glass.filter((one, i) => one.length === 4 && glass[i - 1]?.[1] === 'video').map(one => one[2]),
@@ -319,7 +339,7 @@ export async function playShow({ out = null, count = 1, height = 1080, pace = 's
       return seen
     }
     const [seenTv, seenStage] = [await tv.run('drawn'), await stage('drawn')]
-    const report = { people: count, height, pace, load: load.map(Math.round), marks, score: score?.score, same: compare(seenTv, seenStage),
+    const report = { people: count, height, pace, load: load.map(Math.round), marks, early, score: score?.score, same: compare(seenTv, seenStage),
       wrong: { tv: await tv.run('wrong'), stage: await stage('wrong') }, said: lines.map(([, line]) => line).filter(line => line.startsWith('gamesShow')) }
     // How long one and the same moment of the run is on each page after the other.
     const at = list => new Map(list.filter(one => one[1] >= 0).map(one => [Math.round(one[1] / 50), one]))

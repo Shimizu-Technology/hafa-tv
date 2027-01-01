@@ -94,6 +94,7 @@
       if (fastBase !== null && drops !== null) fastDrops = (fastDrops || 0) + Math.max(0, drops - fastBase)
       fastBase = rate > 1 ? drops : null
       rateChanges++
+      if (rate > 1) faster++
     }
 
     function pair(samples) {
@@ -137,8 +138,10 @@
       catch (_) { problem() }
     }
 
+    var waits = 0, faster = 0
     function waiting() {
       if (!presented || refilling || video.seeking) return
+      waits++
       motion.waiting(performance.now())
       if (!controller) return
       var higher = controller.waiting()
@@ -368,7 +371,7 @@
     var timer = setInterval(function () { drain(); sample() }, 35)
     return {
       part: part, timing: timing, report: report,
-      state: function () { return { appendAt: appendAt, play: play, jumps: jumps, steps: heldRows() } },
+      state: function () { return { appendAt: appendAt, play: play, jumps: jumps, steps: heldRows(), waits: waits, faster: faster, drops: dropped() || 0 } },
       target: function (step, nextTarget, hold) {
         if (!walking || !Number.isInteger(step) || step <= walkStep || step > wire.walkTargets.length ||
             !Number.isInteger(nextTarget) || wire.walkTargets.indexOf(nextTarget) < 0) return

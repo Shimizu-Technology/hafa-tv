@@ -81,6 +81,18 @@ test('only a game with a painter has one, from when it opens until it closes, an
   assert.equal(chromes.length, 2)
 })
 
+test('closed in the very moment it starts, it lets go, and the next one comes', async t => {
+  const { lines, chromes, show } = setUp(t)
+  for (let n = 1; n <= 3; n++) {
+    show.published(room('lantern'), tvView(n, 'ready'))
+    await until(() => lines.filter(line => line === 'gamesShow:lantern:start').length === n, 'the start')
+    show.published(room(null), {})
+  }
+  show.published(room('lantern'), tvView(4, 'ready'))
+  await until(() => chromes.at(-1)?.url && !chromes.at(-1).isGone, 'the next one', 5_000)
+  assert.equal(chromes.filter(chrome => !chrome.isGone).length, 1)
+})
+
 test('a Chrome that stays is killed', async t => {
   const { chromes, show } = setUp(t, { leaves: false })
   show.published(room('lantern'), tvView(1, 'ready'))
@@ -183,7 +195,10 @@ test('what the TV says of its video is a delay, a standstill or one of four word
   for (const one of all) assert.equal(show.said(one), true)
   assert.equal(show.said({ round: 1, word: 'a name' }), false)
   assert.deepEqual(heard, all)
-  assert.deepEqual(lines.filter(line => line.includes(':tv:')), ['gamesShow:lantern:tv:shown', 'gamesShow:lantern:tv:still:delay=250:most=310'])
+  show.onTv(() => false) // The round that it names isn't on.
+  assert.deepEqual([{ round: 9, delay: 200 }, { round: 9, still: true }, { round: 9, word: 'shown' }].map(one => show.said(one)), [false, false, true])
+  assert.equal(lines.at(-1), 'gamesShow:lantern:tv:shown') // And none of that delay.
+  assert.deepEqual(lines.filter(line => line.includes(':tv:')), ['gamesShow:lantern:tv:shown', 'gamesShow:lantern:tv:still:delay=250:most=310', 'gamesShow:lantern:tv:shown'])
 })
 
 test('without Chrome there is one line, and the game goes on', async t => {
@@ -270,7 +285,12 @@ for (const [count, journey] of [[1, true], [2, false]]) {
     t.diagnostic(JSON.stringify({ ...seen, said: undefined }))
     assert.deepEqual(seen.wrong, [])
     assert.deepEqual(seen.took, ['video', 'canvas'])
-    assert.ok(seen.startedAt[0] < 60, 'it took over in the count-in') // Of 90 steps.
+    assert.ok(seen.startedAt[0] < 60, 'people had it long before they ran')
+    if (journey) { // OK while the fall isn't on the glass yet does nothing, and neither do the words for it come too early.
+      assert.ok(seen.early.glass < seen.early.rest, JSON.stringify(seen.early))
+      assert.deepEqual({ ...seen.early, glass: null }, { rest: seen.early.rest, glass: null, words: 'Games', wordsAt: seen.early.rest, stayed: true })
+      assert.ok(seen.marks.again)
+    }
     assert.ok(seen.canvasAfterMs < 3_000, seen.canvasAfterMs)
     const blindMs = seen.canvasAfterMs - seen.lastPictureAfterMs + 800
     assert.ok(seen.hitsAfterMs.every(ms => ms < 0 || ms > blindMs), JSON.stringify(seen.hitsAfterMs))

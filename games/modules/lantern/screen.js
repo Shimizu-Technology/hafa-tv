@@ -13,8 +13,10 @@
   root.HafaBody.add('lantern', {
     title: 'Lantern Run',
     isWhole: function (panel) {
-      return panel && (panel.step === 'ready' || panel.step === 'play' || panel.step === 'rest')
+      return panel && (panel.step === 'ready' || panel.step === 'meet' || panel.step === 'play' || panel.step === 'rest')
     },
+    // What look/painter.js paints while nobody runs, until its video is there.
+    still: function (view) { return '/games/lantern/look/' + (view.people === 2 ? 'title-two.jpg' : 'title.jpg') },
     ownsPlay: function () { return scene && scene.isReady() },
     mount: function (tools) {
       kit = tools

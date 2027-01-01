@@ -511,11 +511,13 @@ export function createLiveClock({
     },
     // From the TV about its video: `delay` ms, `still` while it shows nothing new, or a `word`, and then it's gone or there.
     // Whoever plays can't be hit by what they couldn't see: from when it stands still until they've found their way again.
+    // False when it's about any other round than the one that's on: then nothing was done.
     video({ round: of, delay, still, word }, time = now()) {
-      if (!round || of !== round.stage) return
+      if (!round || of !== round.stage) return false
       if (delay !== undefined) video.delay = Math.max(0, Math.min(MAX_VIDEO_DELAY_MS, delay))
       if (still !== undefined) video.until = time + (still ? MAX_BLIND_MS : FIND_AGAIN_MS / 2)
       if (word !== undefined && word !== 'shown') video = { delay: 0, until: word === 'none' ? -Infinity : time + FIND_AGAIN_MS }
+      return true
     },
     isOn: () => round !== null,
     stop: () => sync(null),

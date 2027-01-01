@@ -601,7 +601,7 @@ test('what the TV says of its video reaches the game: the delay, and that nobody
   say({ round, word: 'shown' })
   say({ round, delay: 250 })
   assert.deepEqual(now(), [250, false])
-  say({ round: round + 1, delay: 90 })
+  assert.deepEqual([say({ round: round + 1, delay: 90 }), say({ round: round - 1, word: 'gone' }), say({ round, delay: 250 })], [false, false, true])
   say({ round, delay: 9_999 })
   assert.deepEqual(now(), [400, false])
   say({ round, still: true })

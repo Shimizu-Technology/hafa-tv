@@ -146,6 +146,7 @@
     beside: { upright: [56, 112, 240, 320], lying: [48, 152, 320, 240] },
     corner: { upright: [812, 16, 132, 176], lying: [792, 16, 152, 114] }
   }
+  var IN_THE_PICTURE = { upright: [800, 16, 144, 192], lying: [734, 16, 210, 158] } // Beside what the Mac paints: drawHello().
 
   // The picture comes by itself, beside the frames. Two images take turns, and there's one request at a time: while
   // one is on its way only the newest address is kept, so a slow TV gets fewer and never falls behind.
@@ -239,7 +240,7 @@
   }
 
   function boxOf(place) {
-    var most = PLACES[place][glass.wide > 100 ? 'lying' : 'upright']
+    var most = (place === 'hello' ? IN_THE_PICTURE : PLACES[place])[glass.wide > 100 ? 'lying' : 'upright']
     var wide = Math.min(most[2], most[3] * glass.wide / 100)
     var high = wide * 100 / glass.wide
     // In the corner it stays at the edge and the top, and everywhere else in the middle of its place.
@@ -621,6 +622,7 @@
 
   function drawMeet(f, at) {
     g.clearRect(0, 0, WIDTH, HEIGHT) // The page behind it is dark and quiet.
+    if (isPainted()) return drawHello(f)
     if (look) {
       game.back(g, at)
       look.veil(g)
@@ -664,6 +666,36 @@
       fit(checks[i][0] || checks[i][1], x + 64, 222 + i * 70, 36, room - 64, '#ffffff', 'left')
     }
     if (hello) fit('Starting\u2026', x, 452, 40, room, '#ffd23f', 'left')
+  }
+
+  // The same over what the Mac paints, where a place waits for them already. So there's only what helps them into it: a small
+  // mirror, one line in place of the painter's own sign, and what's fine so far.
+  var HELLO = {
+    1: 'Step back a little', 2: 'Come a little nearer', 3: 'To the middle', 4: 'I can\u2019t see you', 5: 'Turn on a light', 6: 'There you are!',
+    7: 'Step back a little', 8: 'Step back a little', 9: 'The phone is slow', 10: 'Turn to face the phone', 11: 'One moment'
+  }
+  function drawHello(f) {
+    var head = f[1]
+    var hello = head[0] === 1
+    var sign = trueSign(hello && signOf(true) === 0 ? 0 : signOf(false))
+    var seen = playing().filter(function (one) { return one.here }).length
+    var line = HELLO[sign]
+    if (sign && view.sit && SITTING[sign]) line = 'Move back a little'
+    if (sign === NOBODY && !(nobodySince !== null && now() - nobodySince >= NOBODY_LONG)) line = 'Step into your spot'
+    if (!sign) line = !hello && !glass.isThere ? 'One moment' : view.people === 1 ? 'I see you!' : seen > 1 ? 'I see you both!' : hello ? 'I see you!' : 'And the second?'
+    drawMirror(sign, 'hello')
+    rounded(g, 50, 344, 440, 136, 22)
+    g.fillStyle = '#25163a' // The painter's sign is right under it.
+    g.fill()
+    fit(line, 74, seen || sign !== NOBODY ? 389 : 412, 46, sign === TO_THE_MIDDLE ? 300 : 392, sign ? (toneOf(sign) === RED ? '#ffb3a8' : '#ffd23f') : '#ffffff', 'left')
+    if (sign === TO_THE_MIDDLE) drawArrow(430, 389, 0.6, wayBack())
+    if (!glass.isThere || (!seen && sign === NOBODY)) return
+    var isSlow = sign === SLOW || (head[2] && now() - turnedAt > 3500)
+    var ticks = [[sign === 0, view.sit ? 'Upper body' : 'Whole body', 74], [sign !== DARK, 'Light', 226], [!isSlow, 'Connection', 322]]
+    ticks.forEach(function (one) {
+      g.drawImage(one[0] ? pictures.good : pictures.notQuite, one[2], 432, 28, 28)
+      fit(one[1], one[2] + 36, 447, 21, 120, '#ffffff', 'left')
+    })
   }
 
   // --- The round ---
@@ -1087,7 +1119,8 @@
     painted = null
     turnedAt = -Infinity
     nobodySince = null
-    // A game that the Mac can draw says how its own canvas goes away: away(yes).
+    // A game that the Mac can draw says how its own canvas goes away: away(yes). With still(view), the address of a picture, it's
+    // the Mac's from its title on, and that picture is there until the video is.
     video = game.away && ctx.video ? ctx.video(stage, onVideo) : null
     kit = { art: art, still: still, sound: sound, name: ctx.name, write: write, fit: fit, drawn: drawn, stage: stage, went: ctx.went }
     if (game.mount) game.mount(kit)
@@ -1095,16 +1128,33 @@
     game.back(g, 0)
   }
 
+  // Whether what's on belongs in the Mac's picture, or in the still of it, in place of this page's own: all that comes before a run.
+  function isPainted() { return Boolean(video && game.still && (view.step === 'ready' || view.step === 'camera' || view.step === 'meet')) }
+
   // The video is on the screen, or the canvas is back.
-  function onVideo(isShown) {
-    game.away(isShown)
+  function onVideo() {
+    if (!view) return
+    game.away(isPainted() || video.isShown())
     showCanvas()
   }
 
   function showCanvas() {
     var isBehind = !cover.hidden && Boolean(look) && game.isWhole(view)
-    g.canvas.style.visibility = (cover.hidden || isBehind) && !(video && video.isShown()) ? '' : 'hidden'
+    var isSeen = isPainted() ? view.step === 'meet' : (cover.hidden || isBehind) && !(video && video.isShown())
+    g.canvas.style.visibility = isSeen ? '' : 'hidden'
     return isBehind
+  }
+
+  // Which round the video is for. It stays from one to the next, until something comes that isn't in it.
+  function tellVideo(isNew) {
+    var isOurs = isPainted()
+    stage.className = 'body-stage' + (isOurs ? ' is-painted' : '')
+    video.cover(isOurs ? game.still(view) : null)
+    if (isOurs) video.wait(view.stageNumber)
+    else if (view.step === 'play') { if (isNew) video.take(view.stageNumber) }
+    else if (view.step === 'rest') { if (isNew) video.follow(view.stageNumber) }
+    else video.leave()
+    game.away(isOurs || video.isShown())
   }
 
   function update(next) {
@@ -1117,9 +1167,8 @@
     if (view.people > 1) requestAnimationFrame(warmSecond) // In a picture of its own, or this one would take too long.
     if (game.view && game.view(view)) forgetAll()
     cover.hidden = view.step !== 'camera'
-    // Only a count-in takes the video, and it stays until something else than a run comes.
-    if (video && view.step === 'play' && isNew) video.take(view.stageNumber)
-    else if (video && view.step !== 'play' && view.step !== 'rest') video.leave()
+    if (video) tellVideo(isNew)
+    if (view.step === 'meet' && isNew) g.clearRect(0, 0, WIDTH, HEIGHT) // What was there may not lie over the Mac's picture.
     if (!showCanvas()) stopWaiting()
     else if (waiting === null) runWaiting()
     if (view.step === 'camera') showSetUp()
@@ -1130,7 +1179,8 @@
     if (view.step !== 'ready') stopDemo()
     else if (was !== 'ready') {
       demoFrom = now()
-      runDemo()
+      if (isPainted()) game.demo(g, 0, view) // Nobody sees it. But then it has what it needs, if it must draw the run after all.
+      else runDemo()
     }
   }
 

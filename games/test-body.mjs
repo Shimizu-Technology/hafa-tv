@@ -124,7 +124,8 @@ export function playBody(t, { seed = 1, ...how }) {
 }
 
 // A body game's own TV panel on a pretend page, with the shared part in front of it as the server sends it.
-export async function pretendBodyTv(folder, { still = false } = {}) {
+// `prepare(window, ctx)` comes before the game's own files.
+export async function pretendBodyTv(folder, { still = false, prepare = () => {} } = {}) {
   const path = fileURLToPath(folder).replace(/\/$/, '')
   const id = path.slice(path.lastIndexOf('/') + 1)
   const module = await loadModule(path, id)
@@ -132,6 +133,7 @@ export async function pretendBodyTv(folder, { still = false } = {}) {
   page.sounds = []
   Object.assign(page.ctx, { reducedMotion: still, sound: name => page.sounds.push(name) })
   page.window.HafaGames = { add(name, panel) { if (name === id) page.panel = panel } }
+  prepare(page.window, page.ctx)
   runInNewContext(String(module.files.tv.get(`/games/${id}/screen.js`).bytes), page.window)
   // What it puts off until the next picture comes with the next picture.
   let later = new Map()

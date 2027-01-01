@@ -130,3 +130,49 @@ test('a number that changes in every picture leaves no pile of pictures behind',
   for (let n = 0; n < 2_600; n++) write(n)
   assert.equal(made, 2_600, 'and none of the old ones')
 })
+
+// Lantern Run, whose title and hello are in the Mac's picture too, with a made-up video and nothing that draws.
+test('a game with a painter: its title and hello are the video or a still of it, with one line and three ticks over the hello', async () => {
+  const lantern = new URL('../modules/lantern/', import.meta.url)
+  for (const people of ['one', 'two']) {
+    const told = [], away = [], draws = []
+    let isShown = false
+    const call = name => (...given) => { told.push([name, ...given]) }
+    const video = { ...Object.fromEntries(['cover', 'wait', 'take', 'follow', 'leave', 'close'].map(name => [name, call(name)])), isShown: () => isShown, glass: () => null }
+    const scene = { isReady: () => true, metrics: () => ({ gaps: [0] }), view() {}, intent() {}, close() {}, away: yes => away.push(yes), draw: picture => draws.push(picture) }
+    let changed = null
+    const page = await pretendBodyTv(lantern, { prepare(window, ctx) {
+      Object.defineProperty(window, 'HafaLanternScene', { get: () => ({ create: () => scene }), set() {} })
+      ctx.video = (parent, run) => { changed = run; return video }
+    } })
+    const t = await startTable({ folder: lantern, options: { people, course: 'fixed' } })
+    const still = `/games/lantern/look/${people === 'two' ? 'title-two' : 'title'}.jpg`, since = () => told.splice(0)
+    for (let i = 0; i < 20; i++) page.paint(t)
+    assert.deepEqual(since(), [['cover', still], ['wait', t.view().stageNumber]])
+    assert.deepEqual([draws.length, away.at(-1)], [1, true]) // Once, so that it's ready for a run without the video.
+    openCamera(t)
+    const camera = newCamera({ count: people === 'two' ? 2 : 1 }), said = []
+    let n = 0
+    playBodyRound(t, {
+      a: PEOPLE.stand, b: people === 'two' ? () => (n > 60 ? {} : null) : null,
+      camera: (a, b) => { n += 1; return n > 20 && n < 40 ? camera({ sign: 1 }) : camera(a, b) },
+      onStep(numbers) { page.paint(t, numbers); said.push(...page.texts) },
+    })
+    assert.deepEqual(since(), [['cover', still], ['wait', t.view().stageNumber - 1]])
+    for (const words of ['Step back a little', 'Whole body', 'Light', 'Connection', ...(people === 'two' ? ['And the second?', 'I see you both!'] : ['I see you!'])]) assert.ok(said.includes(words), `${words} in ${[...new Set(said)]}`)
+    for (const words of ['Your whole body', 'Starting\u2026', 'You\u2019re too near']) assert.ok(!said.includes(words), words)
+    isShown = true
+    changed(true)
+    page.paint(t)
+    assert.deepEqual([since(), away.at(-1)], [[['cover', null], ['take', t.view().stageNumber]], true])
+    isShown = false // Lost in the middle of the run: the game's own canvas.
+    changed(false)
+    assert.equal(away.at(-1), false)
+    playBodyRound(t, { a: PEOPLE.stand, b: people === 'two' ? PEOPLE.stand : null, camera })
+    page.paint(t)
+    assert.equal(t.state().step, 'rest')
+    assert.deepEqual([since(), away.at(-1)], [[['cover', null], ['follow', t.view().stageNumber]], false])
+    page.panel.unmount()
+    assert.deepEqual(since(), [['close']])
+  }
+})

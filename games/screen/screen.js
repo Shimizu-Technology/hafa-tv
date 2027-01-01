@@ -1570,7 +1570,7 @@
           stats: live && live.stats,
           // The video of a game that the Mac draws, behind everything in `parent`, or null: stage/show-tv.js.
           video: function (parent, changed) {
-            return onVideo ? onVideo(parent, { changed: changed, delay: function () { return live.stats().behind - root.HafaLive.LEAST_DELAY_MS } }) : null
+            return onVideo ? onVideo(parent, { changed: changed, delay: function () { return live.stats().behind - root.HafaLive.LEAST_DELAY_MS }, ahead: live.ahead }) : null
           },
           went: function (numbers) { if (onWent) onWent(numbers) }, // How it went on this TV, once, in whole numbers: went.mjs.
           reducedMotion: reducedMotion(),
@@ -1742,9 +1742,13 @@
         }
       }
       if (backHint) backHint.hidden = !inGame
-      // Between two rounds OK is the way on.
-      if (backKey) backKey.textContent = isRest(view) ? 'OK' : 'Back'
-      if (backText) backText.textContent = isRest(view) ? 'Next round' : 'Games'
+      // Between two rounds OK is the way on: once the end of the round before is on the glass, and not when it's only known here.
+      function writeHint() {
+        if (backKey) backKey.textContent = isRest(view) ? 'OK' : 'Back'
+        if (backText) backText.textContent = isRest(view) ? 'Next round' : 'Games'
+      }
+      if (live) live.when(writeHint)
+      else writeHint()
     }
 
     // Who does what, and with what: always at the top left while a game is on.
@@ -4021,6 +4025,7 @@
       // What it says over the game, and for how long already. null when the game goes on.
       pausedNow: function () { return pausedWhy && { why: pausedWhy, ms: nowMono() - pausedAt } },
       msOnScreen: function () { return nowMono() - screenEnteredAt },
+      isOnGlass: function () { return !live || !live.isWaiting() }, // Or the TV still shows the round before: live/tv.js.
       clearPending: function () {
         pendingChoose = null
         pendingOption = null

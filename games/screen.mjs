@@ -539,7 +539,7 @@ export function createTvScreenController({
       } else {
         if (!show || req.method !== 'POST' || req.headers.origin !== origin.origin) return deny(req, res)
         if (expect) res.writeContinue?.()
-        const body = await readJsonBody(req, { maxBytes: what === 'said' ? 80 : STAGE_SIGNAL_BYTES, timeoutMs: bodyTimeout }).catch(() => null)
+        const body = await readJsonBody(req, { maxBytes: what === 'said' ? 240 : STAGE_SIGNAL_BYTES, timeoutMs: bodyTimeout }).catch(() => null)
         if (!isOurs() || !(what === 'said' ? show.said(body) : show.answer(body, mine.tv))) return deny(req, res)
       }
       res.writeHead(200, { 'Content-Type': 'application/json' })

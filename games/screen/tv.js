@@ -390,6 +390,7 @@
       return root.HafaShowTv.open(parent, {
         changed: tools.changed,
         delay: tools.delay,
+        ahead: tools.ahead,
         ask: function (path, body) {
           if (ended || closing || !streamKey) return Promise.reject(new Error('no stream'))
           var request = { credentials: 'omit', cache: 'no-store' }
@@ -952,7 +953,7 @@
           if (layer === 'paused') return pressPaused()
           var handled = Boolean(renderer.handleKey && renderer.handleKey(e))
           // In a round OK opens the bar, but not when it was still meant for the screen before.
-          if (!handled && renderer.msOnScreen() > ROUND_OK_GUARD_MS && root.HafaGameScreen.isRoundScreen(renderer.getScreen())) {
+          if (!handled && renderer.isOnGlass() && renderer.msOnScreen() > ROUND_OK_GUARD_MS && root.HafaGameScreen.isRoundScreen(renderer.getScreen())) {
             var view = renderer.getView()
             if (root.HafaGameScreen.isRest(view)) skipRound()
             else openRoundBar()
