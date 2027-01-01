@@ -13,7 +13,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
-import { RATE, add, convolve, db, fade, faster, filter, gain, limit, loudest, loudness, peak, read, scale, silence, wav } from './dsp.mjs'
+import { RATE, add, convolve, db, fade, faster, filter, gain, limit, loudest, loudness, peak, read, ride, scale, silence, wav } from './dsp.mjs'
 import { BEDS, EFFECTS, NOTES } from './effects.mjs'
 import { band } from './play.mjs'
 import { LAYERS, PIECES } from './score.mjs'
@@ -25,7 +25,9 @@ export const FILES = ['effects', 'title', 'home', 'lost', ...LAYERS]
 const LOOP = { before: 0.3, after: 0.7 } // A loop has some of its end before it and some of its beginning after it.
 const MUSIC = 24_000, EFFECT = 32_000
 // What a whole piece is turned by, so that the music lies near -20 LUFS with everybody playing, and where its peaks end.
-const TRIM = { title: -1, home: -4, lost: -1.5, run: -4.5 }, TOP = { title: -6, home: -5, lost: -6, core: -8, lead: -9, warm: -12, glow: -13 }
+const TRIM = { title: -1, home: -4, lost: -1.5, run: -1.5 }, TOP = { title: -6, home: -5, lost: -6, core: -5.5, lead: -6.5, warm: -9.5, glow: -10 }
+// The same for all layers of the run, so that no place is louder than the pier once the effects are in: [second, dB].
+const EVEN = [[0, 0], [13.4, 0], [14, 1.3], [15.6, 1.3], [16, -0.3], [30.4, -0.3], [31, 3.6], [33.4, 3.3], [34, -2.3], [45.3, -2.3], [46, 2.2], [47.5, 2.2], [48, -2.6], [51.8, -2.6], [52, -4.1], [62, -4.1]]
 
 const samples = () => JSON.parse(readFileSync(join(here, 'samples.json')))
 const marked = (data, before = LEAD) => {
@@ -61,6 +63,7 @@ function music(name, folder) {
   const parts = layer ? piece.parts.filter(one => one.layer === layer) : piece.parts
   const under = beds(folder, Object.keys(BEDS).filter(one => parts.some(({ by }) => by === one)), all.used)
   const data = all.piece({ ...piece, parts }, under, piece.loops ? 3 : 0)[layer ?? 'all']
+  if (layer) ride(data, EVEN)
   scale(data, gain(TRIM[layer ? 'run' : name])); limit(data, TOP[name])
   note(folder, name, all.used)
   if (!piece.loops) return encode(marked(fade(data, 0, 0.25)), name, MUSIC, 52)

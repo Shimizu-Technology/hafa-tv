@@ -120,7 +120,7 @@ export const PIECES = {
     part('shaker', 'core', -33, beat(0, 6.5, 'x.o.X.oox.o.X.oo')), part('conga', 'core', -29, beat(0, 6.5, '....x.....x.x...')), part('frame', 'core', -28, beat(0, 6.5, 'X.....x...o.....')), part('claves', 'core', -37, beat(2, 6, 'x..x..x...x.x...')),
     part('violas', 'warm', -29, hold(halves('run', 0, 8), chord => [PAD[chord][1]])), part('cellos', 'warm', -29, hold(halves('run', 0, 8), chord => [PAD[chord][0]])),
     part('flute', 'warm', -29, line(4, 'E5:6 -:2 | F5:4 G5:4 | F5:4 G5:4 | E5:6 -:2', 0.7)),
-    part('harp', 'glow', -24.5, ripple(quietEnd(halves('run', 0, 7)), 67, 91, 0.5)), part('glock', 'glow', -30, softer(only(up(pier, 12), 0, 7), 0.8)),
+    part('harp', 'glow', -24.5, ripple(quietEnd(halves('run', 0, 7)), 67, 91, 0.5), { loose: 0.016 }), part('glock', 'glow', -30, softer(only(up(pier, 12), 0, 7), 0.8), { loose: 0.022 }),
     part('sea', 'core', -33, [[0, null, 72, 1]], { ride: [[0, 0], [13, 0], [14, 4], [16, 2], [18, -30]] }),
 
     // Mangrove Cut: the same tune in the minor, on wood. It rests from 30.5 s.
@@ -131,12 +131,12 @@ export const PIECES = {
     part('logdrum', 'core', -29, beat(9, 15, '...x..o..x....xo')), part('shaker', 'core', -35, beat(8, 15.25, 'o.x.o.x.o.x.o.xo')), part('conga', 'core', -28, beat(10, 15, 'x..o....x..oo...')), part('block', 'core', -35, beat(11, 15, '....x.......x..o')),
     part('cellos', 'warm', -27, hold(halves('run', 8, 17), chord => [PAD[chord][0]])), part('violas', 'warm', -28, hold(halves('run', 8, 17), chord => [PAD[chord][1]])),
     part('horn', 'warm', -31, hold(halves('run', 13, 15), chord => [LOW[chord] + 12 > 62 ? LOW[chord] : LOW[chord] + 12])),
-    part('harp', 'glow', -24.5, ripple(halves('run', 8, 15), 64, 88, 0.5)), part('handchime', 'glow', -29, only(up(wood, 0), 9, 15).filter(one => one[2] > 2)),
+    part('harp', 'glow', -24.5, ripple(halves('run', 8, 15), 64, 88, 0.5), { loose: 0.016 }), part('handchime', 'glow', -29, only(up(wood, 0), 9, 15).filter(one => one[2] > 2), { loose: 0.022 }),
     part('frogs', 'core', -33, [[60, null, 80, 1]], { ride: [[0, -30], [15, -30], [17, 0], [30, 0], [31, 4], [33, 2], [35, -30]] }),
     part('cellotrem', 'core', -29, [[126, 45, 10, 0.5], [130, 52, 6, 0.9]], { ride: [[31, -12], [34, 2], [34.5, 0]] }),
 
     // Storm Wall: drums and low strings, and the tune in the horns. It rests from 45.4 s, with one voice left, and then it climbs.
-    part('horn', 'lead', -20.5, [...up(storm, -12), ...up(climb, -12)]), part('violins', 'lead', -22.5, [...storm, ...climb]),
+    part('horn', 'lead', -20.5, [...up(storm, -12), ...up(climb, -12)], { sung: true }), part('violins', 'lead', -23.5, [...storm, ...climb], { sung: true }), part('marimba', 'lead', -28, softer([...up(storm, -12), ...up(climb, -12)], 0.9)),
     part('flute', 'lead', -24, up(calm, 12)),
     part('cellospic', 'core', -21.5, [...drive(halves('run', 17, 23).filter(([at]) => at < 180)), ...drive(halves('run', 24, 26))]),
     part('violaspic', 'core', -25, [...drive2(halves('run', 18, 23).filter(([at]) => at < 180)), ...drive2(halves('run', 24, 26))]),
@@ -146,16 +146,16 @@ export const PIECES = {
     part('shaker', 'core', -33, [...beat(18, 22.5, 'xoxoXoxoxoxoXoxo'), ...beat(25, 26, 'xoxoXoxoxoxoXoxo')]),
     part('swell', 'core', -27, [[136 - 8, '2s', 8, 1], [208 - 16, '4s', 16, 1]], { ends: true }), part('crash', 'core', -27, [[136, null, 10, 0.7], [208, null, 12, 1]]),
     part('violas', 'warm', -25, hold([...halves('run', 17, 23), ...halves('run', 24, 26)], chord => [PAD[chord][1]], 0.8)), part('cellos', 'warm', -25, hold([...halves('run', 17, 26)], chord => [PAD[chord][0]], 0.8)),
-    part('trumpet', 'warm', -27, hold([...halves('run', 19, 22), ...halves('run', 24, 26)], chord => [PAD[chord][1] > 64 ? PAD[chord][1] - 12 + 12 : PAD[chord][1]], 0.7)),
-    part('marimba', 'glow', -24.5, ripple([...halves('run', 17, 23).filter(([at]) => at < 180), ...halves('run', 24, 26)], 69, 88, 0.5, 0.8)), part('glock', 'glow', -29, [...only(up(storm, 12), 17, 22), ...up(climb, 12)]),
+    part('trumpet', 'warm', -28.5, hold([...halves('run', 19, 22), ...halves('run', 24, 26)], chord => [PAD[chord][1]], 0.7), { sung: true }),
+    part('marimba', 'glow', -24.5, ripple([...halves('run', 17, 23).filter(([at]) => at < 180), ...halves('run', 24, 26)], 69, 88, 0.5, 0.8), { loose: 0.016 }), part('glock', 'glow', -29, [...only(up(storm, 12), 17, 22), ...up(climb, 12)], { loose: 0.022 }),
     part('storm', 'core', -31, [[132, null, 84, 1]], { ride: [[0, -30], [33, -30], [35, 0], [40, 2], [45, 1], [46, 4], [48.5, 2], [51, -2], [54, -30]] }),
 
     // Lantern Tower: everybody, in the major and a step higher than the pier.
-    part('violins', 'lead', -19.5, up(arrive, 0)), part('trumpet', 'lead', -22.5, arrive), part('guitar', 'lead', -25, arrive), part('glock', 'lead', -31, up(arrive, 12)),
-    part('guitar', 'core', -24, strum(halves('run', 26, 31), ISLAND)), part('basspizz', 'core', -24, walk(halves('run', 26, 31))), part('cellospic', 'core', -24.5, drive(halves('run', 26, 31))),
-    part('giant', 'core', -24, beat(26, 30, 'X.....x...x.x...')), part('conga', 'core', -27, beat(26, 31, '..x.x..xx...x.xx')), part('shaker', 'core', -31, beat(26, 31, 'xoxoXoxoxoxoXoxo')), part('clap', 'core', -31, beat(26, 30, '....x.......x...')), part('timpani', 'core', -26, [[208, 50, 6, 1], [224, 43, 6, 0.8], [232, 40, 3, 0.8], [236, 45, 6, 0.9]]),
-    part('violas', 'warm', -24, hold(halves('run', 26, 31), chord => [PAD[chord][1]], 0.9)), part('cellos', 'warm', -24, hold(halves('run', 26, 31), chord => [PAD[chord][0]], 0.9)), part('horn', 'warm', -24, line(26, 'F#4:8 | F#4:4 E4:4 | G4:4 F#4:4 | G4:4 G4:4', 0.9)),
-    part('harp', 'glow', -23, ripple(halves('run', 26, 31), 69, 93, 0.5, 0.8)), part('handchime', 'glow', -27, up(arrive.filter(one => one[2] > 2), 0)),
+    part('violins', 'lead', -21, arrive, { sung: true }), part('trumpet', 'lead', -25, arrive, { sung: true }), part('guitar', 'lead', -21.5, arrive), part('marimba', 'lead', -24.5, softer(arrive, 0.9)), part('glock', 'lead', -31, up(arrive, 12)),
+    part('guitar', 'core', -22.5, strum(halves('run', 26, 31), ISLAND)), part('basspizz', 'core', -24, walk(halves('run', 26, 31))), part('cellospic', 'core', -24.5, drive(halves('run', 26, 31))),
+    part('giant', 'core', -24, beat(26, 30, 'X.....x...x.x...')), part('conga', 'core', -25, beat(26, 31, '..x.x..xx...x.xx')), part('shaker', 'core', -31, beat(26, 31, 'xoxoXoxoxoxoXoxo')), part('clap', 'core', -31, beat(26, 30, '....x.......x...')), part('timpani', 'core', -26, [[208, 50, 6, 1], [224, 43, 6, 0.8], [232, 40, 3, 0.8], [236, 45, 6, 0.9]]),
+    part('violas', 'warm', -24, hold(halves('run', 26, 31), chord => [PAD[chord][1]], 0.9)), part('cellos', 'warm', -24, hold(halves('run', 26, 31), chord => [PAD[chord][0]], 0.9)), part('horn', 'warm', -24, line(26, 'F#4:8 | F#4:4 E4:4 | G4:4 F#4:4 | G4:4 G4:4', 0.9), { sung: true }),
+    part('harp', 'glow', -23, ripple(halves('run', 26, 31), 69, 93, 0.5, 0.8), { loose: 0.016 }), part('handchime', 'glow', -27, up(arrive.filter(one => one[2] > 2), 0), { loose: 0.022 }),
     part('sea', 'core', -33, [[204, null, 48, 1]], { ride: [[0, -30], [51, -30], [53, 0]] })] },
   // Delivered. The great chord comes at 0.8 s, when the flame is up in the tower, and the last one at 4.8 s, when everything is counted.
   home: { seconds: 9.3, starts: 3.2, parts: [

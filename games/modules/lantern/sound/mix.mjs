@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import { openBrowser } from '../../../test-browser.mjs'
 import { judged } from '../look/real.mjs'
+import { RATE, loudest, loudness } from './dsp.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url)), FRAME = 1000 / 60
 const script = name => readFileSync(join(here, '..', name), 'utf8')
@@ -96,6 +97,18 @@ export function stereo(data, rate = 48_000) {
   bytes.write('RIFF', 0); bytes.writeUInt32LE(36 + data.length * 4, 4); bytes.write('WAVEfmt ', 8); bytes.writeUInt32LE(16, 16); bytes.writeUInt16LE(3, 20); bytes.writeUInt16LE(2, 22)
   bytes.writeUInt32LE(rate, 24); bytes.writeUInt32LE(rate * 8, 28); bytes.writeUInt16LE(8, 32); bytes.writeUInt16LE(32, 34); bytes.write('data', 36); bytes.writeUInt32LE(data.length * 4, 40)
   return Buffer.concat([bytes, Buffer.from(data.buffer, data.byteOffset, data.byteLength)])
+}
+
+// How the music stands against the effects, place by place: [name, from, to, music, routine, big], in LUFS.
+// Routine is what comes all the time: feet, moves, warnings, touches, cleared rows, and the weather. Each big cue is [name, its loudest 0.4 s].
+export const BIG = ['hit', 'shield', 'flare', 'streak', 'spark', 'out', 'finish'], PLACES = [['Market Pier', 0, 13.35], ['First breath', 13.35, 16], ['Mangrove Cut', 16, 30.5], ['Second breath', 30.5, 33.5],
+  ['Storm Wall', 34, 45.4], ['Third breath', 45.4, 48], ['The climb', 48, 52], ['Lantern Tower', 52, 60]]
+export async function balance(page, run = cues(WHOLE)) {
+  const part = async (list, options) => middle(await render(page, list, 0, 62, options)), big = run.cues.filter(([, name]) => BIG.includes(name))
+  const all = await part(run.cues), music = await part(run.cues, { effects: false }), routine = await part(run.cues.filter(one => !big.includes(one)), { music: false }), loud = await part(big, { music: false })
+  const cut = (data, from, to) => data.subarray(Math.round(from * RATE), Math.round(to * RATE))
+  return PLACES.map(([name, from, to]) => ({ name, all: loudness(cut(all, from, to)), music: loudness(cut(music, from, to)), routine: loudness(cut(routine, from, to)),
+    big: big.filter(([at]) => at >= from && at < to + (to === 60 ? 1 : 0)).map(([at, what]) => [what, loudest(cut(loud, at, at + (what === 'finish' ? 2 : 1)))]) }))
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {

@@ -21,8 +21,9 @@
   var PITCH = { wood: 72, wood2: 79, string: 74, bell: 84, tick: 84, count: 67, strum: 60 }
   var FIVES = [[67, 69, 72, 74, 76, 79, 81, 84], [69, 71, 74, 76, 78, 81, 83, 86]], RAISED = 48 // From here on it's in D.
   var WARM = [0, 0, 0.7, 1.3], GLOW = [0, 0.95, 1.5]
-  // What only the clock knows: [seconds, clip, take, level].
-  var CLOCK = [[35.3, 'thunder', 0, 0.7], [38.9, 'wave', 0, 0.75], [39.7, 'thunder', 1, 0.8], [40.2, 'barrel', 0, 1], [43.9, 'thunder', 2, 0.9], [47.1, 'thunder', 1, 0.55]]
+  // What only the clock knows: [seconds, clip, take, level]. Thunder comes half a second after the lightning of look/weather.js,
+  // and a little later each time as the storm goes away. The barrel is heard in place of the third one.
+  var CLOCK = [[35, 'thunder', 0, 0.9], [38.9, 'wave', 0, 0.75], [39.1, 'thunder', 1, 1], [40.2, 'barrel', 0, 1], [43.8, 'thunder', 2, 0.9], [46.5, 'thunder', 0, 0.7], [49.4, 'thunder', 2, 0.6]]
   var MOST = 11 // Effects at once, beside four recordings of music.
   var bank = {}, loading = null, holders = 0
 
@@ -302,7 +303,7 @@
       duck: function (at, level) { varied('duck', at, level) },
       land: function (at, level) { varied(here(at) < 34 ? 'landWood' : 'landStone', at, level, { rank: 2 }) },
       clear: function (at, level) { note(state.streak > 3 ? 'wood2' : 'wood', fives(at, Math.min(6, state.streak)), at, 0.8 * level) }, // Each one a step higher while the streak lasts.
-      spark: function (at, level) { note('bell', fives(at, 4), at, 0.8 * level, { rank: 2 }); note('string', fives(at, 6), at + 0.07, 0.95 * level, { rank: 2 }) },
+      spark: function (at, level) { note('bell', fives(at, 4), at, 1.25 * level, { rank: 2 }); note('string', fives(at, 6), at + 0.07, 1.5 * level, { rank: 2 }) },
       brush: function (at, level) { varied('near', at, level) },
       scrape: function (at, level) { varied('scrape', at, level) },
       warnRail: function (at, level) { warned = 'rail'; varied('groan', at, level, { take: 0 }) },
@@ -317,8 +318,8 @@
         layers(at, 0.5)
       },
       shield: function (at, level) {
-        varied(warned, at, 0.5 * level, { rank: 2 }); clip('flare', at, 0.7 * level, { rank: 2 })
-        note('bell', fives(at, 7), at + 0.05, level, { rank: 2 })
+        varied(warned, at, 0.7 * level, { rank: 2 }); clip('flare', at, level, { rank: 2 })
+        note('bell', fives(at, 7), at + 0.05, 1.4 * level, { rank: 2 })
         dip(at, -6, 0.12, 0.5)
       },
       musicDip: function (at) { dip(at, -6, 0.12, 0.5) },
@@ -329,7 +330,7 @@
         dip(at, -4, 0.3, 0.6)
       },
       wave: function (at, level) { clip('wave', at, level, { take: 1, rank: 3 }); dip(at, -2, 0.5, 1) },
-      surge: function (at, level) { clip('wave', at, 1.3 * level, { take: 0, rank: 3 }); clip('wash', at + 0.45, 0.8 * level, { rank: 2 }); dip(at, -3, 0.9, 1) },
+      surge: function (at, level) { clip('wave', at, 1.15 * level, { take: 0, rank: 3 }); clip('wash', at + 0.45, 0.7 * level, { rank: 2 }); dip(at, -3, 0.9, 1) },
       wash: function (at, level) { varied('wash', at, level, { rank: 2 }) },
       streak: function (at, level) {
         var first = state.streak >= 6 ? 4 : 2

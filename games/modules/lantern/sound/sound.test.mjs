@@ -2,11 +2,12 @@
 import assert from 'node:assert/strict'
 import { readFileSync, readdirSync, statSync } from 'node:fs'
 import test from 'node:test'
-import { LOST, WHOLE, cues, middle, openSound, render } from './mix.mjs'
-import { RATE, db, loudest, loudness, peak, powers } from './dsp.mjs'
+import { BIG, LOST, WHOLE, balance, cues, middle, openSound, render } from './mix.mjs'
+import { RATE, db, filter, loudest, loudness, peak, powers } from './dsp.mjs'
 import { piece } from './check.mjs'
 import { EFFECTS, NOTES } from './effects.mjs'
 import { LAYERS, PIECES } from './score.mjs'
+import { distanceAt } from '../course.mjs'
 
 const MB = 1024 * 1024, read = name => readFileSync(new URL(name, import.meta.url), 'utf8')
 const files = readdirSync(new URL('.', import.meta.url)).filter(name => name.endsWith('.m4a')), code = read('../audio.js')
@@ -42,6 +43,27 @@ test('each effect is in the file as often as its recipe says, and the frequent o
   }
 })
 
+// How much of the power lies between two heights.
+const share = (data, low, high) => { const sum = one => one.reduce((a, b) => a + b * b, 0); return sum(filter(filter(data, 'high', low), 'low', high)) / sum(data) }
+
+test('what is heard all the time is soft to the ear', () => {
+  const made = piece('effects'), high = (name, from) => clips[name].map(([at, long]) => share(made.slice(Math.round(at * RATE), Math.round((at + long) * RATE)), from, 20_000))
+  for (const one of high('near', 3_000)) assert.ok(one < 0.1, `air close by has ${Math.round(100 * one)} % above 3 kHz`)
+  for (const one of high('groan', 1_500)) assert.ok(one < 0.15, `a groan has ${Math.round(100 * one)} % above 1.5 kHz`)
+})
+
+test('the tune at the tower is as warm as on the pier', () => {
+  const lead = piece('lead'), part = (from, to) => share(lead.slice(from * RATE, to * RATE), 1_300, 20_000)
+  for (const [name, from, to] of [['storm', 34, 45], ['tower', 52, 60]]) assert.ok(part(from, to) < part(0, 13) + 0.1, `${name} ${part(from, to).toFixed(2)}, pier ${part(0, 13).toFixed(2)}`)
+})
+
+test('each thunder follows a lightning of the picture', () => {
+  const bolts = [...read('../look/weather.js').matchAll(/\[(\d{3}), -?\d+, [\d.]+\]/g)].map(one => Number(one[1])), when = bolts.map(metres => { let at = 0; while (distanceAt(at) < metres) at += 10; return at / 1000 })
+  const thunder = [...code.matchAll(/\[([\d.]+), 'thunder'/g)].map(one => Number(one[1]))
+  assert.ok(bolts.length > 4 && thunder.length > 3)
+  for (const at of thunder) assert.ok(when.some(bolt => at - bolt > 0.2 && at - bolt < 0.8), `thunder at ${at}, lightning at ${when}`)
+})
+
 test('the title goes round without a click, and nobody hears where', () => {
   const title = piece('title'), at = [0.3, 32.3].map(one => Math.round(one * RATE)), long = Math.round(0.2 * RATE)
   let off = 0, all = 0
@@ -63,13 +85,22 @@ test('the run in the browser that plays it', { timeout: 120_000 }, async t => {
   })
 
   const beats = (from, long) => Array.from({ length: long * 4 }, (_, i) => [i / 4, '@run', 1 + from + i / 4])
-  await t.test('every cue makes a sound of its own, above the music', async () => {
+  await t.test('every cue makes a sound of its own, and the big ones a clear one', async () => {
     const names = ['step', 'swish', 'rise', 'duck', 'land', 'clear', 'spark', 'brush', 'scrape', 'hit', 'shield', 'flare', 'wash', 'surge', 'wave', 'warnRail', 'warnBoom', 'warnBlock', 'streak', 'ready', 'go', 'out', 'finish']
     const world = read('../world.js'), sent = new Set([...world.matchAll(/emit\(([^)]*)\)/g)].flatMap(([, inside]) => [...inside.matchAll(/'(\w+)'/g)].map(one => one[1])))
     for (const name of sent) assert.ok(names.includes(name) || name === 'musicDip', `${name} is a cue of world.js`)
     const list = names.flatMap((name, i) => [[i * 9, '@reset', 1], ...beats(20, 1).map(([at, ...one]) => [at + i * 9, ...one]), [i * 9 + 1, name, 1]])
     const made = middle(await render(page, list, 0, names.length * 9, { music: false }))
-    names.forEach((name, i) => { const loud = loudest(made.slice((i * 9 + 1) * RATE, (i * 9 + 2.5) * RATE)); assert.ok(loud > -31, `${name} ${loud.toFixed(1)} LUFS`) })
+    names.forEach((name, i) => { const loud = loudest(made.slice((i * 9 + 1) * RATE, (i * 9 + 2.5) * RATE)); assert.ok(loud > (BIG.includes(name) ? -19 : -36), `${name} ${loud.toFixed(1)} LUFS`) })
+  })
+
+  await t.test('the music leads, what matters stands out, and no place is louder than the others', async () => {
+    const places = await balance(page), pier = places[0].all
+    for (const { name, all, music, routine, big } of places) {
+      assert.ok(music - routine > (name.endsWith('breath') ? 1.5 : 2.5), `${name}: music ${music.toFixed(1)}, all the small effects ${routine.toFixed(1)}`)
+      assert.ok(Math.abs(all - pier) <= 1, `${name} ${all.toFixed(1)}, pier ${pier.toFixed(1)}`)
+      for (const [what, loud] of big) assert.ok(loud - music > (what === 'finish' ? 2 : 3), `${name}: ${what} ${loud.toFixed(1)}, music ${music.toFixed(1)}`)
+    }
   })
 
   await t.test('the music takes a hit, and comes back', async () => {
