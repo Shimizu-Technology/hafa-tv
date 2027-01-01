@@ -34,13 +34,26 @@ const game = bodyGame({
   },
 })
 
-export const { body, actions, deadline, act, seat, skip, tv, finished, world, scene, frame, over } = game
+export const { body, actions, deadline, act, seat, skip, tv, finished, world, scene, over } = game
 
 export function phone(state, context) {
   const view = game.phone(state, context)
   if (view.body.role === 'camera') view.body.intent = true
   if (view.body.role === 'thumb') view.controls = { distance: SWIPE_DISTANCE, duck: THUMB_DUCK_MS, flare: THUMB_FLARE_MS }
   return view
+}
+
+export function frame(world) {
+  const numbers = game.frame(world)
+  // The Lantern play panel draws the avatar. Keep the calibration mirror for hello and rest.
+  if (world.kind === 'play') {
+    numbers[3] = []
+    if (!world.round.started) {
+      const seen = world.crowd.people.filter(person => person.here && !STOPS.includes(person.sign))
+      if (seen.length === 1) numbers[4][2] = numbers[4][2].filter(runner => world.crowd.people[runner[20]] === seen[0])
+    }
+  }
+  return numbers
 }
 
 export function step(world, inputs, random, state) {
@@ -55,7 +68,7 @@ export function intent(world, id, input, now) {
   if (world.crowd.by === 'thumb') {
     const last = world.lastThumb ?? { x: 0, y: 0, button: 0 }
     const x = input.x ?? 0, y = input.y ?? 0
-    const pressed = input.button > last.button
+    const pressed = input.button > Math.max(last.button, input.beforePause ?? 0)
     world.lastThumb = { x, y, button: input.button }
     const code = y < -THUMB_THRESHOLD && last.y >= -THUMB_THRESHOLD ? INTENT.arms
       : pressed && y >= -THUMB_THRESHOLD ? INTENT.jump
@@ -69,7 +82,7 @@ export function intent(world, id, input, now) {
   world.previews ??= [{ at: -Infinity, code: 0 }, { at: -Infinity, code: 0 }]
   return [input.x, input.y].map((code, i) => {
     const runner = world.round.runners[i]
-    if (!runner || runner.endedAt !== null || STOPS.includes(more.both[i].sign) ||
+    if (!runner || world.round.started && !runner.active || runner.endedAt !== null || STOPS.includes(more.both[i].sign) ||
         !Number.isInteger(code) || code < INTENT.left || code > INTENT.arms) return INTENT.none
     const last = world.previews[i]
     if (last.code === code && now - last.at < INTENT_REPEAT_MS) return INTENT.none

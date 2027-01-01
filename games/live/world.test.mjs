@@ -120,6 +120,46 @@ test('30 steps and 30 frames a second, each at most 1 KiB, numbers only, with a 
 })
 
 // Only a game in front of a camera may hear of the house's own. In Eel Feast it would be one more eel, seen by nobody.
+test('input during a pause neither previews nor queues a button press', () => {
+  const heard = []
+  const p = party({
+    rules: {
+      intent(world, id, input) { return input.button % 2 && input.button > (input.beforePause ?? 0) ? [3, 0] : null },
+      step(world, inputs, ...rest) {
+        heard.push({ ...inputs.p1 })
+        return dots.rules.step(world, inputs, ...rest)
+      },
+    },
+  })
+  const game = dots.manifest.id
+  assert.ok(p.hub.dispatch({ type: 'operator-pause', game }).ok)
+  p.pass(100)
+  assert.ok(p.say(0, { button: 1 }).ok) // After the last paused tick.
+  assert.equal(p.tv.of('intent').length, 0)
+  assert.ok(p.hub.dispatch({ type: 'operator-go-on', game }).ok)
+  p.pass(50)
+  assert.equal(heard.at(-1).pressed, false)
+  assert.equal(heard.at(-1).button, false)
+  assert.ok(p.say(0, { button: 2 }).ok)
+  assert.ok(p.say(0, { button: 3 }).ok)
+  p.pass(100)
+  assert.equal(heard.filter(input => input.pressed).length, 1)
+  assert.deepEqual(p.tv.of('intent').map(({ data }) => data.i), [[3, 0]])
+})
+
+test('an intent that throws ends the live game through the room', () => {
+  const problems = []
+  const p = party({
+    rules: { intent() { throw new Error('gesture failed') } },
+    onProblem: (id, error) => problems.push([id, error.message]),
+  })
+  assert.ok(p.say(0).ok)
+  p.pass(50)
+  assert.deepEqual(problems, [['dots', 'gesture failed']])
+  assert.equal(p.state().status, 'results')
+  assert.equal(p.tv.of('intent').length, 0)
+})
+
 test('a camera that waits under the TV is in no live world but the ones that use it', async () => {
   const { modules } = await loadModules([MODULES_DIR, SAMPLES_DIR])
   const live = modules.filter(({ manifest }) => manifest.kind === 'live')

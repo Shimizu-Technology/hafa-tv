@@ -98,9 +98,11 @@ export function course(seed, tier, chapter, fixed = false) {
     const roller = at === 41800
     let row = authored
     if (chapter === 1 && index === 7) row = orientation % 2 ? splitRight : reflect(splitRight)
+    // Fast makes the raised route switch from a duck to a jump, then rejoins the pier.
+    if (tier === 'fast' && at === 49850) row = road([jump, block, duck], right, true)
+    if (tier === 'fast' && at === 51200) row = road([open, block, jump], right, true)
     if (tier === 'fast' && at === 55250) row = rail
     if (tier === 'fast' && at === 57950) row = road([duck, open, block], middle, true)
-    if (tier === 'fast' && at === 51200) row = road([block, open, duck], right, true)
     if (variant === 1 && (chapter === 0 && index === 1 || chapter === 3 && index === beats.length - 2)) row = reflect(row)
     if (variant === 2 && (chapter === 0 && index === 4 || chapter === 3 && index === beats.length - 3)) row = road([open, block, open], left)
     if (tier === 'easy') {

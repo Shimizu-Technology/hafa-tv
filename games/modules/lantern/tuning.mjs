@@ -35,6 +35,7 @@ export const LOW_RATE_GAP_MS = 112
 export const LOW_RATE_LOOKS = 8
 export const SAMPLE_MS = 20
 export const JUDGE_WAIT_MS = 265
+export const HOP_GRACE_MS = 550
 export const LANE_HOLD_MS = 85
 export const ARMS_HOLD_MS = 335
 export const ARMS_UP = 76
