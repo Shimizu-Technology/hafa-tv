@@ -19,6 +19,7 @@ export const light = {
   uCool: { value: hex('#7a74d0').multiplyScalar(0.50) },
   uWarm: { value: hex('#f5b0a2').multiplyScalar(0.36) },
   uBounce: { value: hex('#d08a60').multiplyScalar(0.34) },
+  uOwn: { value: 0 }, // How much light runner and hazards bring along into the shade of a dark place.
   uRim: { value: hex('#ffcf8f').multiplyScalar(0.85) },
   uLampColor: { value: hex('#ffa245').multiplyScalar(1.5) },
   uLamps: { value: [new Vector4(0, -99, 0, 0), new Vector4(0, -99, 0, 0)] },
@@ -63,6 +64,7 @@ export const SKY = /* glsl */`
 `
 
 const SHADE = /* glsl */`
+  uniform float uOwn;
   uniform vec3 uSunColor, uCool, uWarm, uBounce, uRim, uLampColor, uSunDir;
   uniform vec4 uLamps[ 2 ], uWave[ 2 ];
   uniform float uWaveOn[ 2 ];
@@ -149,7 +151,7 @@ export function paint({ map = null, colors = true, color = '#ffffff', gloss = 0,
         // Where light turns to shade it goes through a warm red, as in skin and wax. That is what keeps it from looking like plastic.
         vec3 turning = vec3( 0.34, 0.07, 0.06 ) * sunny * ( 1.0 - sunny ) * 1.6;
         vec3 lit = uSunColor * sunny + turning * dot( uSunColor, vec3( 0.25 ) ) + sphereLight( wide );
-        lit += uFill * ${fill.toFixed(2)} * max( dot( wide, look ), 0.0 );
+        lit += uFill * ${fill.toFixed(2)} * max( dot( wide, look ), 0.0 )${fill >= 0.9 ? ' * ( 1.0 + uOwn * 1.5 * ( 1.0 - sunny ) )' : ''};
         if ( uBolt.w > 0.0 ) lit += vec3( 0.72, 0.80, 1.0 ) * uBolt.w * ( 0.25 + 0.85 * max( dot( wide, uBolt.xyz ), 0.0 ) );
         if ( uTower > 0.0 ) { // The wave stands over the right side and takes the light.
           float s = -vSpot.z - uBend.w, x = vSpot.x - ( uBend.x + uBend.y * s + uBend.z * s * s );
@@ -190,7 +192,7 @@ export function paint({ map = null, colors = true, color = '#ffffff', gloss = 0,
         vec3 outgoingLight = flat3 * lit * hidden + flat3 * uEmit + glowing;
         float edge = pow( 1.0 - max( dot( wide, look ), 0.0 ), 3.0 );
         float sunward = smoothstep( -0.25, 0.9, dot( wide, normalize( uSunSpot * vec3( 1.0, 0.3, 1.0 ) + uSunDir ) ) );
-        outgoingLight += uRim * edge * ( sunward * 0.95 + 0.06 ) * rimmed * ( 0.3 + 0.7 * sunny ) * ( 0.35 + flat3 );
+        outgoingLight += uRim * edge * ( sunward * 0.95 + 0.06 ) * rimmed * ( 0.3 + 0.7 * ${fill >= 0.9 ? 'max( sunny, uOwn )' : 'sunny'} ) * ( 0.35 + flat3 );
         if ( gloss > 0.0 ) {
           vec3 halfway = normalize( look + uSunDir );
           outgoingLight += uSunColor * gloss * ( pow( max( dot( wide, halfway ), 0.0 ), uGloss.y ) * sunny + 0.05 * edge );

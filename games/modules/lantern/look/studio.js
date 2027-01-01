@@ -92,23 +92,24 @@ window.pose = async ({ width, height, columns, cells, grey = 0 }) => {
 
 // --- The pier, drawn by the painter itself from pretend data.
 let show = null, showed = 0, rested = false
-const shown = { play: { step: 'play', stageNumber: 1, courseLength: 907, people: 1, pace: 'standard' } }
+const PLAY = { step: 'play', stageNumber: 1, courseLength: 907, people: 1, pace: 'standard' }, shown = { play: PLAY }
 let asked = {}
 window.open2 = options => {
   asked = { people: options.people ?? 1 }; rested = false
   show?.close(); set = null; stage.replaceChildren()
   show = create(stage, options); showed = options.from ?? 0
-  show.view({ ...shown.play, people: options.people ?? 1 })
+  shown.play = { ...PLAY, ...options.panel, people: options.people ?? 1 }; show.view({ ...shown.play, step: options.step ?? 'play' })
   return show.isReady()
 }
 const jpeg = (type, quality) => show.stage.canvas.toDataURL(type, quality).split(',')[1]
 // Runs on from where it was to `ms`, sixty pictures a second, drawing only the last ones, and gives back the picture.
 // `end: [when, delivered]` lets the run stop there, with the lantern delivered or out.
 window.until = (ms, options = {}) => { runTo(ms, options); return jpeg(options.type ?? 'image/png', 0.96) }
-const runTo = (ms, { clean = false, people = 1, only = null, quiet = 40, end = null } = {}) => {
+const runTo = (ms, { clean = false, people = 1, only = null, quiet = 40, end = null, step = null } = {}) => {
   if (tape) end = [tape.end, null]
   while (showed < ms - 0.01) {
     const next = Math.min(ms, showed + 1000 / 60)
+    if (step) { show.stage.skip = ms - next > quiet; show.draw({ at: next, ms: 0, mix: 0 }); showed = next; continue } // The title, or looking for a place.
     if (end && next >= end[0]) {
       if (showed < end[0]) show.view({ ...shown.play, step: 'rest', result: tape?.result ?? { runners: [{ delivered: end[1], health: 1, score: 1840, distance: 150, streak: 6, sparks: 2, endedAt: end[0] }] } })
       show.stage.skip = ms - next > quiet
@@ -161,7 +162,7 @@ window.time = (from, to) => {
   }
   showed = to
   const sorted = [...list].sort((a, b) => a - b), at = share => +sorted[Math.floor((sorted.length - 1) * share)].toFixed(2)
-  return { pictures: list.length, median: at(0.5), p95: at(0.95), p99: at(0.99), worst: at(1), worstAfterFirstSecond: +Math.max(...list.slice(60)).toFixed(2) }
+  return { pictures: list.length, median: at(0.5), p95: at(0.95), p99: at(0.99), worst: at(1), slow: list.map((one, i) => [Math.round(from + i * 1000 / 60), +one.toFixed(1)]).sort((a, b) => b[1] - a[1]).slice(0, 4).map(one => one.join(': ')).join(', '), worstAfterFirstSecond: +Math.max(...list.slice(60)).toFixed(2) }
 }
 // The same without waiting after each: what one picture costs when the chip is kept busy, as at sixty a second it is not.
 window.flow = (from, to) => {

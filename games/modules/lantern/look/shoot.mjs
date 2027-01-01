@@ -58,8 +58,9 @@ async function run({ page }, [job, ...rest]) {
     for (const [name, from] of [['pier', 4000], ['grove', 20000], ['storm', 34200], ['wave', 38000], ['wave two lanes', 40000], ['after', 45000], ['tower', 54000], ['gate', 58000], ['finish', 63000]].filter(([name]) => !o.only || o.only.includes(name))) { // "only":["storm","wave"]
       await page.run(`open2(${JSON.stringify({ ...o, from: from - 400 })})`); await page.run(`flow(${from - 400}, ${from})`)
       const list = []; for (let k = 0; k < 3; k++) list.push(await page.run(`flow(${from}, ${from + 1000})`))
+      if (o.fine) { const parts = []; for (let at = from + 1000; at < from + 2000; at += 100) { const three = []; for (let k = 0; k < 5; k++) three.push(await page.run(`flow(${at}, ${at + 100})`)); parts.push(three.sort((a, b) => a - b)[2]) } console.log('  per tenth of a second', parts.join(' ')) } // Is one picture really dearer, or did the chip just doze off?
       const each = await page.run(`time(${from + 1000}, ${from + 2000})`), stats = await page.run('stats()')
-      console.log(name.padEnd(15), 'busy', list.join(' '), ' waited for: median', each.median, 'worst', each.worst, ' calls', stats.batch[0], 'triangles', (stats.batch[1] / 1e6).toFixed(2) + 'M', 'load', stats.look.loadMs)
+      console.log(name.padEnd(15), 'busy', list.join(' '), ' waited for: median', each.median, '95 %', each.p95, 'worst', each.worst, ` (${each.slow})`, ' calls', stats.batch[0], 'triangles', (stats.batch[1] / 1e6).toFixed(2) + 'M', 'load', stats.look.loadMs)
     }
   }
   if (job === 'time') {

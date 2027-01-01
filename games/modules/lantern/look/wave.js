@@ -98,7 +98,7 @@ export class Wave {
           vec3 white = uFoam * mix( vec3( 0.34, 0.50, 0.58 ), vec3( 0.98, 0.98, 0.94 ), clamp( mix( 0.55, smoothstep( -0.35, 0.80, lump ) * ( 0.90 + 0.10 * seam ), solid ) + 0.18 * n.y + behind * 0.10 - 0.35 * hollow * ( 1.0 - lip ) - 0.25 * foot, 0.0, 1.0 ) );
           c = mix( c, white, foam );
           c += vec3( 0.50, 0.58, 0.80 ) * uBolt.w * ( 0.12 + 0.50 * foam + 0.35 * glass );
-          float gold = uSurge.w * smoothstep( 70.0, 4.0, length( vSpot - cameraPosition ) ); c = mix( c, c * vec3( 1.25, 0.86, 0.46 ), min( gold, 1.0 ) ) + vec3( 1.5, 0.70, 0.18 ) * gold * ( 0.10 + 0.12 * foam + 0.55 * glass + 0.18 * edge );
+          float gold = uSurge.w * smoothstep( 70.0, 4.0, length( vSpot - cameraPosition ) ); float lum = dot( c, vec3( 0.25, 0.60, 0.15 ) ); c = mix( c, mix( vec3( 0.30, 0.060, 0.030 ), vec3( 1.75, 0.80, 0.20 ), smoothstep( 0.05, 0.85, lum ) ), 0.80 * min( gold, 1.0 ) ) + vec3( 1.5, 0.52, 0.10 ) * gold * ( 0.42 * glass + 0.14 * edge );
           gl_FragColor = vec4( airy( c, vSpot, 0.72 ), 1.0 );
         }` }))
     // --- What washes over the boards.
@@ -128,7 +128,7 @@ export class Wave {
           vec3 c = mix( water, sky, 0.20 + 0.45 * edge );
           float foam = max( rim, lace * 0.80 );
           c = mix( c, uFoam * mix( vec3( 0.50, 0.66, 0.72 ), vec3( 0.95 ), clamp( mix( 0.75, 1.15 - puffs.x * 1.1, rim ), 0.0, 1.0 ) ), foam );
-          c += uFoam * uBolt.w * 0.30 * foam + vec3( 1.5, 0.75, 0.25 ) * uSurge.w * 0.35;
+          c += uFoam * uBolt.w * 0.30 * foam; c = mix( c, dot( c, vec3( 0.33 ) ) * vec3( 1.8, 0.86, 0.24 ), 0.8 * min( uSurge.w, 1.0 ) );
           float solid = max( foam * 0.96, band * 0.66 );
           gl_FragColor = vec4( airy( c, vSpot, 0.6 ), solid * smoothstep( 0.0, 0.25, vIn.z ) );
         }` }))
@@ -179,7 +179,7 @@ export class Wave {
           }
           float a = smoothstep( 0.0, 0.16, deep ) * vIn.y; if ( a < 0.02 ) discard;
           vec3 tone = uFoam * mix( vec3( 0.42, 0.62, 0.70 ), vec3( 1.02, 1.00, 0.96 ), smoothstep( -0.45, 0.55, shade ) );
-          tone += uFoam * uBolt.w * 0.30 + vec3( 1.5, 0.70, 0.18 ) * uSurge.w * 0.45;
+          tone += uFoam * uBolt.w * 0.30; tone = mix( tone, dot( tone, vec3( 0.33 ) ) * vec3( 1.75, 0.86, 0.26 ), 0.80 * min( uSurge.w, 1.0 ) );
           gl_FragColor = vec4( airy( tone, vSpot, 0.7 ), a * 0.94 );
         }` }))
     this.foam.renderOrder = 5

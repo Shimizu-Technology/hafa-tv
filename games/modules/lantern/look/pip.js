@@ -93,12 +93,31 @@ function idling(time) {
     ears: [0.04, 0.05 + 0.02 * breath, 0.04, 0.05 + 0.02 * breath], tail: [0.55, 0.55 * Math.sin(time * 2.4)] })
 }
 
-function dancing(time) { // 120 beats a minute: hop left, hop right, both arms, turn round.
-  const beat = time * 2, side = Math.sin(beat * Math.PI), hop = Math.abs(Math.cos(beat * Math.PI)), up = 0.5 + 0.5 * side
-  return { hop: 0.14 * hop ** 1.3, pose: P({ hip: [0.06 * side, -0.06 + 0.05 * hop, 0], hipTurn: [0, 0.25 * side, 0.18 * side], spine: [-0.05, -0.12 * side, -0.16 * side], chest: [-0.08, -0.15 * side, -0.14 * side],
-    head: [-0.10 + 0.14 * (1 - hop), 0.15 * side, 0.20 * side], footL: [0.15, 0.10 + 0.20 * Math.max(0, side) ** 1.5, 0.04 + 0.12 * Math.max(0, side), -0.2 * Math.max(0, side)], footR: [0.15, 0.10 + 0.20 * Math.max(0, -side) ** 1.5, 0.04 + 0.12 * Math.max(0, -side), -0.2 * Math.max(0, -side)],
-    armL: [0.55, mix(0.25, 0.85, up), 0.28], foreL: [0.25 - 0.4 * side, 0.95, 0.15], armR: [0.50, mix(0.85, 0.45, up), 0.28], foreR: [0.20 + 0.35 * side, 0.95, 0.15],
-    ears: [0.05 - 0.2 * hop, 0.15 + 0.15 * side, 0.05 - 0.2 * hop, 0.15 - 0.15 * side], tail: [0.9, 1.1 * side] }) }
+// The dance at the finish, 120 beats a minute. Arms go out wide and a little back, never in front of the face.
+const WIDE = { armL: [0.86, 0.50, -0.10], foreL: [0.50, 0.86, -0.02], armR: [0.86, 0.50, -0.10], foreR: [0.50, 0.86, -0.02] }
+const JUMP = P({ ...WIDE, hip: [0, 0.03, 0], hipTurn: [-0.10, 0, 0], spine: [-0.10, 0, 0], chest: [-0.12, 0, 0], head: [-0.06, 0, 0], footL: [0.24, 0.36, -0.20, 1.0], footR: [0.24, 0.36, -0.20, 1.0], ears: [0.3, 0.4, 0.3, 0.4], tail: [0.9, 0.3] })
+const CROUCH = P({ hip: [0, -0.17, 0], hipTurn: [0.20, 0, 0], spine: [0.10, 0, 0], chest: [0.08, 0, 0], head: [-0.26, 0, 0], footL: [0.17, 0.10, 0.04, 0], footR: [0.17, 0.10, -0.02, 0], armL: [0.80, -0.60, -0.30], foreL: [0.62, -0.45, 0.2], armR: [0.80, -0.60, -0.30], foreR: [0.62, -0.45, 0.2], ears: [-0.3, 0.3, -0.3, 0.3], tail: [0.5, 0] })
+const lifted = (k, x) => [x, 0.10 + 0.24 * Math.max(0, k) ** 1.4, 0.03 + 0.13 * Math.max(0, k), -0.25 * Math.max(0, k)]
+const MOVES = [
+  // Two jumps for joy, both arms high.
+  [2, t => { const b = t % 1, air = Math.sin(Math.PI * clamp((b - 0.20) / 0.62)), pose = P({}); blend(pose, CROUCH, 1); blend(pose, JUMP, smooth(0.14, 0.30, b) * (1 - smooth(0.78, 0.92, b))); return { hop: 0.46 * air, pose, turn: 0 } }],
+  // From foot to foot, both arms wave the same way.
+  [2, t => { const side = Math.sin(t * TAU), hop = Math.abs(Math.cos(t * TAU)); return { hop: 0.11 * hop, turn: 0.22 * side, pose: P({ hip: [0.09 * side, -0.05 + 0.04 * hop, 0], hipTurn: [0, 0, 0.20 * side], spine: [-0.04, 0, -0.18 * side], chest: [-0.06, 0, -0.15 * side], head: [-0.03, 0, 0.24 * side],
+    footL: lifted(-side, 0.15), footR: lifted(side, 0.15), armL: [0.80, 0.25 + 0.45 * side, -0.05], foreL: [0.45 + 0.45 * side, 0.85, 0], armR: [0.80, 0.25 - 0.45 * side, -0.05], foreR: [0.45 - 0.45 * side, 0.85, 0], ears: [0.1, 0.3 + 0.3 * side, 0.1, 0.3 - 0.3 * side], tail: [0.9, 1.2 * side] }) } }],
+  // Once round on tiptoe, arms out like wings.
+  [1, t => { const k = smooth(0, 1, t), lift = Math.sin(Math.PI * t); return { hop: 0.20 * lift, turn: TAU * k, pose: P({ hip: [0, 0.02, 0], spine: [-0.06, 0, 0], chest: [-0.06, 0, 0], head: [-0.04, 0.2 * lift, 0], footL: [0.09, 0.14, 0.02, 0.5], footR: [0.12, 0.14 + 0.28 * lift, -0.16, 1.2], armL: [0.98, 0.15, -0.05], foreL: [0.90, 0.42, 0], armR: [0.98, 0.15, -0.05], foreR: [0.90, 0.42, 0], ears: [0, 0.5 + 0.5 * lift, 0, 0.5 + 0.5 * lift], tail: [0.9, -1.2 * lift] }) } }],
+  // One paw on the hip, the other points at the tower and down again, twice on each side.
+  [3, t => { const beat = t * 2, turned = smooth(1.35, 1.65, t), down = 0.5 - 0.5 * Math.cos(beat * TAU), pop = Math.abs(Math.sin(beat * Math.PI)), high = { arm: [0.86, 0.72 - 1.05 * down, -0.08], fore: [0.62 - 0.55 * down, 0.80 - 1.0 * down, 0.02 + 0.35 * down] }, hip = { arm: [0.92, -0.42, -0.22], fore: [-0.42, -0.72, 0.42] }
+    const way = 1 - 2 * turned, both = (a, b, k) => a.map((v, i) => mix(v, b[i], k)); return { hop: 0.035 * pop, turn: -0.20 * way, pose: P({ hip: [-0.07 * way, -0.07 + 0.05 * pop, 0], hipTurn: [0, 0, -0.16 * way], spine: [-0.03, 0, 0.12 * way], chest: [-0.06, 0, 0.14 * way], head: [-0.04 + 0.10 * down, 0.10 * way, -0.16 * way], footL: [0.19, 0.10, 0.06, 0], footR: [0.19, 0.10, 0.02, 0],
+      armL: both(high.arm, hip.arm, turned), foreL: both(high.fore, hip.fore, turned), armR: both(hip.arm, high.arm, turned), foreR: both(hip.fore, high.fore, turned), ears: [0.1 - 0.3 * pop, 0.25, 0.1 - 0.3 * pop, 0.25], tail: [0.9, 1.0 * Math.sin(beat * Math.PI)] }) } }],
+]
+const ROUND = MOVES.reduce((sum, one) => sum + one[0], 0)
+function dancing(time) {
+  let t = time % ROUND, i = 0
+  while (t >= MOVES[i][0]) { t -= MOVES[i][0]; i++ }
+  const now = MOVES[i][1](t), left = MOVES[i][0] - t
+  if (left < 0.16) { const next = MOVES[(i + 1) % MOVES.length][1](0), k = smooth(0.16, 0, left); blend(now.pose, next.pose, k); now.hop = mix(now.hop, next.hop, k); now.turn = now.turn > 3 ? now.turn : mix(now.turn, next.turn, k) }
+  return now
 }
 
 class Spring {
@@ -306,11 +325,11 @@ export class Pip {
     })
 
     // --- Place, turn, squash.
-    const turned2 = now.mood === 'run' ? Math.PI : now.mood === 'delivered' ? Math.PI * 2 + 0.30 : now.mood === 'lost' ? 0.55 + Math.PI * 0 : 0.35
+    const turned2 = now.mood === 'run' ? Math.PI : now.mood === 'delivered' ? Math.PI * 2 + 0.30 : now.mood === 'lost' ? 0.55 : now.facing ?? 0.35
     const wantLook = now.look ?? turned2
     this.looking.to(wantLook, now.mood === 'run' ? 6 : 1.9, 0.72, dt)
     if (this.snapLook) { this.looking.v = wantLook; this.looking.d = 0; this.snapLook = false }
-    this.turner.rotation.y = this.looking.v
+    this.turner.rotation.y = this.looking.v + (dance?.turn ?? 0)
     this.group.position.set(now.x, now.deck + now.hop + (dance ? dance.hop * smooth(0, 0.3, this.moodAt) : 0), 0)
     this.group.rotation.z = -lean * 0.30
     this.squash.scale.set(1 + squash * 0.42, 1 - squash * 0.72, 1 + squash * 0.42)

@@ -14,6 +14,8 @@ import { Wall, town } from './storm.js'
 import { Climb, bay, topOf } from './tower.js'
 import { Cut, HIGH, HighRoad } from './grove.js'
 import { LeafLight } from './leaflight.js'
+import { Signs } from './signs.js'
+import { Spots } from './spots.js'
 import { Finish } from './finish.js'
 import { Wave } from './wave.js'
 import { Weather } from './weather.js'
@@ -38,7 +40,7 @@ export function create(host, options = {}) {
   const gl = picture.renderer, scene = new Scene(), camera = new PerspectiveCamera(60, 1, 0.15, 3000)
   const grain = woodGrain()
   const wood = paint({ map: grain, fx: true, rim: 0.9, key: 'wood' }), boards = paint({ map: grain, fx: true, feet: true, rim: 0, key: 'boards' })
-  const grounds = [new Pier(World), new Cut(World), new Wall(World), new Climb(World), ...HIGH.map(one => new HighRoad(World, one))], leafLight = new LeafLight(grounds[1].shafts), hills = town(World), around = bay(World), finish = new Finish(topOf(World), { steady: options.steady })
+  const grounds = [new Pier(World), new Cut(World), new Wall(World), new Climb(World), ...HIGH.map(one => new HighRoad(World, one))], leafLight = new LeafLight(grounds[1].shafts), hills = town(World), around = bay(World), signs = new Signs({ steady: options.steady }), spots = new Spots(World), finish = new Finish(topOf(World), { steady: options.steady })
   const far = new Far(World, wood, { more: [...hills.molds, ...around.molds] }), sky = new Sky(), things = new Things(wood), wave = new Wave(), weather = new Weather({ steady: options.steady })
   const chunks = grounds.flatMap(one => [...one.molds.values()].map(each => ({ ...each, high: one instanceof HighRoad, far: one instanceof Cut ? 96 : 175 }))).flatMap(({ mold, deck, back, from, high, far }) => [[mold, wood, true], [deck, boards, false], [back, wood, false]].filter(([one]) => !one.empty).map(([one, material, whole]) => {
     const mesh = new Mesh(one.pour(), material)
@@ -56,12 +58,12 @@ export function create(host, options = {}) {
   Object.assign(sun.shadow.camera, { left: -27, right: 27, top: 11, bottom: -9, near: 1, far: 90 })
   const bits = new Bits(), body = makeBody()
   const runners = [0, 1].map(which => { const pip = new Pip(which, body), ribbon = new Ribbon(which ? '#4fe0d2' : '#ff9a3c'), place = new Group(); place.add(pip.group); place.visible = false; scene.add(place, ribbon.mesh); return { pip, ribbon, place, last: null, speed: 12, arms: 0 } })
-  scene.add(sky.mesh, sea.mesh, far.group, things.group, wave.group, weather.rain, leafLight.group, finish.group, bits.mesh, sun, sun.target)
+  scene.add(sky.mesh, sea.mesh, far.group, things.group, wave.group, weather.rain, leafLight.group, spots.group, finish.group, bits.mesh, sun, sun.target)
   grounds.forEach(one => one.molds.clear()); far.molds.length = 0
   light.uTop.value.set(...topOf(World)); const plaza = new Vector3(World.roadAt(913), World.grade(913), -913)
   const origin = new Vector3(), v = new Vector3(), sunAt = new Vector3(), snap = new Matrix4()
   const stats = { loadMs: 0, frames: 0, calls: 0, triangles: 0 }
-  let clock = 0, lastAt = null, first = true
+  let clock = 0, lastAt = null, first = true, finding = false, flag = null
 
   function happened(events, frame) {
     for (const event of events) {
@@ -91,6 +93,7 @@ export function create(host, options = {}) {
     bits.move(dt, runners.map(one => one.shift))
     if (api.stage.skip) return // The studio runs ahead without drawing.
     frame.views.forEach((view, index) => render(view, index, frame))
+    if (options.signs !== false) { signs.show({ frame, people: frame.views.length, still: !frame.ended && !frame.title && picture2.isStill, panel, runners, clock, finding, lostAt: i => runners[i].out === null || runners[i].out === undefined ? null : clock - runners[i].out }); signs.draw(gl) }
     stats.frames++; stats.calls = gl.info.render.calls; stats.triangles = gl.info.render.triangles; stats.cpuMs = performance.now() - started
     if (first) { first = false; stats.loadMs = Math.round(performance.now() - began) }
   }
@@ -117,8 +120,13 @@ export function create(host, options = {}) {
     weather.step(index, here, clock); wave.step(index, view.wave, dt); setMood(here)
     pip.blow = mood.storm
     pip.lantern.group.visible = mood !== 'delivered'
-    pip.update({ x: pose.x, deck: pose.deck, hop: pose.hop, speed: mood === 'run' ? Math.max(4, runner.speed) : 0, tuck: clamp(pose.dip / 0.29), knock: pose.knock, arms: arms && mood === 'run', mood, bright, face: options.face ?? (ember > 0.3 ? 'wonder' : undefined) }, dt)
-    if (fresh && mood !== 'run') { pip.snapLook = true; pip.update({ x: pose.x, deck: pose.deck, hop: 0, speed: 0, tuck: 0, knock: 9e3, mood, bright }, 1 / 60) }
+    pip.update({ x: pose.x, deck: pose.deck, hop: pose.hop, speed: mood === 'run' ? Math.max(4, runner.speed) : 0, tuck: clamp(pose.dip / 0.29), knock: pose.knock, arms: arms && mood === 'run', mood, bright, facing: frame.title ? -0.30 : undefined, face: options.face ?? (ember > 0.3 ? 'wonder' : undefined) }, dt)
+    if (fresh && mood !== 'run') { pip.snapLook = true; pip.update({ x: pose.x, deck: pose.deck, hop: 0, speed: 0, tuck: 0, knock: 9e3, mood, bright, facing: frame.title ? -0.30 : undefined }, 1 / 60) }
+    if (frame.title) { // Before the run both of them stand there, when two are playing.
+      const two = (panel.people ?? 1) > 1, other = runners[1]
+      if (two) { other.pip.blow = 0; other.pip.update({ x: pose.x + 1.55, deck: 0, hop: 0, speed: 0, tuck: 0, knock: 9e3, mood, bright, facing: -0.42 }, dt) }
+      other.waits = two
+    } else runners[1].waits = false
     for (const what of pip.events) {
       const foot = pip.feet[what === 'stepR' ? 1 : 0]
       if (what !== 'land') bits.puff(runner.origin.x + foot.x, runner.origin.y + pose.deck, runner.origin.z + foot.z, 2, { push: 0.5, size: 0.052, up: 0.7 })
@@ -137,18 +145,19 @@ export function create(host, options = {}) {
 
   function render(view, index, frame) {
     const runner = runners[index], { pip, place } = runner, people = frame.views.length, at = runner.origin, cam = view.camera
-    runners.forEach((one, i) => { one.place.visible = i === index })
+    runners.forEach((one, i) => { one.place.visible = i === index || one.waits; if (one.waits) one.place.position.copy(at) })
     place.position.copy(at)
     // At the finish the camera goes round Pip on the same path, but far enough away to show the whole dance.
     const show = frame.ended && frame.delivered && !view.actor?.ended ? smooth(0, 1250, frame.at - frame.endAt) : 0
     const since = frame.ended ? (frame.at - frame.endAt) / 1000 : null, rise = show * smooth(0.9, 7, since ?? 0) // Later it draws back slowly, and the bay comes in.
-    camera.position.set(at.x + mix(cam.x, Math.min(cam.x, 1.50), show) + 0.5 * rise, at.y + mix(cam.y, 1.22, show) + 0.70 * rise, at.z - cam.z * (1 + 0.22 * show) + 1.5 * rise)
+    camera.position.set(at.x + mix(cam.x, Math.min(cam.x, 1.50), show) + 0.5 * rise, at.y + mix(cam.y, 1.22, show) + 0.70 * rise, at.z - cam.z * (1 + 0.22 * show) + 1.0 * rise)
     camera.rotation.set(mix(-cam.pitch, 0.19, show) - 0.05 * rise, mix(-cam.yaw, 0.70, show), -(cam.roll ?? 0), 'YXZ')
+    if (frame.title) { const two = runners[1].waits; camera.position.set(at.x + view.pose.x - (two ? 0.95 : 1.35), at.y + 1.18, at.z + (two ? 4.1 : 3.4)); camera.rotation.set(0.015, 0, 0, 'YXZ') }
     // A lantern that went out: the eye comes close and stays low, beside Pip, and whatever was hit gets out of the way.
     const sad = runner.out === null || runner.out === undefined ? 0 : smooth(0.25, 1.5, clock - runner.out)
     if (sad > 0) {
-      const aside = people > 1 ? 0.75 : 1.15, turn = Math.atan2(aside, 3.0) + (people > 1 ? 0.02 : 0.20)
-      camera.position.set(mix(camera.position.x, at.x + view.pose.x + aside, sad), mix(camera.position.y, at.y + view.pose.deck + 1.02, sad), mix(camera.position.z, at.z + 3.0, sad))
+      const aside = people > 1 ? 0.75 : 1.15, turn = Math.atan2(aside, people > 1 ? 3.9 : 3.0) + (people > 1 ? 0.21 : 0.20), back = people > 1 ? 3.9 : 3.0
+      camera.position.set(mix(camera.position.x, at.x + view.pose.x + aside, sad), mix(camera.position.y, at.y + view.pose.deck + 1.02, sad), mix(camera.position.z, at.z + back, sad))
       camera.rotation.set(mix(camera.rotation.x, 0.02, sad), mix(camera.rotation.y, turn, sad), 0, 'YXZ')
     }
     const part = Math.floor(width / people)
@@ -165,9 +174,10 @@ export function create(host, options = {}) {
     for (const mesh of chunks) if (mesh.userData.whole && mesh.userData.far < 150) mesh.userData.from < here + 45 ? mesh.layers.enable(1) : mesh.layers.disable(1) // In the wood only what is near is seen in the water.
     far.move(clock, here)
     light.uKindle.value.x = here + (frame.ended ? 60 : 27); finish.show(index, runner.out === null ? since : clock - runner.out, frame.delivered && runner.out === null, v.copy(pip.lampAt).add(at), plaza, frame.delivered ? since : null)
+    spots.show(frame.title ? 1 + Number(runners[1].waits) : 0, flag, at, here, clock, view.pose.x)
     const obstacles = sad > 0 ? view.obstacles.map(one => one.z < 3 && one.z > -6 ? { ...one, y: one.y - 5 * sad } : one) : view.obstacles
     things.show(obstacles, view.pickups, at, clock, v.copy(pip.lampAt).add(at).clone(), view.pose.x)
-    const lamp = light.uLamps.value[index]; lamp.set(lamp.x + at.x, lamp.y + at.y, lamp.z + at.z, lamp.w); if (people === 1) light.uLamps.value[1].set(0, -99, 0, 0)
+    const lamp = light.uLamps.value[index]; lamp.set(lamp.x + at.x, lamp.y + at.y, lamp.z + at.z, lamp.w); if (people === 1) { const two = light.uLamps.value[1]; if (runners[1].waits) two.set(two.x + at.x, two.y + at.y, two.z + at.z, two.w); else two.set(0, -99, 0, 0) }
     pip.feet.forEach((foot, k) => { const up = foot.y - view.pose.deck; light.uFeet.value[k].set(at.x + foot.x, at.y + view.pose.deck, at.z + foot.z, 0.15 + clamp(up) * 0.25) })
     light.uFeet.value[2].set(at.x + pip.waist.x, at.y + view.pose.deck, at.z + pip.waist.z, 0.42 + view.pose.hop * 0.12)
     const ahead = isRunning(frame, runner) ? obstacles.find(one => (one.kind === 'wall' || one.kind === 'barrel') && one.state === 'approaching' && one.z > 0.3 && one.z < 17 && Math.abs(one.x - view.road.sample(one.z).x - view.pose.x) < 0.9) : null
@@ -213,7 +223,12 @@ export function create(host, options = {}) {
 
   const api = {
     isReady: () => valid,
-    view(next) { play.view(next); panel = next; mount.hidden = !valid || !['ready', 'play', 'rest'].includes(next.step) },
+    // While the players look for their places the title stands there with another word.
+    view(next) {
+      finding = next.step === 'meet' || next.step === 'camera'; panel = next
+      if (next.step !== 'rest') flag = next.bestDistance > 0 ? next.bestDistance : null // A new best only moves the flag for the next run.
+      play.view(finding ? { ...next, step: 'ready' } : next); mount.hidden = !valid || !(finding || ['ready', 'play', 'rest'].includes(next.step))
+    },
     intent: (codes, at, ages) => play.intent(codes, at, ages),
     draw,
     metrics: () => ({ ...play.metrics(), tier: 3, batch: [stats.calls, stats.triangles], look: { ...stats, memory: { ...gl.info.memory }, programs: gl.info.programs?.length } }),
@@ -222,7 +237,7 @@ export function create(host, options = {}) {
       canvas.removeEventListener('webglcontextlost', lost, false)
       valid = false
       for (const mesh of chunks) mesh.geometry.dispose()
-      for (const one of [far, sky, sea, things, wave, weather, leafLight, finish, bits, ...runners.map(one => one.ribbon)]) one.close()
+      for (const one of [far, sky, sea, things, wave, weather, leafLight, finish, signs, spots, bits, ...runners.map(one => one.ribbon)]) one.close()
       for (const one of [wood, boards, grain, body, ...runners.map(one => one.pip.mesh.material)]) one.dispose()
       sun.dispose(); picture.close(); mount.remove(); void panel
     },
