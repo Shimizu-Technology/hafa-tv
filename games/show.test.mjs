@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { spawn } from 'node:child_process'
-import { accessSync, existsSync, mkdtempSync, mkdirSync, readdirSync, rmSync } from 'node:fs'
+import { accessSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
 import { networkInterfaces, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -340,6 +340,14 @@ test('a server draws nothing unless it is told how high, and that is 1080 or 720
 // What a household does, with the real Chrome of this Mac. The tests on Linux have neither Chrome there nor Metal.
 const hasChrome = (() => { try { accessSync(CHROME); return process.platform === 'darwin' } catch { return false } })()
 test('when the server is killed, its Chrome ends too, and the next start takes the profile', { skip: !hasChrome, timeout: 50_000 }, async t => {
+  // A folder of its own: any other server that starts in the same one meanwhile takes the profile too.
+  const before = process.env.TMPDIR, own = mkdtempSync(join(tmpdir(), 'p-'))
+  process.env.TMPDIR = own
+  t.after(() => {
+    if (before === undefined) delete process.env.TMPDIR
+    else process.env.TMPDIR = before
+    rmSync(own, { recursive: true, force: true })
+  })
   const script = `import { launchStageChrome } from ${JSON.stringify(new URL('./stage-chrome.mjs', import.meta.url).href)}
     const { child } = await launchStageChrome({ renders: false }); console.log(child.pid); setInterval(() => {}, 1000)`
   const server = spawn(process.execPath, ['--input-type=module', '-e', script], { stdio: ['ignore', 'pipe', 'inherit'] })

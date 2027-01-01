@@ -603,8 +603,7 @@ export function createRoomHub({
     return room.view({ role: 'player', tokenHash }, time)
   }
 
-  function dispatch(command) {
-    const time = now()
+  function dispatch(command, time = now()) {
     processOverdue(time)
     if (!room || room.getState().status === 'closed') {
       schedule()
@@ -1138,10 +1137,13 @@ export function createRoomHub({
   // open they come in there, and otherwise they're in for the next one.
 
   const isOpen = () => room !== null && room.getState().status !== 'closed'
-  // A game that's over by now gives its medal first. What the room hears after this is about the same moment.
+  // A game that's over by now gives its medal first. What the room hears after this is about the same moment, so it's told
+  // with the same time: one that ends in between gives its medal after that, and not into a list from before it.
   function catchUp() {
-    processOverdue(now())
+    const time = now()
+    processOverdue(time)
     schedule()
+    return time
   }
   const ofPeople = people && {
     state() {
@@ -1155,15 +1157,15 @@ export function createRoomHub({
       }
     },
     countMedals(on) {
-      catchUp()
+      const time = catchUp()
       const result = people.countMedals(on)
-      if (result.ok && isOpen()) dispatch({ type: 'people', people: people.list(), medals: people.medals() })
+      if (result.ok && isOpen()) dispatch({ type: 'people', people: people.list(), medals: people.medals() }, time)
       return result.ok ? { ok: true, status: 200, reply: {} } : refusedChange(result.code)
     },
     edit(what, { person, ...rest }) {
-      catchUp()
+      const time = catchUp()
       const result = what === 'add' ? people.add(rest) : what === 'change' ? people.change(person, rest) : people.remove(person)
-      if (result.ok && isOpen()) dispatch({ type: 'people', people: people.list(), medals: people.medals() })
+      if (result.ok && isOpen()) dispatch({ type: 'people', people: people.list(), medals: people.medals() }, time)
       // Whoever was just written down is here.
       if (result.ok && what === 'add') ofPeople.come(result.person)
       return result.ok ? { ok: true, status: 200, reply: {} } : refusedChange(result.code)
