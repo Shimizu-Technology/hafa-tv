@@ -868,7 +868,7 @@ test('what each game is played with, by how many and its picture come from the g
     catalog: ['coconut', 'match', 'sumo', 'kites', 'broken'].map(id => [id, 'Game ' + id, 'everyone', phones.min, phones.max, phones.options]),
     // The same picture as here, an older game without one there, another picture, a new game, and one that isn't a plain drawing.
     shelf: [
-      about('coconut', icons.get('coconut')), about('match', null, { alone: false, later: 'more to say' }), about('sumo', drawing),
+      about('coconut', icons.get('coconut'), { goal: 'Crack the coconuts!' }), about('match', null, { alone: false, later: 'more to say' }), about('sumo', drawing),
       about('kites', drawing, { uses: 'camera', count: '1 or 2', plays: '1 or 2 at a time' }), about('broken', drawing + '<script/>')
     ],
     pictures: { sumo: drawing, kites: drawing, broken: drawing + '<script/>' }
@@ -897,7 +897,7 @@ test('what each game is played with, by how many and its picture come from the g
     assert.fail('never came: ' + what)
   }
   const first = await lookFor('what it says about each game', games => games.coconut.uses)
-  assert.deepEqual(first.coconut, { id: 'coconut', title: 'Game coconut', group: 'everyone', min: 1, max: 8, ok: false, why: 'players', uses: 'phones', plays: '1 to 8 players', alone: true, picture: '/game-icons/coconut.svg' })
+  assert.deepEqual(first.coconut, { id: 'coconut', title: 'Game coconut', group: 'everyone', min: 1, max: 8, ok: false, why: 'players', uses: 'phones', plays: '1 to 8 players', alone: true, goal: 'Crack the coconuts!', again: false, picture: '/game-icons/coconut.svg' })
   assert.deepEqual([first.match.picture, first.match.alone, first.kites.uses, first.kites.plays], ['/game-icons/match.svg', false, 'camera', '1 or 2 at a time'])
 
   // The new pictures are on their way. A drawing that isn't plain never gets to a page.
@@ -916,6 +916,14 @@ test('what each game is played with, by how many and its picture come from the g
   srvOptions.shelf[3].plays = '1 to 6, take turns'
   await lookFor('the next shelf', ({ kites }) => kites.plays === '1 to 6, take turns')
   assert.deepEqual(['/shelf', '/picture/kites'].map(asked), [2, 1])
+  assert.deepEqual([(await look()).kites.goal, (await look()).kites.again], ['', false], 'an older game server says neither')
+
+  // Kites has begun, so it comes first now. Nobody waits a minute for the words above it.
+  srvOptions.shelf[3].again = true
+  srv.games.list.unshift(...srv.games.list.splice(3, 1))
+  const again = await lookFor('the next shelf, at once', ({ kites }) => kites.again)
+  assert.equal(Object.keys(again)[0], 'kites')
+  assert.equal(asked('/shelf'), 3)
 })
 
 // A client alone, on a game server with these games on its shelf. `later()` is when it asks about them again.

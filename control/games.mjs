@@ -156,10 +156,10 @@ export function parseGameState(value) {
 export function parseShelf(value) {
   must(value && typeof value === 'object', 'shelf')
   return new Map(parseList(value.games, MAX_GAMES, 'shelf', item => item.id, item => {
-    const { id, uses, plays, alone, picture } = item ?? {}
-    must(matches(id, WORD) && ['camera', 'phones'].includes(uses) && typeof alone === 'boolean', 'shelf')
+    const { id, uses, plays, alone, picture, goal = '', again = false } = item ?? {} // The last two: not from an older one.
+    must(matches(id, WORD) && ['camera', 'phones'].includes(uses) && typeof alone === 'boolean' && typeof again === 'boolean', 'shelf')
     must(picture === null || matches(picture, PICTURE_MARK), 'shelf')
-    return { id, uses, plays: parseLabel(plays, 'shelf'), alone, picture }
+    return { id, uses, plays: parseLabel(plays, 'shelf'), alone, picture, goal: goal === '' ? '' : parseLabel(goal, 'shelf'), again }
   }).map(({ id, ...about }) => [id, about]))
 }
 
@@ -486,6 +486,7 @@ export function createGamesClient(config = {}, {
   let shelf = null // What the game server says about each game. An older one says nothing.
   let askShelfAt = -Infinity
   let learning = false
+  let order = null // Of the games, as the state had them last.
   const pictures = new Map() // game -> svg: only what the shelf names now and this server doesn't have itself.
 
   const isOwn = (id, mark) => icons.has(id) && markOf(icons.get(id)) === mark
@@ -552,6 +553,10 @@ export function createGamesClient(config = {}, {
       try {
         const state = await callSocket('GET', '/state', undefined, { lane: 'state' })
         outdated = false
+        const ids = state.games.map(({ id }) => id).join()
+        if (order !== null && ids !== order) askShelfAt = -Infinity // A game began, so what comes first is another one.
+        order = ids
+        void learnShelf()
         if (state.room || !passes) seats = await readSeats(seats)
         await lookNow()
         return state

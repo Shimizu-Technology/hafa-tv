@@ -127,7 +127,8 @@
 //   - Joined player view includes `setup: { game, title, icon, uses, plays, ok, why, packKind, needed, crown }`: the chosen
 //     game, and who can change it (`crown: { id, name, avatar }`). For the crown also `little`, plus `games`
 //     and the chosen game's `options` in the lobby and the results.
-//   - Each of `games` has its `icon` and what shelf.mjs says about it: `uses`, `count`, `plays` and `alone`.
+//   - Each of `games` has its `icon` and what shelf.mjs says about it: `uses`, `count`, `plays`, `alone` and
+//     `goal`, and `again` when this house played it last or most.
 //   - `people` is everybody of the house, for the TV and the phones at home between two games, with `last` for whoever
 //     played last time. In `players`, `person` says who of them that is, and `phone: false` that they have none.
 //   - `before` is the screen before the chosen game: { game, title, goal, icon, pictures, choices, camera, turns, sides?,
@@ -165,7 +166,7 @@ import { backToLobby, goOn, howTo, isHowTo, showHowTo } from './how-to.mjs'
 import { computeStandings } from './scoring.mjs'
 import { createGames } from './registry.mjs'
 import { changeSettings, readSettings, shownOptions } from './settings.mjs'
-import { byPlace, factsOf } from './shelf.mjs'
+import { againOf, byPlace, factsOf, playedOnce } from './shelf.mjs'
 import { isAgainstWords } from './rivals.mjs'
 import { endGameToResults, newStage } from './stages.mjs'
 import {
@@ -393,9 +394,12 @@ function missingFor(game, { packs, players, noPhone = [], remotes = [], photos, 
   return { why: here < min ? 'players' : null }
 }
 
-// Every game with whether it can start now, and if not, what is missing. In the order every screen shows them.
-export function gameList({ games, packs, players, noPhone, remotes, photos = [], far, house }) {
-  return [...games.values()].sort(byPlace).map(game => {
+// Every game with whether it can start now, and if not, what is missing. In the order every screen shows them: what this
+// house plays comes first.
+export function gameList({ games, packs, players, noPhone, remotes, photos = [], far, house, played }) {
+  const again = againOf(played, games)
+  const others = [...games.values()].filter(({ id }) => !again.includes(id)).sort(byPlace)
+  return [...again.map(id => games.get(id)), ...others].map(game => {
     const { id, title, group, min } = game
     const missing = missingFor(game, { packs, players, noPhone, remotes, photos, far, house })
     return { id, title, group, min, max: MAX_SEATS, ok: missing.why === null, ...missing }
@@ -404,8 +408,12 @@ export function gameList({ games, packs, players, noPhone, remotes, photos = [],
 
 // The same list for the pages, with each game's picture and what the shelf says about it.
 const iconOf = ({ id, manifest }) => (manifest ? `/games/${id}/${manifest.icon}` : null)
-const gamesWithIcons = state => gameList(state).map(game =>
-  ({ ...game, icon: iconOf(state.games.get(game.id)), ...factsOf(state.games.get(game.id), MAX_SEATS) }))
+function gamesWithIcons(state) {
+  const again = againOf(state.played, state.games)
+  return gameList(state).map(game => ({
+    ...game, icon: iconOf(state.games.get(game.id)), ...factsOf(state.games.get(game.id), MAX_SEATS), ...(again.includes(game.id) ? { again: true } : {}),
+  }))
+}
 
 const chosenGame = state => state.games.get(state.settings.chosen)
 const packOf = (state, gameId) => state.packs.get(state.settings.options[gameId].pack) ?? null
@@ -656,6 +664,9 @@ function startGame(state, by, now, random, events, { known = false } = {}) {
     ? showHowTo(ready, game, options, clockOf(state, now), state.howToMs, events)
     : game.start(ready, options, clockOf(state, now), random, events, first ? Math.min(READ_MS, state.howToMs) : 0)
   if (hasPeople(state)) events.push({ type: 'who-changed', played: true })
+  if (state.played) events.push({ type: 'game-began', game: game.id })
+  const played = state.played && playedOnce(state.played, game.id)
+  const began = { ...next, played }
   return {
     ok: true,
     status: 200,
@@ -665,7 +676,7 @@ function startGame(state, by, now, random, events, { known = false } = {}) {
       stage: currentStageName(next),
       stageNumber: next.stageNumber,
     },
-    state: game.inFront ? { ...next, beganWith: (state.beganWith + goOnBy(state, game)) % 840 } : next, // 840: for 1 to 8 people.
+    state: game.inFront ? { ...began, beganWith: (state.beganWith + goOnBy(state, game)) % 840 } : began, // 840: for 1 to 8 people.
     events,
   }
 }
@@ -829,7 +840,7 @@ function skipRound(state, by, notNowCode, now, random, events) {
   return { ok: true, status: 200, reply: { skipped: true, stageNumber: next.stageNumber }, state: next, events }
 }
 
-export function createRoomState({ now, random, packs: rawPacks, avatars = DEFAULT_AVATARS, settings, modules = [], id = 'room', used = {}, photos = [], year, howToMs = 0, nobodyMs = NOBODY_MS, people = [], tonight = [], lastPlayed = [], medals = null }) {
+export function createRoomState({ now, random, packs: rawPacks, avatars = DEFAULT_AVATARS, settings, modules = [], id = 'room', used = {}, photos = [], year, howToMs = 0, nobodyMs = NOBODY_MS, people = [], tonight = [], lastPlayed = [], medals = null, played = null }) {
   assertNow(now)
   const packsResult = validatePacks(rawPacks)
   if (!packsResult.ok) {
@@ -860,6 +871,7 @@ export function createRoomState({ now, random, packs: rawPacks, avatars = DEFAUL
     remotes: [],
     people, // Of the house: [{ person, name, avatar, colorSlot, little }].
     lastPlayed, // Who of them played last time.
+    played, // What this house plays, as in shelf.mjs. null: nobody keeps it.
     medals, // How many games each of them has won tonight, { h0: 2 }. null: nobody counts.
     before: false, // The screen before the chosen game is open.
     beganWith: 0, // So not always the same people begin.

@@ -7,10 +7,13 @@
 // Who is in tonight is here too, because a room closes whenever the TV goes back to the photos and the evening goes on.
 // After EVENING_MS without a change nobody is in any more: whoever played last is then offered first, and not put in.
 // A guest is a place as well, `g0` to `g7`, and nothing else is kept of them.
+//
+// And which games this house plays, so that they come first on every list (`againOf` in shelf.mjs).
 
 import { chmodSync, constants, linkSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
 import { DEFAULT_AVATARS, validateName } from './packs.mjs'
+import { playedOnce } from './shelf.mjs'
 
 export const MAX_PEOPLE = 12
 export const MAX_GUESTS = 8
@@ -33,7 +36,9 @@ function personFrom({ person, name, avatar, colorSlot, little } = {}) {
 }
 
 const MOST_KEPT = 9
-const EMPTY = { people: [], tonight: { at: 0, in: [], won: {} }, last: [], medals: true }
+const GAME = /^[a-z0-9-]{1,32}$/
+const MOST_GAMES = 64
+const EMPTY = { people: [], tonight: { at: 0, in: [], won: {} }, last: [], medals: true, played: {} }
 
 // Without a folder they last as long as the server does.
 export function createPeopleFile(dir, report = () => {}) {
@@ -59,13 +64,18 @@ export function createPeopleFile(dir, report = () => {}) {
     read() {
       try {
         const bytes = readFileSync(path, { flag: constants.O_RDONLY | constants.O_NOFOLLOW })
-        const { v, people, tonight, last, medals } = bytes.length > MOST_BYTES ? {} : JSON.parse(bytes.toString('utf8'))
+        const { v, people, tonight, last, medals, played } = bytes.length > MOST_BYTES ? {} : JSON.parse(bytes.toString('utf8'))
         const read = people?.map(personFrom)
         const isRight = v === 1 && read.every(Boolean) && new Set(read.map(({ person }) => person)).size === read.length &&
           Number.isFinite(tonight.at) && [...tonight.in, ...last].every(isPlace)
         if (!isRight) throw new Error('not people')
         const won = Object.entries(tonight.won ?? {}).filter(([person, count]) => PEOPLE.includes(person) && Number.isInteger(count) && count > 0)
-        return { people: read, tonight: { at: tonight.at, in: tonight.in, won: Object.fromEntries(won) }, last, medals: medals !== false }
+        const isCount = n => Number.isSafeInteger(n) && n > 0
+        const games = Object.entries(played ?? {}).filter(([id, often]) => GAME.test(id) && Array.isArray(often) && often.length === 2 && often.every(isCount))
+        return {
+          people: read, tonight: { at: tonight.at, in: tonight.in, won: Object.fromEntries(won) }, last, medals: medals !== false,
+          played: Object.fromEntries(games.slice(0, MOST_GAMES)),
+        }
       } catch (error) {
         if (error?.code !== 'ENOENT') keepBeside()
         return EMPTY
@@ -125,6 +135,10 @@ export function createPeople({ file = createPeopleFile(null), now = Date.now } =
         ...(played ? { last: places.filter(id => PEOPLE.includes(id)) } : {}),
       })
     },
+
+    // What this house plays, as in shelf.mjs, and that a game has just begun.
+    played: () => all.played,
+    plays(game) { keep({ played: playedOnce(all.played, game) }) },
 
     // How many games everybody has won tonight, { h0: 2 }, and null for a house that doesn't count.
     medals: () => (all.medals ? wonTonight() : null),

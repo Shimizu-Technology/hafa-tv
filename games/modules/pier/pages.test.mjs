@@ -91,7 +91,7 @@ test('by thumb on real pages: one button, the pad and Jump on the smallest phone
   await phone.until(pressUntil('Run again', `document.querySelector('.pier-jump')`), 'and then it can be pressed')
   await until(() => state()?.step === 'run' && state().run === 2, 'the second run')
   while (room().status === 'playing') skip()
-  await tv.until(says('Results'))
+  await tv.until(`document.getElementById('stage').dataset.screen === 'results'`)
   for (const page of [tv, phone]) assert.deepEqual(await page.run('wrong'), [])
 })
 

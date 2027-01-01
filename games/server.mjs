@@ -289,6 +289,7 @@ export async function startGames(config, {
         tonight: people.tonight(),
         lastPlayed: people.last(),
         medals: people.medals(),
+        played: people.played(),
         howToMs,
         nobodyMs,
         onProblem: (id, error) => report(`gamesModuleProblem:${id}:${whereItBroke(error)}`),

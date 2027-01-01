@@ -768,7 +768,7 @@ test('control socket end-to-end: settings across rooms, restart resets, simultan
   const { data: { games: shelf } } = await controlRequest(sock, 'GET', '/shelf')
   assert.deepEqual(shelf.map(game => game.id).sort(), s0.data.games.map(game => game.id).sort())
   assert.equal(shelf[0].id, 'mix')
-  assert.deepEqual({ ...shelf[0], picture: null }, { id: 'mix', uses: 'camera', count: '1 or 2', plays: '1 or 2 at a time', alone: true, picture: null })
+  assert.deepEqual({ ...shelf[0], picture: null }, { id: 'mix', uses: 'camera', count: '1 or 2', plays: '1 or 2 at a time', alone: true, goal: 'Copy the move and keep your coconuts!', again: false, picture: null })
   for (const { id, picture } of shelf) {
     const reply = await controlRequest(sock, 'GET', `/picture/${id}`)
     if (['match', 'draw'].includes(id)) assert.deepEqual([picture, reply.status], [null, 400])

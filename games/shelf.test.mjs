@@ -9,7 +9,7 @@ import Screen from './screen/screen.js'
 import { createGames } from './registry.mjs'
 import { MAX_SEATS } from './room.mjs'
 import { defaultSettings } from './settings.mjs'
-import { HOW_TO_MOVES, byPlace, factsOf, howToPictures } from './shelf.mjs'
+import { HOW_TO_MOVES, againOf, byPlace, factsOf, howToPictures, playedOnce } from './shelf.mjs'
 import { openBrowser } from './test-browser.mjs'
 import { SIX_MORE, openDrawnTv, writeTestGames } from './test-games.mjs'
 
@@ -85,6 +85,31 @@ test('every game says what it is played with and by how many, and has a picture'
   const all = createGames({ modules })
   assert.deepEqual([defaultSettings(all, { hasCamera: true }).chosen, defaultSettings(all).chosen], ['mix', 'match'], 'where the remote begins, with a camera in the house and without')
   for (const { manifest: { id, icon }, files } of modules) assert.ok(files.phone.has(`/games/${id}/${icon}`) && files.tv.has(`/games/${id}/${icon}`), id)
+})
+
+test('what a house plays comes first: the last one, then what it played most, four at most', () => {
+  const games = new Map(['a', 'b', 'c', 'd', 'e', 'f'].map(id => [id, {}]))
+  const after = text => againOf([...text].reduce(playedOnce, {}), games).join('')
+  assert.deepEqual(['', 'a', 'ab', 'aab', 'aabc', 'abcdef', 'ffeeeab'].map(after), ['', 'a', 'ba', 'ba', 'cab', 'fedc', 'befa'])
+  assert.deepEqual(againOf({ gone: [9, 9], b: [1, 1] }, games), ['b'], 'a game that is no longer there')
+  assert.deepEqual(againOf(null, games), [])
+})
+
+test('a game that has begun is the first on the TV, on the phone and for the family page, and nowhere twice', async t => {
+  const server = await openShelf(t, { played: {} })
+  const room = server.getRoom()
+  server.addBotPlayer()
+  const list = role => room.view({ role, playerId: room.getState().players[0].id }).setup.games
+  for (const game of ['canoe', 'kites']) {
+    for (const type of ['operator-play', 'operator-stop']) {
+      assert.equal(server.hub.dispatch({ type, game, stage: room.getState().stageNumber }).ok, true, `${type} ${game}`)
+    }
+  }
+  const order = ['kites', 'canoe', ...EIGHTEEN.filter(id => !['kites', 'canoe'].includes(id))]
+  for (const role of ['tv', 'player']) {
+    assert.deepEqual(list(role).map(({ id }) => id), order, role)
+    assert.deepEqual(list(role).filter(({ again }) => again).map(({ id }) => id), ['kites', 'canoe'], role)
+  }
 })
 
 test('game.json says the goal, the place on the shelf and the moving drawing', async () => {

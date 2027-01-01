@@ -14,11 +14,11 @@ import { everyone, phoneWith, phonesOf, whoIsIn } from './who.mjs'
 export const STREAM_HIGH_WATER_BYTES = 256 * 1024
 // `more` of an input is at most this long, except from the camera of a body game: http.mjs has the limit for that one.
 const MAX_MORE = 40
-// The results hold the menu, the options, everyone twice and their notes: up to 10 KiB with 14 games, on the
+// The results hold the menu, the options, everyone twice and their notes: up to 12 KiB with 32 games, on the
 // TV and on the crown player's phone. The TV takes drawings of 80 KB on the same stream, and the cut-off for
 // what a page hasn't read yet is far above this.
-export const MAX_TV_VIEW_BYTES = 12 * 1024
-export const MAX_PHONE_VIEW_BYTES = 12 * 1024
+export const MAX_TV_VIEW_BYTES = 16 * 1024
+export const MAX_PHONE_VIEW_BYTES = 16 * 1024
 export const BEAT_INTERVAL_MS = 3_000
 export const HERE_TIMEOUT_MS = 6_000
 export const JOIN_STREAM_TIMEOUT_MS = 10_000
@@ -330,7 +330,10 @@ export function createRoomHub({
     const who = events.filter(ev => ev.type === 'who-changed')
     if (people && who.length > 0 && state.status !== 'closed') people.sat(whoIsIn(state), who.some(({ played }) => played))
 
-    for (const event of events) if (people && event.type === 'won') people.won(event.people)
+    for (const event of events) {
+      if (people && event.type === 'won') people.won(event.people)
+      if (people && event.type === 'game-began') people.plays(event.game)
+    }
 
     // 1. Forward drawing events only to the screen (never phones).
     if (screenStream) {
@@ -1296,6 +1299,7 @@ export function createRoomHub({
     mirrorOff,
     camera: houseCamera ? ofCamera : null,
     people: ofPeople,
+    played: () => people?.played() ?? null,
     editPeople,
     playerCommand,
     wave,

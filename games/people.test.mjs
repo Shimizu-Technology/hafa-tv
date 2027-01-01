@@ -89,6 +89,23 @@ test('a file that is broken, or can’t be written, says so without a name, and 
   assert.ok(!readFileSync(join(dir, 'people.json'), 'utf8').includes(NAMES[1]))
 })
 
+test('which games the house plays stays for good, and nothing wrong in the file gets past', t => {
+  const dir = folder(t)
+  let time = 5
+  const open = () => createPeople({ file: createPeopleFile(dir), now: () => time })
+  for (const game of ['sumo', 'bubbles', 'sumo']) open().plays(game)
+  time += EVENING_MS
+  assert.deepEqual(open().played(), { sumo: [2, 3], bubbles: [1, 2] })
+
+  const path = join(dir, 'people.json')
+  const kept = JSON.parse(readFileSync(path, 'utf8'))
+  writeFileSync(path, JSON.stringify({ ...kept, played: { ...kept.played, 'NOT A GAME': [1, 1], golf: [0, 4], eels: 'x', ball: [1] } }), { mode: 0o600 })
+  assert.deepEqual(open().played(), { sumo: [2, 3], bubbles: [1, 2] })
+  delete kept.played
+  writeFileSync(path, JSON.stringify(kept), { mode: 0o600 })
+  assert.deepEqual(open().played(), {}, 'a file from before')
+})
+
 test('medals stay for the evening, also over a restart, and go with it, with their person and with the switch', t => {
   const dir = folder(t)
   let time = 5
