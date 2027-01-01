@@ -82,7 +82,7 @@ export function buildScreenSignals(games) {
 
 const STREAM_PATH_RE = /^\/stream\/([0-9a-f]{32})$/
 const CHECK_PATH_RE = /^\/tv-check\/([0-9a-f]{32})\/(line|ping|bulk|clip)$/
-const STAGE_PATH_RE = /^\/tv-stage\/([0-9a-f]{32})\/(offer|answer|leave)$/
+const STAGE_PATH_RE = /^\/tv-stage\/([0-9a-f]{32})\/(offer|answer|player|leave)$/
 const WENT_PATH_RE = /^\/went\/([0-9a-f]{32})$/
 const FINISH_REASONS = new Set(['tv-end-game', 'idle-timeout'])
 const MAX_TIMER_DELAY_MS = 2_147_483_647
@@ -135,6 +135,7 @@ export function loadTvScreenAssets({ screenDir, art, modules = [] }) {
       .replace('</head>', '  <link rel="stylesheet" href="/screen/stage-receiver.css">\n</head>')
       .replace('  <script src="/screen/tv.js"', '  <script src="/screen/stage-wire.js" defer></script>\n' +
         '  <script src="/screen/stage-media.js" defer></script>\n' +
+        '  <script src="/screen/stage-tiles.js" defer></script>\n' +
         '  <script src="/screen/stage-receiver.js" defer></script>\n  <script src="/screen/tv.js"')
     assets.stage.receiver.set('/', { type: assets.get('/').type, bytes: Buffer.from(stageHtml) })
   } catch {
@@ -285,13 +286,14 @@ export function createTvScreenController({
         onDropSockets(() => true)
       }
       const openedAt = now()
-      const stageMode = Boolean(assets.stage && takeStage())
+      const stagePlan = assets.stage && takeStage()
+      const stageMode = Boolean(stagePlan)
       const check = (stageMode || (assets.tvCheck && takeCheck()))
         ? { until: openedAt + TV_CHECK_MS, log: createTvCheckReport(report), ping: 20, bulk: 1, clip: 1 }
         : null
       attempt = {
         check,
-        stageMode,
+        stageMode, stagePlan,
         stage: null,
         id: msg.attempt,
         tv: msg.tv,
@@ -424,6 +426,7 @@ export function createTvScreenController({
           if (req.method !== 'GET' || !hasNoBody(req)) return deny(req, res)
           mine.stage ??= startTvStage({
             ...stageOptions, tv: mine.tv, assets: assets.stage, tvAssets: assets,
+            plan: mine.stagePlan,
             windowMs: TV_CHECK_MS,
             remaining: () => Math.max(0, Math.floor(mine.check.until - now())), report,
           })
@@ -432,10 +435,12 @@ export function createTvScreenController({
           const leave = match[2] === 'leave'
           if (req.method !== 'POST' || req.headers.origin !== origin.origin || (!leave && !mine.stage)) return deny(req, res)
           if (expect) res.writeContinue?.()
-          const body = await readJsonBody(req, { maxBytes: leave ? 80 : STAGE_SIGNAL_BYTES, timeoutMs: bodyTimeout }).catch(() => null)
+          const body = await readJsonBody(req, { maxBytes: leave ? 80 : match[2] === 'player' ? 2048 : STAGE_SIGNAL_BYTES, timeoutMs: bodyTimeout }).catch(() => null)
           if (!proof(match[1])) return deny(req, res)
           if (leave) {
             if (!['back', 'stall', 'no-picture', 'late', 'done'].includes(body?.reason) || !stageLeft(mine, body.reason)) return deny(req, res)
+          } else if (match[2] === 'player') {
+            if (!mine.stage?.player(body)) return deny(req, res)
           } else if (!mine.stage?.answer(body)) return deny(req, res)
         }
         res.writeHead(200, { 'Content-Type': 'application/json' })
