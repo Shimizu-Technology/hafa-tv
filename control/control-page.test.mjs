@@ -12364,7 +12364,7 @@ async function openRemote({ seat = null, ...options } = {}) {
   const f = await openGames({ ...options, on: (path, data, f, n) => options.on?.(path, data, f, n) ??
     (path === '/api/games' ? { ...f.answer(path), passes: true, seat: f.games.room ? f.seat : null } : path === '/api/games/pass' ? { pass: 'p'.repeat(32) } : undefined) })
   f.seat = seat
-  f.games.now = { camera: true, paused: null, rest: false }
+  f.games.now = { camera: true, asleep: false, paused: null, rest: false }
   f.games.inFront = ['canoe']
   f.games.game('canoe').about = { uses: 'camera', plays: '1 or 2 at a time', alone: true, picture: null }
   await f.screen.pass(1_000)
@@ -12432,6 +12432,83 @@ test('for a game in front of the camera this page stays a remote control', async
   assert.equal(room.status, 'playing')
   await f.tap(f.inDialog('games-stop-game-confirm'))
   assert.equal(room.status, 'lobby')
+})
+
+test('a game that waits for a phone: the page says whose, offers no "Go on", and the ways on are there', async () => {
+  const f = await openRemote({ fake: { moveMs: Infinity } })
+  const room = await inRoom(f, 2, 'match')
+  f.games.now.paused = 'away'
+  Object.assign(room.players[1], { connected: false, away: true, name: 'Ana' })
+  await f.screen.pass(1_000)
+  assert.match(f.text(), /Waiting for a phone to come back: .?Ana.?\./)
+  assert.deepEqual(['games-pause', 'games-another', 'games-stop'].map(key => Boolean(f.get(key).hidden)), [true, false, false])
+})
+
+test('the page never says that a game goes on, or is paused, before the service has said so', async () => {
+  const f = await openRemote({ fake: { moveMs: Infinity } })
+  await inRoom(f, 1, 'match')
+  await f.tap(f.get('games-pause'))
+  assert.equal(f.get('games-pause').textContent, 'Go on')
+  // Somebody's phone went dark in the same moment: what was asked for isn't what came of it.
+  f.games.goesOnAs = 'away'
+  await f.tap(f.get('games-pause'))
+  assert.match(f.text(), /Waiting for a phone to come back/)
+  assert.doesNotMatch(f.text(), /Playing now/)
+  assert.ok(f.get('games-pause').hidden)
+})
+
+test('the question about another game sends nothing before it is answered', async () => {
+  const f = await openRemote({ fake: { moveMs: Infinity } })
+  await inRoom(f, 2, 'match')
+  const sent = f.writes().length
+  await f.tap(f.get('games-choose:draw'))
+  await f.tap(f.inDialog('games-switch-cancel'))
+  assert.deepEqual([f.writes().length, f.games.chosen], [sent, 'match'])
+})
+
+test('somebody else changes the game under the question: it closes and says what is on', async () => {
+  const f = await openRemote({ fake: { moveMs: Infinity } })
+  const room = await inRoom(f, 2, 'match')
+  await f.tap(f.get('games-choose:draw'))
+  assert.match(shown(f.screen.dialog), /Stop Picture Match-Up/)
+  Object.assign(room, { game: 'canoe', stage: room.stage + 3 })
+  await f.screen.pass(1_000)
+  assert.equal(f.screen.dialog.open, false)
+  assert.equal(toastWords(f.screen), 'Canoe Race is on now.')
+  assert.equal(room.game, 'canoe')
+})
+
+test('the game ends under the question: it asks only about the new one, and yes opens that', async () => {
+  for (const [id, title, end, before] of [['draw', 'Draw and Guess', ['playing', 'draw'], 'play'], ['sumo', 'Crab Sumo', ['results', 'canoe'], 'choose']]) {
+    for (const seen of [true, false]) { // Whether the page has heard of it when somebody taps.
+      const f = await openRemote({ fake: { moveMs: Infinity } })
+      const room = await inRoom(f, id === 'draw' ? 2 : 1, 'canoe')
+      await f.tap(f.get('games-choose:' + id))
+      Object.assign(room, { status: 'results', stage: room.stage + 1 })
+      if (seen) {
+        await f.screen.pass(1_000)
+        assert.match(shown(f.screen.dialog), new RegExp('^\\s*Play ' + title + '\\?.*Canoe Race is over\\.', 's'))
+      }
+      await f.tap(f.inDialog('games-switch-confirm'))
+      assert.deepEqual([room.status, room.game, f.games.chosen], [...end, id], title + ', seen: ' + seen)
+      assert.ok(f.writes().some(([command]) => command === before))
+      assert.doesNotMatch(toastWords(f.screen), /can’t/)
+    }
+  }
+})
+
+test('the house’s camera is asleep: the page says so, and a phone may go in', async () => {
+  const f = await openRemote({ fake: { moveMs: Infinity } })
+  await inRoom(f, 1, 'canoe')
+  assert.ok(f.get('games-back').hidden || f.screen.main.querySelector('.games-bar').hidden)
+  f.games.now.asleep = true
+  await f.screen.pass(1_000)
+  assert.match(f.text(), /The camera is asleep\. Open Hafa TV on it\./)
+  assert.deepEqual([f.screen.main.querySelector('.games-bar').hidden, f.get('games-back').hidden, f.get('games-back').textContent], [false, false, 'Join the game'])
+  f.games.now.asleep = false
+  await f.screen.pass(1_000)
+  assert.match(f.text(), /Playing now/)
+  assert.ok(f.screen.main.querySelector('.games-bar').hidden)
 })
 
 test('after a game: again, another one, or the photos', async () => {

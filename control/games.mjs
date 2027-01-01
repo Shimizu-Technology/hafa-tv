@@ -251,10 +251,10 @@ export function parseSeats(value) {
 // server is from before, and can't change games or pause one.
 const PAUSES = ['asked', 'choosing', 'away']
 export function parseNow(value) {
-  must(hasExactKeys(value, ['room', 'camera', 'paused', 'rest']) && (value.room === null || matches(value.room, ROOM_ID)), 'now')
-  const { room, camera, paused, rest } = value
-  must(typeof camera === 'boolean' && typeof rest === 'boolean' && (paused === null || PAUSES.includes(paused)), 'now')
-  return { room, camera, paused, rest }
+  must(hasExactKeys(value, ['room', 'camera', 'asleep', 'paused', 'rest']) && (value.room === null || matches(value.room, ROOM_ID)), 'now')
+  const { room, camera, asleep, paused, rest } = value
+  must(typeof camera === 'boolean' && typeof asleep === 'boolean' && typeof rest === 'boolean' && (paused === null || PAUSES.includes(paused)), 'now')
+  return { room, camera, asleep, paused, rest }
 }
 
 function parsePass(value) {
@@ -503,6 +503,14 @@ export function createGamesClient(config = {}, {
     })
   } : state
 
+  // Two may ask at the same moment. Whoever asked last knows best.
+  let nowAsked = 0
+  async function lookNow() {
+    const asked = ++nowAsked
+    const now = await readNow()
+    if (asked === nowAsked) onNow = now
+  }
+
   let seats = nobody
   const shared = sharedState({
     async read() {
@@ -511,7 +519,7 @@ export function createGamesClient(config = {}, {
         const state = await callSocket('GET', '/state', undefined, { lane: 'state' })
         outdated = false
         if (state.room || !passes) seats = await readSeats(seats)
-        onNow = await readNow()
+        await lookNow()
         return state
       } catch (error) {
         outdated = error.message === 'games-outdated'
@@ -609,10 +617,8 @@ export function createGamesClient(config = {}, {
     prepareFar: (command, data) => prepared(data, farCommands[command]),
     async send(command, payload, options) {
       const state = await sendFor(shared, '/' + command, payload, options)
-      // Known without asking, so the next look at it doesn't show how it was before.
-      if (onNow && ['play', 'stop', 'pause', 'go-on', 'skip'].includes(command)) {
-        onNow = { ...onNow, room: state.room?.id ?? null, paused: command === 'pause' ? 'asked' : null, rest: command === 'pause' && onNow.rest }
-      }
+      // Asked and never guessed: what somebody wanted may not be what it is now.
+      if (onNow && ['play', 'stop', 'pause', 'go-on', 'skip'].includes(command)) await lookNow()
       return withShelf(state)
     },
     // A picture the page was sent to at the games service, or null.
@@ -661,7 +667,7 @@ export function createGamesClient(config = {}, {
         const now = onNow && (onNow.room === (state.room?.id ?? null) ? onNow : { ...onNow, paused: null, rest: false })
         return {
           configured, available: true, stateAge: latest.age, state: withShelf(state), guestUrl, passes, seat,
-          now: now && { camera: now.camera, paused: now.paused, rest: now.rest }
+          now: now && { camera: now.camera, asleep: now.asleep, paused: now.paused, rest: now.rest }
         }
       }
       return { configured, available: false, outdated: configured && outdated, state: null, guestUrl }

@@ -2053,7 +2053,7 @@
     const items = []
     if (isHost && playing) {
       items.push({ text: 'Another game', more: 'Nothing stops until you say so.', onTap: openGames })
-      if (view.paused !== 'asked') items.push({ text: 'Pause', more: 'Everything stands still.', onTap: () => standStill(true) })
+      if (!view.paused) items.push({ text: 'Pause', more: 'Everything stands still.', onTap: () => standStill(true) })
     }
     if (mayWave()) items.push({ text: 'Send a wave', more: 'Everybody sees it on the TV.', onMade: item => { waveItem = item }, onTap: () => openWaves(moreBtn) })
     if (kind) items.push({ text: 'Your thumb', more: 'How far it goes: ' + feel.of(kind).name, onTap: () => openThumbSheet(moreBtn) })

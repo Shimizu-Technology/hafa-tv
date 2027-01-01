@@ -52,7 +52,8 @@ export function fakeGames({ now = () => 0, moveMs = 4_000, chosen = 'match', pac
     v: 2,
     chosen,
     room: null,
-    now: null, // { camera, paused, rest } with a game server that can change games and pause one
+    now: null, // { camera, asleep, paused, rest } with a game server that can change games and pause one
+    goesOnAs: null, // `paused` after "Go on": 'away' when somebody's phone went dark meanwhile
     inFront: [], // the games in front of the camera
     list,
     game,
@@ -159,8 +160,8 @@ export function fakeGames({ now = () => 0, moveMs = 4_000, chosen = 'match', pac
     'go-on'(body, room) {
       const wrong = wrongRoom(body, room)
       if (wrong) return wrong
-      if (room.status !== 'playing' || room.game !== body.game) return 'not-now'
-      fake.now.paused = null
+      if (room.status !== 'playing' || room.game !== body.game || fake.now.paused === 'away') return 'not-now'
+      fake.now.paused = fake.goesOnAs
     },
     skip(body, room) {
       const wrong = wrongRoom(body, room)
@@ -285,7 +286,7 @@ export function fakeFar({ now = () => Date.now(), opensAtOnce = true } = {}) {
 export async function createFakeGameServer(gamesDir, { passes, far, shelf, remote = false, pictures = {}, ...options } = {}) {
   const sockPath = join(gamesDir, 'control.sock')
   const games = fakeGames(options)
-  if (remote) games.now = { camera: false, paused: null, rest: false }
+  if (remote) games.now = { camera: false, asleep: false, paused: null, rest: false }
   const calls = []
   let handler = null
   const server = createHttpServer(async (req, res) => {

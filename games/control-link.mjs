@@ -235,12 +235,14 @@ export function buildShelf({ games, pictures }) {
 }
 
 // What a page needs to run the game that's on, and isn't in the state. Apart from it like the seats, so an older control
-// page never meets a field it doesn't know. `camera`: the house has one. `rest`: between two rounds.
+// page never meets a field it doesn't know. `camera`: the house has one, and `asleep` while somebody has to wake
+// it up first. `rest`: between two rounds.
 function nowOf(hub) {
   const state = hub.getRoom()?.getState()
   return {
     room: state?.id ?? null,
     camera: Boolean(hub.camera?.who()),
+    asleep: hub.camera?.who()?.doing === 'asleep',
     paused: state?.pause?.why ?? null,
     rest: state?.status === 'playing' && state.game.state?.step === 'rest',
   }

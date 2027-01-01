@@ -1196,7 +1196,7 @@ test('control socket: a change is for the game it names, and Start for the game 
 test('control socket: another game in the middle of a round, and a pause. What cannot be played stops nothing', async t => {
   const { call, state } = await openLink(t, { players: 2 })
   const now = async () => (await call('/now')).data
-  assert.deepEqual(await now(), { room: 'room-1', camera: false, paused: null, rest: false })
+  assert.deepEqual(await now(), { room: 'room-1', camera: false, asleep: false, paused: null, rest: false })
   const room = 'room-1'
   const first = (await call('/play', { game: 'match', room, stage: 1 })).data
   assert.deepEqual([first.room.status, first.room.game, first.chosen], ['playing', 'match', 'match'])

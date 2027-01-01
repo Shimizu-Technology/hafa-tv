@@ -825,13 +825,19 @@ test('a page may change the game, pause it and stop it, and hears whether the ga
   const f = client(control)
   const look = async () => (await f.http('/api/games', { cookie: owner.browser })).data
   const post = (command, body) => f.post('/api/games/' + command, body, owner.browser)
-  assert.deepEqual((await look()).now, { camera: false, paused: null, rest: false })
+  assert.deepEqual((await look()).now, { camera: false, asleep: false, paused: null, rest: false })
   const { data: first } = await post('play', { game: 'match', room, stage: 1 })
   assert.deepEqual([first.room.status, first.room.game], ['playing', 'match'])
   assert.equal((await post('pause', { game: 'match', room })).status, 200)
   assert.equal((await look()).now.paused, 'asked')
   assert.equal((await post('go-on', { game: 'match', room })).status, 200)
   assert.equal((await look()).now.paused, null)
+  // What's said is what is, and not what somebody asked for.
+  srv.games.goesOnAs = 'away'
+  assert.equal((await post('pause', { game: 'match', room })).status, 200)
+  assert.equal((await post('go-on', { game: 'match', room })).status, 200)
+  assert.equal((await look()).now.paused, 'away')
+  assert.deepEqual([(await post('go-on', { game: 'match', room })).status, (await look()).now.paused], [409, 'away'])
   assert.equal((await post('play', { game: 'draw', room, stage: first.room.stage })).data.room.game, 'draw')
   assert.equal((await post('stop', { game: 'draw', room, stage: 9 })).data.room.status, 'lobby')
   assert.equal((await post('play', { game: 'draw', room })).status, 400)
