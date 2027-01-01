@@ -1,15 +1,12 @@
-import { spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { accessSync, readFileSync, realpathSync } from 'node:fs'
-import { mkdtemp, rm } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { isIPv4 } from 'node:net'
-import { networkInterfaces, tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { networkInterfaces } from 'node:os'
 import { pathToFileURL } from 'node:url'
 import { applySecurityHeaders, readJsonBody } from './http.mjs'
+import { CHROME, launchStageChrome } from './stage-chrome.mjs'
 
-const CHROME = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
 const JS = 'text/javascript; charset=utf-8'
 export const STAGE_SIGNAL_BYTES = 24 * 1024
 export const STAGE_CSP = "default-src 'none'; script-src 'self'; connect-src 'self'; media-src blob:; style-src 'self'; base-uri 'none'; frame-ancestors 'none'"
@@ -123,59 +120,6 @@ function html(res, base, files) {
     files.map(file => `<script src="${base}/${file}" defer></script>`).join(''))
 }
 
-// Chrome's debugging pipe is inherited privately; no debugging port or stage URL in argv.
-function browserPipe(child) {
-  let id = 0
-  let pending = new Map()
-  let data = ''
-  const stop = () => {
-    for (const request of pending.values()) request.reject(new Error('chrome stopped'))
-    pending = new Map()
-  }
-  child.once('exit', stop)
-  child.once('error', stop)
-  child.stdio[3].on('error', stop)
-  child.stdio[4].on('error', stop)
-  child.stdio[4].setEncoding('utf8')
-  child.stdio[4].on('data', chunk => {
-    data += chunk
-    let boundary
-    while ((boundary = data.indexOf('\0')) !== -1) {
-      let message
-      try { message = JSON.parse(data.slice(0, boundary)) } catch {
-        child.kill('SIGKILL')
-        stop()
-        return
-      }
-      data = data.slice(boundary + 1)
-      if (!message || typeof message !== 'object') continue
-      const request = pending.get(message.id)
-      if (!request) continue
-      pending.delete(message.id)
-      if (message.error) request.reject(new Error('chrome command'))
-      else request.resolve(message.result)
-    }
-  })
-  const send = (method, params, sessionId) => new Promise((resolve, reject) => {
-    if (child.exitCode !== null || child.stdio[3].destroyed) return reject(new Error('chrome stopped'))
-    pending.set(++id, { resolve, reject })
-    child.stdio[3].write(JSON.stringify({ id, method, params, sessionId }) + '\0')
-  })
-  return {
-    async videoEncode() {
-      const info = await send('SystemInfo.getInfo')
-      const status = info?.gpu?.featureStatus?.video_encode
-      return status === 'enabled' ? 'accelerated' : status === 'disabled_software' || status === 'unavailable_software' ? 'software' : 'unknown'
-    },
-    async open(url) {
-      const { targetId } = await send('Target.createTarget', { url: 'about:blank', newWindow: true })
-      const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true })
-      await send('Page.navigate', { url }, sessionId)
-    },
-    close: () => send('Browser.close').catch(() => {}),
-  }
-}
-
 export function startTvStage({
   tv, local, assets, tvAssets = new Map(), windowMs, remaining, report, chrome = CHROME, args = [], probe = false,
   onProcess = () => {}, onExit = () => {},
@@ -257,33 +201,20 @@ export function startTvStage({
   server.requestTimeout = 4000
 
   async function launch(url, renders) {
-    const profile = await mkdtemp(join(tmpdir(), 'hafa-stage-'))
-    if (closed) return rm(profile, { recursive: true, force: true })
-    const graphics = renders ? ['--enable-gpu', '--use-gl=angle', '--use-angle=metal'] : ['--disable-gpu']
-    const child = spawn(chrome, ['--headless=new', ...(process.env.HAFA_SOUND === 'on' ? [] : ['--mute-audio']), ...graphics,
-      '--remote-debugging-pipe', '--no-first-run', '--no-default-browser-check', '--no-proxy-server',
-      // A service account has no keychain: without this, Chrome waits for one and never opens the page.
-      '--use-mock-keychain', '--disable-background-networking', '--disable-sync', '--autoplay-policy=no-user-gesture-required',
-      '--disable-background-timer-throttling', '--disable-renderer-backgrounding', '--window-size=1280,720',
-      `--user-data-dir=${profile}`, ...args, 'about:blank'], {
-      stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'],
-    })
-    const pipe = browserPipe(child)
-    const exited = new Promise(resolve => child.once('close', async () => {
-      if (!closed && !error) {
+    const browser = await launchStageChrome({
+      chrome, args, renders, onProcess, onExit, isWanted: () => !closed,
+      onLeftover: () => report('gamesStage:profile-cleanup'),
+      onGone() {
+        if (closed || error) return
         error = 'chrome'
         report('gamesStage:chrome-error')
         done(null)
-      }
-      await rm(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 150 })
-        .catch(() => report('gamesStage:profile-cleanup'))
-      if (child.pid) onExit(child.pid)
-      resolve()
-    }))
-    browsers.push({ child, pipe, exited })
-    if (child.pid) onProcess(child.pid)
-    if (renders) videoEncode = await pipe.videoEncode().catch(() => 'unknown')
-    await pipe.open(url)
+      },
+    })
+    if (!browser) return
+    browsers.push(browser)
+    if (renders) videoEncode = await browser.pipe.videoEncode().catch(() => 'unknown')
+    await browser.pipe.open(url)
   }
 
   async function start() {

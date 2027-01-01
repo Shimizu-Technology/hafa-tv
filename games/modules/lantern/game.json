@@ -10,6 +10,7 @@
   "icon": "icon.svg",
   "points": false,
   "body": { "sit": true },
+  "stage": { "painter": "look/painter.js", "scripts": ["world.js"] },
   "thumb": "steer",
   "doing": {
     "ready": "Everybody: carry the lantern through the storm",

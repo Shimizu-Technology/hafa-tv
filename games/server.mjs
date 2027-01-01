@@ -41,6 +41,7 @@ import { NOBODY_MS, createRoom } from './room.mjs'
 import { HOW_TO_MS } from './how-to.mjs'
 import { changeSettings, defaultSettings } from './settings.mjs'
 import { cameraQr, createCameraFile, createHouseCamera } from './house-camera.mjs'
+import { SHOW_HEIGHTS, createShow } from './show.mjs'
 import { createRoomHub } from './stream.mjs'
 import { takeTvCheck } from './tv-check.mjs'
 import { RECONNECT_MS, createTvLink } from './tv-link.mjs'
@@ -118,6 +119,7 @@ export function configFromEnv(env = process.env) {
     photosGid: env.HAFA_GAMES_PHOTOS_GID,
     cameraDir: env.HAFA_GAMES_CAMERA,
     stateDir: env.HAFA_GAMES_STATE,
+    stage: env.HAFA_GAMES_STAGE, // How high a game with a painter is drawn for the TV's video, 1080 or 720. Without it, none is.
     samples: env.HAFA_GAMES_SAMPLES === '1',
     guestPort: GUEST_DEFAULT_PORT,
     partyPort: PARTY_DEFAULT_PORT,
@@ -144,6 +146,7 @@ export async function startGames(config, {
   partyAssets,
   tvAssets,
   stageOptions,
+  showOptions,
   restartDelayMs = PARTY_RESTART_DELAY_MS,
   socketReconnectMs = RECONNECT_MS,
   watchIntervalMs = 1_000,
@@ -191,6 +194,8 @@ export async function startGames(config, {
     }
   }
 
+  const stageHeight = config.stage === undefined ? null : Number(config.stage)
+  if (stageHeight !== null && !SHOW_HEIGHTS.includes(stageHeight)) throw new StartupError('HAFA_GAMES_STAGE must be 1080 or 720')
   const photosConfig = readPhotosConfig(config)
 
   let origin = authority(config.name, guestPort, 'invalid-games-address')
@@ -300,6 +305,7 @@ export async function startGames(config, {
     return { room, meta }
   }
 
+  const show = isTv && stageHeight !== null ? createShow({ modules, height: stageHeight, report, ...showOptions }) : null
   const hub = createRoomHub({
     room: null,
     roomMeta: null,
@@ -311,6 +317,7 @@ export async function startGames(config, {
     houseCamera: anyCode ? createHouseCamera({ now, file: createCameraFile(config.stateDir, report) }) : null,
     cameraQr: code => cameraQr(anyCode.encodeQR, origin.origin, code),
     cameraVersion,
+    show,
     sseHeaders: GAME_SECURITY_HEADERS,
     onSettingsChanged: next => {
       if (isTv) settings = next // Party mode always starts at the defaults.
@@ -356,6 +363,7 @@ export async function startGames(config, {
         closeServer(partyServer, partySockets),
         closeServer(screenServer, screenSockets),
         stageClosed,
+        show?.close(),
         controlLink?.close(),
         farLink?.close(),
       ])

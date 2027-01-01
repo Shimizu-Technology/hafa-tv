@@ -35,7 +35,8 @@
     var base = 0 // When step 0 would have arrived, by the way frames have been arriving.
     var first = 0 // The same, for the frame that arrived soonest.
     var head = 0 // The step on the screen.
-    var delay = LEAST_DELAY_MS
+    var least = options.leastDelay || LEAST_DELAY_MS // The page that draws for the TV's video has no line in between: stage/show.js.
+    var delay = least
     var loop = null
     var paintedAt = null
     var paints = []
@@ -66,7 +67,7 @@
 
       if (gap < LOST_MS) {
         // How late could we draw up to the previous frame and still have this one to draw towards?
-        var needs = at - base - newest.t * STEP_MS + LEAST_DELAY_MS - STEP_MS
+        var needs = at - base - newest.t * STEP_MS + least - STEP_MS
         delay = Math.min(MOST_DELAY_MS, Math.max(delay, needs))
       }
       newest = data
@@ -101,7 +102,7 @@
         var change = passed / STEP_MS * 0.2
         next += Math.max(-change, Math.min(change, off * 0.1))
       }
-      delay = Math.max(LEAST_DELAY_MS, delay - passed / 100)
+      delay = Math.max(least, delay - passed / 100)
       head = Math.max(head, Math.min(next, newest.t))
 
       var due = 0
@@ -182,7 +183,7 @@
         newest = data
         arrivedAt = now()
         base = first = arrivedAt - data.t * STEP_MS
-        delay = LEAST_DELAY_MS
+        delay = least
         paintedAt = null
         waiting.push(data)
         start()

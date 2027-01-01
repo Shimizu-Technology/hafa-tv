@@ -1,0 +1,193 @@
+// Draws a running game for the TV's video. A game with a painter ("stage" in its game.json) is opened here too, in a Chrome
+// of this Mac that nobody sees: a page (stage/show.js) gets the same views, frames and cues as the TV, in the same order, and
+// draws them with the painter. It decides nothing, and the game never waits for it.
+//
+//   const show = createShow({ modules, height, report })   give it to createRoomHub({ show })
+//   await show.close()                                      and nothing of it is left
+//
+// It starts when somebody opens the game, so that the painter is ready long before the run, and ends with the game. Whatever
+// goes wrong, it says so in the log and stays away until the game is opened again. The page is only on 127.0.0.1, under a
+// name nobody can guess, which Chrome hears of through its private pipe.
+
+import { randomBytes } from 'node:crypto'
+import { readFileSync } from 'node:fs'
+import { createServer } from 'node:http'
+import { applySecurityHeaders, readJsonBody } from './http.mjs'
+import { launchStageChrome } from './stage-chrome.mjs'
+
+const JS = 'text/javascript; charset=utf-8'
+const own = file => ({ type: JS, bytes: readFileSync(new URL(file, import.meta.url)) })
+const OWN_FILES = [['live.js', own('./live/tv.js')], ['show.js', own('./stage/show.js')]]
+const CSP = "default-src 'none'; script-src 'self'; connect-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'"
+export const SHOW_HEIGHTS = [1080, 720]
+const MOST_WAITING_BYTES = 256 * 1024
+const KILL_MS = 1_000 // It's asked to leave first.
+const NUMBERS = ['pictures', 'fps10', 'gap', 'gapMost', 'late', 'draw', 'draw95', 'drawMost', 'feed', 'feed95', 'feedMost', 'cues', 'cue', 'cueMost', 'behind']
+
+const isCount = n => Number.isInteger(n) && n >= 0 && n <= 1_000_000
+
+// What the page may say, as a line for the log: that its first picture is there, or how a run went.
+export function showLine(said) {
+  if (isCount(said?.ready)) return `ready:painter=${said.ready}`
+  if (Array.isArray(said?.run) && said.run.length === NUMBERS.length && said.run.every(isCount)) {
+    return `run:${said.run.map((n, i) => `${NUMBERS[i]}=${n}`).join(':')}`
+  }
+  return null
+}
+
+function startShow({ game, painter, files, height, report, launch, onWatcher, options }) {
+  const key = '/' + randomBytes(24).toString('hex') + '/'
+  const began = performance.now()
+  const assets = new Map([...OWN_FILES, ...[...files].map(([file, asset]) => ['game/' + file, asset])])
+  const scripts = ['live.js', ...[...files.keys()].filter(file => !file.startsWith('look/')).map(file => 'game/' + file), 'show.js']
+  const page = '<!doctype html><meta charset="utf-8"><title>Games stage</title>' +
+    `<body data-painter="game/${painter}" data-height="${height}">${scripts.map(file => `<script src="${file}" defer></script>`).join('')}`
+  const say = line => report(`gamesShow:${game}:${line}`)
+  let origin = null
+  let browser = null
+  let feed = null
+  let view = null
+  let stopping = null
+
+  const write = (event, json) => {
+    if (!feed) return
+    if (feed.writableLength > MOST_WAITING_BYTES) {
+      say('behind')
+      feed.destroy() // The page comes back by itself, and starts from a whole scene.
+      feed = null
+      return
+    }
+    feed.write(`id: ${Date.now()}\nevent: ${event}\ndata: ${json}\n\n`) // The id is when it left here.
+  }
+
+  const server = createServer(async (req, res) => {
+    applySecurityHeaders(res)
+    const answer = (status, type = 'text/plain', bytes = '') => res.writeHead(status, { 'Content-Type': type }).end(bytes)
+    if (stopping || !origin || req.headers.host !== origin.host || req.socket.remoteAddress !== '127.0.0.1' || !req.url.startsWith(key)) return answer(404)
+    const route = req.url.slice(key.length)
+    if (req.method === 'POST' && route === 'said' && req.headers.origin === origin.origin) {
+      const said = await readJsonBody(req, { maxBytes: 400, timeoutMs: 1_500 }).catch(() => null)
+      if (stopping) return answer(404)
+      if (said?.broke === true) {
+        answer(204)
+        say('painter-error')
+        return void stop()
+      }
+      const line = showLine(said)
+      if (line) say(isCount(said.ready) ? `${line}:ms=${Math.round(performance.now() - began)}` : line)
+      return answer(line ? 204 : 400)
+    }
+    if (req.method !== 'GET') return answer(404)
+    if (route === '') {
+      res.setHeader('Content-Security-Policy', CSP)
+      return answer(200, 'text/html; charset=utf-8', page)
+    }
+    if (route === 'feed') {
+      feed?.end()
+      feed = res
+      res.on('close', () => { if (feed === res) feed = null })
+      req.socket.setNoDelay(true)
+      res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' })
+      res.write('retry: 200\n\n')
+      if (view) write('view', view)
+      return onWatcher()
+    }
+    const asset = assets.get(route)
+    return asset ? answer(200, asset.type, asset.bytes) : answer(404)
+  })
+
+  async function start() {
+    await new Promise((resolve, reject) => server.once('error', reject).listen(0, '127.0.0.1', resolve))
+    if (stopping) return
+    origin = new URL(`http://127.0.0.1:${server.address().port}`)
+    browser = await launch({
+      ...options, isWanted: () => !stopping, onLeftover: () => say('profile-cleanup'),
+      onGone() {
+        if (stopping) return
+        say('chrome-gone')
+        void stop()
+      },
+    })
+    if (browser && !stopping) browser.pipe.open(origin.origin + key).catch(failed)
+  }
+  function failed() {
+    if (stopping) return
+    say('chrome-unavailable')
+    void stop()
+  }
+
+  function stop() {
+    return stopping ??= (async () => {
+      const ending = performance.now()
+      server.close()
+      server.closeAllConnections()
+      feed = null
+      await started
+      if (browser) {
+        void browser.pipe.close()
+        const late = setTimeout(() => browser.child.kill('SIGKILL'), KILL_MS)
+        await browser.exited
+        clearTimeout(late)
+      }
+      say(`end:ms=${Math.round(performance.now() - ending)}`)
+    })()
+  }
+
+  say('start')
+  const started = start().catch(failed)
+
+  return {
+    stop,
+    watching: () => feed !== null,
+    picture: write,
+    view(next) {
+      if (next === view) return
+      view = next
+      write('view', view)
+    },
+  }
+}
+
+export function createShow({ modules, height = SHOW_HEIGHTS[0], report = () => {}, launch = launchStageChrome, ...options }) {
+  const painters = new Map(modules.filter(({ files }) => files.stage).map(({ manifest, files }) => [manifest.id, { painter: manifest.stage.painter, files: files.stage }]))
+  let on = null // { game, show }: also when its show has failed.
+  let last = Promise.resolve() // One at a time: the next one waits until this is over.
+  let closed = false
+  let onWatcher = () => {}
+
+  function end() {
+    const { show } = on
+    on = null
+    last = Promise.all([last, show.then(one => one?.stop())])
+  }
+
+  return {
+    // Everything that happened in the room, with the view the TV has of it.
+    published(state, tvView) {
+      const game = state?.status === 'playing' && painters.has(state.game.kind) ? state.game.kind : null
+      if (on && on.game !== game) end()
+      if (!game || closed) return
+      // No names, no code: only what the game itself says to its panel.
+      const view = JSON.stringify({ ...tvView.panel, stageNumber: tvView.stageNumber })
+      if (!on) {
+        const mine = on = { game, view, now: null, show: null }
+        mine.show = last.then(() => {
+          if (on !== mine) return null // Closed again before it could begin.
+          mine.now = startShow({ game, ...painters.get(game), height, report, launch, onWatcher: () => onWatcher(), options })
+          mine.now.view(mine.view)
+          return mine.now
+        })
+      }
+      on.view = view
+      on.now?.view(view)
+    },
+    watching: () => on?.now?.watching() ?? false,
+    picture: (event, json) => on?.now?.picture(event, json),
+    onWatcher(run) { onWatcher = run },
+    close() {
+      closed = true
+      if (on) end()
+      return last
+    },
+  }
+}

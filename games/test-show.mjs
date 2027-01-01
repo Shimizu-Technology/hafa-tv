@@ -1,0 +1,289 @@
+#!/usr/bin/env node
+// A real evening in small, to look at what games/show.mjs draws: the real server with its signed TV page, a phone that is the
+// pretend camera, and made-up people who play Lantern Run. It isn't part of the tests: a run lasts a minute, and the numbers
+// depend on how busy the computer is. Nothing can be heard.
+//
+//   node games/test-show.mjs --out folder               one run: how even the pictures are, and whether both pages drew the same
+//   node games/test-show.mjs --out folder --two         two people
+//   node games/test-show.mjs --out folder --film        also side by side, the stage and the TV's own canvas at the same moment
+//   ... --for 15 (seconds of the run, and not all of it)   --height 720   --profile clumsy   --pace easy
+//
+// Both pages use the game's own world.js, so what each of them was about to draw is written down there, with the time.
+
+import { execFileSync, spawn } from 'node:child_process'
+import { once } from 'node:events'
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { loadavg } from 'node:os'
+import { join, resolve } from 'node:path'
+import { setTimeout as pause } from 'node:timers/promises'
+import { createIntent } from './camera/intent.mjs'
+import { HOST, call, startTvServer, until } from './live/tv-server.mjs'
+import { MODULES_DIR } from './modules.mjs'
+import { PROFILES, pilot } from './modules/lantern/bot.test.mjs'
+import { launchStageChrome } from './stage-chrome.mjs'
+import { openBrowser } from './test-browser.mjs'
+import { PEOPLE, newCamera } from './test-body.mjs'
+
+const has = name => process.argv.includes(`--${name}`)
+const value = (name, fallback) => (has(name) ? process.argv[process.argv.indexOf(`--${name}`) + 1] : fallback)
+
+// On both pages, before anything else. `drawn`: [wall clock, game clock, place, people: [x, hop, tuck, pips, score, obstacles]].
+const WATCH = `(() => {
+  const clock = () => performance.timeOrigin + performance.now()
+  window.wrong = []; addEventListener('error', ev => wrong.push(String(ev.message))); addEventListener('unhandledrejection', ev => wrong.push(String(ev.reason)))
+  window.drawn = []
+  let world
+  Object.defineProperty(window, 'HafaLanternWorld', { get: () => world, set(given) {
+    world = given
+    const { create } = given
+    given.create = options => {
+      const play = create(options), { draw } = play
+      play.draw = picture => {
+        const frame = draw(picture)
+        if (!frame.title && !frame.ended) drawn.push([clock(), frame.clock, frame.place, frame.views.map(({ pose, hud, obstacles }) => [pose.x, pose.hop, pose.short, hud.pips, hud.score,
+          obstacles.filter(one => one.kind !== 'open').map(one => one.id + ':' + one.lane + one.kind + one.outcome).join(' ')])])
+        return frame
+      }
+      return play
+    }
+  } })
+  // When each frame left the server and when it came, by its number.
+  window.came = []
+  const { addEventListener: listen } = EventSource.prototype
+  EventSource.prototype.addEventListener = function (type, take) {
+    return listen.call(this, type, type !== 'frame' ? take : ev => { came.push([Date.now(), Number(ev.lastEventId), JSON.parse(ev.data).t]); take(ev) })
+  }
+  // The pictures themselves, by Chrome's own encoder.
+  let encoder = null, pieces = [], times = []
+  window.take = canvas => {
+    if (!window.isFilming) return
+    if (!encoder) {
+      encoder = new VideoEncoder({ output: one => { const data = new Uint8Array(one.byteLength); one.copyTo(data); pieces.push(data) }, error: error => wrong.push(String(error)) })
+      encoder.configure({ codec: 'avc1.64002a', width: canvas.width, height: canvas.height, bitrate: 24e6, framerate: 60, avc: { format: 'annexb' }, hardwareAcceleration: 'prefer-hardware', latencyMode: 'realtime', bitrateMode: 'constant' })
+    }
+    const n = window.taken = (window.taken || 0) + 1, frame = new VideoFrame(canvas, { timestamp: n * 16667 })
+    encoder.encode(frame, { keyFrame: n % 60 === 1 }); frame.close(); times.push(clock())
+  }
+  window.reel = async isOver => {
+    if (isOver && encoder) { window.isFilming = false; await encoder.flush() }
+    const list = pieces, when = times; pieces = []; times = []
+    const url = await new Promise(done => { const reader = new FileReader(); reader.onload = () => done(reader.result); reader.readAsDataURL(new Blob(list)) })
+    return [url.slice(url.indexOf(',') + 1), when]
+  }
+})()`
+
+// The TV's own canvas: the painter of the game as it is, and its copy() after every picture.
+const WATCH_TV = `(() => {
+  let scene
+  Object.defineProperty(window, 'HafaLanternScene', { get: () => scene, set(given) {
+    scene = given
+    const { create } = given, copy = document.createElement('canvas')
+    copy.width = 960; copy.height = 540
+    const g = copy.getContext('2d', { alpha: false })
+    given.create = (...args) => { const one = create(...args), { draw } = one; one.draw = picture => { draw(picture); if (window.isFilming) { one.copy(g); take(copy) } }; return one }
+  } })
+})()`
+
+const share = (list, part) => { const sorted = [...list].sort((a, b) => a - b); return sorted[Math.max(0, Math.ceil(sorted.length * part) - 1)] ?? 0 }
+
+// What the two pages drew, at the same moments of the run.
+function compare(tv, stage) {
+  const runs = tv.filter(one => one[1] >= 0), far = { x: 0, hop: 0, short: 0 }, differ = { place: 0, pips: 0, score: 0, obstacles: 0 }
+  let n = 0, i = 0
+  for (const [, ms, place, people] of stage) {
+    if (ms < 0) continue
+    while (i < runs.length - 2 && runs[i + 1][1] <= ms) i++
+    const [a, b] = [runs[i], runs[i + 1]]
+    if (!b || a[1] > ms || b[1] < ms || b[1] - a[1] > 40 || people.length !== a[3].length || b[3].length !== a[3].length) continue
+    n++
+    if (place !== a[2] && place !== b[2]) differ.place++
+    people.forEach((one, who) => {
+      const [p, q] = [a[3][who], b[3][who]]
+      for (const [k, name] of ['x', 'hop', 'short'].entries()) {
+        const low = Math.min(p[k], q[k]), high = Math.max(p[k], q[k]), off = Math.max(low - one[k], one[k] - high, 0)
+        far[name] = Math.max(far[name], off)
+      }
+      for (const [k, name] of [[3, 'pips'], [4, 'score'], [5, 'obstacles']]) if (one[k] !== p[k] && one[k] !== q[k]) differ[name]++
+    })
+  }
+  return { pictures: n, mostApart: Object.fromEntries(Object.entries(far).map(([k, v]) => [k, +v.toFixed(3)])), differ }
+}
+
+// Both reels at sixty even pictures a second: at each moment the newest picture there was.
+async function even(path, times, [wide, high], from, to, out) {
+  const size = wide * high * 1.5, slots = Math.floor((to - from) * 60 / 1000)
+  const reader = spawn('ffmpeg', ['-v', 'error', '-f', 'h264', '-i', path, '-fps_mode', 'passthrough', '-vf', `scale=${wide}:${high}:flags=area`, '-f', 'rawvideo', '-pix_fmt', 'yuv420p', '-'], { stdio: ['ignore', 'pipe', 'inherit'] })
+  const writer = spawn('ffmpeg', ['-v', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'yuv420p', '-s', `${wide}x${high}`, '-r', '60', '-i', '-', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '12', out], { stdio: ['pipe', 'inherit', 'inherit'] })
+  const done = once(writer, 'close')
+  let slot = 0, n = 0, parts = [], held = 0, before = null
+  const write = async data => { slot++; if (!writer.stdin.write(data)) await once(writer.stdin, 'drain') }
+  for await (const chunk of reader.stdout) {
+    parts.push(chunk); held += chunk.length
+    if (held < size) continue
+    let all = Buffer.concat(parts)
+    while (all.length >= size) {
+      const picture = Buffer.from(all.subarray(0, size))
+      all = all.subarray(size)
+      while (before && slot < slots && from + slot * 1000 / 60 < times[n]) await write(before)
+      before = picture
+      n++
+    }
+    parts = [all]; held = all.length
+  }
+  while (slot < slots) await write(before)
+  writer.stdin.end()
+  await done
+}
+
+async function main() {
+  const out = resolve(value('out', '.')), count = has('two') ? 2 : 1, height = Number(value('height', 1080)), pace = value('pace', 'standard'), isFilm = has('film')
+  mkdirSync(out, { recursive: true })
+  const after = [], lines = [], t = { after: run => after.push(run), diagnostic: console.error }
+  const every = (ms, run) => { const timer = setInterval(run, ms); after.push(() => clearInterval(timer)) }
+  const claim = (pid, why) => { if (process.env.LANTERN_LIFECYCLE) execFileSync('dev-lifecycle', ['claim', 'process', String(pid), '--session', process.env.LANTERN_LIFECYCLE, '--reason', why]) }
+  const began = performance.now(), since = () => Math.round(performance.now() - began)
+  let stage = null, opened = null
+  const launch = async options => {
+    const browser = await launchStageChrome(options), { pipe } = browser
+    pipe.open = async url => {
+      const { targetId } = await pipe.send('Target.createTarget', { url: 'about:blank', newWindow: true })
+      const { sessionId } = await pipe.send('Target.attachToTarget', { targetId, flatten: true })
+      await pipe.send('Page.enable', {}, sessionId)
+      await pipe.send('Page.addScriptToEvaluateOnNewDocument', { source: WATCH }, sessionId)
+      await pipe.send('Page.navigate', { url }, sessionId)
+      stage = async expression => {
+        const { result, exceptionDetails } = await pipe.send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true }, sessionId)
+        if (exceptionDetails) throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text)
+        return result.value
+      }
+    }
+    return browser
+  }
+  try {
+    const house = await startTvServer({
+      moduleDirs: [MODULES_DIR], config: { stage: String(height) }, report: line => { lines.push([since(), line]); console.log(`${since()} ${line}`) },
+      options: { showOptions: { launch, onProcess: pid => claim(pid, 'Lantern Run stage Chrome') } },
+    })
+    after.push(() => house.close())
+    const { hub, origin, screenOrigin } = house.games
+    const browser = await openBrowser(t, { gpu: true, args: ['--mute-audio', '--use-angle=metal', `--host-resolver-rules=MAP ${HOST} 127.0.0.1`, '--ignore-certificate-errors'] })
+    claim(browser.pid, 'Lantern Run TV page Chrome')
+    const tv = await browser.page({ width: 1280, height: 720, url: 'about:blank' })
+    await tv.send('Page.addScriptToEvaluateOnNewDocument', { source: WATCH + ';' + WATCH_TV })
+    await tv.send('Page.navigate', { url: screenOrigin + '/' })
+    await until(() => house.said.some(({ type }) => type === 'shown'), 'the signed TV page')
+    house.matched()
+    await until(() => hub.getRoom() && hub.hasScreenStream(), 'the room on the TV')
+
+    // The phone that is the camera, without a page: it joins through the same door as any other.
+    const room = () => hub.getRoom()?.getState(), game = () => room()?.game?.state
+    const headers = {}
+    const post = (path, body) => call(origin, path, { body, headers })
+    headers.Cookie = (await post('/api/session', {})).headers['set-cookie'][0].split(';')[0]
+    const joined = await post('/api/join', { code: room().code, avatar: room().avatars[0] })
+    if (joined.status !== 200) throw new Error(`The phone didn't get in: ${joined.bytes}`)
+    const stream = await call(origin, '/api/stream', { method: 'GET', headers })
+    after.push(() => stream.destroy())
+    let connection = null, text = ''
+    stream.on('data', chunk => { if (!connection) connection = /"connection":"([^"]+)"/.exec(text += chunk)?.[1] ?? null }).on('error', () => {})
+    await until(() => connection, "the phone's line")
+    const command = ({ type, ...body }) => post('/api/do', { connection, type, ...(type !== 'end-games' && { stage: room().stageNumber }), ...body })
+    every(2_000, () => void post('/api/here', { connection }).catch(() => {}))
+
+    // The made-up people see the rows of the newest frame, 150 ms late, as through a camera.
+    let newest = null, n = 0
+    hub.letFarIn(new Proxy({ watching: () => true, picture: (_, json) => { newest = JSON.parse(json) } }, { get: (all, name) => all[name] ?? (() => undefined) }))
+    const people = Array.from({ length: count }, (_, i) => ({ play: pilot(PROFILES[i ? 'good' : value('profile', 'good')], 23 + i, 'plan'), sees: createIntent(), jumps: false }))
+    const camera = newCamera({ count, age: 150 })
+    every(33, () => {
+      const state = game()
+      if (!state?.on || !['meet', 'play', 'rest'].includes(state.step)) return
+      const numbers = newest?.r === room().stageNumber && newest.f[0] === 2 ? newest.f : null, clock = (numbers?.[1][0] ?? 0) * 1000 / 30
+      const poses = people.map((one, i) => {
+        if (state.step !== 'play') return PEOPLE.stand()
+        const runner = numbers?.[4][2][i]
+        const pose = one.play((runner?.[9] ?? []).map(([id, at, a, b, c, reward, spark]) => ({ id, at, lanes: [a, b, c], reward, spark, tier: pace })), clock - 150, runner?.[11])
+        return clock > 36_300 && clock < 36_900 ? { ...pose, left: 1, right: 1 } : pose
+      })
+      const [x = 0, y = 0] = people.map((one, i) => {
+        const { side = 0, duck = 0, jump = 0, left = 0, right = 0 } = poses[i], jumped = Boolean(jump) && !one.jumps
+        one.jumps = Boolean(jump)
+        return state.step === 'play' ? one.sees({ here: true, side: side * 100, crouch: duck * 100, left: left * 95, right: right * 95, jump: jumped, sign: 0 }, performance.now() - 150) : 0
+      })
+      void post('/api/input', { connection, round: room().stageNumber, n: ++n, x, y, button: 0, more: camera(...poses) }).catch(() => {})
+    })
+
+    for (const [key, chosen] of Object.entries({ people: count === 2 ? 'two' : 'one', pace, course: 'fixed' })) await command({ type: 'set-option', game: 'lantern', key, value: chosen })
+    const load = [loadavg()[0]]
+    opened = since()
+    const started = await command({ type: 'start-game', game: 'lantern' })
+    if (started.status !== 200) throw new Error(`It didn't start: ${started.bytes}`)
+    const reels = { stage: [[], []], tv: [[], []] }
+    const fetchReel = async isOver => {
+      for (const [name, run] of [['stage', stage], ['tv', tv.run]]) {
+        const [data, times] = await run(`reel(${isOver})`)
+        reels[name][0].push(Buffer.from(data, 'base64')); reels[name][1].push(...times)
+      }
+    }
+    await until(() => stage, 'the stage')
+    await until(() => lines.some(([, line]) => /gamesShow:lantern:(ready|painter|chrome)/.test(line)), 'the first picture of the stage', 60_000)
+    if (isFilm) {
+      await stage('HafaShow.onPicture = canvas => take(canvas); isFilming = true; 0')
+      await tv.run('isFilming = true')
+    }
+    await until(() => game()?.step === 'camera', 'the camera to be asked for')
+    await command({ type: 'act', action: 'camera', fields: { on: 'yes' } })
+    const marks = { ready: lines.find(([, line]) => line.includes(':ready:'))[0] - opened }
+    await until(() => game()?.step === 'meet', 'the hello'); marks.hello = since() - opened
+    await until(() => game()?.step === 'play', 'the run', 30_000); marks.play = since() - opened
+    console.log(JSON.stringify(marks))
+    const enough = since() + Number(value('for', 999)) * 1000
+    while (game()?.step === 'play' && since() < enough) { await pause(1_000); if (isFilm) await fetchReel(false) }
+    load.push(loadavg()[0])
+    const score = game().results?.at(-1)
+    await pause(isFilm ? 5_000 : 1_500)
+    if (isFilm) await fetchReel(true)
+    const [seenTv, seenStage] = [await tv.run('drawn'), await stage('drawn')]
+    const report = { people: count, height, pace, load: load.map(Math.round), marks, score: score?.score, same: compare(seenTv, seenStage),
+      wrong: { tv: await tv.run('wrong'), stage: await stage('wrong') }, said: lines.map(([, line]) => line).filter(line => line.startsWith('gamesShow')) }
+    // How long one and the same moment of the run is on each page after the other.
+    const at = list => new Map(list.filter(one => one[1] >= 0).map(one => [Math.round(one[1] / 50), one]))
+    const [a, b] = [at(seenTv), at(seenStage)]
+    const apart = [...b].flatMap(([k, one]) => (a.has(k) ? [(a.get(k)[0] - a.get(k)[1]) - (one[0] - one[1])] : []))
+    report.stageIsAheadMs = { half: +share(apart, 0.5).toFixed(1), p5: +share(apart, 0.05).toFixed(1), p95: +share(apart, 0.95).toFixed(1) }
+    // How far behind an even beat the frames of the run left the server, and how long they were on their way.
+    const all = await stage('came'), parts = [[]]
+    for (const one of all) { if (one[2] < (parts.at(-1).at(-1)?.[2] ?? 0)) parts.push([]); parts.at(-1).push(one) }
+    const came = parts.sort((a, b) => b.length - a.length)[0].slice(90)
+    const beat = came.map(([, left, tick]) => left - tick * 1000 / 30), late = beat.map((ms, i) => ms - Math.min(...beat.slice(Math.max(0, i - 90), i + 1)))
+    report.frames = { count: came.length, leftLateMs: [0.5, 0.95, 0.99, 1].map(part => Math.round(share(late, part))), onTheWayMs: [0.5, 0.95, 1].map(part => share(came.map(([at, left]) => at - left), part)) }
+    console.log(JSON.stringify(report))
+    const ends = lines.length, ending = performance.now()
+    const ended = await command({ type: 'end-games' })
+    if (ended.status !== 200) throw new Error(`It didn't end: ${ended.bytes}`)
+    await until(() => lines.slice(ends).some(([, line]) => /gamesShow:lantern:end/.test(line)), 'the end of the stage', 15_000)
+    report.goneMs = Math.round(performance.now() - ending)
+    report.said = lines.map(([, line]) => line).filter(line => line.startsWith('gamesShow'))
+    writeFileSync(join(out, `${count === 2 ? 'two' : 'one'}-${height}${isFilm ? '-film' : ''}.json`), JSON.stringify(report, null, 2))
+    console.log(JSON.stringify(report, null, 2))
+    if (!isFilm) return
+    for (const [name, [data, times]] of Object.entries(reels)) { writeFileSync(join(out, `${name}.h264`), Buffer.concat(data)); writeFileSync(join(out, `${name}.json`), JSON.stringify(times)) }
+    const from = Math.max(reels.stage[1][0], reels.tv[1][0]), to = Math.min(reels.stage[1].at(-1), reels.tv[1].at(-1))
+    for (const name of ['stage', 'tv']) await even(join(out, `${name}.h264`), reels[name][1], [960, 540], from, to, join(out, `${name}-even.mp4`))
+    execFileSync('ffmpeg', ['-v', 'error', '-y', '-i', join(out, 'stage-even.mp4'), '-i', join(out, 'tv-even.mp4'), '-filter_complex', 'hstack=inputs=2', '-an',
+      '-c:v', 'libx264', '-preset', 'medium', '-crf', value('crf', '27'), '-maxrate', value('rate', '1500k'), '-bufsize', '3000k', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', join(out, 'side-by-side.mp4')])
+    for (const name of ['stage-even.mp4', 'tv-even.mp4', 'tv.h264', 'tv.json']) rmSync(join(out, name))
+  } finally {
+    for (const run of after.reverse()) await run()
+  }
+}
+
+// `node --test` runs this file too, because of its name: without a folder it only says how to use it.
+if (process.argv[1] && resolve(process.argv[1]) === import.meta.filename) {
+  if (!has('out')) {
+    console.log('node games/test-show.mjs --out folder [--two] [--film] [--for 15] [--height 720] [--profile good] [--pace standard]')
+  } else {
+    await main()
+    process.exit() // The made-up house keeps a few lines open.
+  }
+}

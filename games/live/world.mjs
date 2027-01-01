@@ -205,11 +205,12 @@ const processorMs = () => {
 
 // tv:     { here(), unsent(), send(event, json), drop() }   the one TV stream. unsent() is bytes still waiting here
 // others: { here(), send(event, json) }   whoever watches besides the TV, all of them at once. No round waits for them
+// show:   { here(), send(event, json) }   the page that draws the game for the TV's video (show.mjs): every frame and cue, like the TV
 // phones: { send(id, json) }   a note for one player's phone. False when it can't be written now
 // finish: takes the room's `world` command, at the end and when a game's tell() has something new
 // noteProblem(game, error)     a game's note() threw or was no note: said once for each game, and the round goes on
 export function createLiveClock({
-  now, processorTime = processorMs, random, tv, others = { here: () => false }, phones = { send: () => false }, finish, noteProblem = () => {}, autoTimer = true,
+  now, processorTime = processorMs, random, tv, others = { here: () => false }, show: painter = { here: () => false }, phones = { send: () => false }, finish, noteProblem = () => {}, autoTimer = true,
 }) {
   const slots = createSlots()
   let room = null
@@ -228,6 +229,7 @@ export function createLiveClock({
   let shown = null // The step the TV has seen. null: it needs a scene.
   let stuckSince = null
   let othersShown = null // The same for the others.
+  let painterShown = null // And for the page that draws it.
   // seat id -> { text, at }: the last note its phone got, and when. No entry: it got none. A text of null: it was
   // away, and what it knows is old.
   const noted = new Map()
@@ -270,6 +272,13 @@ export function createLiveClock({
     const { event, json } = pictureAfter(othersShown)
     othersShown = round.tick
     others.send(event, json)
+  }
+
+  function showPainter() {
+    if (!painter.here()) return
+    const { event, json } = pictureAfter(painterShown)
+    painterShown = round.tick
+    painter.send(event, json)
   }
 
   function show(time) {
@@ -351,9 +360,11 @@ export function createLiveClock({
       farFramesDue = 0
       shown = null
       othersShown = null
+      painterShown = null
       stuckSince = null
       guard(() => {
         show(time)
+        showPainter()
         showOthers()
       })
       tellPhones(time)
@@ -393,6 +404,7 @@ export function createLiveClock({
       }
     }
     show(livedAt)
+    showPainter()
     const farFrames = Math.floor(round.tick * FAR_FRAMES_PER_SECOND / STEPS_PER_SECOND)
     if (farFrames > farFramesDue || outcome !== null) showOthers()
     farFramesDue = farFrames
@@ -457,7 +469,9 @@ export function createLiveClock({
         const beforePause = slots.beforePause(id)
         guard(() => {
           const cue = round.intent(id, beforePause ? { ...input, beforePause: beforePause.button } : input, time)
-          if (cue !== null) tv.send('intent', cue)
+          if (cue === null) return
+          tv.send('intent', cue)
+          if (painter.here()) painter.send('intent', cue)
         })
         if (broken) schedule()
       }
@@ -478,6 +492,12 @@ export function createLiveClock({
     // Somebody new is among the others: the next picture is a whole one.
     newOther() {
       othersShown = null
+    },
+    // The page that draws it is there, maybe in the middle of a round: everything at once.
+    newPainter() {
+      painterShown = null
+      if (round) guard(showPainter)
+      if (broken) schedule()
     },
     isOn: () => round !== null,
     stop: () => sync(null),

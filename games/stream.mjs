@@ -77,6 +77,7 @@ export function createRoomHub({
   houseCamera = null, // house-camera.mjs, on a server that has the camera's page.
   cameraQr = () => null, // The picture of the address that adds a camera, from its code.
   cameraVersion = '',
+  show = null, // show.mjs, on a server that can draw a game for the TV's video.
 } = {}) {
   let room = initialRoom
   let roomMeta = initialMeta
@@ -124,6 +125,7 @@ export function createRoomHub({
       here: () => far?.watching() ?? false,
       send: (event, json) => far.picture(event, json),
     },
+    ...(show && { show: { here: show.watching, send: show.picture } }),
     // Only to that player's own phone, and never on top of something it hasn't read yet: then the next one is newer.
     phones: {
       send(id, json) {
@@ -145,6 +147,7 @@ export function createRoomHub({
       return dispatch(command)
     },
   })
+  show?.onWatcher(() => live.newPainter())
 
   // The camera's picture for the TV. In a live round its number goes out together with the next frame, so it never
   // holds one up. Without a round it goes by itself, and a TV that's behind hears of a later one.
@@ -346,9 +349,10 @@ export function createRoomHub({
     }
 
     // 2. Send updated views to all active streams whose view changed.
-    if (screenStream) {
+    if (screenStream || show) {
       const tvView = room ? screenView(time) : { viewer: 'tv', status: 'closed', reason: state.closeReason }
-      sendStateToScreen(screenStream, tvView, state.status === 'closed')
+      show?.published(state, tvView)
+      if (screenStream) sendStateToScreen(screenStream, tvView, state.status === 'closed')
     }
 
     for (const [tokenHash, stream] of [...playerStreams.entries()]) {
