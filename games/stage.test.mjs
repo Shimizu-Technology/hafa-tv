@@ -17,6 +17,9 @@ const SESSION = process.env.HAFA_STAGE_LIFECYCLE
 const wireScope = { window: {} }
 runInNewContext(readFileSync(new URL('./stage/common.js', import.meta.url), 'utf8'), wireScope)
 const wire = wireScope.window.HafaStageWire
+const catchUpSource = readFileSync(new URL('./stage/catch-up.js', import.meta.url), 'utf8')
+runInNewContext(catchUpSource, wireScope)
+const catchUp = wireScope.window.HafaStageCatchUp
 
 function track(pid, action, name) {
   if (!SESSION) return
@@ -44,7 +47,12 @@ test('the Stage consumes only private markers and logs invalid plans without ech
   assert.deepEqual(read(), stagePlan(planText))
   assert.equal(read(), null)
   assert.equal(DEFAULT_STAGE_PLAN.length, 4)
-  assert.deepEqual(DEFAULT_STAGE_PLAN.slice(0, 3).map(part => part.catch), ['rate', 'jump', 'prefill'])
+  assert.deepEqual(DEFAULT_STAGE_PLAN.map(({ height, behind, pace, seconds }) => [height, behind, pace, seconds]),
+    [[720, 150, 2, 12], [720, 150, 1.25, 10], [720, 150, 1.5, 10], [1080, 90, 2, 12]])
+  assert.equal(stagePlan('[{"pace":1.1,"seconds":50,"behind":200,"floor":50}]')[0].seconds, 50)
+  for (const invalid of [{ pace: 1.06 }, { pace: 2.01 }, { seconds: 51 }, { behind: 80, floor: 90 }]) {
+    assert.equal(stagePlan(JSON.stringify([invalid])), null)
+  }
   for (const text of ['[{ "behind":1501 }]', '[{"extra":"private"}]', '[{"path":"mse","codec":"vp9"}]',
     '[{"path":"rtc","height":480,"tiles":4}]', '[{},\n{}]', '[]',
     JSON.stringify(Array(9).fill({})), '[{"gap":501}]', '[{"gap":150},{"gap":30}]', 'x'.repeat(4097)]) {
@@ -138,7 +146,7 @@ test('the AVC muxer adds zero-reorder VUI and writes a one-sample live fragment'
 
 function mediaFixture(video, sourceBuffer, settings) {
   const signals = []
-  let update, timeout, now = 0
+  let update, timeout, stopBurst, now = 0
   sourceBuffer.addEventListener = (name, fn) => { if (name === 'updateend') update = fn }
   class Source {
     static isTypeSupported() { return true }
@@ -149,9 +157,12 @@ function mediaFixture(video, sourceBuffer, settings) {
   Object.assign(video, { addEventListener() {}, removeEventListener() {}, removeAttribute() {}, load() {} })
   if (!video.play) video.play = async () => {}
   const scope = { ArrayBuffer, DataView, Uint8Array, MediaSource: Source,
-    URL: { createObjectURL() {}, revokeObjectURL() {} }, window: { MediaSource: Source, HafaStageWire: { send: (_, row) => signals.push(Array.from(row)) } },
+    URL: { createObjectURL() {}, revokeObjectURL() {} }, window: { MediaSource: Source, HafaStageWire: { ...wire, send: (_, row) => signals.push(Array.from(row)) } },
     performance: { now: () => now }, setInterval: fn => { timeout = fn }, clearInterval() {},
+    setTimeout: fn => { stopBurst = fn; return 1 }, clearTimeout() {},
+
   }
+  runInNewContext(catchUpSource, scope)
   runInNewContext(readFileSync(new URL('./stage/media.js', import.meta.url), 'utf8'), scope)
   const media = scope.window.HafaStageMedia
   const pipeline = media.open(video, null, () => assert.fail('MSE append should not fail'), settings)
@@ -165,7 +176,7 @@ function mediaFixture(video, sourceBuffer, settings) {
     for (const packet of packets.reverse()) pipeline.part(packet)
   }
   return { media, pipeline, packets, send, picture, init, signals,
-    update: () => update(), timeout: () => timeout(), time: ms => { now = ms } }
+    update: () => update(), timeout: () => timeout(), stopBurst: () => stopBurst(), time: ms => { now = ms } }
 }
 
 test('MSE keeps encoder skips distinct from out-of-order chunks and missing pictures', () => {
@@ -233,9 +244,8 @@ test('a slow MSE decoder keeps presenting after a few seeks to fresh key picture
   assert.deepEqual(seeks, [1, 2, 3])
   assert.ok(shown >= 385, `Only ${shown} pictures survived the seek flushes`)
   pipeline.report()
-  const [type, jumps, limit, rateChanges] = signals.at(-1)
+  const [type, jumps, limit] = signals.findLast(row => row[0] === 'playback')
   assert.deepEqual([type, jumps, limit], ['playback', 3, 160])
-  assert.ok(rateChanges > 0)
   pipeline.close()
 })
 
@@ -270,28 +280,142 @@ test('MSE appends configured groups and asks the player to start after the buffe
   pipeline.close()
 })
 
+test('MSE catch-up learns a late rate change and stops even when no pieces arrive', () => {
+  const timers = new Map()
+  const changes = []
+  let now = 0, serial = 0, media = 0, live = 950, actual = 1, requested
+  const clock = {
+    now: () => now,
+    setTimeout(fn, delay) { timers.set(++serial, { fn, at: now + delay }); return serial },
+    clearTimeout: id => timers.delete(id),
+  }
+  const player = {
+    get currentTime() { return Math.floor(media / 50) / 20 },
+    set playbackRate(rate) {
+      changes.push([now, rate])
+      const delay = changes.length === 1 ? 100 : 300
+      clock.setTimeout(() => { if (rate !== 1.06) actual = rate }, delay)
+    },
+  }
+  const controller = catchUp.create(player, {
+    target: 150, pace: 2, floor: 60, slack: 35,
+    onRate: rate => { requested = rate },
+  }, clock)
+  function tick(until, sample = true) {
+    while (now < until) {
+      now += 10
+      media += 10 * actual
+      live += 10
+      for (const [id, timer] of timers) {
+        if (now >= timer.at) { timers.delete(id); timer.fn() }
+      }
+      if (sample) controller.observe(live - player.currentTime * 1000)
+    }
+  }
+  controller.observe(live)
+  assert.equal(requested, 2)
+  tick(180, false)
+  assert.deepEqual(changes, [[0, 2], [180, 1]], 'the stop must not wait for an append')
+  tick(520)
+  assert.equal(requested, 1, 'the player has time to settle at 1x')
+  tick(850)
+  assert.equal(changes[2][1], 2)
+  assert.equal(changes[3][1], 1)
+  assert.ok(changes[3][0] - changes[2][0] < 300, 'the measured overshoot shortens the next burst')
+  assert.equal(controller.status()[0][0], 150)
+  tick(4000)
+  assert.equal(requested, 1)
+  assert.ok(controller.status()[0][1] !== null, 'the player reached its target')
+  assert.ok(changes.every(([, rate]) => rate === 2 || rate === 1))
+  controller.close()
+})
+
+test('MSE catch-up holds at 1x, protects the floor, and raises the target after waiting', () => {
+  let now = 0
+  const rates = []
+  const controller = catchUp.create({ set playbackRate(rate) { rates.push(rate) } }, {
+    target: 150, pace: 1.25, floor: 70, slack: 30,
+  }, {
+    now: () => now, setTimeout: () => 1, clearTimeout() {},
+  })
+  controller.observe(65)
+  assert.equal(controller.reached(), false)
+  controller.observe(150)
+  now = 10000
+  controller.observe(150)
+  assert.equal(controller.status()[0][2], 10000)
+  assert.deepEqual(rates, [])
+  controller.observe(420)
+  assert.deepEqual(rates, [1.25])
+  controller.waiting()
+  assert.deepEqual(rates, [1.25, 1])
+  assert.equal(controller.status().at(-1)[0], 200)
+  controller.observe(420)
+  assert.deepEqual(rates, [1.25, 1])
+  controller.playing()
+  controller.observe(200)
+  now += 19990
+  controller.observe(200)
+  assert.equal(controller.status().at(-1)[0], 200)
+  now += 10
+  controller.observe(150)
+  assert.equal(controller.status().at(-1)[0], 150)
+  controller.close()
+})
+
+test('MSE motion meter separates real stalls from stepped media time and a one-second frame counter', () => {
+  const meter = catchUp.meter()
+  const quality = at => ({ totalVideoFrames: 60 * Math.floor(at / 1000), droppedVideoFrames: 0 })
+  for (let at = 0; at <= 3000; at += 25) {
+    meter.sample(at, Math.floor(at / 300) * 0.3, at, quality(at))
+  }
+  const playing = meter.status()
+  assert.equal(playing.freezes, 0)
+  assert.equal(playing.total, 180)
+  assert.equal(playing.drops, 0)
+  assert.deepEqual(Array.from(wire.bounds(playing.counterSteps)), [1000, 1000, 1000])
+  assert.deepEqual(Array.from(wire.bounds(playing.timeSteps)), [300, 300, 300])
+  meter.waiting(3050)
+  for (let at = 3025; at <= 3525; at += 25) meter.sample(at, 3, at, quality(at))
+  assert.equal(meter.status().freezes, 1)
+  assert.ok(meter.status().worst >= 450)
+  meter.playing()
+  meter.sample(3550, 3.04, 3550, quality(3550))
+  for (let at = 3575; at < 4500; at += 25) meter.sample(at, 3.04, 3550, quality(at))
+  assert.equal(meter.status().freezes, 1, 'a stopped source does not count as a TV freeze')
+
+  for (let at = 4500; at < 4700; at += 25) meter.sample(at, 3.04, at, quality(at))
+  assert.equal(meter.status().freezes, 2, 'arriving pieces without advancing media time count as a freeze')
+
+  const coarse = catchUp.meter()
+  for (let at = 0; at <= 3000; at += 25) {
+    coarse.sample(at, Math.floor(at / 1000), at, quality(at))
+  }
+  assert.equal(coarse.status().freezes, 0, 'the first coarse media-time step does not look like a freeze')
+})
+
 test('MSE polling rounds down, catches at double rate and records drops during catch-up', () => {
   let drops = 0
   const video = { currentTime: 0, playbackRate: 1,
     getVideoPlaybackQuality: () => ({ droppedVideoFrames: drops }),
   }
-  const { pipeline, send, update, signals } = mediaFixture(video, {
+  const { pipeline, send, update, timeout, stopBurst, signals } = mediaFixture(video, {
     buffered: { length: 1, start: () => 0, end: () => 1 },
     appendBuffer() {}, remove() {},
   }, { fps: 60, behind: 200, start: 2, group: 1, duration: 'live', jump: 'on', steer: 'on', catch: 'rate' })
   send(1, true, 3)
   send(2, false, 5)
+  send(30, true, 30)
   update()
   assert.equal(pipeline.timing(0.014, 100, null, true).id, 3)
-  update()
+  timeout()
   assert.equal(video.playbackRate, 2)
   drops = 4
-  video.currentTime = 0.8
-  update()
+  stopBurst()
   assert.equal(video.playbackRate, 1)
   drops = 6
   pipeline.report()
-  assert.equal(signals.at(-1)[4], 4)
+  assert.equal(signals.findLast(row => row[0] === 'playback')[4], 4)
   pipeline.close()
 })
 
@@ -419,6 +543,7 @@ test('stage logs the reported rate, clock RTT, decoder delay and playback correc
     seekLimit: 160, rateChanges: 8, clockRtt: 18, spsRewritten: 0, reorder: 0, dpb: 5,
     clock: 'polled', targetMs: 950, fastDrops: 1, prefillMs: null, gapRecovery: 180, pixels: 'black', pixelMs: null,
     decoder: 'unknown', encoder: 'unknown', decoderFrames10: [4, 9, 14],
+    totalFrames: 76, waits: 1, counterStep: [1001, 1068], timeStep: [33, 50], holds: [[150, 950, 10000, 0]],
     e2e: null, ack: null, gaps: null, arrival: null, kbps: null, encode: null, line: null,
     buffer: null, decode: null, frameDecode: null, read: null, appendFrames10: null, head: null, jumpGap: null,
   }
@@ -427,6 +552,8 @@ test('stage logs the reported rate, clock RTT, decoder delay and playback correc
   assert.doesNotMatch(line, /presentedFps/)
   assert.match(line, /:clockRtt=18:jumps=3:seekLimit=160:rateChanges=8:/)
   assert.match(line, /:decoderFrames10=4,9,14:/)
+  assert.match(line, /:waits=1:totalFrames=76:counterStep=1001,1068:timeStep=33,50:/)
+  assert.equal(stagePhase({ ...row, holds: [[150, 'bad', 10000, 0]] }, DEFAULT_STAGE_PLAN[0]), null)
   assert.equal(stagePhase({ ...row, seekLimit: 1501 }, DEFAULT_STAGE_PLAN[0]), null)
 })
 
@@ -483,19 +610,38 @@ test('a stage marker selects a single check but a visitor or an unsigned TV cann
   assert.doesNotMatch((await get('/')).bytes.toString(), /stage-receiver\.js/)
 })
 
-test('the signed TV plays a custom Stage plan with MSE, VP9, VP8 and matching H.264 tiles', { timeout: 115_000 }, async t => {
-  if (process.platform !== 'darwin' || !existsSync(CHROME)) return t.skip('requires Mac Chrome with Metal')
+async function openStageFixture(t) {
+  if (process.platform !== 'darwin' || !existsSync(CHROME)) { t.skip('requires Mac Chrome with Metal'); return null }
   const lan = Object.values(networkInterfaces()).flat().find(entry => entry?.family === 'IPv4' && !entry.internal)
-  if (!lan) return t.skip('requires a local IPv4 interface for the two peers')
+  if (!lan) { t.skip('requires a local IPv4 interface for the two peers'); return null }
   const browser = await openBrowser(t, { chrome: CHROME, args: [
     '--ignore-certificate-errors', '--autoplay-policy=no-user-gesture-required',
     `--host-resolver-rules=MAP ${HOST} ${lan.address}`,
   ] })
-  if (!browser) return t.skip('no receiver Chromium')
+  if (!browser) { t.skip('no receiver Chromium'); return null }
   track(browser.pid, 'claim', 'TV receiver Chromium')
   t.after(() => track(browser.pid, 'release'))
+  const count = { started: 0, stopped: 0 }
+  const stageOptions = {
+    args: process.env.HAFA_SOUND === 'on' ? ['--mute-audio'] : [],
+    onProcess: pid => {
+      count.started++
+      track(pid, 'claim', 'Muted Mac stage Chrome')
+      assert.match(execFileSync('/bin/ps', ['-p', String(pid), '-o', 'command='], { encoding: 'utf8' }), /(?:^|\s)--mute-audio(?:\s|$)/)
+    },
+    onExit: pid => { count.stopped++; track(pid, 'release') },
+  }
+  return { browser, lan, count, stageOptions }
+}
+
+test('the signed TV plays a custom Stage plan with MSE, VP9, VP8 and matching H.264 tiles', { timeout: 90_000 }, async t => {
+  const fixture = await openStageFixture(t)
+  if (!fixture) return
+  const { browser, lan, count, stageOptions } = fixture
+  const lines = []
   const stateDir = prepare(t, JSON.stringify([
-    { walk: 'on', catch: 'rate' },
+    // At 30 fps the local encoder can sustain the hold alongside the other browser.
+    { catch: 'rate', behind: 150, floor: 60, seconds: 10, fps: 30, rate: 4, pace: 1.25, start: 15 },
     { height: 540, codec: 'high', fps: 30, duration: 'long', group: 3, behind: 200, start: 6, jump: 'off', steer: 'on',
       catch: 'prefill', gap: 150, seconds: 2 },
     { height: 1080, rate: 8, duration: 'long', start: 30, behind: 250, catch: 'jump', seconds: 2 },
@@ -503,17 +649,6 @@ test('the signed TV plays a custom Stage plan with MSE, VP9, VP8 and matching H.
     { path: 'rtc', tiles: 4, rate: 8, seconds: 2 },
     { path: 'rtc', codec: 'vp8', tiles: 2, height: 540, fps: 30, seconds: 2 },
   ]))
-  const lines = []
-  let started = 0, stopped = 0
-  const stageOptions = {
-    args: process.env.HAFA_SOUND === 'on' ? ['--mute-audio'] : [],
-    onProcess: pid => {
-      started++
-      track(pid, 'claim', 'Muted Mac stage Chrome')
-      assert.match(execFileSync('/bin/ps', ['-p', String(pid), '-o', 'command='], { encoding: 'utf8' }), /(?:^|\s)--mute-audio(?:\s|$)/)
-    },
-    onExit: pid => { stopped++; track(pid, 'release') },
-  }
   const assets = loadTvScreenAssets({ screenDir: DEFAULT_SCREEN_DIR })
   const lantern = process.env.HAFA_STAGE_LANTERN_FIXTURE
   if (lantern) {
@@ -542,7 +677,7 @@ test('the signed TV plays a custom Stage plan with MSE, VP9, VP8 and matching H.
       })
     }
   })()`)
-  assert.equal(started, 0)
+  assert.equal(count.started, 0)
   house.matched()
   try {
     await page.until('document.querySelector("video.tv-stage-video")?.videoWidth > 0', 'stage video', 19_000)
@@ -553,7 +688,7 @@ test('the signed TV plays a custom Stage plan with MSE, VP9, VP8 and matching H.
     assert.equal(rows.length, 6)
     for (const row of rows) assert.match(row, /:shown=[1-9]\d*:.+:e2e=\d+,\d+,\d+:/)
     assert.deepEqual(rows.map(row => row.split(':').slice(2, 5).join(':')),
-      ['720:6:path=mse', '540:6:path=mse', '1080:8:path=mse', '720:6:path=rtc', '720:8:path=rtc', '540:6:path=rtc'])
+      ['720:4:path=mse', '540:6:path=mse', '1080:8:path=mse', '720:6:path=rtc', '720:8:path=rtc', '540:6:path=rtc'])
     for (const row of rows.slice(0, 3)) {
       assert.match(row, /:reads=0:.*:decoder=unknown:.*:reorder=0:dpb=\d+:/)
       assert.match(row, /:clockRtt=\d+:jumps=\d+:seekLimit=\d+:rateChanges=\d+:/)
@@ -563,72 +698,86 @@ test('the signed TV plays a custom Stage plan with MSE, VP9, VP8 and matching H.
     assert.match(rows[1], /:prefillMs=\d+:gapRecovery=/)
     assert.match(rows[3], /:stride=4:.*:reads=[1-9]\d*:/)
     for (const row of rows.slice(4)) assert.match(row, /:stride=1:.*:reads=[1-9]\d*:/)
-    assert.ok(lines.some(line => line.startsWith('gamesStage:walk:part=1:target=1000:')))
+    const held = lines.find(line => /^gamesStage:hold:part=1:target=150:reached=\d+:held=/.test(line))
+    assert.ok(held, 'Chrome reached 150 ms')
+    assert.ok(Number(held.split('held=')[1]) >= 10_000, 'Chrome held the target for ten seconds')
+    assert.match(rows[0], /:status=ok:.*:totalFrames=[1-9]\d*:counterStep=\d+,\d+:timeStep=\d+,\d+:/)
     assert.ok(lines.some(line => /^gamesStage:player:part=1:snapshots=1000,.*:events=.*playing.*:play=accepted:firstAppend=\d+:/.test(line)))
     assert.match(rows[3], /:codec=vp9:fps=60:tiles=1:/)
     assert.match(rows[4], /:codec=baseline:fps=60:tiles=4:/)
     assert.match(rows[5], /:codec=vp8:fps=30:tiles=2:/)
     assert.equal(lines.filter(line => line === 'gamesStage:answer-ready').length, 6)
     assert.match(lines.find(line => line.startsWith('gamesStage:end:')), /:ok:graphics=metal:codec=vp8:.*:flashes=20:clicks=20:/)
-    assert.equal(started, 1)
-    await until(() => stopped === 1, 'stage process shut down')
-    {
-      const earlyLines = []
-      const early = await startTvServer({
-        tv: lan.address, config: { stateDir: prepare(t, JSON.stringify([
-          { start: 6, behind: 200, seconds: 2 }, { height: 1080, rate: 8, start: 6, behind: 200, seconds: 2 }, {},
-        ])) }, report: line => earlyLines.push(line),
-        options: {
-          address: () => ({ address: lan.address, netmask: lan.netmask }),
-          allowedPeer: peer => peer === lan.address,
-          stageOptions,
-        },
-      })
-      try {
-        const viewer = await browser.page({ width: 1280, height: 720, url: early.games.screenOrigin + '/' })
-        await until(() => early.said.some(msg => msg.type === 'shown'), 'the TV to sign in again')
-        // Deny the first MediaSource only. A failed part must leave the next peer usable.
-        await viewer.run(`(() => {
-          const Source = window.MediaSource
-          window.MediaSource = function () {
-            window.MediaSource = Source
-            throw new Error('test media source failure')
-          }
-        })()`)
-        early.matched()
-        await until(() => earlyLines.some(line => /:1080:8:path=mse:.*:status=ok:/.test(line)),
-          'the next peer played after the first failed', 30_000)
-        assert.ok(earlyLines.some(line => /:720:6:path=mse:.*:status=media:/.test(line)))
-        assert.ok(!earlyLines.some(line => line.startsWith('gamesStage:end:')))
-        await viewer.key('Escape')
-        await until(() => early.said.some(msg => msg.type === 'finish'), 'Back returns to photos', 7000)
-        await until(() => stopped === started, 'stage process shut down again')
-        assert.ok(earlyLines.includes('gamesStage:tv:back'))
-        assert.ok(earlyLines.includes('gamesStage:end:stopped'))
-        assert.ok(earlyLines.some(line => line.startsWith('gamesStage:pattern:')))
-      } finally {
-        t.diagnostic(earlyLines.filter(line => line.startsWith('gamesStage:')).join('\n'))
-        await early.close()
-      }
-    }
-    assert.equal(started, 2)
-    const missing = await startTvServer({
-      tv: lan.address, config: { stateDir: prepare(t) }, report: line => lines.push(line),
-      options: {
-        address: () => ({ address: lan.address, netmask: lan.netmask }),
-        allowedPeer: peer => peer === lan.address,
-        stageOptions: { chrome: '/no-stage-browser' },
-      },
-    })
-    t.after(() => missing.close())
-    const fallback = await browser.page({ width: 1280, height: 720, url: missing.games.screenOrigin + '/' })
-    await until(() => missing.said.some(msg => msg.type === 'shown'), 'the fallback TV to sign in')
-    missing.matched()
-    await until(() => missing.said.some(msg => msg.type === 'finish'), 'missing Chrome returns to photos')
-    await fallback.until('!document.querySelector(".tv-stage-video")', 'the stalled video to close')
-    assert.ok(lines.includes('gamesStage:chrome-unavailable'))
-    assert.ok(lines.includes('gamesStage:tv:no-picture'))
+    assert.equal(count.started, 1)
+    await until(() => count.stopped === 1, 'stage process shut down')
   } finally {
     t.diagnostic(lines.join('\n'))
   }
+})
+
+test('a failed Stage part leaves the next peer usable and Back returns to photos', { timeout: 70_000 }, async t => {
+  const fixture = await openStageFixture(t)
+  if (!fixture) return
+  const { browser, lan, count, stageOptions } = fixture
+  const earlyLines = []
+  const early = await startTvServer({
+    tv: lan.address, config: { stateDir: prepare(t, JSON.stringify([
+      { start: 6, behind: 200, seconds: 2 }, { height: 540, fps: 30, rate: 4, start: 6, behind: 200, seconds: 2 }, {},
+    ])) }, report: line => earlyLines.push(line),
+    options: {
+      address: () => ({ address: lan.address, netmask: lan.netmask }),
+      allowedPeer: peer => peer === lan.address,
+      stageOptions,
+    },
+  })
+  try {
+    const viewer = await browser.page({ width: 1280, height: 720, url: early.games.screenOrigin + '/' })
+    await until(() => early.said.some(msg => msg.type === 'shown'), 'the TV to sign in again')
+    // Deny the first MediaSource only. A failed part must leave the next peer usable.
+    await viewer.run(`(() => {
+      const Source = window.MediaSource
+      window.MediaSource = function () {
+        window.MediaSource = Source
+        throw new Error('test media source failure')
+      }
+    })()`)
+    early.matched()
+    await until(() => earlyLines.some(line => /:540:4:path=mse:.*:status=ok:/.test(line)),
+      'the next peer played after the first failed', 30_000)
+    assert.ok(earlyLines.some(line => /:720:6:path=mse:.*:status=media:/.test(line)))
+    assert.ok(!earlyLines.some(line => line.startsWith('gamesStage:end:')))
+    await viewer.key('Escape')
+    await until(() => early.said.some(msg => msg.type === 'finish'), 'Back returns to photos', 7000)
+    await until(() => count.stopped === count.started, 'stage process shut down again')
+    assert.ok(earlyLines.includes('gamesStage:tv:back'))
+    assert.ok(earlyLines.includes('gamesStage:end:stopped'))
+    assert.ok(earlyLines.some(line => line.startsWith('gamesStage:pattern:')))
+  } finally {
+    t.diagnostic(earlyLines.filter(line => line.startsWith('gamesStage:')).join('\n'))
+    await early.close()
+  }
+  assert.equal(count.started, 1)
+})
+
+test('a signed Stage returns to photos when Chrome is unavailable', { timeout: 50_000 }, async t => {
+  const fixture = await openStageFixture(t)
+  if (!fixture) return
+  const { browser, lan } = fixture
+  const lines = []
+  const missing = await startTvServer({
+    tv: lan.address, config: { stateDir: prepare(t) }, report: line => lines.push(line),
+    options: {
+      address: () => ({ address: lan.address, netmask: lan.netmask }),
+      allowedPeer: peer => peer === lan.address,
+      stageOptions: { chrome: '/no-stage-browser' },
+    },
+  })
+  t.after(() => missing.close())
+  const fallback = await browser.page({ width: 1280, height: 720, url: missing.games.screenOrigin + '/' })
+  await until(() => missing.said.some(msg => msg.type === 'shown'), 'the fallback TV to sign in')
+  missing.matched()
+  await until(() => missing.said.some(msg => msg.type === 'finish'), 'missing Chrome returns to photos')
+  await fallback.until('!document.querySelector(".tv-stage-video")', 'the stalled video to close')
+  assert.ok(lines.includes('gamesStage:chrome-unavailable'))
+  assert.ok(lines.includes('gamesStage:tv:no-picture'))
 })

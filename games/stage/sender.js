@@ -75,6 +75,7 @@
     const walking = settings.walk === 'on'
     const frameMs = 1000 / fps
     const catching = settings.catch !== null && !!settings.catch
+    const paced = mse && (settings.catch === 'rate' || settings.catch === 'prefill' || settings.steer === 'on')
     const prefill = settings.catch === 'prefill'
     const codecName = settings.codec === 'vp8' || settings.codec === 'vp9' ? settings.codec : 'h264'
     const pc = new RTCPeerConnection({ iceServers: [] })
@@ -90,6 +91,7 @@
       read: [], appendFrames10: [], head: [], jumpGap: [], steps: [],
       clock: 'unknown', targetMs: null, fastDrops: null, prefillMs: null, gapRecovery: null,
       pixels: 'unknown', pixelMs: null,
+      waits: null, totalFrames: null, counterStep: null, timeStep: null, holds: [],
     }
     const streak = []
     let nextPaint = 0, tick, burstTimer, sampleTimer, deadline, videoEncoder
@@ -100,7 +102,7 @@
     let dropBase, finished = false, finishAt, flashAt, lastFlash = -1
     let firstDraw, lastDraw
     let step, walkIndex = 0, walkTarget = wire.walkTargets[0], hold = false
-    let frameCount, gapUntil, gapRestart
+    let frameCount, gapUntil, gapRestart, meterMotion = 0, meterAt = -Infinity, holdComplete = false
     let resolve
     const result = new Promise(done => { resolve = done })
     let completion
@@ -126,7 +128,8 @@
             p.firstSent = firstDraw
             p.lastSent = lastDraw
           }
-          const timings = p.sent ? wire.phaseTiming(p, fps) : { fps10: 0, freezes: 0, gaps: null }
+          const timings = p.sent ? wire.phaseTiming(p, fps, mse) : { fps10: 0, freezes: 0, gaps: null }
+          if (mse) timings.gaps = p.motionGaps || null
           if (timings.worst && (!worstGap || worstGap[0] < timings.worst[0])) worstGap = timings.worst
           const { sent, shown, dropped, width, decodedHeight, minWidth, minHeight, jumps, seekLimit, rateChanges, startup, steady, reorder, dpb, spsRewritten,
             encoder, decoder, phase, scene, mode, height, rate, stride } = p
@@ -141,7 +144,8 @@
             decoderFrames10: bounds((p.frameDecode.length ? p.frameDecode : p.decode).map(duration => duration * fps / 100)),
             appendFrames10: bounds(p.appendFrames10), jumpGap: bounds(p.jumpGap), steps: p.steps,
             clock: p.clock, targetMs: p.targetMs, fastDrops: p.fastDrops, prefillMs: p.prefillMs,
-            gapRecovery: p.gapRecovery, pixels: p.pixels, pixelMs: p.pixelMs,
+            gapRecovery: p.gapRecovery, pixels: p.pixels, pixelMs: p.pixelMs, holds: p.holds,
+            waits: p.waits, totalFrames: p.totalFrames, counterStep: p.counterStep, timeStep: p.timeStep,
           })
           resolve(response)
         } else {
@@ -162,15 +166,16 @@
     }
 
     function newStep(at) {
-      step = { at, shown: 0, last: at, freezes: 0, end: [], head: [], pixels: 'unknown', pixelMs: null }
+      step = { at, freezeBase: p.freezes, shown: 0, last: at, end: [], head: [], pixels: 'unknown', pixelMs: null }
       sendTarget()
     }
 
     function saveStep(at, outcome) {
       const span = step.reached === undefined ? 0 : at - step.reached
-      const rate = span < 250 ? null : Math.round(step.shown * 10000 / span)
+      const sampleSpan = step.last - step.reached
+      const rate = sampleSpan > 0 ? Math.round(step.shown * 10000 / sampleSpan) : null
       const head = bounds(step.head.length ? step.head : step.lastHead === undefined ? [] : [step.lastHead])
-      const freezes = step.freezes + Number(span > 0 && at - step.last > 100)
+      const freezes = p.freezes - step.freezeBase
       const waits = step.waitBase === undefined ? 0 : step.waits - step.waitBase
       const drops = step.dropBase === undefined ? null : step.drops - step.dropBase
       const status = outcome || (freezes ? 'freeze' : waits ? 'waiting' : drops > 0 ? 'drops' :
@@ -209,7 +214,7 @@
     }
 
     function receive(event) {
-      if (typeof event.data !== 'string' || event.data.length > 340) return
+      if (typeof event.data !== 'string' || event.data.length > 1024) return
       let row
       try { row = JSON.parse(event.data) } catch (_) { return }
       if (!Array.isArray(row)) return
@@ -230,7 +235,7 @@
         if (p.sent && flashAt === undefined) {
           if (row[1] >= 0) p.buffer.push(row[1])
           if (row[2] >= 0) p.decode.push(row[2])
-          if (row[3] >= 0 && dropBase !== undefined) p.dropped = Math.max(0, row[3] - dropBase)
+          if (!mse && row[3] >= 0 && dropBase !== undefined) p.dropped = Math.max(0, row[3] - dropBase)
         } else if (row[3] >= 0 && !p.sent) dropBase = row[3]
         return
       }
@@ -239,6 +244,27 @@
         if (Number.isInteger(row[2]) && row[2] >= 20 && row[2] <= 1500) p.seekLimit = Math.max(p.seekLimit || 0, row[2])
         if (Number.isInteger(row[3]) && row[3] >= 0) p.rateChanges = Math.max(p.rateChanges || 0, row[3])
         if (Number.isInteger(row[4]) && row[4] >= 0) p.fastDrops = Math.max(p.fastDrops || 0, row[4])
+        return
+      }
+      if (row[0] === 'meter' && mse) {
+        const [, motion, total, drops, waits, freezes, worst, worstAt, counterStep, timeStep, gaps, holds, at] = row
+        if (!Number.isFinite(at) || at <= meterAt || !Array.isArray(holds)) return
+        meterAt = at
+        if (motion > meterMotion && firstFrame !== undefined) lastFrame = now
+        meterMotion = motion
+        if (flashAt !== undefined) return
+        p.totalFrames = total
+        p.dropped = drops
+        p.waits = waits
+        p.freezes = freezes
+        p.counterStep = counterStep
+        p.timeStep = timeStep
+        p.motionGaps = gaps
+        if (worst > 0) p.worst = [worst, offset === undefined ? now : worstAt + offset]
+        p.holds = holds
+        const firstReached = holds.find(item => item[1] !== null)
+        if (firstReached && p.targetMs === null) p.targetMs = firstReached[1] + firstReached[3]
+        holdComplete = (holds.at(-1)?.[2] ?? 0) >= settings.seconds * 1000
         return
       }
       if (row[0] === 'quality' && walking && step && step.reached !== undefined && !step.saved) {
@@ -259,7 +285,7 @@
       if (runClock !== 'polled' && p.clock !== 'sampled') runClock = p.clock
       lastPresentedAt = row[2]
       lastSeen = seen
-      lastFrame = now
+      if (!mse || firstFrame === undefined) lastFrame = now
       if (firstFrame === undefined) {
         firstFrame = now
         if (!catching) finishAt = now + settings.seconds * 1000
@@ -267,15 +293,16 @@
         p.startup = ms(now - opened)
         if (startup === null) startup = p.startup
       }
-      if (gap > 0 && (!worstGap || gap > worstGap[0])) worstGap = [gap, priorSeen]
-      steady(seen, gap, count)
+      if (!mse && gap > 0 && (!worstGap || gap > worstGap[0])) worstGap = [gap, priorSeen]
+      steady(seen, mse ? 0 : gap, count)
       const desired = walking ? walkTarget : settings.behind
       const atTarget = inTarget(row[9], desired)
-      if (p.targetMs === null && atTarget) {
+      if (p.targetMs === null && atTarget && !paced) {
         p.targetMs = ms(now - firstFrame)
         if (catching && !walking) finishAt = now + settings.seconds * 1000
       }
-      if (gapRestart !== undefined && p.gapRecovery === null && stamp?.at >= gapRestart && atTarget) {
+      const measuredLag = paced ? row[19] === true : !catching || p.targetMs !== null
+      if (gapRestart !== undefined && p.gapRecovery === null && stamp?.at >= gapRestart && (paced ? measuredLag : atTarget)) {
         p.gapRecovery = ms(seen - gapRestart)
       }
       const pixels = ['yes', 'black', 'error'].includes(row[16]) ? row[16] : 'unknown'
@@ -293,7 +320,6 @@
           if (Number.isInteger(row[15])) step.dropBase = row[15]
         } else if (step.reached !== undefined) {
           step.shown += delta
-          if (seen - step.last > 100) step.freezes++
           step.last = seen
           if (Number.isFinite(row[9])) step.head.push(row[9])
           if (stamp && offset !== undefined) step.end.push(seen - stamp.at)
@@ -313,13 +339,14 @@
       if (stamp) {
         p.ack.push(now - stamp.at)
         if (offset !== undefined) {
-          p.e2e.push(seen - stamp.at)
+          if (measuredLag) p.e2e.push(seen - stamp.at)
           if (row[3] > 0) p.arrival.push(row[3] + offset - stamp.at)
         }
       }
       if (Number.isFinite(row[4]) && row[4] >= 0) p.frameDecode.push(row[4] * 1000)
       if (Number.isFinite(row[8])) p.appendFrames10.push(row[8] * fps / 100)
-      if (Number.isFinite(row[9])) p.head.push(row[9])
+      if (Number.isFinite(row[9]) && measuredLag) p.head.push(row[9])
+      if (mse) return
       if (p.lastSeen !== undefined) {
         const within = row[2] - p.lastPresentation
         if (within > 0) p.gaps.push(within)
@@ -419,10 +446,10 @@
           else if (step.reached !== undefined && at - step.reached >= (hold ? 4000 : WALK_MS)) finishStep(at)
           if (finished) return
         } else if (lastFrame !== undefined && at - lastFrame > 1350) return void finish('stall')
-        if (!walking && catching && firstFrame !== undefined && finishAt === undefined && at - firstFrame > 4400) {
+        if (!walking && catching && !paced && firstFrame !== undefined && p.targetMs === null && at - firstFrame > 4400) {
           return void finish('slow')
         }
-        if (!walking && finishAt !== undefined && at >= finishAt) {
+        if (!walking && (catching && paced ? holdComplete : finishAt !== undefined && at >= finishAt)) {
           if (probe || !lastPart || flashes || p.shown < 15 || phaseEnd - at < FLASHES * FLASH_PERIOD + 1200) return void finish(p.shown ? 'ok' : 'no-picture')
           flashAt = at
         }
@@ -583,7 +610,8 @@
       for (const [index, settings] of config.parts.entries()) {
         if (performance.now() > endAt - 700) { error = 'timeout'; break }
         const later = config.parts.length - index - 1
-        const phaseEnd = endAt - (config.builtIn && later ? 11500 + (later - 1) * 6800 : later * 4100)
+        const reserve = config.parts.slice(index + 1).reduce((ms, part) => ms + part.seconds * 1000 + 2400, 0)
+        const phaseEnd = endAt - reserve
         const result = await trial(settings, index, config.probe, phaseEnd, later === 0)
         if (!result) { error = 'stage'; break }
         if (later && result.next) config.parts[index + 1] = result.next

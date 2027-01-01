@@ -57,6 +57,7 @@
       var origin = performance.now(), events = [], snapshots = [], timers = []
       var play = 'idle', playing = false, firstAppend = null, serial = 0, posting = false
       var clock = 'sampled', callbackSeen = false, clockTimer, polledFrames = null, shownFrames = 0, waits = 0
+      var motion = 0
       var pixelStep = -1, pixels = 'unknown', pixelId = null, pixelAt = null
       var pixelPendingStep = -1, pixelPendingAt
       var eventNames = ['loadedmetadata', 'loadeddata', 'canplay', 'playing', 'waiting', 'stalled', 'seeking', 'seeked', 'error']
@@ -72,7 +73,7 @@
               }
             }
             if (name === 'waiting') {
-              waits++
+              if (!mse || playing) waits++
               var q = quality()
               wire.send(control, ['quality', waits, q ? q.droppedVideoFrames : null])
             }
@@ -200,7 +201,7 @@
             shownFrames += count
             if (typeof total === 'number') lastTotal = total
             sawPicture = true
-            progressAt = performance.now()
+            if (!mse || !pipeline) progressAt = performance.now()
             lastShown = shown
             card.hidden = true
             wire.send(control, ['frame', id, shown, stat ? stat.received : (meta && meta.receiveTime || 0),
@@ -208,7 +209,7 @@
               video.videoWidth, video.videoHeight, read, stat && stat.appended !== null ? shown - stat.appended : null,
               stat ? stat.head : null, stat ? stat.freeze : null, stat ? stat.step : null,
               !mse && meta ? 'presented' : clock, shownFrames, waits, q ? q.droppedVideoFrames : null,
-              pixels, pixelId, pixelAt])
+              pixels, pixelId, pixelAt, stat ? stat.reached : null])
           }
         }
         askFrame()
@@ -223,7 +224,11 @@
         var playback = quality()
         var dropped = !tiled && playback ? playback.droppedVideoFrames : -1
         if (mse) {
-          if (pipeline) pipeline.report()
+          if (pipeline) {
+            var progress = pipeline.report(waits)
+            if (progress > motion) progressAt = performance.now()
+            motion = progress
+          }
           wire.send(control, ['quality', waits, playback ? playback.droppedVideoFrames : null])
           return wire.send(control, ['decode', -1, -1, dropped, 'unknown'])
         }
