@@ -1,6 +1,6 @@
 // Pip moves. Poses are written as plain numbers and blended by weight; springs and hanging chains add what follows after:
 // ears, tuft, scarf, tail, coat hem, bag and the lantern. Legs are solved backwards from the feet, so a foot on the boards stays there.
-import { AdditiveBlending, Color, Euler, Group, Mesh, PlaneGeometry, Quaternion, ShaderMaterial, SkinnedMesh, Vector3 } from './three.js'
+import { AdditiveBlending, Color, Euler, Group, Mesh, PlaneGeometry, Quaternion, ShaderMaterial, SkinnedMesh, Vector3, Vector4 } from './three.js'
 import { makeSkeleton, placeOf } from './pip-body.js'
 import { FACES, pipPaint } from './pip-paint.js'
 import { light, paint } from './light.js'
@@ -78,6 +78,10 @@ const FLARE = P({ hip: [0, 0.0, 0.02], hipTurn: [0.0, 0, 0], spine: [-0.10, 0, 0
 const KNOCKED = P({ hip: [0, -0.05, -0.16], hipTurn: [-0.28, 0.25, 0.10], spine: [-0.24, 0, 0.08], chest: [-0.20, 0.15, 0.10], head: [0.42, 0.10, 0.12],
   footL: [0.16, 0.34, 0.40, -0.45], footR: [0.16, 0.10, -0.02, 0], armL: [0.80, 0.35, 0.55], foreL: [0.45, 0.50, 0.75], armR: [0.90, 0.30, 0.40], foreR: [0.70, 0.60, 0.40],
   ears: [0.75, 0.35, 0.75, 0.35], tail: [0.8, 0.5] })
+// Something is in the way and it isn't settled yet: shoulder and both paws against it, and on.
+const BRACE = P({ hip: [0, -0.07, -0.07], hipTurn: [0.34, 0.16, 0], spine: [0.26, 0.10, 0], chest: [0.16, 0.10, 0], head: [-0.34, 0.34, 0.16],
+  footL: [0, 0, 0, 0], footR: [0, 0, 0, 0], armL: [0.42, 0.10, 0.90], foreL: [0.10, 0.42, 0.90], armR: [0.46, 0.02, 0.88], foreR: [0.10, 0.34, 0.94],
+  ears: [-0.95, 0.35, -0.95, 0.35], tail: [0.95, 0.3] })
 const TRIP = P({ hip: [0, -0.15, 0.12], hipTurn: [0.48, -0.20, -0.10], spine: [0.32, 0, -0.06], chest: [0.20, 0, -0.05], head: [-0.62, 0, -0.05],
   footL: [0.15, 0.10, 0.36, 0], footR: [0.17, 0.26, -0.36, 1.1], armL: [0.92, 0.30, -0.30], foreL: [0.9, 0.35, 0.1], armR: [0.88, 0.10, 0.45], foreR: [0.65, -0.1, 0.75],
   ears: [-0.4, 0.4, -0.4, 0.4], tail: [-0.3, -0.5] })
@@ -201,14 +205,14 @@ export class Pip {
     this.squash.add(this.mesh); this.turner.add(this.squash); this.group.add(this.turner)
     this.lantern = makeLantern()
     this.group.add(this.lantern.group)
-    this.face = this.mesh.material.userData.uniforms
+    this.face = this.mesh.material.userData.uniforms; this.lampLight = new Vector4(0, -99, 0, 0)
     this.reset()
   }
 
   reset() {
     this.phase = 0.1; this.time = 0; this.left = 0
     this.look = Math.PI; this.looking = new Spring(Math.PI)
-    this.s = Object.fromEntries(['force', 'lean', 'slide', 'arms', 'squash', 'speed', 'earLx', 'earRx', 'earLz', 'earRz', 'tipL', 'tipR', 'tuftX', 'tuftZ', 'bag', 'bagZ', 'bow', 'air'].map(name => [name, new Spring()]))
+    this.s = Object.fromEntries(['force', 'brace', 'lean', 'slide', 'arms', 'squash', 'speed', 'earLx', 'earRx', 'earLz', 'earRz', 'tipL', 'tipR', 'tuftX', 'tuftZ', 'bag', 'bagZ', 'bow', 'air'].map(name => [name, new Spring()]))
     this.hem = Array.from({ length: 8 }, () => new Spring(0.05))
     this.long = new Chain(7, 0.15); this.short = new Chain(6, 0.14); this.tail = new Chain(6, 0.135)
     this.swing = { p: new Vector3(), v: new Vector3(), fresh: true }
@@ -270,6 +274,8 @@ export class Pip {
     }
     const arms = clamp(s.arms.to(now.arms ? 1 : 0, 3.6, 0.62, dt), 0, 1.12)
     if (arms > 0.01) for (const key of ['armL', 'foreL', 'armR', 'foreR', 'chest', 'spine', 'head', 'ears', 'tail']) for (let i = 0; i < pose[key].length; i++) pose[key][i] = mix(pose[key][i], FLARE[key][i], arms)
+    const brace = clamp(s.brace.to(now.brace && active ? 1 : 0, now.brace ? 9 : 5, 0.7, dt), 0, 1.08)
+    if (brace > 0.01) for (const key in BRACE) if (!key.startsWith('foot')) for (let i = 0; i < pose[key].length; i++) pose[key][i] = mix(pose[key][i], BRACE[key][i], brace * (air ? 0.5 : 0.9))
     if (knock < 0.85 && active) {
       const back = knock < 0.30 ? smooth(-0.03, 0.10, knock) * (1 - smooth(0.20, 0.30, knock) * 0.0) : 0
       const first = smooth(-0.02, 0.09, knock) * (1 - smooth(0.24, 0.40, knock)), then = smooth(0.24, 0.40, knock) * (1 - smooth(0.56, 0.85, knock))
@@ -425,20 +431,21 @@ export class Pip {
   }
 
   expressions(now, dt) {
-    const name = now.face ?? (now.mood === 'delivered' ? 'joy' : now.mood === 'lost' ? 'sad' : now.mood === 'ready' ? 'grin' : (now.hurt ?? now.knock) < 620 ? 'ouch' : now.knock < 420 ? 'effort' : now.hop > 0.05 ? 'effort' : now.tuck > 0.4 ? 'effort' : now.arms ? 'wonder' : 'keen')
+    const name = now.face ?? (now.mood === 'delivered' ? 'joy' : now.mood === 'lost' ? 'sad' : now.mood === 'ready' ? 'grin' : (now.hurt ?? now.knock) < 620 ? 'ouch' : now.brace || now.knock < 420 ? 'effort' : now.hop > 0.05 ? 'effort' : now.tuck > 0.4 ? 'effort' : now.arms ? 'wonder' : 'keen')
     const want = FACES[name], k = 1 - Math.exp(-dt * 16), f = this.face
     const bind = (uniform, list) => { uniform.value.x = mix(uniform.value.x, list[0], k); uniform.value.y = mix(uniform.value.y, list[1], k); uniform.value.z = mix(uniform.value.z, list[2], k); uniform.value.w = mix(uniform.value.w, list[3], k) }
     this.blink -= dt
-    const shut = this.blink < 0.10 && this.blink > 0 && want.eyes[0] > 0.4
     if (this.blink < 0) this.blink = 1.6 + 2.3 * Math.abs(Math.sin(this.time * 7.7))
     bind(f.uSee, want.see); bind(f.uMouth, want.mouth); bind(f.uMore, want.more)
     f.uMore.value.z = want.more[2]
-    bind(f.uEyes, want.eyes)
-    if (shut) { f.uEyes.value.x = f.uEyes.value.y = 0; f.uEyes.value.z = -0.6 }
+    // The lids go down and up in a sixth of a second, never on a picture that stands still.
+    const lid = this.blink < 0.17 && want.eyes[0] > 0.4 && !now.still ? Math.sin(Math.PI * this.blink / 0.17) ** 2 : 0
+    this.eyes = this.eyes ? this.eyes.map((one, i) => mix(one, want.eyes[i], k)) : [...want.eyes]
+    const [l, r, low, more] = this.eyes; f.uEyes.value.set(l * (1 - lid), r * (1 - lid), mix(low, -0.6, lid), more)
     const ago = now.hurt ?? now.knock; f.uHurt.value = ago < 260 ? (1 - ago / 260) * 0.8 : 0
     const bright = now.bright ?? 1
     this.lantern.glass.material.userData.uniforms.uEmit.value = 0.25 + 2.3 * bright
     this.lantern.halo.material.uniforms.uBright.value = 0.55 * bright * (1 + 0.05 * Math.sin(this.time * 11))
-    light.uLamps.value[this.which].set(this.lampAt.x, this.lampAt.y, this.lampAt.z, 0.40 * bright)
+    this.lampLight.set(this.lampAt.x, this.lampAt.y, this.lampAt.z, 0.40 * bright) // The painter puts it into the picture of this runner.
   }
 }

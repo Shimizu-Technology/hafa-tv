@@ -92,6 +92,7 @@
       Math.round(all[Math.ceil((all.length - 1) * 0.95)]), Math.round(all[all.length - 1])]
   }
   // These courses use the same 180 ms ground step and airtime on the server and TV.
+  var FRONT = { wall: 0.84, barrel: 1.06, rail: 0.50, boom: 0.56, open: 0.64 } // Half of each thing and half of the runner.
   var CONTACT_Z = 0.64, STEP_TIME = 180, JUMP_TIME = 465
   var IDLE_MOTION = [0, 0, -1e6, 0, 0, -1e6, -1e6, -1e6, 0, -1e6]
 
@@ -186,7 +187,9 @@
       if (saved && saved.evening === evening && saved.kinds) taught = saved.kinds
     } catch (_) {}
     var titleAt = null, countdown = null, waveWord = false
+    var known = Object.assign({}, taught), seats = [{}, {}] // What the evening knew before this run, and what each seat was shown in it.
     function reset() {
+      known = Object.assign({}, taught); seats = [{}, {}]
       actors = [makeActor(), makeActor()]
       at = clock = metres = stage = 0
       events = []
@@ -220,19 +223,33 @@
         for (var i = 0; i < result.length; i++) {
           var one = result[i], actor = actors[one.seat === undefined ? i : one.seat]
           if (!one.delivered && one.health < actor.pips) {
-            actor.impact = at
-            actor.hitDistance = actor.visualDistance
+            lastHit(actor)
             if (one.health === 0) { emit('musicDip'); emit('out') }
           }
           actor.pips = one.health
           actor.score = one.score
           actor.ended = !one.delivered
+          actor.stopAt = actor.visualDistance
           metres = Math.max(metres, one.distance)
         }
         delivered = result.some(function (runner) { return runner.delivered })
         if (delivered) { event('delivered'); emit('finish') }
       }
       view = next
+    }
+
+    // The hit that takes the last lantern comes with the result instead of a frame: it breaks what was just touched, or else what was about to be.
+    function lastHit(actor) {
+      var open = null, key
+      for (key in actor.contacts) if (!actor.contacts[key].done && at - actor.contacts[key].at < 1200) open = actor.contacts[key]
+      if (!open) (actor.rows || []).forEach(function (row) {
+        var z = row[10] / 100 - actor.visualDistance, move = row[2 + actor.lane]
+        if (!open && !row[8] && !row[14] && move && !actor.contacts[row[0]] && z > -1.5 && z < 2.5) open = touched(actor, row, actor.lane, false)
+      })
+      actor.verdictAt = at; actor.effect = HIT
+      if (!open) { actor.impact = at; actor.hitDistance = actor.visualDistance; return }
+      settle(actor, open, HIT)
+      events.push({ kind: 'hit', at: at, clock: clock, runner: actors.indexOf(actor), rowId: open.id, lane: open.lane })
     }
 
     function animate(actor, runner, dt, time) {
@@ -292,6 +309,7 @@
       }
       actor.wasArmed = actor.armed
       actor.ended = runner[7]
+      for (var key in actor.contacts) if (!actor.contacts[key].done && at - actor.contacts[key].at > 900) settle(actor, actor.contacts[key], CLEAR)
       var surge = runner[13] || []
       if (surge[0] === 2 && (!actor.surge || actor.surge[0] !== 2)) emit('wash')
       if (time >= 36100 && !actor.surgeStarted) { actor.surgeStarted = true; if (runnerIndex === 0) emit('surge') }
@@ -299,7 +317,7 @@
       actor.streakAtMs = runner[14]
       if (runner[15] && runner[15] !== actor.breathMask) { emit('clear'); event('light') }
       actor.breathMask = runner[15] || 0
-      var rows = runner[9]
+      var rows = actor.rows = runner[9]
       for (var i = 0; i < rows.length; i++) {
         var row = rows[i], until = row[1] - time, id = row[0]
         var approaching = row[2 + nextLane]
@@ -310,6 +328,7 @@
         }
         if (row[8] && actor.applied[id] === undefined && (until <= 100 || row[15] && row[15].length)) {
           actor.applied[id] = at
+          book(actor, row, metres)
           var late = Math.max(0, time - row[1])
           if (late < 1100) {
             if (row[15] && row[15].length) {
@@ -346,6 +365,27 @@
       actor.foot = foot
     }
 
+    // The camera's word about a touch. What was touched has waited for it in front of the runner: now it breaks there, or it is tossed aside.
+    function book(actor, row, distance) {
+      var touch = actor.contacts[row[0]], counts = row[8] === HIT || row[8] === SHIELD
+      if (!touch) {
+        if (!counts || row[14]) return
+        var lane = row[15] && row[15].length ? row[15][1] : actor.lane
+        touch = touched(actor, row, lane, row[8] === SHIELD, distance)
+      }
+      settle(actor, touch, counts ? row[8] : CLEAR)
+    }
+    function touched(actor, row, lane, shielded) {
+      return actor.contacts[row[0]] = { id: row[0], at: at, lane: lane, move: row[2 + lane], shield: shielded, row: row, done: 0, doneAt: 0, side: 0 }
+    }
+    function inHand(touch) { return Boolean(touch) && (at - touch.at < 1900 || ended && endAt - touch.at < 1900) }
+    function settle(actor, touch, done) {
+      if (touch.done) return
+      var beside = laneOf(touch.lane) - actor.x
+      touch.done = done; touch.doneAt = at
+      touch.side = Math.abs(beside) > 0.3 ? Math.sign(beside) : touch.lane === 1 ? (touch.id % 2 ? 1 : -1) : touch.lane - 1
+    }
+
     function countAt(play, waitCount) {
       if (waitCount < 0) return
       var next = waitCount > 0 ? waitCount : play < 0 ? Math.ceil(-play / 1000) : 0
@@ -363,7 +403,7 @@
       var tip = tips[index]
       if (tip && time <= tip.end) return tip.label
       if (!runner || time < 600) return ''
-      var words = ['','Move aside','Jump','Duck','Watch it roll']
+      var words = ['','Move aside','Jump','Duck','Watch it roll'], learned = seats[index]
       var rows = runner[9]
       for (var beat = 0; beat < rows.length; beat++) {
         var ahead = rows[beat][1] - time
@@ -377,7 +417,9 @@
         var row = rows[i]
         if (row[1] < time || row[1] - time > 1920) continue
         var kind = row[13] ? 4 : row[runner[3] + 2]
-        if (!kind || taught[kind]) continue
+        // Too late to act on, it would only flash: the next one can teach it. And what one of two has seen, the other still hasn't.
+        if (!kind || known[kind] || learned[kind] || row[1] - time < 700) continue
+        learned[kind] = true
         remember(kind)
         tips[index] = { label: words[kind], end: row[1] + 170 }
         return words[kind]
@@ -422,7 +464,7 @@
         var row = rows[i], id = row[0], z = row[10] / 100 - distance
         var booked = row[15] && row[15].length && row[15]
         if (actor.contacts[id] || row[8] === 5 || !row[14] && clock < actor.coverUntil) continue
-        if (row[14] ? !booked || clock < booked[0] : z > CONTACT_Z || z < -0.25) continue
+        if (row[14] ? !booked || clock < booked[0] : z > CONTACT_Z || z < (booked ? -2.5 : -0.25)) continue
         var lane = -1
         if (booked) lane = booked[1]
         else {
@@ -433,7 +475,7 @@
         }
         if (lane < 0) continue
         var shielded = !row[14] && (booked ? booked[3] : actor.armed)
-        actor.contacts[id] = { at: at, lane: lane, move: row[2 + lane], shield: shielded }
+        touched(actor, row, lane, shielded)
         actor.impact = at
         actor.impactClock = clock
         actor.hitDistance = distance
@@ -445,12 +487,45 @@
       }
     }
 
+    // How far before the runner's middle the middle of a thing is when its front face touches them.
+    // From the touch until the camera's word it is pushed along there, rocking: both answers can follow from that, and it is never run through.
+    function carry(item, touch, distance, boards) {
+      var front = FRONT[item.kind], center = roadAt(distance), base = grade(distance)
+      var since = at - touch.at, after = touch.done ? at - touch.doneAt : 0, t = after / 1000
+      var hit = touch.done === HIT || touch.done === SHIELD, tossed = touch.done && !hit
+      var shove = ease(since / 60), ahead = Math.max(front, item.z)
+      var spot = distance + ahead
+      item.home = { x: item.x, y: item.y, z: item.z }
+      item.touch = { age: since, answered: touch.done, after: after, shove: shove, side: touch.side, pitch: 0, roll: 0, turn: 0, front: front }
+      item.x = roadAt(spot) - center + laneOf(item.lane)
+      item.y = grade(spot) - base + (boards && item.lane + 1 === boards[2] ? raised(spot, boards) : 0)
+      item.z = ahead
+      item.barrelX = item.x
+      item.fold = item.vanishing = 0
+      var rock = motion ? Math.sin(since / 31) * Math.exp(-since / 190) : 0
+      item.touch.pitch = (item.kind === 'rail' ? 0.42 : item.kind === 'boom' ? 0.34 : 0.13) * shove + rock * 0.07
+      item.touch.roll = rock * 0.05; item.touch.turn = rock * 0.06
+      if (hit) { item.breakAmount = 0.03 + 0.97 * ease(after / 310); item.breakAge = after }
+      if (tossed) {
+        item.x += touch.side * (1.2 * t + 15 * t * t)
+        item.y += (item.kind === 'boom' ? 4.6 : 5.0) * t - 11 * t * t
+        item.z += 2.6 * t - 9 * Math.max(0, t - 0.34)
+        item.touch.roll -= touch.side * 5.5 * t; item.touch.pitch += 2.4 * t; item.touch.turn += touch.side * 1.5 * t
+        if (after > 900) item.vanishing = 1
+        item.barrelX = item.x
+      }
+    }
+
     function placeObstacles(rows, distance, now, boards, actor) {
       var items = []
       var center = roadAt(distance), base = grade(distance)
+      // What was touched stays in the picture until its pieces have landed, also when its row is no longer sent.
+      var sent = {}
+      for (var k = 0; k < rows.length; k++) { sent[rows[k][0]] = true; if (actor.contacts[rows[k][0]]) actor.contacts[rows[k][0]].row = rows[k] }
+      for (var key in actor.contacts) if (!sent[key] && inHand(actor.contacts[key])) rows = rows.concat([actor.contacts[key].row])
       for (var i = 0; i < rows.length; i++) {
         var row = rows[i], spot = row[10] / 100, z = spot - distance
-        if (z < -8 || z > RANGE) continue
+        if (z < -8 && !inHand(actor.contacts[row[0]]) || z > RANGE) continue
         var age = now - row[1], impact = actor.contacts[row[0]]
         var since = at - (impact ? impact.at : actor.applied[row[0]])
         var offset = roadAt(spot) - center
@@ -464,19 +539,23 @@
           var y = floor + (boards && lane + 1 === boards[2] ? raised(spot, boards) : 0)
           var kind = move === BLOCK ? row[13] ? 'barrel' : 'wall' : move === RAIL ? 'rail' : move === BOOM ? 'boom' : 'open'
           var sweep = ease((age + 1600) / 1250)
-          var broken = impact && impact.lane === lane && (row[8] === HIT || row[8] === SHIELD)
-          var open = Boolean(mercy || impact)
-          var foldAge = impact ? move === BLOCK ? at - actor.applied[row[0]] : since : at - actor.mercyAt[row[0]]
+          var mine = impact && impact.lane === lane && kind !== 'open'
+          // A piece of the same row beside the one that was touched gives way only when the runner gets to it.
+          if (impact && !mine && kind !== 'open' && impact.beside === undefined && z < 1.6 && z > -0.9 && Math.abs(laneOf(lane) - actor.x) < 1.35) impact.beside = at
+          var aside = impact && !mine && impact.beside !== undefined && Math.abs(laneOf(lane) - actor.x) < 2.2
+          var open = Boolean(mercy || mine || aside)
+          var foldAge = mine ? -1 : aside ? at - impact.beside : mercy ? at - actor.mercyAt[row[0]] : -1
           var fold = open && isFinite(foldAge) ? ease(foldAge / 110) : 0
-          items.push({ id: row[0], lane: lane, kind: kind, move: move, x: x, y: y, z: z, offset: offset,
+          var item = { id: row[0], row: row, lane: lane, kind: kind, move: move, x: x, y: y, z: z, offset: offset,
             heading: pitch, contactMs: row[1], outcome: row[8], pending: !!impact && !row[8], ageMs: age,
-            state: row[8] ? 'resolved' : 'approaching', open: open,
-            breakAmount: broken ? 0.03 + 0.97 * ease((at - actor.applied[row[0]]) / 310) : 0,
-            fold: fold, vanishing: !broken && move === BLOCK ? fold : 0, signal: signal,
+            state: row[8] ? 'resolved' : 'approaching', open: open, breakAmount: 0, breakAge: null, touch: null,
+            fold: fold, vanishing: move === BLOCK ? fold : 0, signal: signal,
             phraseBeat: row[11], roller: row[13], barrelX: row[13] ? offset + mix(laneOf(row[13] - 1), laneOf(lane), sweep) : x,
             barrelRoll: sweep * 4, pickup: lane === row[5] && (!row[8] || row[9] >= 2 && since < 220)
               ? { kind: row[6] ? 'spark' : 'light', x: x, y: y + (move === RAIL ? 1.17 : move === BOOM ? 0.34 : 0.48), z: z,
-                  collected: row[9] >= 2, flight: row[9] >= 2 ? ease(since / 220) : 0 } : null })
+                  collected: row[9] >= 2, flight: row[9] >= 2 ? ease(since / 220) : 0 } : null }
+          if (mine) carry(item, impact, distance, boards)
+          items.push(item)
         }
       }
       return items
@@ -565,14 +644,18 @@
         var recover = tight < 67 ? 0 : ease((tight - 67) / 143)
         var paceBack = recover * (0.34 + 0.66 * ease((tight - 260) / 205))
         var slowed = actor.hitDistance === undefined ? pathDistance : mix(actor.hitDistance, pathDistance, paceBack)
-        var distance = title ? metres : ended ? metres + (delivered ? 2.8 * ease((at - endAt) / 580) : 0) : slowed
+        // Out of light: the runner stumbles to a stop right there, behind what broke, instead of being set on to where the run ended.
+        var out = ended && !(one && one.delivered) && actor.stopAt !== undefined
+        var distance = title ? metres : out ? actor.stopAt + (motion ? 1.1 * (1 - Math.exp(-(at - endAt) / 260)) : 0) : ended ? metres + (delivered ? 2.8 * ease((at - endAt) / 580) : 0) : slowed
         var flareAge = at - (actor.flareAt || -1e6)
         if (active && flareAge < 210) {
           distance = mix(actor.flareDistance, distance, 0.45 + 0.55 * ease((flareAge - 67) / 143))
         }
         actor.visualDistance = distance
         visualClock = clock - (tight < 210 ? (1 - recover) * Math.max(0, tight) : 0)
-        var shake = motion && tight < 280 ? Math.sin(tight / 21) * (1 - tight / 280) * 0.18 : 0
+        var shake = motion && tight < 280 ? Math.sin(tight / 21) * (1 - tight / 280) * 0.10 : 0
+        var crash = at - actor.verdictAt
+        if (motion && crash >= 0 && crash < 340) shake += Math.sin(crash / 19 + 1) * Math.pow(1 - crash / 340, 2) * 0.20
         var drift = motion && !title ? actor.aim * 0.21 : 0
         var landing = at - (actor.landingAt || -1e6)
         var load = landing < 165 ? Math.sin(Math.PI * landing / 165) * 0.16 : 0
@@ -591,6 +674,17 @@
             actor.tuck * 0.036 - (actor.body ? actor.body.hop * 0.045 : 0) : 0),
           fov: (persons === 2 ? 0.92 : 58 * Math.PI / 180) + (motion && !title ?
             (10 * speed + 3 * actor.light + (actor.route > 0 ? 2 * actor.deck : 0)) * Math.PI / 180 + launch * 0.035 : 0)
+        }
+
+        // Half a picture is narrow, and the road bends. So for two the camera stands on the road behind its runner, looks along
+        // the bend, and never lets the runner nearer to the side than about half way.
+        if (persons === 2 && !title) {
+          var back = -camera.z, aim = motion ? actor.aim : actor.x
+          var behind = roadAt(distance - back) - roadAt(distance), turnTo = (roadAt(distance + 9) - roadAt(distance)) * 0.8 + aim * 0.35
+          camera.x = behind * 0.75 + aim * 0.5 + shake + brush * actor.lean * 0.24
+          camera.yaw = Math.atan2(turnTo - camera.x, 9 + back)
+          var side = Math.atan2(actor.x - camera.x, back) - camera.yaw
+          camera.yaw += side - 0.20 * Math.tanh(side / 0.20)
         }
 
         var wave = waveAt(visualClock, actor)
