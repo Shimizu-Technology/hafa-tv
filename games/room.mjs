@@ -1567,10 +1567,15 @@ export function viewFor(state, viewer, now = state.lastNow) {
     }
 
     // playing
+    const shown = { ...playing(state).phone(state, player, clockOf(state, now)) }
+    if (state.pause) { // No button for what a pause refuses.
+      delete shown.canSkipDrawing
+      if (shown.canSkip) shown.canSkip = false
+    }
     return {
       ...base,
       ...(playing(state).manifest ? { players: publicPlayers(state) } : {}),
-      ...playing(state).phone(state, player, clockOf(state, now)),
+      ...shown,
     }
   }
 

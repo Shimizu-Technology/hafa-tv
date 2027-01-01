@@ -367,20 +367,20 @@ test('skip starts the next word without points and says nothing about this one',
   assert.deepEqual(u.view().moment, { text: 'No points this time!', ids: [] })
 })
 
-test('with fewer than three here at the start of a word it waits, then goes on or ends', async () => {
+test('with fewer than three here in the middle of a word the room waits, then goes on or ends', async () => {
   for (const comesBack of [true, false]) {
     const t = await table({ players: 3 })
     t.until('result')
     t.lock('p2')
     t.wait(5_000)
     t.waitForDeadline() // the next word begins before p2 counts as away
-    assert.equal(t.at().n, 2)
+    assert.deepEqual([t.at().n, t.view().paused], [2, undefined])
     t.waitForDeadline()
-    t.skip()
-    assert.deepEqual([t.tv().stage, t.tv().missing], ['wait', 1])
-    assert.equal(t.view('p1').canSkip, false)
+    assert.deepEqual([t.at().n, t.view().paused, t.view('p1').canSkip], [2, 'away', false])
     if (comesBack) {
       t.unlock('p2')
+      assert.deepEqual([t.at().stage, t.at().n, t.view().paused], ['look', 2, undefined])
+      t.skip()
       assert.deepEqual([t.at().stage, t.at().n], ['look', 3])
     } else {
       t.wait(WAIT_MS)
