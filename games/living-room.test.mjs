@@ -6,7 +6,7 @@ import test from 'node:test'
 import { MODULES_DIR, loadModules } from './modules.mjs'
 import { DEFAULT_AVATARS } from './packs.mjs'
 import { AWAY_MS, LEAVING_MS, NOBODY_MS, createRoom } from './room.mjs'
-import { WAIT_MS } from './standstill.mjs'
+import { WAIT_MS, clockOf, dueAt } from './standstill.mjs'
 import { mulberry32 } from './test-helpers.mjs'
 
 const { modules } = await loadModules([MODULES_DIR])
@@ -201,11 +201,14 @@ test('no evening ends while a round is on, however long nobody taps', () => {
   assert.equal(t.tv().leaving, undefined)
 })
 
-test('a forgotten evening ends, phones or not, and the TV says so first. A key, a tap and two hands up all stay', () => {
+test('a forgotten evening ends, phones or not, and the TV says so first. A key and a tap stay, and the camera stays off', () => {
   const t = evening({ players: 1 })
   const nearly = () => {
     t.wait(NOBODY_MS - LEAVING_MS)
-    assert.deepEqual([t.tv().leaving, t.tv().leavingInMs, t.tv().hands, t.phone('p1').leaving], [true, LEAVING_MS, true, true])
+    const { leaving, leavingInMs, phone } = t.tv()
+    assert.deepEqual([leaving, leavingInMs, phone, t.phone('p1').leaving], [true, LEAVING_MS, true, true])
+    assert.deepEqual(t.camera(), { viewer: 'camera', status: 'waiting' }, 'nobody wants the camera outside a game')
+    assert.equal(t.house('camera', { on: 'yes' }).code, 'not-now')
   }
   nearly()
   t.must({ type: 'remote-key', key: 'move' })
@@ -213,21 +216,22 @@ test('a forgotten evening ends, phones or not, and the TV says so first. A key, 
   nearly()
   t.must({ type: 'stay', tokenHash: 'p1' })
   assert.equal(t.tv().leaving, undefined)
-  nearly()
-
-  // For the camera's page that's a place to look for two hands, and no game.
-  assert.deepEqual([t.camera().panel.body.step, t.camera().panel.body.role], ['camera', null])
-  assert.equal(t.house('again').ok, false, 'it has to look first')
-  assert.ok(t.house('camera', { on: 'soon' }).ok)
-  assert.ok(t.house('camera', { on: 'yes' }).ok)
-  assert.deepEqual([t.camera().panel.body.step, t.camera().panel.body.role], ['rest', 'camera'])
-  assert.ok(t.house('again').ok)
-  assert.deepEqual([t.tv().leaving, t.camera().status], [undefined, 'waiting'])
-
-  nearly()
-  assert.deepEqual(t.camera().panel.body.step, 'camera', 'it’s asked anew each time')
+  t.lock('p1')
+  t.wait(NOBODY_MS - LEAVING_MS)
+  assert.deepEqual([t.tv().leaving, t.tv().phone], [true, undefined], 'no phone to tap on')
   t.wait(LEAVING_MS)
   assert.equal(t.state().closeReason, 'idle-timeout')
+})
+
+test('what’s due after a wait is due for the game too, whatever parts of a millisecond the clocks have', () => {
+  const random = mulberry32(3)
+  const clocks = [[23184.901368740044, 107948.43196458595], ...Array.from({ length: 5_000 }, () => [random() * 1e6, random() * 1e7])]
+  const early = clocks.filter(([still, due]) => {
+    const state = { pause: null, still }
+    return clockOf(state, dueAt(state, due)) < due
+  })
+  assert.deepEqual(early, [])
+  assert.equal(dueAt({ pause: null, still: 0 }, 1_234.5), 1_234.5)
 })
 
 test('a phone whose line comes and goes keeps no evening alive, and one that’s opened again does', () => {

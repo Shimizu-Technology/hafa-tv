@@ -294,13 +294,15 @@ test('nobody there: the TV says it goes back to the photos, and any button stops
   if (!table) return t.skip('no Chrome here')
   await table.at('lobby')
   await table.tv.until(leaving)
-  assert.match(await table.text('.tv-leaving'), /Going back to the photos…\s*Still here\? Press any button, or tap on a phone\./)
+  assert.match(await table.text('.tv-leaving'), /Going back to the photos…\s*Still here\? Press any button\.$/)
   const before = table.state().lastActivityAt
   await table.press('Enter') // On "Back to photos", but it only says that somebody is there.
   assert.equal(await table.tv.run(`!${leaving}`), true)
   await table.until(() => table.state().lastActivityAt > before, 'the room to hear it')
   assert.equal(table.state().status, 'lobby')
+  table.join(1)
   await table.tv.until(leaving) // And again, if that was all.
+  assert.match(await table.text('.tv-leaving'), /Still here\? Press any button, or tap your phone\.$/)
 })
 
 // Keys in one turn of the page: nothing from the server comes in between.

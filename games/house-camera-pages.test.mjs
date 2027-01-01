@@ -11,9 +11,8 @@ import { startFixtureServer } from './fixture-server.mjs'
 import { loadGuestAssets } from './http.mjs'
 import { HOST, startTvServer, until } from './live/tv-server.mjs'
 import { MODULES_DIR, SAMPLES_DIR, loadModules } from './modules.mjs'
-import { LEAVING_MS, NOBODY_MS } from './room.mjs'
 import { openBrowser } from './test-browser.mjs'
-import { DANCER, HANDS_UP, cameraBrowser, modelAssets } from './test-model.mjs'
+import { DANCER, cameraBrowser, modelAssets } from './test-model.mjs'
 
 const CAMERA = ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', '--autoplay-policy=no-user-gesture-required']
 const IPAD = 'Mozilla/5.0 (iPad; CPU OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1'
@@ -29,11 +28,11 @@ const says = text => `document.body.innerText.includes(${JSON.stringify(text)})`
 const press = text => `(() => { const node = [...document.querySelectorAll('button, a')].find(node => !node.disabled && node.offsetParent && node.innerText.includes(${JSON.stringify(text)})); node?.click(); return Boolean(node) })()`
 const SIZES = [[320, 568], [390, 844], [844, 390]]
 
-async function open(t, model = DANCER) {
+async function open(t) {
   const browser = await openBrowser(t, { args: CAMERA })
   if (!browser) { t.skip('no Chrome here'); return null }
   const server = await startFixtureServer({
-    moduleDirs: [MODULES_DIR, SAMPLES_DIR], restartDelayMs: null, sharedPeer: '192.0.2.1', cameraAssets: modelAssets(t, model),
+    moduleDirs: [MODULES_DIR, SAMPLES_DIR], restartDelayMs: null, sharedPeer: '192.0.2.1', cameraAssets: modelAssets(t, DANCER),
     cameraFile: { read: () => null, write: () => 'kept' }, // As on a server with a folder for it.
   })
   t.after(() => server.close())
@@ -204,27 +203,6 @@ test('the first camera game with none: the TV shows how, with a code that adds i
   await second.run(`document.querySelector('#action').click()`)
   await until(() => step() === 'meet' && camera() === 'house', 'on again')
   for (const page of [tv, phone, first, second]) assert.deepEqual(await page.run('wrong'), [])
-})
-
-test('nobody has done anything for long: the camera asks, two hands up keep the evening, and no picture is sent', { timeout: 90_000 }, async t => {
-  const all = await open(t, HANDS_UP)
-  if (!all) return
-  const { server, tv, phone, ipad, room, shot, code } = all
-  const device = await ipad(code(), { apple: true })
-  await device.until(press('Allow the camera'))
-  await phone.until(says('Ready under the TV'))
-  await device.run(`window.sent = []; window.real = fetch; window.fetch = (url, options) => { sent.push(url + ' ' + (typeof options?.body === 'string' ? options.body : '')); return real(url, options) }`)
-  server.advanceTime(NOBODY_MS - LEAVING_MS + 1_000)
-  await tv.until(says('Still here?'))
-  await device.until(says('Hold both hands up.'))
-  await shot(device, 'camera-still-here')
-  await shot(tv, 'tv-still-here')
-  await tv.until(`!${says('Still here?')}`, 'the evening goes on')
-  await device.until(says('Leave me under the TV'), 'off again')
-  assert.equal(await device.run(`document.querySelector('video').srcObject`), null)
-  assert.equal(room().status, 'lobby')
-  assert.deepEqual(await device.run(`[sent.some(it => it.includes('"again"')), sent.filter(it => it.includes('/mirror'))]`), [true, []])
-  for (const page of [tv, phone, device]) assert.deepEqual(await page.run('wrong'), [])
 })
 
 test('one phone alone in the house: it chooses, is the camera, and stays the player', { timeout: 120_000 }, async t => {

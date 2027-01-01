@@ -17,4 +17,3 @@ Everything here is made up: the people are drawn joints, the green picture is a 
 | 11 | Family page at 320x568 and 844x390 |
 | 12 | The phone in the game at 390x844: "…", the games, the question, paused, after the game, "Still here?" |
 | 13, 14 | The same at 320x568 and at 844x390 |
-| 15 | The device under the TV while it looks for two hands. It sends no picture then |

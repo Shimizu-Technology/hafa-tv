@@ -3777,9 +3777,9 @@
       }
       if (!leavingEl) return
       leavingEl.hidden = !show
-      var how = currentView && currentView.hands
-        ? 'Still here? Hold both hands up, or press any button.'
-        : 'Still here? Press any button, or tap on a phone.'
+      var how = currentView && currentView.phone
+        ? 'Still here? Press any button, or tap your phone.'
+        : 'Still here? Press any button.'
       var copy = leavingEl.querySelector('.modal-copy')
       if (show && copy.textContent !== how) copy.textContent = how
     }

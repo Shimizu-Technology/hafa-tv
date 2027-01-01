@@ -28,7 +28,7 @@
 // Settings are the chosen game and every game's options (settings.mjs). `id` is the room's own random
 // name for the control socket, because stage numbers start again in the next room. `howToMs` is how long
 // the how-to before a game may stay (how-to.mjs). Without it there is none; the real server always has it.
-// `nobodyMs` is how long a room in which no game goes by itself waits for a tap, a key or two hands up before it closes,
+// `nobodyMs` is how long a room in which no game goes by itself waits for a tap or a key before it closes,
 // and every screen says so LEAVING_MS before. Who a game needs and when it stands still: standstill.mjs.
 // `photos` is the list for the games with family photos, [{ id, kind, name, year }]. The room holds it for them
 // and puts none of it in a view. `year()` says which calendar year it is.
@@ -111,8 +111,8 @@
 // Views (viewFor(state, viewer, now)):
 //   viewer = { role: 'tv' } | { role: 'player', tokenHash } | { role: 'player', playerId }
 //   - TV view includes `setup: { chosen, packKind, options, games }` in the lobby and the results. During a game it
-//     has `canSkip`. `leaving: true` with `leavingInMs` means nobody is here and it's about to close, and `hands: true`
-//     that two hands up in front of the house's camera keep it open. `paused` is why a game stands still. With 'choosing'
+//     has `canSkip`. `leaving: true` with `leavingInMs` means nobody is here and it's about to close, and `phone: true`
+//     that somebody's phone is here to tap on. `paused` is why a game stands still. With 'choosing'
 //     the view is the list of games instead of the game.
 //   - Joined player view includes `setup: { game, title, icon, uses, plays, ok, why, packKind, needed, crown }`: the chosen
 //     game, and who can change it (`crown: { id, name, avatar }`). For the crown also `little`, plus `games`
@@ -159,7 +159,7 @@ export const AWAY_MS = 10_000
 export const HOST_HANDOVER_MS = 30_000
 // So long without a sign of anybody while nothing goes on by itself, and the evening is over. Long enough for a drink, a
 // quarrel about the next game or a phone call, and the photos are back before anybody misses them. In the last minute
-// the TV says so: time to come back from the kitchen, and for the house's camera to turn on and see two hands up.
+// the TV says so: time to come back from the kitchen. The house's camera has no part in it: outside a game it stays off.
 export const NOBODY_MS = 10 * 60_000
 export const LEAVING_MS = 60_000
 export const READ_MS = 10_000 // How long a live game's own first screen stays at the least, the first time.
@@ -458,7 +458,7 @@ function advanceSingleDeadline(state, now, random, events) {
   const nobodyDue = nobodyDueAt(cur)
   if (nobodyDue !== null && now >= nobodyDue) {
     if (leavingSince(cur) !== null) return closeState(cur, 'idle-timeout', events)
-    cur = { ...cur, leavingAt: now, hands: null }
+    cur = { ...cur, leavingAt: now }
   }
 
   // 2. Mark disconnected players as `away` after 10 s.
@@ -710,7 +710,6 @@ export function createRoomState({ now, random, packs: rawPacks, avatars = DEFAUL
     pause: null,
     still: 0,
     leavingAt: null,
-    hands: null, // What the house's camera does while it's asked whether anybody is still here: null, 'soon' or 'yes'.
     house: undefined, // The house's camera: { rev, name, doing }, null for none, or undefined where the server has no camera page.
     photos, // Names and years to be guessed: in no view, no answer and no event.
     used, // What each game has used up (module-game.mjs). Still here once closed, for the next room. In no view and no answer.
@@ -810,12 +809,6 @@ function take(state, command, now, random) {
   }
 
   if (command.type === 'house-act') {
-    if (asksForHands(cur)) {
-      const { action, fields } = command
-      if (action === 'again' && cur.hands === 'yes') return { ok: true, status: 200, state: { ...cur, hands: null, lastActivityAt: now }, events }
-      if (action !== 'camera') return { ok: false, status: 409, code: 'not-now', state: cur, events }
-      return { ok: true, status: 200, state: { ...cur, hands: ['soon', 'yes'].includes(fields?.on) ? fields.on : null }, events }
-    }
     const game = playing(cur)
     if (!game?.houseAct || !cur.house) return { ok: false, status: 409, code: 'not-now', state: cur, events }
     const result = game.houseAct(cur, command, clockOf(cur, now), random, events)
@@ -1385,16 +1378,6 @@ function take(state, command, now, random) {
 // The house's camera, for the lists of games at home: who chooses is never somebody far away.
 const houseView = ({ house }) => (house === undefined ? {} : { house })
 
-// Before it goes back to the photos, two hands up in front of the house's camera are as good as a key. Not while a game
-// stands still: then the camera is that game's.
-const asksForHands = state => leavingSince(state) !== null && state.status !== 'playing' &&
-  Boolean(state.house) && ['ready', 'on'].includes(state.house.doing)
-// For the camera's page it looks like the rest after a round, which is where it looks for two hands.
-const handsView = ({ hands, stageNumber }) => ({
-  viewer: 'camera', status: 'playing', stageNumber, game: 'stay', title: 'Hafa TV',
-  panel: { body: { step: hands === 'yes' ? 'rest' : 'camera', role: hands === null ? null : 'camera', people: 1, sit: true }, camera: hands === 'yes', cameraId: null },
-})
-
 export function viewFor(state, viewer, now = state.lastNow) {
   assertNow(now)
   if (!viewer || typeof viewer !== 'object') {
@@ -1418,7 +1401,7 @@ export function viewFor(state, viewer, now = state.lastNow) {
       code: state.code,
       seatsMax: MAX_SEATS,
       players,
-      ...(leaving === null ? {} : { leaving: true, leavingInMs: Math.max(0, leaving + LEAVING_MS - now), ...(asksForHands(state) ? { hands: true } : {}) }),
+      ...(leaving === null ? {} : { leaving: true, leavingInMs: Math.max(0, leaving + LEAVING_MS - now), ...(state.players.some(p => p.connected) ? { phone: true } : {}) }),
       ...(state.pause ? { paused: state.pause.why } : {}),
       ...(state.status === 'playing' && !isChoosing
         ? { canSkip: playing(state).canSkip?.(state, clock, 'owner') ?? false }
@@ -1580,7 +1563,6 @@ export function viewFor(state, viewer, now = state.lastNow) {
 
   // The house's camera has no seat and hears of nothing but the game it's wanted for.
   if (viewer.role === 'camera') {
-    if (asksForHands(state)) return handsView(state)
     const game = state.house && playing(state)
     if (!game?.housePhone) return { viewer: 'camera', status: 'waiting' }
     return { viewer: 'camera', status: 'playing', stageNumber: state.stageNumber, ...game.housePhone(state, clockOf(state, now)) }
