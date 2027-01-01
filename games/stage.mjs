@@ -20,7 +20,9 @@ const METRICS = ['e2e', 'ack', 'gaps', 'arrival', 'kbps', 'encode', 'line', 'buf
   'appendFrames10', 'decoderFrames10', 'head', 'jumpGap']
 const PHASE_STATUS = new Set(['ok', 'timeout', 'h264', 'encoder', 'stage', 'no-picture', 'slow', 'stall', 'media'])
 const PLAYER_EVENTS = new Set(['loadedmetadata', 'loadeddata', 'canplay', 'playing', 'waiting', 'stalled', 'seeking', 'seeked', 'error'])
-const WALK_TARGETS = [1000, 700, 450, 300, 200, 130, 80, 50]
+const WALK_TARGETS = [1000, 700, 450, 300, 200, 130, 80, 50, 35]
+const PIXELS = new Set(['unknown', 'yes', 'black', 'error'])
+const CLOCKS = new Set(['presented', 'sampled', 'polled'])
 
 const own = file => readFileSync(new URL('./stage/' + file, import.meta.url))
 export function loadStageAssets() {
@@ -51,14 +53,23 @@ function triple(value) {
 }
 
 function walkLine(row, part) {
-  if (!Array.isArray(row.steps) || row.steps.length > WALK_TARGETS.length ||
-      (part.walk !== 'on' && row.steps.length) ||
-      !row.steps.every((step, i) => Array.isArray(step) && step.length === 6 &&
-        step[0] === WALK_TARGETS[i] && uint(step[1], 6000) && triple(step[2]) &&
-        uint(step[3], 16000) && measurement(step[4]) &&
-        ['smooth', 'lag', 'slow', 'freeze', 'budget'].includes(step[5]))) return null
-  return row.steps.map(([target, fps10, e2e, freezes, head, status]) =>
-    `gamesStage:walk:part=${row.phase + 1}:target=${target}:fps10=${fps10}:e2e=${e2e?.join(',') ?? 'unknown'}:freezes=${freezes}:head=${shown(head)}:${status}`)
+  if (!Array.isArray(row.steps) || row.steps.length > WALK_TARGETS.length + 1 ||
+      (part.walk !== 'on' && row.steps.length)) return null
+  let best = null
+  for (const [i, step] of row.steps.entries()) {
+    if (!step || typeof step.hold !== 'boolean' || !(step.hold
+      ? i === row.steps.length - 1 && step.target === best
+      : step.target === WALK_TARGETS[i]) ||
+      !['fps10', 'waited', 'drops', 'pixelMs'].every(key => measurement(step[key])) ||
+      !['freezes', 'waits', 'ms'].every(key => uint(step[key], 60000)) ||
+      !triple(step.e2e) || !triple(step.head) || !PIXELS.has(step.pixels) ||
+      !['smooth', 'lag', 'slow', 'freeze', 'budget', 'waiting', 'drops'].includes(step.status)) return null
+    if (!step.hold && step.status === 'smooth') best = step.target
+  }
+  return row.steps.map(step =>
+    `gamesStage:walk${step.hold ? '-hold' : ''}:part=${row.phase + 1}:target=${step.target}:reachedMs=${shown(step.waited)}:ms=${step.ms}:` +
+    `fps10=${shown(step.fps10)}:e2e=${step.e2e?.join(',') ?? 'unknown'}:head=${step.head?.join(',') ?? 'unknown'}:` +
+    `waiting=${step.waits}:drops=${shown(step.drops)}:freezes=${step.freezes}:pixels=${step.pixels}:pixelMs=${shown(step.pixelMs)}:${step.status}`)
 }
 
 export function stagePhase(row, part) {
@@ -68,7 +79,9 @@ export function stagePhase(row, part) {
       ![0, 1, 4].includes(row.stride) ||
       !['sent', 'shown', 'fps10', 'freezes', 'width', 'decodedHeight', 'minWidth', 'minHeight', 'reads', 'jumps']
         .every(key => uint(row[key], 16000)) ||
-      !['startup', 'steady', 'worstAt', 'clockRtt', 'rateChanges', 'spsRewritten', 'reorder', 'dpb', 'dropped'].every(key => measurement(row[key])) ||
+      !['startup', 'steady', 'worstAt', 'clockRtt', 'rateChanges', 'spsRewritten', 'reorder', 'dpb', 'dropped',
+        'targetMs', 'fastDrops', 'prefillMs', 'gapRecovery', 'pixelMs'].every(key => measurement(row[key])) ||
+      !(row.clock === 'unknown' || CLOCKS.has(row.clock)) || !PIXELS.has(row.pixels) ||
       !(row.seekLimit === null || (uint(row.seekLimit, 1500) && row.seekLimit >= 20)) ||
       !METRICS.every(key => triple(row[key]))) return null
   return `gamesStage:${row.scene}:${row.height}:${row.rate}:path=${row.mode}:codec=${part.codec}:fps=${part.fps}:tiles=${part.tiles}:status=${row.status}:stride=${row.stride}:sent=${row.sent}:shown=${row.shown}:fps10=${row.fps10}:` +
@@ -76,6 +89,8 @@ export function stagePhase(row, part) {
     `startup=${shown(row.startup)}:steady=${shown(row.steady)}:worstAt=${shown(row.worstAt)}:clockRtt=${shown(row.clockRtt)}:` +
     `jumps=${row.jumps}:seekLimit=${shown(row.seekLimit)}:rateChanges=${shown(row.rateChanges)}:encoder=${row.encoder}:decoder=${row.decoder}:` +
     `spsRewritten=${shown(row.spsRewritten)}:reorder=${shown(row.reorder)}:dpb=${shown(row.dpb)}:` +
+    `clock=${row.clock}:targetMs=${shown(row.targetMs)}:fastDrops=${shown(row.fastDrops)}:prefillMs=${shown(row.prefillMs)}:` +
+    `gapRecovery=${shown(row.gapRecovery)}:pixels=${row.pixels}:pixelMs=${shown(row.pixelMs)}:` +
     METRICS.map(key => `${key}=${row[key]?.join(',') ?? 'unknown'}`).join(':')
 }
 
@@ -98,7 +113,7 @@ export function stageResult(packet) {
   if (!packet || !TERMINAL.has(packet.error) ||
       !HARDWARE.has(packet.encoder) || !HARDWARE.has(packet.decoder) ||
       !['metal', 'other', 'unknown'].includes(packet.graphics) || !['h264', 'vp8', 'vp9', 'unknown'].includes(packet.codec) ||
-      !['presented', 'sampled'].includes(packet.clock) || !['accelerated', 'software', 'unknown'].includes(packet.videoEncode) ||
+      !CLOCKS.has(packet.clock) || !['accelerated', 'software', 'unknown'].includes(packet.videoEncode) ||
       !['startup', 'clockRtt', 'worstGap', 'worstAt'].every(key => measurement(packet[key])) ||
       typeof packet.lantern !== 'boolean' || !uint(packet.flashes, 20) || !uint(packet.clicks, 20) ||
       !uint(packet.stageCores, 4096) || !uint(packet.tvCores, 4096)) return null
@@ -231,9 +246,16 @@ export function startTvStage({
   const completed = new Promise(resolve => { done = resolve })
   function current() {
     const part = parts[phaseRows.length]
-    if (parts !== DEFAULT_STAGE_PLAN || phaseRows.length !== 2) return part
-    const [live, long] = phaseRows.map(row => row.steps.filter(step => step[5] === 'smooth').at(-1)?.[0] ?? Infinity)
-    return live < Infinity && live <= long ? { ...part, duration: 'live' } : part
+    if (parts !== DEFAULT_STAGE_PLAN || phaseRows.length !== 3) return part
+    let best
+    for (const [index, row] of phaseRows.entries()) {
+      const step = row.steps.filter(item => !item.hold && item.status === 'smooth').at(-1)
+      if (step && (!best || step.target < best.step.target ||
+          (step.target === best.step.target && parts[index].height > best.part.height))) best = { step, part: parts[index] }
+    }
+    if (!best) return part
+    return { ...part, width: best.part.width, height: best.part.height, rate: best.part.rate, behind: best.step.target,
+      start: Math.ceil(best.step.target * best.part.fps / 1000), catch: best.part.catch === 'prefill' ? 'prefill' : 'rate' }
   }
   const tvOffer = () => ({
     sdp: offer, phase: phaseRows.length, mode: current()?.mode, settings: current(), done: Boolean(result), error,
@@ -259,7 +281,7 @@ export function startTvStage({
     if (req.method === 'GET') {
       if (req.url === key) return html(res, key, ['wire.js', 'mp4.js', 'media.js', ...lantern, 'sender.js'])
       if (route === 'probe' && probe) return html(res, key, ['wire.js', 'media.js', 'tiles.js', 'receiver.js', 'probe.js'])
-      if (route === 'config') return json(res, { ms: remaining(), windowMs, probe, videoEncode, parts })
+      if (route === 'config') return json(res, { ms: remaining(), windowMs, probe, videoEncode, parts, builtIn: parts === DEFAULT_STAGE_PLAN })
       if (route === 'answer') return json(res, { sdp: answer, phase: phaseRows.length })
       if (route === 'offer' && probe) return json(res, tvOffer())
       const asset = browserAssets.get(route)
@@ -287,14 +309,17 @@ export function startTvStage({
       phaseRows.push(body)
       offer = answer = null
       report(line + `:duration=${part.duration}:group=${part.group}:start=${part.start}:behind=${part.behind}:` +
-        `jump=${part.jump}:steer=${part.steer}:seconds=${part.seconds}:walk=${part.walk}`)
+        `jump=${part.jump}:steer=${part.steer}:seconds=${part.seconds}:walk=${part.walk}:catch=${shown(part.catch)}:gap=${part.gap}`)
       for (const step of steps) report(step)
       if (part.walk === 'on') {
-        const smooth = body.steps.filter(step => step[5] === 'smooth').at(-1)
-        const failed = body.steps.find(step => step[5] !== 'smooth')
-        const stopTarget = failed?.[0] ?? WALK_TARGETS[body.steps.length] ?? null
-        const reason = failed?.[5] ?? (stopTarget === null ? 'complete' : body.status)
-        report(`gamesStage:walk-end:part=${body.phase + 1}:smoothTarget=${shown(smooth?.[0])}:smoothHead=${shown(smooth?.[4])}:stopTarget=${shown(stopTarget)}:reason=${reason}`)
+        const trial = body.steps.filter(step => !step.hold)
+        const smooth = trial.filter(step => step.status === 'smooth').at(-1)
+        const failed = trial.find(step => step.status !== 'smooth')
+        const stopTarget = failed?.target ?? WALK_TARGETS[trial.length] ?? null
+        const reason = failed?.status ?? (stopTarget === null ? 'complete' : body.status)
+        const hold = body.steps.find(step => step.hold)
+        report(`gamesStage:walk-end:part=${body.phase + 1}:smoothTarget=${shown(smooth?.target)}:smoothHead=${shown(smooth?.head?.[0])}:` +
+          `stopTarget=${shown(stopTarget)}:reason=${reason}:hold=${hold?.status ?? 'none'}`)
       }
       return json(res, { next: current() })
     } else if (route === 'result' && !result) {

@@ -35,7 +35,7 @@ function prepare(t, text = '') {
 test('the Stage consumes only private markers and logs invalid plans without echoing them', t => {
   const planText = JSON.stringify([{
     path: 'mse', codec: 'high', height: 1080, rate: 12, fps: 30, behind: 450, start: 30,
-    jump: 'off', steer: 'on', duration: 'long', group: 8, tiles: 1, seconds: 8, walk: 'on',
+    jump: 'off', steer: 'on', duration: 'long', group: 8, tiles: 1, seconds: 8, walk: 'on', catch: 'prefill', gap: 150,
   }, { path: 'rtc', codec: 'vp8', height: 540, tiles: 2, fps: 60 }])
   const log = []
   const dir = prepare(t, planText + '\n')
@@ -43,16 +43,17 @@ test('the Stage consumes only private markers and logs invalid plans without ech
   const read = () => takeStagePlan(dir, line => log.push(line))
   assert.deepEqual(read(), stagePlan(planText))
   assert.equal(read(), null)
-  assert.equal(DEFAULT_STAGE_PLAN.length, 6)
+  assert.equal(DEFAULT_STAGE_PLAN.length, 4)
+  assert.deepEqual(DEFAULT_STAGE_PLAN.slice(0, 3).map(part => part.catch), ['rate', 'jump', 'prefill'])
   for (const text of ['[{ "behind":1501 }]', '[{"extra":"private"}]', '[{"path":"mse","codec":"vp9"}]',
     '[{"path":"rtc","height":480,"tiles":4}]', '[{},\n{}]', '[]',
-    JSON.stringify(Array(9).fill({})), 'x'.repeat(4097)]) {
+    JSON.stringify(Array(9).fill({})), '[{"gap":501}]', '[{"gap":150},{"gap":30}]', 'x'.repeat(4097)]) {
     writeFileSync(file, text, { mode: 0o600 })
     assert.equal(read(), DEFAULT_STAGE_PLAN)
     assert.equal(existsSync(file), false)
   }
   assert.deepEqual(new Set(log), new Set(['gamesStage:plan:invalid']))
-  assert.equal(log.length, 8)
+  assert.equal(log.length, 10)
   const target = join(dir, 'another-file')
   writeFileSync(target, planText, { mode: 0o600 })
   symlinkSync(target, file)
@@ -269,15 +270,65 @@ test('MSE appends configured groups and asks the player to start after the buffe
   pipeline.close()
 })
 
-test('the TV inactivity timer follows presented pictures and keeps the absolute deadline', async () => {
+test('MSE polling rounds down, catches at double rate and records drops during catch-up', () => {
+  let drops = 0
+  const video = { currentTime: 0, playbackRate: 1,
+    getVideoPlaybackQuality: () => ({ droppedVideoFrames: drops }),
+  }
+  const { pipeline, send, update, signals } = mediaFixture(video, {
+    buffered: { length: 1, start: () => 0, end: () => 1 },
+    appendBuffer() {}, remove() {},
+  }, { fps: 60, behind: 200, start: 2, group: 1, duration: 'live', jump: 'on', steer: 'on', catch: 'rate' })
+  send(1, true, 3)
+  send(2, false, 5)
+  update()
+  assert.equal(pipeline.timing(0.014, 100, null, true).id, 3)
+  update()
+  assert.equal(video.playbackRate, 2)
+  drops = 4
+  video.currentTime = 0.8
+  update()
+  assert.equal(video.playbackRate, 1)
+  drops = 6
+  pipeline.report()
+  assert.equal(signals.at(-1)[4], 4)
+  pipeline.close()
+})
+
+test('MSE jump catch-up seeks once to a buffered key picture at the requested lag', () => {
+  const seeks = []
+  let head = 0
+  const video = { playbackRate: 1, get currentTime() { return head },
+    set currentTime(value) { seeks.push(value); head = value },
+  }
+  const { pipeline, send, update } = mediaFixture(video, {
+    buffered: { length: 1, start: () => 0, end: () => 1 },
+    appendBuffer() {}, remove() {},
+  }, { fps: 60, behind: 500, start: 2, group: 1, duration: 'live', jump: 'on', steer: 'off', catch: 'jump' })
+  for (let id = 1; id <= 60; id++) {
+    send(id, (id - 1) % 15 === 0)
+    update()
+  }
+  head = 0.1
+  pipeline.timing(head, 100, null, true)
+  update()
+  update()
+  assert.deepEqual(seeks, [0.5])
+  pipeline.close()
+})
+
+for (const polled of [false, true]) test(`the TV inactivity timer follows ${polled ? 'polled' : 'callback'} pictures and keeps the absolute deadline`, async () => {
   const callbacks = new Map()
-  let timer = 0, now = 0, frame, returned = 0
+  let timer = 0, now = 0, frame, animation, returned = 0
+  let totalVideoFrames = 0, droppedVideoFrames = 0
+  const reports = []
   const parent = { removeChild() {} }
   const body = { appendChild() {}, insertBefore() {} }
   const listeners = {}
   const video = { parentNode: parent, readyState: 2, videoWidth: 1280,
     setAttribute() {}, addEventListener(name, fn) { listeners[name] = fn }, pause() {}, cancelVideoFrameCallback() {},
     requestVideoFrameCallback: handler => { frame = handler },
+    getVideoPlaybackQuality: () => ({ totalVideoFrames, droppedVideoFrames }),
   }
   class Peer {
     iceGatheringState = 'complete'
@@ -286,12 +337,14 @@ test('the TV inactivity timer follows presented pictures and keeps the absolute 
     async setLocalDescription(description) { this.localDescription = description }
     close() {}
   }
-  const wire = { send() {}, json: async path => path.endsWith('/offer') ? { phase: 0, mode: 'mse', sdp: 'fixture' } : {} }
+  const wire = { send(_, row) { if (row[0] === 'frame') reports.push(row) },
+    json: async path => path.endsWith('/offer') ? { phase: 0, mode: 'mse', sdp: 'fixture' } : {} }
   const window = { HafaStageWire: wire }
   const scope = { window, RTCPeerConnection: Peer, performance: { now: () => now },
-    document: { body, createElement: tag => tag === 'video' ? video : { setAttribute() {}, parentNode: parent } },
+    document: { body, createElement: tag => tag === 'video' ? video : { setAttribute() {}, parentNode: parent, getContext: () => ({}) } },
     setTimeout: (fn, after) => { callbacks.set(++timer, { fn, after }); return timer },
     clearTimeout: id => callbacks.delete(id), clearInterval() {},
+    requestAnimationFrame: callback => { animation = callback }, cancelAnimationFrame() {},
   }
   runInNewContext(readFileSync(new URL('./stage/receiver.js', import.meta.url), 'utf8'), scope)
   const settle = () => new Promise(resolve => setImmediate(resolve))
@@ -307,11 +360,29 @@ test('the TV inactivity timer follows presented pictures and keeps the absolute 
   }
   now = 6500
   listeners.playing()
-  frame(now, { presentedFrames: 1, presentationTime: now })
+  if (polled) {
+    now += 300
+    const [id, entry] = [...callbacks].find(([, item]) => item.after === 300)
+    callbacks.delete(id)
+    entry.fn()
+    totalVideoFrames = 15
+    droppedVideoFrames = 3
+    animation(now)
+    assert.equal(reports[0][12], 'polled')
+    assert.equal(reports[0][13], 12)
+  } else frame(now, { presentedFrames: 1, presentationTime: now })
   await poll(19500)
   assert.equal(returned, 0)
   now = 21000
-  frame(now, { presentedFrames: 2, presentationTime: now })
+  if (polled) {
+    totalVideoFrames++
+    droppedVideoFrames++
+    animation(now)
+    assert.equal(reports.length, 1, 'A dropped picture must not refresh the inactivity clock')
+    totalVideoFrames++
+    animation(now)
+    assert.equal(reports[1][13], 13)
+  } else frame(now, { presentedFrames: 2, presentationTime: now })
   await poll(38500)
   assert.equal(returned, 0)
   await poll(39100)
@@ -346,6 +417,7 @@ test('stage logs the reported rate, clock RTT, decoder delay and playback correc
     sent: 174, shown: 72, fps10: 248, freezes: 0, dropped: 0, width: 1280, decodedHeight: 720,
     minWidth: 1280, minHeight: 720, reads: 0, jumps: 3, startup: 6500, steady: null, worstAt: 8200,
     seekLimit: 160, rateChanges: 8, clockRtt: 18, spsRewritten: 0, reorder: 0, dpb: 5,
+    clock: 'polled', targetMs: 950, fastDrops: 1, prefillMs: null, gapRecovery: 180, pixels: 'black', pixelMs: null,
     decoder: 'unknown', encoder: 'unknown', decoderFrames10: [4, 9, 14],
     e2e: null, ack: null, gaps: null, arrival: null, kbps: null, encode: null, line: null,
     buffer: null, decode: null, frameDecode: null, read: null, appendFrames10: null, head: null, jumpGap: null,
@@ -423,9 +495,10 @@ test('the signed TV plays a custom Stage plan with MSE, VP9, VP8 and matching H.
   track(browser.pid, 'claim', 'TV receiver Chromium')
   t.after(() => track(browser.pid, 'release'))
   const stateDir = prepare(t, JSON.stringify([
-    { walk: 'on' },
-    { height: 540, codec: 'high', fps: 30, duration: 'long', group: 3, behind: 200, start: 6, jump: 'off', steer: 'on', seconds: 2 },
-    { height: 1080, rate: 8, duration: 'long', start: 12, behind: 250, seconds: 2 },
+    { walk: 'on', catch: 'rate' },
+    { height: 540, codec: 'high', fps: 30, duration: 'long', group: 3, behind: 200, start: 6, jump: 'off', steer: 'on',
+      catch: 'prefill', gap: 150, seconds: 2 },
+    { height: 1080, rate: 8, duration: 'long', start: 30, behind: 250, catch: 'jump', seconds: 2 },
     { path: 'rtc', codec: 'vp9', seconds: 2 },
     { path: 'rtc', tiles: 4, rate: 8, seconds: 2 },
     { path: 'rtc', codec: 'vp8', tiles: 2, height: 540, fps: 30, seconds: 2 },
@@ -460,6 +533,15 @@ test('the signed TV plays a custom Stage plan with MSE, VP9, VP8 and matching H.
   t.after(() => house.close())
   const page = await browser.page({ width: 1280, height: 720, url: house.games.screenOrigin + '/' })
   await until(() => house.said.some(msg => msg.type === 'shown'), 'signed initial focus')
+  // The affected TV advertises the method but MSE frames never call it.
+  await page.run(`(() => {
+    const original = HTMLVideoElement.prototype.requestVideoFrameCallback
+    HTMLVideoElement.prototype.requestVideoFrameCallback = function (callback) {
+      return original.call(this, (now, metadata) => {
+        if (!this.src.startsWith('blob:')) callback(now, metadata)
+      })
+    }
+  })()`)
   assert.equal(started, 0)
   house.matched()
   try {
@@ -475,8 +557,10 @@ test('the signed TV plays a custom Stage plan with MSE, VP9, VP8 and matching H.
     for (const row of rows.slice(0, 3)) {
       assert.match(row, /:reads=0:.*:decoder=unknown:.*:reorder=0:dpb=\d+:/)
       assert.match(row, /:clockRtt=\d+:jumps=\d+:seekLimit=\d+:rateChanges=\d+:/)
-      assert.match(row, /:appendFrames10=\d+,\d+,\d+:decoderFrames10=\d+,\d+,\d+:head=\d+,\d+,\d+:/)
+      assert.match(row, /:clock=polled:.*:pixels=yes:pixelMs=\d+:/)
+      assert.match(row, /:appendFrames10=\d+,\d+,\d+:decoderFrames10=unknown:head=\d+,\d+,\d+:/)
     }
+    assert.match(rows[1], /:prefillMs=\d+:gapRecovery=/)
     assert.match(rows[3], /:stride=4:.*:reads=[1-9]\d*:/)
     for (const row of rows.slice(4)) assert.match(row, /:stride=1:.*:reads=[1-9]\d*:/)
     assert.ok(lines.some(line => line.startsWith('gamesStage:walk:part=1:target=1000:')))
