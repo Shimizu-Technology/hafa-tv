@@ -5,6 +5,10 @@
   var VOICES = {
     kick: [['sine', 118, 42, 0, 0.19, 0.095]],
     tick: [['triangle', 480, 294, 0, 0.043, 0.025], ['air', 4300, 3100, 0, 0.04, 0.034]],
+    wind: [['air', 510, 820, 0, 0.80, 0.044]],
+    stormWind: [['air', 1290, 550, 0, 0.79, 0.074], ['sine', 68, 47, 0.05, 0.61, 0.031]],
+    lift: [['triangle', 147, 147, 0, 0.12, 0.044], ['sine', 294, 294, 0.025, 0.22, 0.042]],
+    glow: [['sine', 392, 392, 0, 0.20, 0.040], ['triangle', 587, 587, 0.068, 0.26, 0.032]],
     rim: [['triangle', 220, 115, 0, 0.09, 0.051], ['air', 1600, 800, 0, 0.08, 0.049]],
     step: [['air', 440, 190, 0, 0.12, 0.061], ['sine', 103, 63, 0, 0.088, 0.056]],
     land: [['sine', 148, 57, 0, 0.14, 0.109], ['air', 840, 460, 0.025, 0.12, 0.098]],
@@ -29,6 +33,9 @@
   var IN_BEATS = [60 / 110, 60 / 122, 60 / 134, 60 / 142]
 
   function synth(context, output) {
+    var bed = context.createGain()
+    bed.connect(output)
+    var music = { kick: true, rim: true, tick: true, lift: true, glow: true }
     var noise = null
     function air() {
       if (noise) return noise
@@ -40,7 +47,14 @@
       }
       return noise
     }
-    return function (name, start) {
+    function voiceAt(name, start) {
+      if (name === 'musicDip') {
+        bed.gain.cancelScheduledValues(start)
+        bed.gain.setValueAtTime(0.045, start)
+        bed.gain.setValueAtTime(0.045, start + 0.118)
+        bed.gain.linearRampToValueAtTime(1, start + 0.48)
+        return
+      }
       var voice = VOICES[name]
       if (!voice) return
       voice.forEach(function (part) {
@@ -49,7 +63,7 @@
         gain.gain.setValueAtTime(0.0001, at)
         gain.gain.linearRampToValueAtTime(part[5], at + 0.008)
         gain.gain.exponentialRampToValueAtTime(0.0001, end)
-        gain.connect(output)
+        gain.connect(music[name] ? bed : output)
         if (part[0] === 'air') {
           source = context.createBufferSource()
           source.buffer = air()
@@ -75,26 +89,34 @@
         source.stop(end)
       })
     }
+    voiceAt.close = function () { bed.disconnect() }
+    return voiceAt
   }
 
   function player() {
     var last = null, play = null
-    return function (name) {
+    function makeSound(name) {
       var bus = root.HafaSound && root.HafaSound.bus && root.HafaSound.bus()
       if (!bus) return
       if (last !== bus.audio) {
+        if (play) play.close()
         last = bus.audio
         play = synth(bus.audio, bus.out)
       }
       play(name, last.currentTime + 0.018)
     }
+    makeSound.close = function () {
+      if (play) play.close()
+      play = last = null
+    }
+    return makeSound
   }
 
   function pulse(emit) {
     var next = 0, n = 0
     return {
       reset: function () { next = n = 0 },
-      tick: function (ms, stage) {
+      tick: function (ms, stage, streak) {
         if (ms < next) return
         var gap = IN_BEATS[stage] * 500
         // After a long pause, begin on the next live beat rather than playing a backlog.
@@ -104,6 +126,9 @@
         if (beat === 0 || beat === 4) emit('kick')
         else if ((beat === 2 || beat === 6) && stage > 0) emit('rim')
         else emit('tick')
+        if (beat === 0 || stage >= 2 && beat === 4) emit(stage >= 2 ? 'stormWind' : 'wind')
+        if (streak >= 3 && (beat === 1 || beat === 5)) emit('lift')
+        if (streak >= 6 && (beat === 3 || beat === 7)) emit('glow')
       }
     }
   }

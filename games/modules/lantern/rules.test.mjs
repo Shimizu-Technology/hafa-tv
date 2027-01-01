@@ -17,7 +17,9 @@ test('fixed and seeded courses have reachable adjacent routes and room to recove
   assert.notDeepEqual(course(1, 'standard', 1), course(2, 'standard', 1))
   assert.deepEqual(course(1, 'standard', 1, true), course(2, 'standard', 1, true))
   assert.equal(distanceAt(0), 0)
-  assert.ok(distanceAt(RUN_MS) > 500)
+  assert.equal(distanceAt(RUN_MS), 907)
+  assert.ok(distanceAt(1_000) > 11 && distanceAt(1_000) < 12)
+  assert.ok(distanceAt(RUN_MS) - distanceAt(RUN_MS - 1_000) > 18.9)
   for (const tier of TIERS) {
     const rows = STAGES.flatMap((_, chapter) => course(10, tier, chapter, true))
     assert.ok(rows.some(row => row.archAt > 0))
@@ -92,17 +94,44 @@ test('fixed pace bot results spread by skill, with the median ordinary loss in t
       const late = loss.filter(one => one.endedAt >= 40_000).length
       const medianLoss = Math.round((loss[Math.floor(loss.length / 2)]?.endedAt ?? 0) / 1000)
       const clear = Math.round(100 * runs.reduce((sum, one) => sum + one.cleared, 0) / runs.reduce((sum, one) => sum + one.judged, 0))
-      rows[tier + ':' + profile] = { clear, loss: loss.length, late, early, medianLoss }
+      const reachesStorm = runs.filter(one => one.endedAt >= STAGES[2]).length
+      rows[tier + ':' + profile] = { clear, loss: loss.length, late, early, medianLoss, reachesStorm }
       t.diagnostic(JSON.stringify({ tier, profile, ...rows[tier + ':' + profile] }))
     }
   }
+  assert.ok(rows['easy:clumsy'].reachesStorm >= 30)
+  assert.ok(rows['easy:clumsy'].loss <= 12)
   assert.ok(rows['standard:good'].clear > rows['standard:ordinary'].clear)
   assert.ok(rows['standard:ordinary'].clear > rows['standard:clumsy'].clear)
   assert.ok(rows['standard:ordinary'].loss > 18)
   assert.ok(rows['standard:ordinary'].late > rows['standard:ordinary'].loss / 2)
   assert.ok(rows['standard:ordinary'].early <= 3)
+  assert.ok(rows['standard:clumsy'].medianLoss < rows['standard:ordinary'].medianLoss)
   assert.ok(rows['fast:good'].loss >= 10 && rows['fast:good'].loss <= 14)
   assert.equal(rows['fast:good'].late, rows['fast:good'].loss)
+})
+
+test('a fork holds either choice through three beats and openly rejoins', () => {
+  const [entry, ...phrase] = course(0, 'standard', 1, true).slice(0, 4)
+  assert.deepEqual(phrase.map(row => row.phrase), [2, 3, 4])
+  assert.equal(entry.high, 3)
+  const checked = []
+  for (const raised of [true, false]) {
+    const round = begin({ people: 1, options: { pace: 'standard', course: 'fixed' } })
+    const [runner] = round.runners
+    for (let at = entry.at - 1_350; at <= entry.joinAt + 450; at += 50) {
+      const seemsRight = at < entry.at + 400 ? raised : !raised
+      const side = seemsRight ? 75 : 0
+      play(round, [{ here: true, seenAt: at - 125, side, crouch: 90, left: 0, right: 0, jumped: false }], { at })
+      if (at > entry.at + 850 && at < entry.joinAt) {
+        assert.equal(runner.route, raised ? 3 : -3)
+        assert.equal(runner.lane, raised ? 2 : 1)
+      }
+    }
+    assert.equal(runner.route, 0)
+    checked.push(runner.lane)
+  }
+  assert.deepEqual(checked, [1, 2])
 })
 
 test('at low capture rate other valid motions still judge, with visible slow mode', () => {

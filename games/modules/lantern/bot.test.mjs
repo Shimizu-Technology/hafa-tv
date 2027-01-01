@@ -18,7 +18,7 @@ export function pilot(profile, seed, strategy = 'natural') {
   const random = randomFor(seed)
   let latest = 0, target = middle
   let plan = { row: null }
-  return (rows, clock) => {
+  return (rows, clock, route = 0) => {
     const row = rows.find(row => row.at > clock - 120)
     if (!row) return { side: (target - middle) * 0.65 }
     if (row.id !== latest) {
@@ -36,8 +36,9 @@ export function pilot(profile, seed, strategy = 'natural') {
       const chooseReward = reward && (strategy === 'plan' ? (row.spark || row.lanes[row.reward] === open) : strategy === 'natural' && tempted)
       const future = after?.spark ? after.reward : row.spark ? row.reward : -1
       const toward = strategy === 'plan' && future >= 0 ? [...possible].sort((a, b) => Math.abs(a - future) - Math.abs(b - future))[0] : undefined
-      const conservative = strategy === 'safe' ? possible.find(lane => lane !== row.reward || row.lanes[lane] === open) : undefined
-      const lane = skip ? target : chooseReward ? row.reward : toward ?? conservative ?? possible[0] ?? target
+      const conservative = strategy === 'safe' && row.high > 0 ? possible.find(lane => lane !== row.high - 1) : undefined
+      const candidate = skip ? target : chooseReward ? row.reward : toward ?? conservative ?? possible[0] ?? target
+      const lane = route > 0 ? route - 1 : route < 0 && candidate === -route - 1 ? possible.find(one => one !== candidate) ?? middle : candidate
       const move = skip ? open : row.lanes[lane]
       plan = { row, lane, move, time, readAt: row.at - speed.lead + profile.delay + Math.max(0, time) }
     }
@@ -63,7 +64,7 @@ function steer({ state, frame, id, me }) {
     if (state.step === 'rest') return PEOPLE.up()
     const rows = numbers?.[2]?.[i]?.[9] ?? []
     const tier = state.options.pace
-    return play(rows.map(([id, at, a, b, c, reward]) => ({ id, at, lanes: [a, b, c], reward, tier })), clock - 150)
+    return play(rows.map(([id, at, a, b, c, reward, spark]) => ({ id, at, lanes: [a, b, c], reward, spark, tier })), clock - 150, numbers?.[2]?.[i]?.[11])
   })
   return { more: me.lantern.camera(...poses) }
 }

@@ -1452,7 +1452,7 @@
       else stageEl.removeAttribute('data-look-comes')
       if (panel && currentScreen === 'panel') isWhole = Boolean(panel.isWhole && panel.isWhole(currentView.panel))
       if (panel && currentScreen === 'results') isWhole = Boolean(panel.results && !resultsChoosing && endingBroke !== currentView.stageNumber)
-      if (isWhole) stageEl.setAttribute('data-look', '')
+      if (isWhole) stageEl.setAttribute('data-look', currentView.game)
       else stageEl.removeAttribute('data-look')
       if (isWhole && currentScreen === 'results') showEnding(panel.results)
       else dropEnding()

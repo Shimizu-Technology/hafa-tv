@@ -85,6 +85,12 @@ test('swipe and the try-out keyboard send cues before the next server step, then
   await advance(96)
   await tv.until(`lantern.frame.r === ${stage} && lantern.frame.f[1][0] > 0`)
   await tv.until("document.querySelector('.lantern-scene:not([hidden]) canvas')?.getContext('webgl') !== null && !!document.querySelector('.lantern-scene:not([hidden]) canvas')", 'served WebGL 1 scene')
+  await tv.until("document.getElementById('stage').getAttribute('data-look') === 'lantern'", 'Lantern uses the full stage')
+  const bounds = await tv.run(`(() => {
+    const frame = document.querySelector('.lantern-scene').getBoundingClientRect();
+    return [frame.left, frame.top, frame.right - innerWidth, frame.bottom - innerHeight];
+  })()`)
+  assert.deepEqual(bounds, [0, 0, 0, 0])
 
   for (const [width, height] of [[320, 568], [390, 844], [844, 390]]) {
     await phone.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: true })

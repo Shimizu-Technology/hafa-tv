@@ -7,7 +7,7 @@ export const THUMB_FLARE_MS = 510
 export const INTENT_REPEAT_MS = 120
 export const THUMB_THRESHOLD = 42
 export const STAGES = [0, 16_000, 34_000, 52_000]
-export const SPEED = [6, 7.5, 9, 10.5]
+export const SPEED = [11, 13, 16, 18, 19]
 
 export const TIERS = ['easy', 'standard', 'fast']
 export const PACE = {
@@ -16,7 +16,8 @@ export const PACE = {
   fast: { lead: 2_100, late: 200, opening: [3_500, 5_850, 8_000, 10_100, 12_100, 14_400], gaps: [1_450, 1_300, 1_350], recovery: 1_200 },
 }
 export const LAST_GATE_MS = 55_900
-export const SWITCH_AHEAD_MS = 3_100
+export const SHOW_AHEAD_MS = 6_400
+export const SWITCH_AHEAD_MS = SHOW_AHEAD_MS
 export const PIPS = 3
 export const HIT_IMMUNE_MS = 1_000
 export const MAX_AGE_MS = 250
@@ -31,7 +32,8 @@ export const LOW_RATE_LOOKS = 8
 export const SAMPLE_MS = 20
 export const JUMP_EARLY_MS = 560
 export const FAST_STORM_AT = 40_000
-export const FAST_STORM_JUMP_EARLY_MS = 250
+export const REGULAR_STORM_JUMP_EARLY_MS = 300
+export const FAST_STORM_JUMP_EARLY_MS = 242
 export const JUDGE_WAIT_MS = 520
 export const STEP_EARLY_MS = 220
 export const DUCK_EARLY_MS = 220

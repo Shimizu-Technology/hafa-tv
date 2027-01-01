@@ -21,3 +21,33 @@
   left: 0;
   object-fit: contain;
 }
+
+.stage[data-look="lantern"] .screen-root,
+.stage[data-look="lantern"].tv-mode .screen-root {
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  padding: 0;
+}
+
+.stage[data-look="lantern"] .topbar {
+  top: auto;
+  right: auto;
+  bottom: 5vh;
+  left: 5vw;
+  height: auto;
+  padding: 0;
+  z-index: 1;
+  background: transparent;
+}
+
+.stage[data-look="lantern"] .brand,
+.stage[data-look="lantern"] .round-pill,
+.stage[data-look="lantern"] .join-line {
+  display: none;
+}
+
+.stage[data-look="lantern"] .topbar-right {
+  margin: 0;
+}

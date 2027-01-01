@@ -11,10 +11,13 @@
   }
   root.HafaBody.add('lantern', {
     title: 'Lantern Run',
+    isWhole: function (panel) {
+      return panel && (panel.step === 'ready' || panel.step === 'play' || panel.step === 'rest')
+    },
     ownsPlay: function () { return scene && scene.isReady() },
     mount: function (tools) {
       kit = tools
-      scene = root.HafaLanternScene.create(tools.stage, { steady: tools.still })
+      scene = root.HafaLanternScene.create(tools.stage, { steady: tools.still, quality: 1 })
     },
     back: function (g) {
       g.fillStyle = '#283845'

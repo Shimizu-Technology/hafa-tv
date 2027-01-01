@@ -1,4 +1,4 @@
-/* One dynamic colour batch per viewport. WebGL 1, GLSL ES 1.00, no extensions. */
+/* One dynamic colour batch per viewport. No extensions are needed. */
 (function (root) {
   'use strict'
   var VERTEX = [
@@ -9,9 +9,9 @@
     'gl_Position=vec4(dot(p,right)*lens.x,dot(p,up)*lens.y,z*1.006-0.46,z); }'
   ].join('\n')
   var FRAGMENT = [
-    'precision mediump float; uniform vec3 sky; uniform vec2 mist;',
+    'precision mediump float; uniform vec3 sky; uniform vec2 mist; uniform vec2 lantern;',
     'varying mediump vec3 color; varying mediump float depth;',
-    'void main(){ float haze=smoothstep(mist.x,mist.y,depth); gl_FragColor=vec4(mix(color,sky,haze),1.0); }'
+    'void main(){ float haze=smoothstep(mist.x,mist.y,depth); vec3 lit=color*(1.0-lantern.y)+vec3(0.13,0.07,0.015)*lantern.x; gl_FragColor=vec4(mix(lit,sky,haze),1.0); }'
   ].join('\n')
   var CORNERS = [[-1,-1,-1],[1,-1,-1],[1,1,-1],[-1,1,-1],[-1,-1,1],[1,-1,1],[1,1,1],[-1,1,1]]
   var FACES = [[0,3,2,1],[4,5,6,7],[4,7,3,0],[1,2,6,5],[3,7,6,2],[4,0,1,5]]
@@ -30,9 +30,12 @@
     return stage
   }
 
-  function program(gl) {
-    var vertex = shader(gl, gl.VERTEX_SHADER, VERTEX)
-    var fragment = shader(gl, gl.FRAGMENT_SHADER, FRAGMENT)
+  function program(gl, two) {
+    var vertexText = two ? '#version 300 es\n' + VERTEX.replace(/attribute/g, 'in').replace(/varying/g, 'out') : VERTEX
+    var fragmentText = two ? '#version 300 es\n' + FRAGMENT.replace(/varying/g, 'in')
+      .replace('precision mediump float;', 'precision mediump float; out vec4 pixel;').replace('gl_FragColor', 'pixel') : FRAGMENT
+    var vertex = shader(gl, gl.VERTEX_SHADER, vertexText)
+    var fragment = shader(gl, gl.FRAGMENT_SHADER, fragmentText)
     if (!vertex || !fragment) return null
     var pipeline = gl.createProgram()
     gl.attachShader(pipeline, vertex)
@@ -66,10 +69,13 @@
   }
 
   function create(canvas, quality) {
-    var gl = canvas.getContext('webgl', { alpha: false, depth: true, antialias: quality.aa, powerPreference: 'high-performance' })
+    var options = { alpha: false, depth: true, antialias: quality.aa, powerPreference: 'high-performance' }
+    var gl = quality.webgl2 && canvas.getContext('webgl2', options)
+    var two = Boolean(gl)
+    if (!gl) gl = canvas.getContext('webgl', options)
     if (!gl) gl = canvas.getContext('experimental-webgl', { alpha: false, depth: true, antialias: quality.aa })
     if (!gl) return null
-    var pipeline = program(gl)
+    var pipeline = program(gl, two)
     if (!pipeline) return null
     var buffer = gl.createBuffer()
     var point = gl.getAttribLocation(pipeline, 'point')
@@ -81,6 +87,7 @@
     var lens = gl.getUniformLocation(pipeline, 'lens')
     var sky = gl.getUniformLocation(pipeline, 'sky')
     var mist = gl.getUniformLocation(pipeline, 'mist')
+    var lantern = gl.getUniformLocation(pipeline, 'lantern')
     var data = new Float32Array(6 * 32000)
     var ball = ballMesh(quality.rings, quality.wedges)
     var count = 0, draws = 0, triangles = 0
@@ -99,16 +106,18 @@
       data[count++] = color[0] * shade; data[count++] = color[1] * shade; data[count++] = color[2] * shade
     }
 
-    function box(x, y, z, sx, sy, sz, color, yaw, roll) {
+    function box(x, y, z, sx, sy, sz, color, yaw, roll, pitch) {
       var cos = yaw ? Math.cos(yaw) : 1, sin = yaw ? Math.sin(yaw) : 0
       var cs = roll ? Math.cos(roll) : 1, sn = roll ? Math.sin(roll) : 0
+      var cp = pitch ? Math.cos(pitch) : 1, sp = pitch ? Math.sin(pitch) : 0
       for (var f = 0; f < FACES.length; f++) {
         var face = FACES[f]
         for (var i = 0; i < QUAD.length; i++) {
           var p = CORNERS[face[QUAD[i]]]
           var px = p[0] * sx, py = p[1] * sy, pz = p[2] * sz
-          var rx = px * cs - py * sn
-          add(x + rx * cos + pz * sin, y + px * sn + py * cs, z - rx * sin + pz * cos, color, SHADE[f])
+          var lifted = py * cp - pz * sp, depth = py * sp + pz * cp
+          var rx = px * cs - lifted * sn
+          add(x + rx * cos + depth * sin, y + px * sn + lifted * cs, z - rx * sin + depth * cos, color, SHADE[f])
         }
       }
     }
@@ -121,8 +130,9 @@
       }
     }
 
-    function start(x, width, camera, color) {
+    function start(x, width, camera, color, warm, dim) {
       count = 0
+      gl.uniform2f(lantern, warm || 0, dim || 0)
       var h = canvas.height, sy = 1 / Math.tan(camera.fov / 2)
       var cy = Math.cos(camera.yaw), syaw = Math.sin(camera.yaw)
       var cp = Math.cos(camera.pitch), sp = Math.sin(camera.pitch)
@@ -136,7 +146,7 @@
       gl.uniform3f(forward, syaw * cp, -sp, cy * cp)
       gl.uniform2f(lens, sy * h / width, sy)
       gl.uniform3fv(sky, color)
-      gl.uniform2f(mist, quality.fog ? 18 : 55, quality.fog ? 61 : 98)
+      gl.uniform2f(mist, quality.fog ? 29 : 85, quality.fog ? 120 : 148)
     }
 
     return {

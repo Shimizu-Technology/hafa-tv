@@ -14,8 +14,12 @@ const out = process.env.LANTERN_FILM
 const enabled = process.env.LANTERN_RENDER === '1' || out
 const target = process.env.LANTERN_STYLE ?? 'ordinary'
 const cut = process.env.LANTERN_EXCERPTS === '1'
+const master = process.env.LANTERN_MASTER === '1'
+const clipAt = process.env.LANTERN_CLIP_AT === undefined ? null : Number(process.env.LANTERN_CLIP_AT)
+const tier = process.env.LANTERN_TIER ?? 'standard'
 const start = Math.round(Number(process.env.LANTERN_SEED ?? '17'))
-const fps = cut ? 15 : 60
+const fps = cut ? 24 : 60
+const width = master ? 1920 : 1280, height = master ? 1080 : 720
 
 function claim(pid, reason) {
   if (process.env.LANTERN_LIFECYCLE) execFileSync('dev-lifecycle', [
@@ -23,10 +27,10 @@ function claim(pid, reason) {
   ])
 }
 
-function frames(profile, strategy = 'natural', seed = start, people = 1) {
+function frames(profile, strategy = 'natural', seed = start, people = 1, pace = 'standard') {
   const pictures = []
   const sees = Array.from({ length: people }, createIntent)
-  const replay = race({ profile, strategy, seed, people, sample(round, poses, at) {
+  const replay = race({ profile, strategy, seed, people, tier: pace, sample(round, poses, at) {
     const draw = show(round)
     const codes = poses.map((pose, i) => !pose?.here ? sees[i](null, at) : sees[i]({ ...pose, jump: pose.jumped, sign: 0 }, pose.seenAt))
     pictures.push([draw, codes, Math.round(at), poses[0]?.here ? Math.round(at - poses[0].seenAt) : 0])
@@ -36,21 +40,26 @@ function frames(profile, strategy = 'natural', seed = start, people = 1) {
 
 const BROWSER = `(() => {
   const mounted = document.createElement('div');
+  mounted.className = 'game-lantern';
+  mounted.style.cssText = 'position:absolute;top:0;right:0;bottom:0;left:0';
+  const style = document.createElement('style');
+  style.textContent = ${JSON.stringify(readFileSync(new URL('screen.css', import.meta.url), 'utf8'))};
+  document.head.appendChild(style);
   document.body.appendChild(mounted);
   const capture = document.createElement('canvas');
-  capture.width = 1280; capture.height = 720;
+  capture.width = ${width}; capture.height = ${height};
   const output = capture.getContext('2d', { alpha: false });
-  let notes = [], when = 0, run, lastAt=-1, ending=false;
+  let notes = [], when = 0, run, lastAt=-1, ending=false, audioStart = 0;
   window.prepare = (quality, people) => {
     if (run) run.close();
     notes = []; ending=false; lastAt=-1;
     run = HafaLanternScene.create(mounted, { quality, sound(name) { notes.push([when, name]); } });
-    run.view({ step: 'play', stageNumber: 1, people });
+    run.view({ step: 'play', stageNumber: 1, courseLength: 907, people });
     return run.isReady();
   };
   window.batch = (items, captureVideo, jpegQuality) => items.map(item => {
     const [from,to,time,blend,codes,age,now,result] = item;
-    when = now;
+    when = now - audioStart;
     if (result && !ending) {
       ending = true;
       run.view({step:'rest',stageNumber:2,people:result.length,result:{ runners:result }});
@@ -62,13 +71,14 @@ const BROWSER = `(() => {
     run.copy(output);
     return capture.toDataURL('image/jpeg', jpegQuality).split(',')[1];
   });
+  window.beginClip = ms => { notes = []; audioStart = ms; };
   window.snapshot = () => {
     run.copy(output);
     return capture.toDataURL('image/png').split(',')[1];
   }
   window.restart = (people) => {
     notes = []; ending=false; lastAt=-1;
-    run.view({ step:'play', stageNumber:3, people });
+    run.view({ step:'play', stageNumber:3, courseLength:907, people });
   };
   window.summary = () => ({ notes, counts:run.metrics() });
   window.wave = async ms => {
@@ -114,7 +124,7 @@ function item(replay, ms, now, finished = true) {
     finished && num > last + 1 ? replay.result : null]
 }
 
-test('Lantern Run draws a WebGL 1 world, in a complete fixed course or selected review moments', { skip: !enabled, timeout: 600_000 }, async t => {
+test('Lantern Run draws the production scene in a complete course or selected review moments', { skip: !enabled, timeout: 600_000 }, async t => {
   claim(process.pid, 'Lantern Run WebGL film harness')
   const gpu = process.env.LANTERN_NATIVE_FILM === '1'
   const args = gpu ? (process.platform === 'darwin' ? ['--use-angle=metal'] : [])
@@ -122,14 +132,14 @@ test('Lantern Run draws a WebGL 1 world, in a complete fixed course or selected 
   const browser = await openBrowser(t, { gpu, args })
   assert.ok(browser, 'headless Chromium required for film')
   claim(browser.pid, 'Lantern Run WebGL Chromium')
-  const page = await browser.page({ width: 1280, height: 720, url: 'about:blank' })
+  const page = await browser.page({ width, height, url: 'about:blank' })
   for (const file of ['mesh.js','audio.js','scene.js']) await page.run(readFileSync(new URL(file, import.meta.url), 'utf8'))
   await page.run(BROWSER)
   const quality = Number(process.env.LANTERN_QUALITY ?? (cut ? 0 : 1))
   const people = Number(process.env.LANTERN_PEOPLE ?? 1)
-  const recording = frames(target, process.env.LANTERN_STRATEGY ?? 'natural', start, people)
+  const recording = frames(target, process.env.LANTERN_STRATEGY ?? 'natural', start, people, tier)
   const last = recording.pictures[recording.pictures.length - 1][2]
-  assert.equal(await page.run(`prepare(${quality},${people})`), true, 'WebGL 1 context in Chromium')
+  assert.equal(await page.run(`prepare(${quality},${people})`), true, 'WebGL scene in Chromium')
 
   if (!out) {
     for (const ms of [3100, 17900, 39000, 54900].filter(time => time <= last)) {
@@ -143,10 +153,24 @@ test('Lantern Run draws a WebGL 1 world, in a complete fixed course or selected 
 
   mkdirSync(out, { recursive: true })
   const path = join(out, `${target}-silent.mp4`)
-  const length = cut ? 11_400 : last + 2100
+  const windows = [1500, Math.min(14_400, last * 0.58), Math.min(35_000, last * 0.76), last - 2_800]
+  const partLength = 3600
+  const length = clipAt !== null ? 5000 : cut ? partLength * windows.length : last + 2100
+  if (clipAt !== null) {
+    assert.ok(!cut && Number.isFinite(clipAt) && clipAt >= 0 && clipAt + length <= last + 2100)
+    for (let time = 0; time < clipAt; time += 400) {
+      const pictures = []
+      for (let j = 0; j < 12 && time + j * 1000 / 30 < clipAt; j++) {
+        const at = time + j * 1000 / 30
+        pictures.push(item(recording, at, at))
+      }
+      await page.run(`batch(${JSON.stringify(pictures)},false,0.8)`)
+    }
+    await page.run(`beginClip(${clipAt})`)
+  }
   const { ff, done } = runFfmpeg(['-threads', '2', '-framerate', String(fps), '-f', 'image2pipe', '-vcodec', 'mjpeg',
-    '-i', 'pipe:0', '-an', '-threads', '3', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', cut ? '27' : '23',
-    '-maxrate', '1550k', '-bufsize', '1100k', '-pix_fmt', 'yuv420p', path])
+    '-i', 'pipe:0', '-an', '-threads', '3', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', cut ? '26' : master ? '16' : '23',
+    ...(master ? [] : ['-maxrate', '1550k', '-bufsize', '1100k']), '-pix_fmt', 'yuv420p', path])
   claim(ff.pid, 'Lantern Run film encoder')
   t.after(() => { if (ff.exitCode === null) ff.kill('SIGTERM') })
   const total = Math.ceil(length * fps / 1000)
@@ -154,8 +178,9 @@ test('Lantern Run draws a WebGL 1 world, in a complete fixed course or selected 
     const packets = []
     for (let index = first; index < Math.min(total, first + 8); index++) {
       const now = index * 1000 / fps
-      const ms = cut ? (now < 3800 ? now + 1500 : now < 7600 ? now + Math.min(15000,last * 0.35) - 3800 : last - 11200 + now) : now
-      packets.push(item(recording, ms, now))
+      const ms = clipAt !== null ? clipAt + now
+        : cut ? Math.max(0, windows[Math.floor(now / partLength)] + now % partLength) : now
+      packets.push(item(recording, ms, clipAt !== null ? ms : now))
     }
     const batch = await page.run(`batch(${JSON.stringify(packets)},true,${cut ? 0.60 : 0.76})`)
     for (const jpeg of batch) if (!ff.stdin.write(Buffer.from(jpeg, 'base64'))) {
@@ -170,7 +195,14 @@ test('Lantern Run draws a WebGL 1 world, in a complete fixed course or selected 
   const mux = runFfmpeg(['-i', path, '-i', wav, '-c:v', 'copy', '-c:a', 'aac', '-b:a', '96k', '-shortest', '-movflags', '+faststart', video])
   claim(mux.ff.pid, 'Lantern Run film soundtrack mux')
   await mux.done
-  writeFileSync(join(out, `${target}.json`), JSON.stringify({ result: recording.result, ...await page.run('summary()'), fps, quality, seed: start }, null, 2))
+  const summary = await page.run('summary()')
+  const gap = summary.counts.roadsideSpacing
+  const posts = Array.from({ length: Math.ceil(last / 1000) }, (_, i) => {
+    const first = recording.pictures[i * 30]?.[0][1] ?? 0
+    const end = recording.pictures[Math.min((i + 1) * 30, recording.pictures.length - 1)][0][1]
+    return 2 * (Math.floor(end / (100 * gap)) - Math.floor(first / (100 * gap)))
+  })
+  writeFileSync(join(out, `${target}.json`), JSON.stringify({ result: recording.result, ...summary, posts, fps, quality, tier, seed: start }, null, 2))
   rmSync(wav); rmSync(path)
 })
 
@@ -182,16 +214,18 @@ test('a whole run on the local Chrome requestAnimationFrame clock', {
   const browser = await openBrowser(t, { gpu: true, args })
   assert.ok(browser)
   claim(browser.pid, 'Lantern Run native GPU Chromium')
-  const page = await browser.page({ width: 1280, height: 720, url: 'about:blank' })
+  const page = await browser.page({ width, height, url: 'about:blank' })
   for (const file of ['mesh.js', 'audio.js', 'scene.js']) await page.run(readFileSync(new URL(file, import.meta.url), 'utf8'))
   await page.run(BROWSER)
   const quality = Number(process.env.LANTERN_QUALITY ?? 1)
-  const run = frames('good', 'plan', 8)
+  const run = frames('good', 'plan', 14)
   const metrics = await page.run(`(async () => {
     const rows = ${JSON.stringify(run.pictures)};
     const outcome = ${JSON.stringify(run.result)};
     if (!prepare(${quality},1)) throw new Error('WebGL 1 unavailable');
-    const probe = document.querySelector('canvas').getContext('webgl');
+    const canvas = document.querySelector('canvas');
+    const probe = canvas.getContext('webgl2') || canvas.getContext('webgl');
+    const api = probe instanceof WebGL2RenderingContext ? 2 : 1;
     const debug = probe.getExtension('WEBGL_debug_renderer_info');
     const via = debug ? probe.getParameter(debug.UNMASKED_RENDERER_WEBGL) : probe.getParameter(probe.RENDERER);
     await new Promise(resolve => {
@@ -223,13 +257,14 @@ test('a whole run on the local Chrome requestAnimationFrame clock', {
         const finished = n > last + 1;
         batch([[[...a[0],a[2]],[...b[0],b[2]],a[2],n-Math.floor(n),a[1],a[3],now,finished?outcome:null]],false,0.8);
         prevDraw = performance.now() - beforeDraw;
-        if (finished) return resolve({ via, maxGap, overBudget, counts:summary().counts });
+        if (finished) return resolve({ via, api, maxGap, overBudget, counts:summary().counts });
         requestAnimationFrame(frame);
       }
       requestAnimationFrame(frame);
     });
   })()`)
   t.diagnostic(JSON.stringify(metrics))
+  if (quality === 3) assert.equal(metrics.api, 2)
   assert.ok(metrics.counts.gaps[0] > 3200, JSON.stringify(metrics))
   assert.ok(metrics.maxGap <= 34, JSON.stringify(metrics))
 })

@@ -4,8 +4,8 @@ import {
   ARCH_EARLY_MS, ARCH_LATE_MS, ARMS_DOWN, ARMS_HOLD_MS, ARMS_UP, BRUSH_MS, CROUCH_DOWN, CROUCH_UP, DUCK_EARLY_MS, DUCK_HOLD_MS, HIT_IMMUNE_MS,
   EARLIEST_CLEAR_MS, FAST_STORM_AT, FAST_STORM_JUMP_EARLY_MS, FRAME_TAIL_MS, JUDGE_TAIL_MS, JUDGE_WAIT_MS, JUMP_EARLY_MS, LANE, LANE_HOLD_MS, LOOK_GAP_MS,
   LOOK_MEMORY_MS, LOST_MS, LOW_RATE_GAP_MS, LOW_RATE_LOOKS, MAX_AGE_MS,
-  MOVE, OUTCOME, PACE, PIPS, POINTS, RUN_MS, SAMPLE_MS, SIDE_IN, SIDE_OUT, SPARKS_PER_FLARE, STAGES, STEP_EARLY_MS,
-  SWITCH_AHEAD_MS, TIERS,
+  MOVE, OUTCOME, PACE, PIPS, POINTS, REGULAR_STORM_JUMP_EARLY_MS, RUN_MS, SAMPLE_MS, SIDE_IN, SIDE_OUT, SPARKS_PER_FLARE, STAGES, STEP_EARLY_MS,
+  SHOW_AHEAD_MS, SWITCH_AHEAD_MS, TIERS,
 } from './tuning.mjs'
 
 const { left, middle, right } = LANE
@@ -15,10 +15,10 @@ const { coming, clear, hit, unsure, shield } = OUTCOME
 function newRunner(tier) {
   return {
     tier, health: PIPS, score: 0, streak: 0, bestStreak: 0, sparks: 0, armed: false,
-    lane: middle, candidate: middle, candidateAt: -Infinity, changedAt: -Infinity,
+    lane: middle, route: 0, joinAt: 0, candidate: middle, candidateAt: -Infinity, changedAt: -Infinity,
     tucked: false, downAt: -Infinity, armsAt: Infinity, armsUsed: false,
     seenAt: -Infinity, here: false, looks: [], jumps: [], jumpCount: 0, slow: false, gaps: [],
-    nextStage: 0, ramps: 0, rows: [], profile: [], lastHit: -Infinity,
+    nextStage: 0, ramps: 0, rows: [], boardwalk: [], profile: [], lastHit: -Infinity,
     cleared: 0, judged: 0, uncertain: 0, byMove: Array.from({ length: 4 }, () => [0, 0, 0]),
     missesMs: [], recent: [], distance: 0, interrupted: false, endedAt: null,
   }
@@ -53,7 +53,10 @@ function look(runner, place, at) {
     }
   }
   runner.seenAt = seenAt
-  const next = placeLane(place.side, runner.lane)
+  if (seenAt >= runner.joinAt) runner.route = 0
+  const requested = placeLane(place.side, runner.lane)
+  const next = runner.route > 0 ? runner.route - 1
+    : runner.route < 0 && requested === -runner.route - 1 ? middle : requested
   if (next !== runner.candidate) Object.assign(runner, { candidate: next, candidateAt: seenAt })
   // Already discrete in thumb play; with a camera the second look confirms a crossing.
   if (next !== runner.lane && (place.thumb || seenAt - runner.candidateAt >= LANE_HOLD_MS)) {
@@ -101,6 +104,8 @@ function appendStage(round, runner) {
   const previous = runner.rows.at(-1)
   const rows = course(round.seed, tier, stage, round.fixed)
   const delay = previous ? Math.max(0, previous.at + PACE[tier].recovery - rows[0].at) : 0
+  const fork = rows.find(row => row.high > 0)
+  if (fork) runner.boardwalk = [Math.round(distanceAt(fork.at) * 100), Math.round(distanceAt(fork.joinAt) * 100), fork.high]
   runner.rows.push(...rows.map((row, i) => ({
     ...row, at: row.at + (i === 0 ? delay : 0), cm: Math.round(distanceAt(row.at + (i === 0 ? delay : 0)) * 100),
     tier, status: coming, usedFlare: false, effect: 0,
@@ -125,7 +130,8 @@ function covers(looks, from, end) {
 function clearWith(runner, row) {
   const { at, lanes, tier } = row
   const late = PACE[tier].late
-  const jumpEarly = tier === 'fast' && at >= FAST_STORM_AT && !runner.slow ? FAST_STORM_JUMP_EARLY_MS : JUMP_EARLY_MS
+  const stormJump = tier === 'fast' ? FAST_STORM_JUMP_EARLY_MS : tier === 'standard' ? REGULAR_STORM_JUMP_EARLY_MS : JUMP_EARLY_MS
+  const jumpEarly = at >= FAST_STORM_AT && !runner.slow ? stormJump : JUMP_EARLY_MS
   const contact = runner.looks.findLast(sample => sample.at <= at)
   const after = runner.looks.find(sample => sample.at >= at)
   if (!contact || at - contact.at > LOOK_GAP_MS || !after || after.at - at > LOOK_GAP_MS) return null
@@ -197,6 +203,14 @@ function judge(runner, row, at) {
     runner.score += POINTS.flare
   }
   if (row.status !== coming || at < row.at) return
+  if (row.high > 0 && runner.joinAt < row.at) {
+    const contact = runner.looks.findLast(sample => sample.at <= row.at)
+    if (contact && runner.seenAt >= row.at) {
+      runner.route = contact.lane === row.high - 1 ? row.high : -row.high
+      runner.joinAt = row.joinAt
+      runner.lane = contact.lane
+    }
+  }
   const late = PACE[row.tier].late
   // Leave enough time to distinguish a deliberate duck from a jump wind-up.
   const looksReady = runner.seenAt >= row.at + Math.min(late, EARLIEST_CLEAR_MS)
@@ -234,16 +248,16 @@ export function isDone(round) {
   return round.runners.every(runner => runner.endedAt !== null)
 }
 
-// [stage, distance cm, people]. A person has [pips, score, streak, lane, duck, charge, armed, ended, slow, rows, jumps].
-// A row has [id, impact ms, left/middle/right requirements, reward lane, spark, flare arch ms, outcome, payoff, cm, preview].
+// [stage, distance cm, people]. A person has [pips, score, streak, lane, duck, charge, armed, ended, slow, rows, jumps, route, raised boardwalk].
+// A row has [id, impact ms, left/middle/right requirements, reward lane, spark, flare arch ms, outcome, payoff, cm, phrase, high lane, barrel start lane].
 export function show(round) {
   return [stageOf(round.at), Math.round(distanceAt(round.at) * 100), round.runners.map(runner => [
     runner.health, runner.score, runner.streak, runner.lane, Number(runner.tucked), runner.sparks, Number(runner.armed),
     Number(runner.endedAt !== null), Number(runner.slow),
-    runner.rows.filter(row => row.at >= round.at - FRAME_TAIL_MS && row.at <= round.at + PACE[row.tier].lead + 750)
+    runner.rows.filter(row => row.at >= round.at - FRAME_TAIL_MS && row.at <= round.at + SHOW_AHEAD_MS).slice(0, 5)
       .map(row => [row.id, row.at, ...row.lanes, row.reward, Number(row.spark), row.archAt, row.status,
-        row.effect ?? 0, row.cm, Number(row.at > round.at + PACE[row.tier].lead)]),
-    runner.jumpCount,
+        row.effect ?? 0, row.cm, row.phrase || 0, row.high || 0, row.roller || 0]),
+    runner.jumpCount, runner.route, runner.boardwalk,
   ])]
 }
 

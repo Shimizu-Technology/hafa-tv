@@ -19,7 +19,7 @@ export function race({ people = 1, seed = 1, profile = 'ordinary', fixed = true,
       const age = Math.round(115 + rng() * 40) + (every >= 5 ? 12 : 0)
       const seenAt = at - age
       const visible = runner.rows.filter(row => row.at - seenAt <= PACE[row.tier].lead + age && row.at >= seenAt - 120 && row.at - seenAt <= PACE[row.tier].lead + 750)
-      const action = bots[i](visible, seenAt)
+      const action = bots[i](visible, seenAt, runner.route)
       const jumped = !rising[i] && Boolean(action.jump)
       rising[i] = Boolean(action.jump)
       const flare = strategy === 'plan' && runner.sparks === 2 &&
