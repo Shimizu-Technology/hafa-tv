@@ -11,6 +11,8 @@
 // `people` is the list of the house (people.mjs), which the server tells the room. Pure, like room.mjs.
 
 import { GUESTS } from './people.mjs'
+import { shownOptions } from './settings.mjs'
+import { howToPictures } from './shelf.mjs'
 import { firstTime } from './turns.mjs'
 
 export const MAX_SEATS = 8
@@ -94,10 +96,14 @@ export function comeIn(state, place) {
   if (!known && !GUESTS.includes(place)) return refuse('unknown-person')
   if (everyone(state).length >= MAX_SEATS) return refuse('room-full')
   const taken = everyone(state).map(({ avatar }) => avatar)
+  const isFree = avatar => !taken.includes(avatar)
+  // A guest isn't the animal of somebody who lives here, as long as there's another.
+  const others = state.people.map(({ avatar }) => avatar)
+  const anyFree = state.avatars.find(avatar => isFree(avatar) && !others.includes(avatar)) ?? state.avatars.find(isFree)
   const seq = state.nextPlayerSeq
   const seat = {
     id: `p${seq}`, person: place, ...NO_PHONE,
-    avatar: known && !taken.includes(known.avatar) ? known.avatar : state.avatars.find(avatar => !taken.includes(avatar)),
+    avatar: known && isFree(known.avatar) ? known.avatar : anyFree,
     colorSlot: freeSlot(state, known?.colorSlot),
     name: known?.name ?? null,
     little: known?.little ?? false,
@@ -193,6 +199,17 @@ export function inTurn(state, sides) {
 
 export const sidesOf = (state, game) => (state.settings.options[game.id].people === 'two' ? 2 : 1)
 
+// Nobody reads a list of settings before a game: two things to choose at most, and who plays side by side comes first.
+// The rest stays in the settings. How many bowl is who's in, once people are.
+const BOWLERS = ['bowlers', 'party']
+const LAST = ['time', 'rivals']
+function choicesOf(state, sides) {
+  const keys = shownOptions(state.games, state.settings).map(({ key }) => key)
+    .filter(key => (key === 'people' ? sides : !(hasPeople(state) && BOWLERS.includes(key))))
+  const later = key => (key === 'people' ? -1 : LAST.includes(key) ? 1 : 0)
+  return [...keys].sort((a, b) => later(a) - later(b)).slice(0, 2)
+}
+
 // What everybody needs to know before the chosen game begins, and nothing about how it's drawn.
 export function beforeOf(state, icon) {
   if (!state.before) return {}
@@ -200,15 +217,20 @@ export function beforeOf(state, icon) {
   const inFront = Boolean(game.inFront)
   const sides = sidesOf(state, game)
   const order = inFront && hasPeople(state) ? inTurn(state, sides).map(({ id }) => id) : []
+  // Where nobody says who plays, it's whoever stands there.
+  const canShare = inFront && Boolean(sidesKey(game)) && (state.people.length === 0 && !hasPeople(state) ? true : order.length > 1)
   return {
     before: {
       game: game.id,
       title: game.title,
       goal: game.goal,
       icon,
+      // Without one of its own a game shows a thumb on a phone, and nobody has a phone in front of the camera.
+      pictures: inFront && !game.manifest.howTo ? [{ src: icon, size: 92, x: 50, y: 50, move: 'still' }] : howToPictures(game.manifest ?? game),
+      choices: choicesOf(state, canShare),
       camera: inFront,
       turns: firstTime(order, sides),
-      ...(inFront && sidesKey(game) && order.length !== 1 ? { sides } : {}),
+      ...(canShare ? { sides } : {}),
       ...(inFront ? {} : { noPhone: state.noPhone.map(({ id }) => id) }),
     },
   }

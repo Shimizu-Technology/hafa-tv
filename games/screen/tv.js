@@ -318,7 +318,7 @@
       }
       signalQueue.push(item)
     } else if (item.kind === 'start' || item.kind === 'continue' || item.kind === 'skip' || item.kind === 'stop' ||
-        item.kind === 'pause' || item.kind === 'go-on' || item.kind === 'play') {
+        item.kind === 'pause' || item.kind === 'go-on' || item.kind === 'play' || item.kind === 'close') {
       for (var k = signalQueue.length - 1; k >= 0; k--) {
         if (signalQueue[k].kind === item.kind) signalQueue.splice(k, 1)
       }

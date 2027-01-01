@@ -130,7 +130,8 @@
 //   - Each of `games` has its `icon` and what shelf.mjs says about it: `uses`, `count`, `plays` and `alone`.
 //   - `people` is everybody of the house, for the TV and the phones at home between two games, with `last` for whoever
 //     played last time. In `players`, `person` says who of them that is, and `phone: false` that they have none.
-//   - `before` is the screen before the chosen game: { game, title, goal, icon, camera, turns, sides?, noPhone? }. In
+//   - `before` is the screen before the chosen game: { game, title, goal, icon, pictures, choices, camera, turns, sides?,
+//     noPhone? }. `choices` are the keys of `setup.options` to show there, two at most. In
 //     front of the camera `turns` is everybody's first turn, [[id, id], …], and `sides` 1 or 2. For a game on the phones
 //     `noPhone` is who's in and would sit out.
 //   - A phone that's nobody's has `you: { id: 'r1', remote: true, … }`.
@@ -650,7 +651,7 @@ function startGame(state, by, now, random, events, { known = false } = {}) {
   const options = state.settings.options[game.id]
   const again = state.status === 'results' && state.lastResult.game === game.id
   const ready = { ...state, ...noPoints(state), before: false, lastResult: null, lastActivityAt: now, gameSince: state.stageNumber + 1 }
-  const first = state.howToMs > 0 && !again && !known && !state.before // That screen said it all.
+  const first = state.howToMs > 0 && !again && !known && !(state.before && !state.players.some(isFar)) // That screen said it all, in the house.
   const next = first && !game.live
     ? showHowTo(ready, game, options, clockOf(state, now), state.howToMs, events)
     : game.start(ready, options, clockOf(state, now), random, events, first ? Math.min(READ_MS, state.howToMs) : 0)
@@ -1534,7 +1535,13 @@ const watching = (state, { id }, clock) => ({
   canSkip: id === state.hostId && canSkip(state, 'crown', clock),
 })
 
-const whoView = state => ({ ...peopleView(state), ...beforeOf(state, iconOf(chosenGame(state))) })
+// A phone that plays also hears what its thumb will do, as in the how-to.
+function whoView(state, player) {
+  const game = chosenGame(state)
+  const { before } = beforeOf(state, iconOf(game))
+  const thumb = player && !isRemote(player) && !game.inFront && game.thumb
+  return { ...peopleView(state), ...(before ? { before: thumb ? { ...before, thumb } : before } : {}) }
+}
 
 // The house's camera, for the lists of games at home: who chooses is never somebody far away.
 const houseView = ({ house }) => (house === undefined ? {} : { house })
@@ -1672,7 +1679,7 @@ export function viewFor(state, viewer, now = state.lastNow) {
       ...(isHost && state.status !== 'playing' ? houseView(state) : {}),
       ...(isHost || (state.before && !isFar(player)) ? { players: publicPlayers(state) } : {}),
       ...(state.status !== 'playing' ? { takenAvatars: everyone(state).map(p => p.avatar) } : {}),
-      ...(state.status !== 'playing' && !isFar(player) ? whoView(state) : {}),
+      ...(state.status !== 'playing' && !isFar(player) ? whoView(state, player) : {}),
     }
 
     if (state.status === 'lobby') {
