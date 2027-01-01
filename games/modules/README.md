@@ -66,6 +66,7 @@ Who plays is somebody of the house or a guest, and not a phone. They're switched
 
 - **A game on the phones** has only people with a phone in it, as before.
 - **A game in front of the camera** has everybody who's in, with or without a phone. `seat.person` is true for them. A seat with `remote: true` is a phone that belongs to nobody: it may be the camera, and never plays, scores or stands in the results.
+- **`seat.phone`** says whether somebody has a phone of their own. Only somebody with one can be asked for their thumb.
 - **With nobody in, no seat has a `person`**, and the game goes on as it always did, for whoever stands there.
 
 **A body game gets its turns from `games/body/`.** Turns, names, "Next: …", the best of each and the places are all there. Use the `people` row of the sample as it is: `one` or `two` at once. Two people who come in put it to `two` by themselves, until somebody chooses.
@@ -86,6 +87,7 @@ turns = without(turns, id)   // `seat`, somebody left. null without anybody
 - **Everybody gets as many turns as everybody else.** `roundsFor(turns, most)` is how many rounds that makes, and `isLastOf(turns, round, most)` says which is the last.
 - **Your `tv` view has `up` and `next`**, both lists of ids: who plays now, or just has in a rest, and who comes after them. Take `next` from `nextAfter(turns, up, round, most)`: it's empty after the last round and when the same ones go again. The line at the top of the TV says both by itself. Say "Next: …" in your own rest as well, large: that's when they have to get up.
 - **Let the next ones find their place** before their round, as at the beginning. They don't stand where the ones before them stood.
+- **When the camera can't be used** and a thumb plays instead, `withThumb(turns, seats, thumb, took)` gives the turns: everybody with a phone plays on their own, and whoever has none is handed the one that plays. `lateTurns(seats, player, camera, sides)` begins the turns when the first person says that they're in during a game.
 - **Places at the end:** `standings: placesOf(best)` with what each reached, and `place: null` with the note "No turn this time" for whoever had none. Such a standing has a `score`, also in a game without points.
 - **Little ones** get the same places as everybody. Don't say who was last, and show no list of scores during a round.
 

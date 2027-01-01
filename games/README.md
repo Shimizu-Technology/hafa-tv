@@ -109,11 +109,11 @@ In the rules of a game the camera is `house`, no player: see `module-game.mjs`. 
 
 ### The people of the house, and the screen before a game
 
-Who plays is a person and not a phone (`who.mjs`). The house keeps up to 12 of them (`people.mjs`): a name, an animal, a colour, and little or not. They're in `people.json` beside the camera's file, and only screens in the house get them. Nobody far away gets a name or is told that there are any, and no name is ever in a log.
+Who plays is a person and not a phone (`who.mjs`). The house keeps up to 12 of them (`people.mjs`): a name, an animal, a colour, and little or not. They're in `people.json` beside the camera's file, and only screens in the house get them. Nobody far away gets a name or is told that there are any, and no name is ever in a log. A `people.json` that this version can't read isn't thrown away: it's kept beside as `people.kept-1.json` (up to 9), and the log says `gamesPeopleFileKept`.
 
 - **In or out tonight** is one press on the TV, on the phone that chooses, or on the family's page. After four hours without a change nobody is in, and whoever played last is offered first. A guest is one press and has no name.
 - **A phone** is somebody's, or nobody's. Nobody's phone is a remote: it chooses, starts and can be the camera, and doesn't play. A phone asks whose it is when it comes in.
-- **The screen before a game** is the same on the TV (`screen/before.js`) and the phones (`public/who.js`): what it is, who plays and in which order, at most two choices, the camera, and Start. A game on the phones asks there for the phones that are missing, and Start leaves out whoever has none. When a game is started from the family's page, the how-to is shown instead.
+- **The screen before a game** is the same on the TV (`screen/before.js`) and the phones (`public/who.js`): what it is, who plays and in which order, at most two choices, the camera, and Start. A game on the phones asks there for the phones that are missing, and Start leaves out whoever has none, and says so: "Start without Tano". A game with fewer places than there are people says there who watches. When a game is started from the family's page, the how-to is shown instead.
 - **The TV signs a place and never a name**: `In h3`, `Out h3`, `Guest`, `Open <game>`, `Close game`.
 
 | Control socket | |
@@ -167,7 +167,7 @@ Until somebody chooses, a house with the camera's files has the first game of th
 | After a game: show the games on the TV too | `another-game` | | |
 | Skip the round | `skip` | `Skip <game> <stage>` | `/skip` |
 | Stop the game, back to choosing with no points | `stop-game`: `game`, and any `stage` since that game began | `Stop <game> <stage>` | |
-| Another game while one is on: that one stops, and everybody comes along | `list-games` for the list, then `play-game`: `game` | `Pause <game>` (the list is open, the game waits), then `Play <game> <stage>` or `Go on <game>` | `/play` |
+| Another game while one is on: that one stops, everybody comes along, and the screen before the new game opens | `list-games` for the list, then `play-game`: `game` | `Pause <game>` (the list is open, the game waits), then `Play <game> <stage>` or `Go on <game>` | `/play` |
 | Pause, and go on | `pause-game` and `go-on`: `game`, without `stage` | `Go on <game>` | `/pause`, `/go-on` |
 | Somebody is still here | `stay`, without `stage` | any key | |
 | Close the games, back to the photos | `end-games`, without `stage` | End game | `/end` |
