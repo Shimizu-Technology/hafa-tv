@@ -1,5 +1,7 @@
 # Stage playback plans
 
+The latest Stage adds [frame-count polling, catch-up methods and recovery holds](../p30.2f/README.md). The marker commands below still apply.
+
 The one-shot signed Stage check can read a private plan from `tv-stage.once`. Leaving it empty runs the built-in comparison. To try another plan on an installed version, create the marker as the service account with mode `0600` in its private state directory. Keep the JSON on one line. For example, with the standard deployment directory:
 
 ```sh
