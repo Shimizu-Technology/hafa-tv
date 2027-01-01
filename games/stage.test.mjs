@@ -212,7 +212,7 @@ test('the signed TV receives the H.264 matrix from an owned stage process', { ti
   const lines = []
   let started = 0, stopped = 0
   const stageOptions = {
-    args: ['--mute-audio'],
+    args: process.env.HAFA_SOUND === 'on' ? ['--mute-audio'] : [],
     onProcess: pid => {
       started++
       track(pid, 'claim', 'Muted Mac stage Chrome')
@@ -257,7 +257,7 @@ test('the signed TV receives the H.264 matrix from an owned stage process', { ti
     }
     for (const row of rows.slice(3)) assert.match(row, /:stride=4:.*:reads=[1-9]\d*:/)
     assert.equal(lines.filter(line => line === 'gamesStage:answer-ready').length, 5)
-    assert.match(lines.find(line => line.startsWith('gamesStage:end:')), /:ok:graphics=metal:codec=h264:.*:flashes=20:/)
+    assert.match(lines.find(line => line.startsWith('gamesStage:end:')), /:ok:graphics=metal:codec=h264:.*:flashes=20:clicks=20:/)
     assert.equal(started, 1)
     await until(() => stopped === 1, 'stage process shut down')
     {

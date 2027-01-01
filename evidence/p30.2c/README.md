@@ -14,7 +14,7 @@ The stage draws the same scene at 60 fps for each phase. It uses Lantern Run whe
 
 The sender breaks each fragment into bounded data-channel messages. The TV assembles each picture, then appends it once. After a missing picture, the TV skips dependent pictures and requests a fresh key picture. The player makes small playback-rate corrections and seeks when it falls about 80 ms behind the buffered edge or the new picture starts a different buffered range. It discards old video at intervals. Sound stays separate. The first phase with enough pictures to measure sends 20 small flashes, 400 ms apart, with simultaneous clicks at the source for a high-speed recording.
 
-The local regression and command-line probe launch Chrome muted. The installed TV check can play the source clicks for the optical recording.
+Stage Chrome launches muted by default. Set `HAFA_SOUND=on` in the Games service environment for an audible optical recording. The local regression stays muted and verifies that all 20 reference clicks are scheduled.
 
 ## Reading the results
 
@@ -30,14 +30,14 @@ The Stage inherits the Games service’s Interactive launchd class. Its Chrome p
 
 ## Local measurements
 
-This muted signed run used two Chrome 159.0.8154.113 processes on the same Mac and the Lantern Run fixture from commit `05e25afde1dba6bc8c15ebf10b39355f106550d8`. For all three MSE phases, append-to-presentation p95 was 1.1 frames and there were zero measured freezes over 100 ms. The cold first phase took 4.14 seconds to its first acknowledged picture. The run drew 20 flashes and scheduled 20 clicks. [Measurements](measurements.txt), [TV test picture](tv.png).
+This muted signed run used two Chrome 159.0.8154.113 processes on the same Mac and the Lantern Run fixture from commit `05e25afde1dba6bc8c15ebf10b39355f106550d8`. The three MSE phases had append-to-presentation p95 between 0.9 and 1.5 frames, with zero measured freezes over 100 ms. The cold first phase took 3.94 seconds to its first acknowledged picture. The run drew 20 flashes and scheduled 20 clicks. [Measurements](measurements.txt), [TV test picture](tv.png).
 
 | Phase | Presented fps | Draw to presentation p95 | Playback drops |
 | --- | ---: | ---: | ---: |
-| MSE 720p at 6 Mbit/s | 60.0 | 33 ms | 1 |
-| MSE 1080p at 8 Mbit/s | 60.0 | 33 ms | 6 |
-| MSE 1080p at 12 Mbit/s | 60.0 | 33 ms | 6 |
-| WebRTC 540p at 4 Mbit/s | 57.9 | 33 ms | 5 |
-| WebRTC 480p at 3 Mbit/s | 57.6 | 33 ms | 4 |
+| MSE 720p at 6 Mbit/s | 60.0 | 29 ms | 6 |
+| MSE 1080p at 8 Mbit/s | 60.0 | 29 ms | 5 |
+| MSE 1080p at 12 Mbit/s | 59.3 | 45 ms | 7 |
+| WebRTC 540p at 4 Mbit/s | 57.9 | 29 ms | 6 |
+| WebRTC 480p at 3 Mbit/s | 58.3 | 29 ms | 5 |
 
 A separate test denied the first MediaSource, received the next phase over a fresh connection, and used Back to return to photos. The isolated Chromium 87.0.4280.0 snapshot loaded the receiver scripts and exposed the video frame callback. It lacked H.264 support through both MSE and WebRTC. Playback compatibility, decoder implementation and panel delay remain open on the physical TV.

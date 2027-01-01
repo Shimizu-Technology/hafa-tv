@@ -258,7 +258,7 @@ export function startTvStage({
     const profile = await mkdtemp(join(tmpdir(), 'hafa-stage-'))
     if (closed) return rm(profile, { recursive: true, force: true })
     const graphics = renders ? ['--enable-gpu', '--use-gl=angle', '--use-angle=metal'] : ['--disable-gpu']
-    const child = spawn(chrome, ['--headless=new', ...graphics,
+    const child = spawn(chrome, ['--headless=new', ...(process.env.HAFA_SOUND === 'on' ? [] : ['--mute-audio']), ...graphics,
       '--remote-debugging-pipe', '--no-first-run', '--no-default-browser-check', '--no-proxy-server',
       // A service account has no keychain: without this, Chrome waits for one and never opens the page.
       '--use-mock-keychain', '--disable-background-networking', '--disable-sync', '--autoplay-policy=no-user-gesture-required',
@@ -354,7 +354,7 @@ if (process.argv[2] === '--probe' && process.argv[1] && pathToFileURL(realpathSy
     const probe = startTvStage({
       tv: local.address, local: local.address, assets, windowMs,
       remaining: () => windowMs - (performance.now() - at), report: line => console.log(line),
-      probe: true, args: ['--mute-audio'],
+      probe: true,
     })
     const timer = setTimeout(() => { void probe.stop() }, windowMs + 500)
     const result = await probe.completed
