@@ -2,7 +2,7 @@
 
 `side-by-side.mp4` (75 s, no sound) is one real run. On the left is the new page, drawn by the painter at 1920x1080. On the right is the TV's own page, as it is today. Both were filmed at the same moment: the real server with its signed TV page, a pretend camera on the phone's door, and a made-up runner who plays by the rules. At each moment of the film both sides show the newest picture there was. `moments.jpg` has eight of them.
 
-The two lamps rows differ on the result: on the left they are the medal that was earned, as in p30.3, and on the right the lanterns that were left.
+On the result the lamps differ: on the left they are the medal that was earned, as in p30.3, and on the right the lanterns that were left.
 
 Measured on this Mac while other work kept it very busy (a load of 45 to 137 in the first run, 43 to 71 in the second), at 1080p:
 
