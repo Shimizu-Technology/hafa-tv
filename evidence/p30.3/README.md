@@ -1,4 +1,4 @@
-# p30.3: how Lantern Run looks
+# p30.3: how Lantern Run looks, after round 3
 
 The whole run, from the title and the first step to the result card, drawn in real time by `games/modules/lantern/look/`. Every picture comes straight from the painter, and nothing was retouched. The runs went through the game's own rules, camera code and `world.js`. Only the players are bots.
 
@@ -10,60 +10,80 @@ All are 1080p at 60 pictures a second and real speed, with the game's own sound.
 | --- | --- |
 | `whole.mp4` | The whole run in one piece, 68 s. Fixed Regular, the same bot and the same run as [`../p30.1/lantern-run.mp4`](../p30.1/lantern-run.mp4): 7,020 points |
 | `pier.mp4` | Market Pier, seconds 0 to 15 of that run |
-| `mangrove.mp4` | Mangrove Cut, seconds 17 to 27, with the contact at 21.467 s and the hit at 21.667 s |
-| `storm.mp4` | Storm Wall, seconds 34.5 to 49.5. Nobody raises the light, so the wave washes over the lanes |
-| `finish.mp4` | The Lantern Tower and the delivery, seconds 58 to 68 |
+| `mangrove.mp4` | Mangrove Cut, seconds 17 to 27. 4.4 s into the film Pip runs into a stack. The game's word comes 4.7 s in, and the stack bursts |
+| `storm.mp4` | Storm Wall, seconds 34.5 to 49.5. Nobody raises the light, and this runner stays on the right, so the water costs a lantern |
+| `finish.mp4` | The Lantern Tower and the delivery, seconds 57 to 68. It starts with the hit that the shield takes |
 | `lost.mp4` | The other ending: a clumsy bot loses its last lantern 34 m before the tower |
-| `two.mp4` | Two runners at the wave. The first one raises the light and drives the water back, the second one gets wet |
+| `two.mp4` | Two runners at the wave. The first one raises the light and drives the water back. The second one stays on the right and loses a lantern |
+| `spots.mp4` | 12 seconds of "Step into your spot" for two. Both wait, look round, and wave when somebody steps into their ring |
 
-`whole.mp4` is AV1, because H.264 under 15 MB turned the wood to blocks. It plays in Chrome. QuickTime on an M1 may not open it. The other films are H.264. After `whole.mp4` was made, the "Both hands up" sign got its little figure. `finish.mp4` shows it.
+`whole.mp4` is AV1, because H.264 under 15 MB turned the wood to blocks. Fast moments are still softer there than in the other films, so look at the hits in those. It plays in Chrome. QuickTime on an M1 may not open it. The other films are H.264.
 
-The films were made from the grey box at `aa4854e`. Since then a step to the side begins a little earlier (`4039b95`). The four runs still end with the same points, streaks, sparks and lamps, but the films don't show that change, and neither do they show "Step back in" and the count that comes after it.
+The films were made at `0190231`, `spots.mp4` at `523b924`. Later commits only change a line on the result card for two.
+
+## Strips
+
+Pictures taken from the films in order, for the places the review named. "Every 2nd" means 33 ms from one to the next.
+
+| File | From | What to look for |
+| --- | --- | --- |
+| `strip-two.jpg` | `two.mp4`, 6.50 to 7.43 s, every 4th | One fox and one ribbon in each half, both whole, no hole in the sky |
+| `strip-crate.jpg` | `mangrove.mp4`, 4.40 to 4.90 s, every 2nd (21.4 to 21.9 s of the run) | The stack stays in front of Pip until it breaks |
+| `strip-shield.jpg` | `finish.mp4`, 0.80 to 1.30 s, every 2nd (57.8 to 58.3 s) | The same with the shield |
+| `strip-last.jpg` | `lost.mp4`, 1.00 to 1.50 s, every 2nd | The same with the last lantern |
+| `strip-close.jpg` | `pier.mp4`, 3.85 to 4.10 s, every picture | No "Move aside" before "Close!" |
+| `strip-name.jpg` | `whole.mp4`, 16.0 to 16.5 s, every 2nd | The name of the place waits for the hint |
+| `strip-storm.jpg` | `storm.mp4`, 4.5 to 6.2 s, every 9th | Streaks and a broken edge of foam |
 
 ## Stills
 
 | File | What it shows |
 | --- | --- |
-| `title.jpg`, `spot-two.jpg` | The title. "Step into your spot" for two |
+| `title.jpg`, `spot-two.jpg` | The title. "Step into your spot" for two, while the second one is greeted |
 | `pier-1.jpg`, `pier-2.jpg` | Market Pier |
-| `mangrove-1.jpg` to `-3.jpg` | Mangrove Cut and its high road |
+| `mangrove-1.jpg` to `-3.jpg` | Mangrove Cut, its high road, and the hit |
 | `storm-1.jpg` to `-3.jpg` | Storm Wall: the wave comes, stands over the lanes, and has gone |
 | `finish-1.jpg` to `-3.jpg` | The climb, the delivery and the dance, without words |
 | `card-one.jpg`, `card-two.jpg`, `card-lost.jpg` | The result for one, for two, and for a lantern that went out |
-| `left-alone.jpg` | One of two walks out of view: the sign, then the other one alone in the whole picture, in their own colours to the card |
+| `left-alone.jpg` | One of two walks out of view: the sign, then the other one alone in the whole picture, and a card for each |
 | `far-30m.jpg` | Rail, beam, stack and barrel 30 m ahead in every lane and all four places, in colour and in grey |
 | `pip-sheet.jpg` | Pip from all sides, the second runner, faces and moves |
 
+## What round 3 changed
+
+- **Two players.** Each half has its own runner, ribbon, sparks and light. The camera stands on the road behind its runner and turns into the bends. The wave's lip closes above both halves. Each seat is taught its own moves.
+- **Hits.** What Pip touches is pushed along in front until the game has its answer, about a quarter of a second later. Then it bursts there, into boards, staves, hoops and fish, or it is tossed aside when it was only a touch. That also goes for the last lantern. Over 108 runs by bots with 369,242 pictures and 425 hits, nothing whole was run through, and nothing broke behind Pip.
+- **30 m.** Far away, pale stripes get brighter and dark wood darker. The name of a place stands at the side and waits until nothing else has to be read.
+- **Water.** Foam, water on the stones and drops on the lens run in streaks with torn edges. The cells, dots and rings are gone.
+- **Cards.** Medals are medals on ribbons, in bronze, silver and gold. The lost card says "So close! Once more?" in the first place and "What a run!" further on. The cards for one leave the tower and the boots free. With two, the card covers a little of the tower's side.
+- **People.** The pier has bears, rabbits, cats, otters and tanukis, in the same soft shapes as Pip.
+- **The first and last seconds.** Pip looks round and waits, crouches on the count and jumps off at "Go!", and the lamps light up along the pier ahead. At the end the tower lights up, and the bay answers with lanterns and fireworks.
+- **Hints.** A hint no longer flashes up for two pictures before "Close!", and "Step back in" waits until somebody has been out of view for 0.4 s. Before, every gap in the camera's sight showed it.
+
 ## Numbers
 
-M1 Max, Chrome with Metal, headless, 1920x1080, **two runners**, words on. "Busy" is the cost of a picture while the chip has no pause. "Waited for" is one picture drawn and waited for on its own, and includes the wait.
+M1 Max, Chrome with Metal, headless, 1920x1080, **two runners**, words on. "Busy" is the cost of a picture while the chip has no pause. Round 2 was measured again right next to it, on the same machine and with the same settings.
 
-| Place | Busy, ms | Waited for: median | 95 % | Worst |
-| --- | ---: | ---: | ---: | ---: |
-| Market Pier | 3.8 | 7.7 | 10.5 | 13.8 |
-| Mangrove Cut | 3.9 | 7.9 | 10.2 | 14.2 |
-| Storm Wall | 3.2 | 6.0 | 10.5 | 10.9 |
-| The wave | 3.0 | 6.6 | 11.5 | 12.7 |
-| The wave over two lanes | 3.0 | 6.3 | 9.4 | 11.2 |
-| After the wave | 2.7 | 6.0 | 9.0 | 9.9 |
-| The climb | 3.7 | 7.7 | 10.6 | 13.2 |
-| The gate | 3.2 | 6.3 | 8.6 | 8.7 |
-| The finish | 2.6 | 5.6 | 7.3 | 8.0 |
+| Place | Round 3, ms | Round 2, ms |
+| --- | ---: | ---: |
+| Market Pier | 3.7 to 3.8 | 3.8 |
+| Mangrove Cut | 3.8 | 3.9 |
+| The wave | 2.7 | 2.9 |
+| The climb | 3.5 | 3.7 |
+| The finish | 2.5 | 2.6 |
 
-- **At most 4 ms with the chip kept busy: met** everywhere, 3.9 at worst.
-- **No picture over 12 ms: not met.** Waited for one at a time, the worst pictures in the pier, the wood, the wave and the climb took 12.7 to 14.2 ms, and up to 19 ms in earlier rounds. With the chip kept busy, tenths of a second in the same places cost an even 4.0 to 4.8 ms a picture. The slow ones come three or four in a row at places that change from run to run. That fits a chip that lowers its clock while it waits, on a machine with a load of 120 to 190 from other work. It wasn't measured on a quiet machine.
-- **First picture within 3 s: met in the timing runs**, 1.7 to 2.2 s. Runs for stills and films, on the same busy machine, took 2.7 to 34 s.
-- **Passages:** each on a fresh page, no shader and no model is made on the way. The page's very first picture takes 230 to 340 ms and belongs to the loading. After it the worst in each was 13.1 to 18.3 ms.
-- The result card used to be painted in one picture, which then took 24.6 ms. Its signs are now painted one by one before they show. In three runs the worst pictures there took 16.7, 20.9 and 18.3 ms, so one picture can still come late.
-- At most 311 draw calls and 8.7 million triangles over all passes, for two.
+What each new effect costs, measured by leaving it out:
+
+| Effect | ms a picture |
+| --- | ---: |
+| The whole wave with its foam | 0.10 to 0.17 |
+| What breaks | 0.06 |
+| The light that runs down the pier | 0.02 |
+| Water on the lens | too little to measure |
+
+- **At most 5 ms with the chip kept busy: met** everywhere. With more other work on the machine the same places took 3.3 to 4.5 ms.
+- **No picture over 12 ms: not met here, and not measured on a quiet machine.** Waited for one at a time, the worst picture took 8.4 to 14.6 ms, depending on the place. From one place to the next the middle was 8 to 10 ms, 95 % were within 11 to 13 ms, and the worst were 13.9 to 19.2 ms.
+- **First picture within 3 s: met**, 1.7 to 2.1 s. The very first picture takes 233 to 336 ms and belongs to the loading.
+- All 39 shaders are built before the run, and none on the way.
 
 **Not measured:** the M4 mini, the TV, and how all of this reads from the sofa.
-
-## What changed on the way
-
-- **Storm Wall:** the wave became one body with a crest, foam and a lit edge. Water on the stones ends where the game says it ends. Lamps and strings of lights moved up and out when the camera went higher.
-- **Lantern Tower:** Pip's arms hid the face and the pose stood still. Now there is a dance with jumps, side steps, a spin and a point at the tower, and the face stays in view. The finish brings Pip to the middle of the way, in front of the tower.
-- **Mangrove Cut:** the runner sank into the shade. Pip and the obstacles now get fill and a rim of light of their own there.
-- **Obstacles:** the barrel vanished in grey at 30 m until it got pale bands. A stack straight ahead gets a red lane in front of it, so it isn't hidden behind the runner. What passes the lens dissolves.
-- **Lost card:** a half-dissolved wall stood beside Pip. The camera now stays on its side of it.
-- **Two runners:** lamps stay out of the line of sight. Each runner keeps colour, lantern and points by seat, also when the other one leaves.

@@ -7,7 +7,9 @@ import { HOUSE } from './house-camera.mjs'
 import { createLiveClock } from './live/world.mjs'
 import { cameraSeat, createMirror, takesLargePicture } from './mirror-picture.mjs'
 import { createPasses } from './passes.mjs'
+import { GUESTS, PEOPLE } from './people.mjs'
 import { createPhotoNames } from './photo-names.mjs'
+import { everyone, phoneWith, phonesOf, whoIsIn } from './who.mjs'
 
 export const STREAM_HIGH_WATER_BYTES = 256 * 1024
 // `more` of an input is at most this long, except from the camera of a body game: http.mjs has the limit for that one.
@@ -78,6 +80,7 @@ export function createRoomHub({
   cameraQr = () => null, // The picture of the address that adds a camera, from its code.
   cameraVersion = '',
   show = null, // show.mjs, on a server that can draw a game for the TV's video.
+  people = null, // The people of the house: people.mjs.
 } = {}) {
   let room = initialRoom
   let roomMeta = initialMeta
@@ -129,7 +132,7 @@ export function createRoomHub({
     // Only to that player's own phone, and never on top of something it hasn't read yet: then the next one is newer.
     phones: {
       send(id, json) {
-        const seat = room?.getState().players.find(player => player.id === id)
+        const seat = room && phonesOf(room.getState()).find(player => player.id === id)
         if (isFar(seat)) return far?.note(id, json) ?? false
         const tokenHash = seat?.tokenHash
         const stream = playerStreams.get(tokenHash)
@@ -199,7 +202,7 @@ export function createRoomHub({
     if (playerStreams.get(tokenHash) === stream) {
       playerStreams.delete(tokenHash)
       // A page that closes, a phone out of the Wi-Fi or a new tab: whatever the thumb held, it holds no more.
-      const player = room?.getState().players.find(p => p.tokenHash === tokenHash)
+      const player = room && phoneWith(room.getState(), tokenHash)
       if (player) live.letGo(player.id)
     }
     if (stream.onClose) {
@@ -336,6 +339,8 @@ export function createRoomHub({
     if (state?.settings && events.some(ev => ev.type === 'set-up-changed')) {
       onSettingsChanged(state.settings)
     }
+    const who = events.filter(ev => ev.type === 'who-changed')
+    if (people && who.length > 0 && state.status !== 'closed') people.sat(whoIsIn(state), who.some(({ played }) => played))
 
     // 1. Forward drawing events only to the screen (never phones).
     if (screenStream) {
@@ -607,7 +612,8 @@ export function createRoomHub({
     return result
   }
 
-  function join(tokenHash, code, avatar, little) {
+  // `as` is { person } or { remote: true }, in place of an animal.
+  function join(tokenHash, code, avatar, little, as = null) {
     const time = now()
     processOverdue(time)
     if (!room || room.getState().status === 'closed') {
@@ -616,7 +622,7 @@ export function createRoomHub({
     }
     const stepTime = Math.max(room.getState().lastNow, time)
     const hasStream = playerStreams.has(tokenHash)
-    const command = { type: 'join', code, tokenHash, avatar, ...(little === undefined ? {} : { little }) }
+    const command = { type: 'join', code, tokenHash, ...(as ?? { avatar, ...(little === undefined ? {} : { little }) }) }
     if (!hasStream) {
       command.connectionId = nextConnectionId()
     }
@@ -643,19 +649,28 @@ export function createRoomHub({
 
   // Straight into a seat: no letters and nothing to fill in first. The animal is the one this phone had last time if
   // it's free, or else any that is.
-  function joinWithPass(tokenHash, pass, { avatar, name, little } = {}) {
+  //
+  // In a house that wrote its people down, a phone that runs games is nobody's until somebody says so, and any other one
+  // is asked first when somebody is in who has none.
+  function joinWithPass(tokenHash, pass, { avatar, name, little, person, remote } = {}) {
     processOverdue(now())
     const state = openRoom()
     if (!state) return { ok: false, status: 410, code: 'room-closed' }
     const found = passes.look(pass, state.id)
     if (!found) return { ok: false, status: 404, code: 'wrong-pass' }
-    const free = state.avatars.filter(id => !state.players.some(player => player.avatar === id))
+    const isBack = phoneWith(state, tokenHash) !== undefined
+    const wants = person !== undefined ? { person } : remote || (found.runs && state.people.length > 0) ? { remote: true } : null
+    const noPhone = state.noPhone.map(one => ({ person: one.person, name: one.name, avatar: one.avatar }))
+    if (!isBack && !wants && noPhone.length > 0) return { ok: false, status: 409, code: 'who-are-you', details: { noPhone } }
+    const free = state.avatars.filter(id => !everyone(state).some(player => player.avatar === id))
     const animal = free.includes(avatar) ? avatar : free[Math.floor((random ?? Math.random)() * free.length)]
-    const result = join(tokenHash, state.code, animal, little)
+    let result = join(tokenHash, state.code, animal, little, wants)
+    // Somebody else has become that person meanwhile, or they aren't on the list any more.
+    if (!result.ok && person !== undefined && found.runs) result = join(tokenHash, state.code, null, undefined, { remote: true })
     if (!result.ok) return result
     passes.use(pass, tokenHash)
     // A name that isn't allowed any more is no reason to keep anybody out.
-    if (name && !result.reply.rejoined) dispatch({ type: 'set-name', tokenHash, name })
+    if (name && !wants && !result.reply.rejoined) dispatch({ type: 'set-name', tokenHash, name })
     const isHost = found.runs ? dispatch({ type: 'run-games', tokenHash }).reply?.isHost : result.reply.isHost
     return { ...result, reply: { ...result.reply, isHost, home: found.holder ? found.home : null } }
   }
@@ -665,7 +680,7 @@ export function createRoomHub({
     const state = openRoom()
     if (!state) return {}
     return Object.fromEntries([...passes.holders(state.id)]
-      .map(([holder, tokenHash]) => [holder, state.players.find(player => player.tokenHash === tokenHash)?.id])
+      .map(([holder, tokenHash]) => [holder, phoneWith(state, tokenHash)?.id])
       .filter(([, id]) => id))
   }
 
@@ -818,7 +833,7 @@ export function createRoomHub({
     if (state.removedTokenHashes.has(tokenHash)) {
       return { ok: false, status: 403, code: 'player-removed' }
     }
-    const player = state.players.find(p => p.tokenHash === tokenHash)
+    const player = phoneWith(state, tokenHash)
     if (!player) {
       return { ok: false, status: 409, code: 'not-joined' }
     }
@@ -1114,6 +1129,55 @@ export function createRoomHub({
     remove: of => (houseCamera.isIt(of) ? removeCamera() : refusedChange('changed')),
   }
 
+  // ---- The people of the house (people.mjs), from the family's page or a phone at home that runs games. In a room that's
+  // open they come in there, and otherwise they're in for the next one.
+
+  const isOpen = () => room !== null && room.getState().status !== 'closed'
+  const ofPeople = people && {
+    state() {
+      const state = isOpen() ? room.getState() : null
+      const places = state ? whoIsIn(state) : people.tonight()
+      const last = people.last()
+      return {
+        people: people.list().map(one => ({ ...one, in: places.includes(one.person), last: last.includes(one.person) })),
+        guests: places.filter(place => GUESTS.includes(place)),
+      }
+    },
+    edit(what, { person, ...rest }) {
+      const result = what === 'add' ? people.add(rest) : what === 'change' ? people.change(person, rest) : people.remove(person)
+      if (result.ok && isOpen()) dispatch({ type: 'people', people: people.list() })
+      // Whoever was just written down is here.
+      if (result.ok && what === 'add') ofPeople.come(result.person)
+      return result.ok ? { ok: true, status: 200, reply: {} } : refusedChange(result.code)
+    },
+    come(place) {
+      if (isOpen()) return dispatch(place === 'guest' ? { type: 'operator-guest' } : { type: 'operator-in', person: place })
+      const places = people.tonight()
+      const next = place === 'guest' ? GUESTS.find(id => !places.includes(id)) : place
+      if (!places.includes(next)) {
+        if (places.length >= GUESTS.length) return refusedChange('room-full')
+        if (PEOPLE.includes(next) && !people.list().some(({ person }) => person === next)) return refusedChange('unknown-person')
+        people.sat([...places, next], false)
+      }
+      return { ok: true, status: 200, reply: {} }
+    },
+    go(place) {
+      if (isOpen()) return dispatch({ type: 'operator-out', person: place })
+      people.sat(people.tonight().filter(other => other !== place), false)
+      return { ok: true, status: 200, reply: {} }
+    },
+  }
+
+  // From a phone in the room: only the one that chooses, and only when the house lets it run games. A guest's phone may
+  // choose too, and puts people in, but changes nobody's name.
+  function editPeople(tokenHash, connection, what, fields) {
+    if (!room || !ofPeople) return { ok: false, status: 410, code: 'room-closed' }
+    const check = checkPlayerConnection(tokenHash, connection)
+    if (!check.ok) return check
+    if (isFar(check.player) || !check.player.runs || check.player.id !== room.getState().hostId) return { ok: false, status: 403, code: 'not-host' }
+    return ofPeople.edit(what, fields)
+  }
+
   // Whose picture it is: the seat's, or the house's camera.
   function pictureOf(tokenHash, ask) {
     if (!ask.house) {
@@ -1236,6 +1300,8 @@ export function createRoomHub({
     mirror: takeMirror,
     mirrorOff,
     camera: houseCamera ? ofCamera : null,
+    people: ofPeople,
+    editPeople,
     playerCommand,
     wave,
     letFarIn,

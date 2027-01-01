@@ -188,8 +188,10 @@
     } catch (_) {}
     var titleAt = null, countdown = null, waveWord = false
     var known = Object.assign({}, taught), seats = [{}, {}] // What the evening knew before this run, and what each seat was shown in it.
+    var hints = [{ text: '', passed: -1e6, since: null }, { text: '', passed: -1e6, since: null }]
     function reset() {
       known = Object.assign({}, taught); seats = [{}, {}]
+      hints = [{ text: '', passed: -1e6, since: null }, { text: '', passed: -1e6, since: null }]
       actors = [makeActor(), makeActor()]
       at = clock = metres = stage = 0
       events = []
@@ -397,6 +399,18 @@
       taught[kind] = true
       try { root.localStorage.setItem('hafa-lantern-lessons', JSON.stringify({ evening: evening, kinds: taught })) }
       catch (_) {}
+    }
+
+    // Right behind a row comes the word on it ("Close!", "Ouch!"). A hint that began there would flash for two pictures and give way.
+    function hint(runner, index, time) {
+      var one = hints[index], away = Boolean(runner && runner[21])
+      // The camera often misses somebody for a picture or two. That is no reason to call them back.
+      one.since = away ? one.since === null ? at : one.since : null
+      if (away && at - one.since > 400) return one.text = 'Step back in'
+      var text = lesson(runner, index, time)
+      for (var i = 0; runner && i < runner[9].length; i++) if (runner[9][i][1] <= time) one.passed = Math.max(one.passed, runner[9][i][1])
+      if (text !== one.text && time - one.passed < 420) text = ''
+      return one.text = text
     }
 
     function lesson(runner, index, time) {
@@ -735,7 +749,7 @@
           stopped: stopped, lightMood: actor.light, dim: dim, speed: speed, road: { sample: road },
           pose: pose, obstacles: obstacles, pickups: pickups,
           wave: wave, seat: seat, hud: { pips: actor.pips, score: actor.score, streak: actor.streak,
-            charge: actor.charge, armed: actor.armed, streakRemainingMs: actor.streakLeft, lesson: title ? '' : data && data[21] ? 'Step back in' : lesson(data, seat, clock),
+            charge: actor.charge, armed: actor.armed, streakRemainingMs: actor.streakLeft, lesson: title ? '' : hint(data, seat, clock),
             result: one || null },
           actor: actor, runnerData: data, boards: boards })
       }

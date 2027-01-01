@@ -618,6 +618,15 @@
     c.restore()
   }
 
+  // Who plays now (`up`) or after them (`next`), when the house said who plays. Otherwise nobody has a name here.
+  function namesOf(ids) {
+    var names = (ids || []).map(function (id) {
+      var player = (view.players || []).filter(function (one) { return one.id === id })[0]
+      return player ? ctx.name(player) : ''
+    }).filter(Boolean)
+    return names.length === 2 ? names[0] + ' and ' + names[1] : names[0] || ''
+  }
+
   // --- Finding the place: themselves, large, and one thing to do, or that all is well ---
 
   function drawMeet(f, at) {
@@ -655,7 +664,9 @@
       fit('Side by side, please', x, 322, 36, room, '#ffffff', 'left')
       return
     }
-    fit(view.people === 2 && here.length > 1 ? 'I see you both!' : 'I see you!', x, 112, 76, room, '#ffffff', 'left')
+    var who = namesOf(view.up)
+    var isOne = view.people === 1 && who
+    fit(view.people === 2 && here.length > 1 ? 'I see you both!' : isOne ? 'I see you, ' + who + '!' : 'I see you!', x, 112, 76, room, '#ffffff', 'left')
     var checks = [
       ['', view.sit ? 'Your arms and head' : 'Your whole body'],
       ['', 'Enough light'],
@@ -666,6 +677,7 @@
       fit(checks[i][0] || checks[i][1], x + 64, 222 + i * 70, 36, room - 64, '#ffffff', 'left')
     }
     if (hello) fit('Starting\u2026', x, 452, 40, room, '#ffd23f', 'left')
+    else if (view.people === 2 && who && view.up.length === 2) fit(namesOf([view.up[0]]) + ' left, ' + namesOf([view.up[1]]) + ' right', x, 452, 40, room, '#ffd23f', 'left')
   }
 
   // The same over what the Mac paints, where a place waits for them already. So there's only what helps them into it: a small
@@ -757,7 +769,15 @@
     write(String(view.score), 264, 104, 140, '#ffffff')
     write(view.unit[view.score === 1 ? 0 : 1], 264, 186, 38, '#ffffff')
     if (view.line) fit(view.line, 264, 234, 42, 430, '#ffd13b')
-    if (each) {
+    var who = namesOf(view.up)
+    if (each && who) {
+      each.forEach(function (n, i) {
+        fit(namesOf([view.up[i]]), 156 + i * 216, 272, 30, 200, art.PAINTS[view.slots[i] % art.PAINTS.length].light)
+        write(String(n), 156 + i * 216, 308, 36, '#ffffff')
+      })
+    } else if (who) {
+      fit(who, 264, 290, 40, 400, '#5ff0c5')
+    } else if (each) {
       each.forEach(function (n, i) {
         dot(g, 164 + i * 170, 294, 22, INK)
         dot(g, 164 + i * 170, 294, 17, art.PAINTS[view.slots[i] % art.PAINTS.length].colour)
@@ -790,8 +810,10 @@
     })
     if (view.score !== null) drawBoard() // After a skipped round there's nothing to say.
     var off = signOf(false)
+    var next = namesOf(view.next)
     if (head[2] > 0) {
-      write(view.last ? 'What a team!' : 'Catch your breath', 264, 424, 44, '#ffffff')
+      if (next) fit('Next: ' + next, 264, 424, 50, 440, '#ffd13b')
+      else write(view.last ? 'What a team!' : 'Catch your breath', 264, 424, 44, '#ffffff')
       ring(264, 486, 24, 1 - head[2] / view.breath)
     } else if (view.lost) {
       write('The camera is away', 264, 412, 48, '#ffffff')
@@ -807,8 +829,9 @@
         art.drawBuddy(c, view.slots[0], { face: 'happy', left: up, right: up, sits: view.sit })
       })
       if (head[1] > 0) ring(116, 430, 92, head[1] / 30)
-      write('Both arms up', 364, 406, 44, '#ffffff')
-      write('to go again', 364, 456, 44, '#ffffff')
+      if (next) fit(next + ':', 364, 406, 48, 310, '#ffd13b')
+      else write('Both arms up', 364, 406, 44, '#ffffff')
+      write(next ? 'both arms up' : 'to go again', 364, 456, 44, '#ffffff')
     } else {
       write('Go again?', 264, 412, 56, '#ffffff')
       write('Tap your phone', 264, 470, 40, '#5ff0c5')

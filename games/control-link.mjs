@@ -19,7 +19,9 @@ import { readJsonBody } from './http.mjs'
 import { HOLDER_RE, isHomeAddress } from './passes.mjs'
 import { MAX_SEATS, currentResultsStandings, gameList, isAway, isConnected, shownScore } from './room.mjs'
 import { shownOptions } from './settings.mjs'
+import { GUESTS, PEOPLE } from './people.mjs'
 import { byPlace, factsOf } from './shelf.mjs'
+import { everyone } from './who.mjs'
 
 export const CONTROL_SOCKET_NAME = 'control.sock'
 export const CONTROL_DIR_MODE = 0o750
@@ -189,8 +191,10 @@ export async function removeOwnStaleSocket(socketPath, {
 function playersOf(state) {
   const standings = state.status === 'results' ? currentResultsStandings(state) : []
   const order = standings.map(entry => entry.id)
-  const joinedSince = state.players.filter(player => !order.includes(player.id))
-  return [...order.map(id => state.players.find(player => player.id === id)).filter(Boolean), ...joinedSince].map(player => ({
+  const isPhoneGame = state.status === 'playing' && !state.games.get(state.game.kind).inFront
+  const all = isPhoneGame ? state.players : everyone(state)
+  const joinedSince = all.filter(player => !order.includes(player.id))
+  return [...order.map(id => all.find(player => player.id === id)).filter(Boolean), ...joinedSince].map(player => ({
     id: player.id,
     avatar: player.avatar,
     name: player.name ?? '',
@@ -219,7 +223,7 @@ export function buildControlState({ games, settings, packs, room, photos }) {
     },
     chosen: settings.chosen,
     options: shownOptions(games, settings),
-    games: gameList({ games, packs, players: state?.players ?? [], photos, far: state?.far, house: state?.house }),
+    games: gameList({ games, packs, players: state?.players ?? [], noPhone: state?.noPhone, remotes: state?.remotes, photos, far: state?.far, house: state?.house }),
   }
 }
 
@@ -355,6 +359,24 @@ function cameraState(camera) {
   const who = camera.who()
   return { off: false, rev: who?.rev ?? null, name: who?.name ?? null, doing: who?.doing ?? null, wanted: camera.isWanted() }
 }
+
+// Who's playing (people.mjs), for a page that may run games. Like the camera's, and no room has to be open. These are the
+// only answers on this socket with a name from the list of the house besides the players'.
+const PERSON = value => PEOPLE.includes(value)
+const SOMEBODY = value => PERSON(value) || GUESTS.includes(value)
+const PEOPLE_ROUTES = new Map([
+  ['/people/in', { fields: { person: PERSON }, act: (people, { person }) => people.come(person) }],
+  ['/people/out', { fields: { person: SOMEBODY }, act: (people, { person }) => people.go(person) }],
+  ['/people/guest', { fields: {}, act: people => people.come('guest') }],
+  ['/people/add', { fields: { name: isText, little: value => typeof value === 'boolean' }, act: (people, body) => people.edit('add', body) }],
+  ['/people/change', {
+    fields: { person: PERSON, name: isText, avatar: isText, little: value => typeof value === 'boolean' },
+    act: (people, body) => people.edit('change', body),
+  }],
+  ['/people/remove', { fields: { person: PERSON }, act: (people, body) => people.edit('remove', body) }],
+])
+const PEOPLE_REFUSALS = new Set(['room-full', 'house-full', 'bad-person', 'name-taken', 'unknown-person', 'not-saved'])
+const peopleState = people => (people ? { off: false, ...people.state() } : { off: true })
 
 const fits = ({ fields }, body) =>
   hasExactKeys(body, Object.keys(fields)) && Object.entries(fields).every(([key, isRight]) => isRight(body[key]))
@@ -509,7 +531,13 @@ export async function startControlLink({
       return
     }
 
-    const route = req.method !== 'POST' ? undefined : path === '/pass' ? PASS_ROUTE : ROUTES.get(path) ?? FAR_ROUTES.get(path) ?? CAMERA_ROUTES.get(path)
+    if (path === '/people' && req.method === 'GET' && !hasIncomingBody(req)) {
+      hub.tick()
+      sendJson(req, res, 200, peopleState(hub.people))
+      return
+    }
+
+    const route = req.method !== 'POST' ? undefined : path === '/pass' ? PASS_ROUTE : ROUTES.get(path) ?? FAR_ROUTES.get(path) ?? CAMERA_ROUTES.get(path) ?? PEOPLE_ROUTES.get(path)
     if (!route) {
       sendJson(req, res, 400, { error: 'bad-request' }, true)
       return
@@ -548,6 +576,12 @@ export async function startControlLink({
       const result = hub.camera ? route.act(hub.camera, body) : { ok: false, code: 'not-now' }
       if (result.ok) sendJson(req, res, 200, route.reply(hub.camera, result))
       else sendJson(req, res, 409, { error: result.code })
+      return
+    }
+    if (PEOPLE_ROUTES.has(path)) {
+      const result = hub.people ? route.act(hub.people, body) : { ok: false }
+      if (result.ok) sendJson(req, res, 200, peopleState(hub.people))
+      else sendJson(req, res, 409, { error: PEOPLE_REFUSALS.has(result.code) ? result.code : 'not-now' })
       return
     }
     if (route === PASS_ROUTE) {

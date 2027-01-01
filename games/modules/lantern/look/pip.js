@@ -18,6 +18,9 @@ function blend(into, pose, w) {
   if (w <= 0.0005) return
   for (const key of KEYS) for (let i = 0; i < into[key].length; i++) into[key][i] += (pose[key][i] - into[key][i]) * w
 }
+// Somebody has stepped into the ring: a hop and a big wave.
+const HELLO = P({ hip: [0, 0.02, 0], hipTurn: [-0.04, 0.10, 0.06], spine: [-0.06, 0, 0.10], chest: [-0.08, 0, 0.08], head: [-0.08, 0, 0.16], footL: [0.15, 0.10, 0.03, 0], footR: [0.15, 0.10, -0.02, 0],
+  armL: [0.93, 0.34, -0.12], foreL: [0.52, 0.85, -0.06], armR: [0.66, -0.50, 0.42], foreR: [0.42, 0.30, 0.82], ears: [0.35, 0.25, 0.35, 0.25], tail: [0.9, 0.4] })
 const keyed = (keys, t) => { // Catmull-Rom through [time, ...values].
   let i = 0
   while (i < keys.length - 2 && t > keys[i + 1][0]) i++
@@ -89,12 +92,14 @@ const LOST = P({ hip: [0, -0.475, -0.05], hipTurn: [-0.02, 0, 0], spine: [0.24, 
   footL: [0.19, 0.115, 0.36, -0.55], footR: [0.20, 0.115, 0.33, -0.65], armL: [0.42, -0.86, 0.30], foreL: [0.10, -0.62, 0.75], armR: [0.72, -0.70, 0.12], foreR: [0.62, -0.60, 0.42],
   ears: [-0.10, 1.10, -0.22, 1.0], tail: [-0.5, 0.9] })
 
+// Waiting: breathes, shifts from one leg to the other, and every now and then something else is worth a look: the lights to the left, the lantern, the sea, and always you again.
 function idling(time) {
-  const breath = Math.sin(time * 2.1), sway = Math.sin(time * 1.05)
-  return P({ hip: [0.022 * sway, -0.012 + 0.008 * breath, 0], hipTurn: [0, 0.08 * sway, 0.05 * sway], spine: [-0.02 + 0.015 * breath, 0, -0.05 * sway], chest: [-0.02 + 0.02 * breath, 0.05 * sway, -0.02 * sway],
-    head: [0.02 - 0.03 * breath, 0.10 * Math.sin(time * 0.7), 0.07 * Math.sin(time * 0.9 + 1)], footL: [0.125, 0.10, 0.03, 0], footR: [0.125, 0.10, -0.02, 0],
-    armL: [0.52, -0.84, 0.10 + 0.03 * breath], foreL: [0.25, -0.70, 0.62], armR: [0.66, -0.58, 0.42], foreR: [0.42, 0.20, 0.82],
-    ears: [0.04, 0.05 + 0.02 * breath, 0.04, 0.05 + 0.02 * breath], tail: [0.55, 0.55 * Math.sin(time * 2.4)] })
+  const breath = Math.sin(time * 2.1), sway = Math.sin(time * 1.05), t = time % 12.4, during = (from, to) => smooth(from, from + 0.38, t) * (1 - smooth(to - 0.42, to, t))
+  const left = during(3.0, 4.9), lampward = during(6.2, 8.3), right = during(9.7, 11.3), bounce = during(8.5, 9.5) * Math.abs(Math.sin(t * Math.PI * 2.2))
+  return P({ hip: [0.030 * sway, -0.012 + 0.010 * breath - 0.035 * bounce, 0], hipTurn: [0, 0.08 * sway + 0.10 * left - 0.10 * right, 0.05 * sway], spine: [-0.02 + 0.015 * breath, 0, -0.05 * sway], chest: [-0.02 + 0.02 * breath, 0.05 * sway + 0.16 * left - 0.14 * right - 0.12 * lampward, -0.02 * sway],
+    head: [0.02 - 0.03 * breath - 0.16 * left + 0.12 * lampward - 0.10 * right, 0.06 * Math.sin(time * 0.7) + 0.66 * left - 0.60 * right - 0.34 * lampward, 0.06 * Math.sin(time * 0.9 + 1) + 0.14 * lampward], footL: [0.125, 0.10, 0.03, 0], footR: [0.125, 0.10, -0.02, 0],
+    armL: [0.52, -0.84, 0.10 + 0.03 * breath], foreL: [0.25, -0.70, 0.62], armR: [0.66, -0.58 + 0.34 * lampward, 0.42], foreR: [0.42, 0.20 + 0.40 * lampward, 0.82],
+    ears: [0.04 - 0.20 * left, 0.05 + 0.02 * breath, 0.04 - 0.24 * right, 0.05 + 0.02 * breath], tail: [0.55, 0.55 * Math.sin(time * 2.4)] })
 }
 
 // The dance at the finish, 120 beats a minute. Arms go out wide and a little back, never in front of the face.
@@ -236,7 +241,7 @@ export class Pip {
 
   step(now, dt, show) {
     const s = this.s, last = this.last
-    if (this.mood !== now.mood) { this.mood = now.mood; this.moodAt = 0 }
+    if (this.mood !== now.mood) { this.from = this.mood; this.mood = now.mood; this.moodAt = 0 }
     this.time += dt; this.moodAt += dt
     const vx = clamp((now.x - last.x) / dt, -14, 14), vy = clamp((now.hop - last.hop) / dt, -14, 14)
     last.ax = (vx - last.vx) / dt; last.vx = mix(last.vx, vx, 1 - Math.exp(-dt * 60)); last.vy = mix(last.vy, vy, 1 - Math.exp(-dt * 70))
@@ -248,9 +253,15 @@ export class Pip {
     const knock = now.knock / 1000, force = s.force.to((now.hurt ?? now.knock) < 850 ? 1 : 0.55, 9, 1, dt) // A scrape makes Pip stumble, a hit throws Pip.
     const pose = P({})
     const go = running(this.phase, Math.max(speed, 6))
-    const still = now.mood === 'ready' ? idling(this.time) : null
+    const still = now.mood === 'ready' ? idling(this.time + this.which * 5.1) : null
     const dance = now.mood === 'delivered' ? dancing(this.moodAt) : null
     blend(pose, active || !still ? go : still, 1)
+    if (still && now.crouch > 0) blend(pose, CROUCH, now.crouch) // On your marks.
+    if (active && this.from === 'ready' && this.moodAt < 0.2) blend(pose, CROUCH, 1 - smooth(0, 0.2, this.moodAt))
+    if (still && now.hello < 2.2) { // Greeted for two seconds, then it waits on.
+      const on = smooth(0, 0.16, now.hello) * (1 - smooth(1.65, 2.2, now.hello)), beat = Math.sin(now.hello * 15)
+      blend(pose, HELLO, on); pose.foreL[0] += 0.50 * beat * on; pose.head[2] += 0.05 * beat * on; pose.tail[1] += 0.7 * beat * on
+    }
     if (dance) blend(pose, dance.pose, smooth(0, 0.22, this.moodAt))
     if (now.mood === 'lost') blend(pose, LOST, smooth(0.0, 0.55, this.moodAt))
 
@@ -431,7 +442,7 @@ export class Pip {
   }
 
   expressions(now, dt) {
-    const name = now.face ?? (now.mood === 'delivered' ? 'joy' : now.mood === 'lost' ? 'sad' : now.mood === 'ready' ? 'grin' : (now.hurt ?? now.knock) < 620 ? 'ouch' : now.brace || now.knock < 420 ? 'effort' : now.hop > 0.05 ? 'effort' : now.tuck > 0.4 ? 'effort' : now.arms ? 'wonder' : 'keen')
+    const name = now.face ?? (now.mood === 'delivered' ? 'joy' : now.mood === 'lost' ? 'sad' : now.mood === 'ready' ? now.hello < 1.9 ? 'joy' : 'grin' : (now.hurt ?? now.knock) < 620 ? 'ouch' : now.brace || now.knock < 420 ? 'effort' : now.hop > 0.05 ? 'effort' : now.tuck > 0.4 ? 'effort' : now.arms ? 'wonder' : 'keen')
     const want = FACES[name], k = 1 - Math.exp(-dt * 16), f = this.face
     const bind = (uniform, list) => { uniform.value.x = mix(uniform.value.x, list[0], k); uniform.value.y = mix(uniform.value.y, list[1], k); uniform.value.z = mix(uniform.value.z, list[2], k); uniform.value.w = mix(uniform.value.w, list[3], k) }
     this.blink -= dt

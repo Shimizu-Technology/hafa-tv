@@ -61,6 +61,12 @@ const ALLOWED_DO_TYPES = new Set([
   'list-games',
   'pause-game',
   'go-on',
+  'be',
+  'person-in',
+  'person-out',
+  'guest-in',
+  'open-game',
+  'close-game',
   'stay',
   'wave', // Only while a guest from far away is in: games/far/evening.mjs.
 ])
@@ -126,9 +132,11 @@ const liveFile = (file, type) => ({ type: `text/${type}; charset=utf-8`, bytes: 
 // The page's half of live games: the thumb on a phone, the picture and the sounds on the TV.
 const LIVE_FILES = Object.freeze({
   phone: [['/live/phone.js', liveFile('phone.js', 'javascript')], ['/live/phone.css', liveFile('phone.css', 'css')],
+    ['/who.js', liveFile('../public/who.js', 'javascript')], ['/who.css', liveFile('../public/who.css', 'css')],
     ['/house-camera.js', liveFile('../public/house-camera.js', 'javascript')], ['/house-camera.css', liveFile('../public/house-camera.css', 'css')]],
   tv: [['/screen/live.js', liveFile('tv.js', 'javascript')], ['/screen/sound.js', liveFile('sound.js', 'javascript')],
     ['/screen/far.js', liveFile('../screen/far.js', 'javascript')],
+    ['/screen/before.js', liveFile('../screen/before.js', 'javascript')], ['/screen/before.css', liveFile('../screen/before.css', 'css')],
     ['/screen/house-camera.js', liveFile('../screen/house-camera.js', 'javascript')], ['/screen/house-camera.css', liveFile('../screen/house-camera.css', 'css')]],
 })
 
@@ -397,8 +405,11 @@ CAMERA_METHODS.set(`${CAMERA_API}stream`, 'GET')
 
 const EMPTY_KEYS = new Set()
 const ROOM_KEYS = new Set(['code'])
-const JOIN_KEYS = new Set(['code', 'avatar', 'little'])
-const PASS_KEYS = new Set(['pass', 'avatar', 'name', 'little'])
+const JOIN_KEYS = new Set(['code', 'avatar', 'little', 'person', 'remote'])
+const PASS_KEYS = new Set(['pass', 'avatar', 'name', 'little', 'person', 'remote'])
+// The people of the house, from the phone that chooses: games/people.mjs reads what's in them.
+const PEOPLE_EDITS = { 'person-add': ['name', 'avatar', 'little'], 'person-change': ['person', 'name', 'avatar', 'little'], 'person-remove': ['person'] }
+const joinedAs = ({ person, remote }) => (person !== undefined ? { person } : remote !== undefined ? { remote } : null)
 const HERE_KEYS = new Set(['connection'])
 const WAVE_KEYS = new Set(['connection', 'type', 'what'])
 const CAMERA_OF_KEYS = new Set(['connection', 'of'])
@@ -713,7 +724,7 @@ export function createGuestHandler({
         countTry('join', peer, cookie.hash, JOIN_PEER_LIMIT, JOIN_GLOBAL_LIMIT)
         const result = withPass
           ? hub.joinWithPass(cookie.hash, data.pass, data)
-          : hub.join(cookie.hash, data.code, data.avatar, data.little)
+          : hub.join(cookie.hash, data.code, data.avatar, data.little, joinedAs(data))
         sendRoomResult(res, result)
         return { isStream: false }
       }
@@ -732,7 +743,7 @@ export function createGuestHandler({
         if (typeof data.connection !== 'string' || data.connection === '') {
           throw new HttpError(400, 'invalid-connection')
         }
-        if (typeof data.type !== 'string' || !ALLOWED_DO_TYPES.has(data.type)) {
+        if (typeof data.type !== 'string' || !(ALLOWED_DO_TYPES.has(data.type) || Object.hasOwn(PEOPLE_EDITS, data.type))) {
           throw new HttpError(400, 'invalid-command')
         }
         if (Object.hasOwn(data, 'tokenHash')) {
@@ -746,6 +757,12 @@ export function createGuestHandler({
           secondLimits.take(`cmd:${cookie.hash}`)
         }
         const { connection, ...command } = data
+        if (Object.hasOwn(PEOPLE_EDITS, command.type)) {
+          const { type, ...fields } = command
+          assertOnlyKeys(fields, new Set(PEOPLE_EDITS[type]))
+          sendRoomResult(res, hub.editPeople(cookie.hash, connection, type.slice('person-'.length), fields))
+          return { isStream: false }
+        }
         if (command.type === 'wave') {
           assertOnlyKeys(data, WAVE_KEYS)
           if (!WAVES.includes(command.what)) throw new HttpError(400, 'invalid-command')

@@ -15,7 +15,7 @@ const FRAME = 1000 / FPS
 
 test('Lantern Run presents consistent contact, movement and scoring for 36 bots at each pace', t => {
   const failures = Object.fromEntries(['vertical speed', 'side speed', 'road attachment', 'obstacle motion', 'blocked picture',
-    'solid overlap', 'run through', 'broken behind', 'late hit', 'score without contact', 'streak without a miss'].map(name => [name, 0]))
+    'solid overlap', 'run through', 'broken behind', 'late hit', 'score without contact', 'streak without a miss', 'flashed hint'].map(name => [name, 0]))
   const examples = {}
   const coverage = { runs: 0, frames: 0, hits: 0, pickupsOrClears: 0, solidContacts: 0 }
   for (const tier of TIERS) for (let seed = 1; seed <= 36; seed++) {
@@ -33,7 +33,7 @@ test('Lantern Run presents consistent contact, movement and scoring for 36 bots 
     world.view({ step: 'play', stageNumber: 1, people: 1, pace: tier })
     let previous = null, tick = -1
     const contacts = new Map(), overlaps = new Map(), shownHits = []
-    let lastObstacles = new Map()
+    let lastObstacles = new Map(), hintAt = -1e6
     function fail(kind, at, detail) {
       failures[kind]++
       examples[kind] ??= { tier, seed, at: Math.round(at), detail }
@@ -67,6 +67,10 @@ test('Lantern Run presents consistent contact, movement and scoring for 36 bots 
         (item.kind !== 'open' || item.pickup) &&
         Math.hypot(Math.max(0, Math.abs(item.x - pose.x) - (item.kind === 'open' ? 0 : 0.65)), item.z) <= 2) || view.wave.wetEdge < 2.62 && view.wave.wetEdge < pose.x + 2 ||
         pickups.some(item => Math.abs(item.z) <= 2 && Math.abs(item.x - pose.x) < 1.18)
+      // A hint stays long enough to be read: no word on the row before may push it away right after it came.
+      if (hud.lesson && hud.lesson !== previous?.hud.lesson) hintAt = at
+      const word = Math.max(view.actor.brush, view.actor.verdictAt)
+      if (word === at && at - hintAt < 300 && hud.lesson || previous?.hud.lesson && hud.lesson !== previous.hud.lesson && at - hintAt < 300 && at !== hintAt) fail('flashed hint', at, [previous?.hud.lesson, hud.lesson, Math.round(at - hintAt), word === at])
       if (previous) {
         const dx = Math.abs(pose.x - previous.pose.x)
         const dy = Math.max(Math.abs(pose.hop - previous.pose.hop), Math.abs(pose.short - previous.pose.short))

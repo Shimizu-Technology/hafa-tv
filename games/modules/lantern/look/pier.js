@@ -92,7 +92,8 @@ export class Pier {
 
   mold(d) {
     const k = Math.floor((d - this.from) / CHUNK)
-    if (!this.molds.has(k)) this.molds.set(k, { mold: new Mold(), deck: new Mold(), back: new Mold(), from: this.from + k * CHUNK })
+    const waits = this.from < 5 ? 2 : 0 // On the first pier the lamps are lit at the start, one after the other (light.js, uKindle).
+    if (!this.molds.has(k)) this.molds.set(k, { mold: new Mold({ waits }), deck: new Mold({ waits }), back: new Mold({ waits }), from: this.from + k * CHUNK })
     return this.molds.get(k)
   }
   // Work in a frame that stands on the boards: x right, y up, -z along the road.

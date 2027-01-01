@@ -5,14 +5,13 @@ import { SKY, light } from './light.js'
 import { clamp, mix, randomFrom } from './mold.js'
 
 const SPOTS = 48, FIRST = -14, GAP = 3.4, PLUMES = 5
-// cells(): how far to the nearest and second nearest of many scattered points. crisp(): an edge as sharp as a pixel, near and far.
+// torn(): long shreds that lie along y and are wound about by slower water. crisp(): an edge as sharp as a pixel, near and far.
 const NOISE = /* glsl */`
   float hash( vec2 p ) { p = fract( p * vec2( 123.34, 456.21 ) ); p += dot( p, p + 45.32 ); return fract( p.x * p.y ); }
   float noise( vec2 p ) { vec2 i = floor( p ), f = fract( p ); f = f * f * ( 3.0 - 2.0 * f ); return mix( mix( hash( i ), hash( i + vec2( 1.0, 0.0 ) ), f.x ), mix( hash( i + vec2( 0.0, 1.0 ) ), hash( i + vec2( 1.0, 1.0 ) ), f.x ), f.y ); }
-  vec2 cells( vec2 p ) {
-    vec2 i = floor( p ), f = fract( p ), best = vec2( 9.0 );
-    for ( int y = -1; y <= 1; y ++ ) for ( int x = -1; x <= 1; x ++ ) { vec2 o = vec2( float( x ), float( y ) ), k = vec2( hash( i + o ), hash( i + o + 17.3 ) ); vec2 r = o + 0.15 + 0.7 * k - f; float l = dot( r, r ); if ( l < best.x ) best = vec2( l, best.x ); else if ( l < best.y ) best.y = l; }
-    return sqrt( best );
+  float torn( vec2 p ) {
+    p.x += 0.55 * ( noise( p * vec2( 0.55, 0.30 ) ) - 0.5 ) * 4.0; p += 0.35 * vec2( noise( p * 1.3 + 9.0 ), noise( p * 1.1 + 31.0 ) );
+    return 0.56 * noise( p ) + 0.29 * noise( p * vec2( 2.3, 1.7 ) + 5.0 ) + 0.15 * noise( p * vec2( 5.1, 3.1 ) + 11.0 );
   }
   float crisp( float n, float at ) { float w = fwidth( n ) * 0.9 + 0.004; return smoothstep( at - w, at + w, n ); }`
 // The cross-section at s metres ahead: foot below the kerb, a hollow face, the crest, a lip that falls towards the boards, and a long back.
@@ -34,7 +33,7 @@ const SHAPE = /* glsl */`
       : bez( lip, vec2( crest.x - 0.3, h * 1.34 ), vec2( 10.0 + back, h * 0.95 ), vec2( 19.0 + back, low ), u - 1.0 );
     p.x += 0.18 * sin( d * 0.7 + uTime * 2.0 + u * 5.0 ) * c * step( u, 1.0 );
     float hang = smoothstep( 0.88, 1.0, u ) * step( u, 1.0 ); // The lip comes down in tongues.
-    p.y -= hang * c * ( 0.34 + 0.34 * sin( d * 1.7 - uTime * 1.1 ) + 0.22 * sin( d * 3.9 + uTime * 2.3 ) ); p.x -= hang * c * 0.25 * sin( d * 2.3 + uTime );
+    p.y -= hang * c * ( 0.34 + 0.30 * sin( d * 1.3 - uTime * 1.1 ) + 0.10 * sin( d * 3.1 + uTime * 2.3 ) ); p.x -= hang * c * 0.25 * sin( d * 2.3 + uTime );
     return vec3( road.x + p.x, road.y + p.y, -d );
   }`
 
@@ -52,7 +51,7 @@ export class Wave {
     this.group = new Group(); this.random = randomFrom(9)
     const own = this.uniforms = { ...light, uRoad: { value: Array.from({ length: SPOTS }, () => new Vector4()) }, uSurge: { value: new Vector4() }, uWash: { value: 0 }, uPlume: { value: Array.from({ length: PLUMES }, () => new Vector4(0, -99, 0, 0)) }, uRun: { value: 0 } }
     // --- The body of water.
-    this.body = new Mesh(grid(92, 44, t => FIRST + 158 * t ** 1.55), new ShaderMaterial({ side: DoubleSide, uniforms: own,
+    this.body = new Mesh(grid(150, 44, t => FIRST + 158 * t ** 1.55), new ShaderMaterial({ side: DoubleSide, uniforms: own,
       vertexShader: /* glsl */`${SHAPE}
         varying vec3 vSpot, vN; varying vec4 vIn;
         void main() {
@@ -84,18 +83,21 @@ export class Wave {
           c += ( vec3( 0.10, 0.62, 0.50 ) * ( 0.28 + 0.72 * behind ) + uHorizonSun * 0.95 * behind * behind * smoothstep( 0.40, 0.62, up ) ) * glass * 0.70 * ( 1.0 - over );
           float edge = pow( 1.0 - max( dot( n, -look ), 0.0 ), 3.0 );
           c = mix( c, skyAt( normalize( reflect( look, n ) * vec3( 1.0, 0.0, 1.0 ) + vec3( 0.0, 0.25, 0.0 ) ) ), edge * 0.45 );
-          // Foam: lace that is carried up, a boiling foot, and the torn white lip. All of it drawn with a firm edge and modelled in round puffs.
+          // Foam: lace that is carried up, a boiling foot, and the torn white lip. None of it has a shape of its own: it's drawn out the way the water runs, and frays where it ends.
           float lace = crisp( thin * 0.42 + rope * 0.62 + 0.12 * up - 0.10 * noise( vec2( d * 0.3, t * 0.2 ) ), 0.67 ) * smoothstep( 0.10, 0.30, up );
-          float long1 = u < 0.36 ? u * 30.0 : 6.5 + u * 12.0; vec2 puffs = cells( vec2( d * 1.55 + 0.3 * sin( u * 9.0 ), long1 - t * 1.3 ) ), small = cells( vec2( d * 3.3, long1 * 2.1 - t * 2.4 ) );
-          float round = max( 1.0 - puffs.x * 1.15, 0.0 ), lumpy = round * 0.16 + 0.05 * ( 1.0 - small.x );
-          float edgeAt = up + ( noise( vec2( d * 0.8, t * 0.5 ) ) - 0.5 ) * 0.16 + lumpy, curled = smoothstep( 0.35, 0.75, vIn.w );
-          float lip = crisp( edgeAt, 1.0 ) * curled * ( 1.0 - over );
+          float metres = u < 0.36 ? u * 15.0 : 3.24 + u * 6.0, wander = noise( vec2( d * 0.42 + t * 0.35, t * 0.5 ) ) - 0.5;
+          float shred = torn( vec2( d * 1.35 + metres * 0.42, metres * 0.62 - t * 1.5 ) ), fray = torn( vec2( d * 3.1 + metres * 0.9, metres * 1.05 - t * 2.3 ) + 40.0 );
+          float curled = smoothstep( 0.35, 0.75, vIn.w ), edgeAt = up + wander * 0.14 + ( shred - 0.5 ) * 0.34 + ( fray - 0.5 ) * 0.14;
+          float lip = crisp( edgeAt + 0.05, 1.0 ) * curled * ( 1.0 - over );
           c *= 1.0 - 0.45 * smoothstep( 0.86, 1.0, edgeAt ) * curled * ( 1.0 - over ); // The shade of the foam on the water under it.
-          float foot = 1.0 - crisp( up + ( noise( vec2( d * 0.5 + t * 0.4, t * 0.6 ) ) - 0.5 ) * 0.12 - lumpy * 0.8, 0.13 );
-          float crown = over * ( 1.0 - crisp( u + ( noise( vec2( d * 0.9, u * 3.0 ) ) - 0.5 ) * 0.2 - lumpy, 1.16 ) );
+          float boil = up + wander * 0.10 - ( shred - 0.46 ) * 0.62 - ( fray - 0.5 ) * 0.24, foot = 1.0 - crisp( boil, 0.15 );
+          c *= 1.0 - 0.35 * smoothstep( 0.27, 0.15, boil ) * ( 1.0 - over );
+          float crown = over * ( 1.0 - crisp( u + ( noise( vec2( d * 0.9, u * 3.0 ) ) - 0.5 ) * 0.2 - ( shred - 0.5 ) * 0.5, 1.16 ) );
           float solid = max( lip, max( foot, crown ) ), foam = max( lace * 0.55, solid );
-          float lump = 0.72 * ( 1.0 - puffs.x * puffs.x * 1.5 ) + 0.28 * ( 1.0 - small.x ), seam = smoothstep( 0.0, 0.25, puffs.y - puffs.x );
-          vec3 white = uFoam * mix( vec3( 0.34, 0.50, 0.58 ), vec3( 0.98, 0.98, 0.94 ), clamp( mix( 0.55, smoothstep( -0.35, 0.80, lump ) * ( 0.90 + 0.10 * seam ), solid ) + 0.18 * n.y + behind * 0.10 - 0.35 * hollow * ( 1.0 - lip ) - 0.25 * foot, 0.0, 1.0 ) );
+          // Painted in three tones, as long strokes: shaded folds, the body of it, and light where it stands up.
+          float fold = shred * 0.62 + fray * 0.38, deepFold = smoothstep( 0.40, 0.50, fold ), high = smoothstep( 0.565, 0.60, fold );
+          float tone = mix( 0.55, 0.30 + 0.36 * deepFold + 0.34 * high, solid ) + 0.16 * n.y + behind * 0.12 - 0.35 * hollow * ( 1.0 - lip ) - 0.34 * foot * smoothstep( 0.16, -0.10, up );
+          vec3 white = uFoam * mix( vec3( 0.26, 0.45, 0.53 ), vec3( 1.02, 1.00, 0.95 ), clamp( tone, 0.0, 1.0 ) );
           c = mix( c, white, foam );
           c += vec3( 0.50, 0.58, 0.80 ) * uBolt.w * ( 0.12 + 0.50 * foam + 0.35 * glass );
           float gold = uSurge.w * smoothstep( 70.0, 4.0, length( vSpot - cameraPosition ) ); float lum = dot( c, vec3( 0.25, 0.60, 0.15 ) ); c = mix( c, mix( vec3( 0.30, 0.060, 0.030 ), vec3( 1.75, 0.80, 0.20 ), smoothstep( 0.05, 0.85, lum ) ), 0.80 * min( gold, 1.0 ) ) + vec3( 1.5, 0.52, 0.10 ) * gold * ( 0.42 * glass + 0.14 * edge );
@@ -119,14 +121,18 @@ export class Wave {
           if ( vIn.z < 0.02 ) discard;
           float in1 = vIn.x, d = vIn.y, t = uTime; vec2 p = vec2( vSpot.x * 1.0 + t * 1.5, d );
           float a = noise( p * vec2( 1.1, 0.9 ) ), b = noise( p * vec2( 2.6, 2.0 ) + 7.0 );
-          vec2 warp = p + 0.35 * vec2( a, b ), net = cells( warp * vec2( 2.1, 1.25 ) ), puffs = cells( p * 3.1 );
-          float torn = in1 + ( a - 0.5 ) * 0.12 + 0.08 * ( 0.6 - puffs.x ), band = crisp( torn, 0.0 );
-          float rim = ( 1.0 - crisp( torn + 0.2 * ( b - 0.5 ), 0.34 ) ) * band, open1 = noise( p * vec2( 0.55, 0.33 ) + 3.0 ), lace = ( 1.0 - crisp( net.y - net.x, 0.30 * ( open1 - 0.42 ) + 0.16 * smoothstep( 1.1, 0.3, in1 ) + 0.10 * ( b - 0.5 ) ) ) * band;
+          // Everything is drawn out the way the water runs over the boards: shreds from the kerb inwards, and the worn-out edges of the seas before, one behind the other.
+          float shred = torn( vec2( d * 1.9 + in1 * 0.5, in1 * 0.55 - t * 0.9 ) ), fray = torn( vec2( d * 4.2, in1 * 1.3 - t * 1.4 ) + 23.0 );
+          float tongue = 0.16 * sin( d * 0.8 + 1.3 * sin( d * 0.37 - t * 0.4 ) ) + 0.30 * ( noise( vec2( d * 1.1, t * 0.35 ) ) - 0.5 );
+          float front = in1 + min( vIn.z, 1.0 ) * ( ( shred - 0.5 ) * 0.34 + ( fray - 0.5 ) * 0.16 ), band = crisp( front, 0.0 );
+          float rim = ( 1.0 - crisp( front + tongue * 0.5 + 0.55 * ( fray - 0.5 ), 0.22 ) ) * band, worn = 0.0;
+          for ( int k = 0; k < 2; k ++ ) { float at = 0.62 + 0.72 * float( k ) + 0.12 * sin( t * 0.9 + float( k ) * 2.0 ); worn = max( worn, crisp( 0.085 - 0.02 * float( k ) - abs( in1 + tongue * ( 1.3 + float( k ) ) + 0.5 * ( shred - 0.5 ) - at ) + 0.42 * ( fray - 0.56 ), 0.0 ) ); }
+          float lace = max( worn * 0.85, crisp( shred, 0.655 ) * 0.75 ) * band;
           vec3 look = normalize( vSpot - cameraPosition ); float edge = pow( 1.0 - max( -look.y, 0.0 ), 3.0 );
           vec3 water = mix( uDeep * 0.75, uShallow * 0.62, 0.35 + 0.5 * a ), sky = skyAt( normalize( vec3( look.x + ( a - 0.5 ) * 0.4, max( -look.y, 0.03 ), look.z ) ) );
           vec3 c = mix( water, sky, 0.20 + 0.45 * edge );
           float foam = max( rim, lace * 0.80 );
-          c = mix( c, uFoam * mix( vec3( 0.50, 0.66, 0.72 ), vec3( 0.95 ), clamp( mix( 0.75, 1.15 - puffs.x * 1.1, rim ), 0.0, 1.0 ) ), foam );
+          c = mix( c, uFoam * mix( vec3( 0.50, 0.66, 0.72 ), vec3( 0.98 ), clamp( 0.40 + 1.5 * ( fray * 0.5 + shred * 0.5 - 0.36 ) + 0.25 * rim, 0.0, 1.0 ) ), foam );
           c += uFoam * uBolt.w * 0.30 * foam; c = mix( c, dot( c, vec3( 0.33 ) ) * vec3( 1.8, 0.86, 0.24 ), 0.8 * min( uSurge.w, 1.0 ) );
           float solid = max( foam * 0.96, band * 0.66 );
           gl_FragColor = vec4( airy( c, vSpot, 0.6 ), solid * smoothstep( 0.0, 0.25, vIn.z ) );
@@ -145,23 +151,25 @@ export class Wave {
         attribute vec4 aSeed; uniform vec4 uPlume[ ${PLUMES} ]; uniform float uRun;
         varying vec2 vUv; varying vec4 vIn; varying vec3 vSpot;
         void main() {
-          vec3 p; float age, size, show; vec2 uv = position.xy;
+          vec3 p, goes; float age, size, show; vec2 uv = position.xy;
           if ( aSeed.w < 0.0 ) {
             float s = mod( aSeed.x * 74.0 - uRun, 74.0 ) - 6.0, g, c, rate = mix( 0.75, 1.15, aSeed.z ), clock = uTime * rate + aSeed.y * 7.0;
             age = fract( clock ); float pick = fract( aSeed.y * 31.7 + floor( clock ) * 0.618 );
             p = waveAt( s, mix( 0.86, 1.06, pick ), g, c );
             float fly = age / rate; vec4 road = roadAt( s );
-            p += vec3( mix( -2.6, -0.3, pick ) + uSurge.z * 1.2, mix( 0.8, 3.0, aSeed.z ), mix( -1.0, 1.0, pick ) ) * fly; p.y -= 4.9 * fly * fly;
+            p += vec3( mix( -2.6, -0.3, pick ) + uSurge.z * 1.2, mix( 0.8, 3.0, aSeed.z ), mix( -1.0, 1.0, pick ) ) * fly; p.y -= 4.9 * fly * fly; goes = vec3( mix( -2.6, -0.3, pick ), mix( 0.8, 3.0, aSeed.z ) - 9.8 * fly, -2.0 );
             p.y = max( p.y, road.y + 0.10 - 2.5 * step( road.x + 3.0, p.x ) );
             size = ( 0.08 + 0.50 * pow( fract( aSeed.x * 13.7 ), 2.4 ) ) * ( 0.65 + 0.9 * age ) * mix( 0.35, 1.25, smoothstep( 4.0, 34.0, s ) ); show = smoothstep( 0.45, 0.80, c ) * smoothstep( 0.0, 0.08, age ) * smoothstep( 1.0, 0.62, age );
             show *= smoothstep( 4.0, 10.0, s );
           } else {
             vec4 one = uPlume[ int( aSeed.w ) ]; age = ( uTime - one.y ) / 1.5; float s = one.x - uRoad[ 0 ].z + ${FIRST.toFixed(1)}; vec4 road = roadAt( s );
             float fly = clamp( age, 0.0, 1.0 ) * 1.5, a = ( aSeed.x - 0.5 ) * 2.0;
-            p = vec3( road.x + 3.7 + aSeed.z * 0.9, road.y - 0.8, -one.x + a * 1.3 ) + vec3( mix( 1.2, -2.0, aSeed.y ), mix( 4.0, 9.5, aSeed.z * aSeed.z ) * one.z, a * 2.0 ) * fly; p.y -= 4.9 * fly * fly;
+            p = vec3( road.x + 3.7 + aSeed.z * 0.9, road.y - 0.8, -one.x + a * 1.3 ) + vec3( mix( 1.2, -2.0, aSeed.y ), mix( 4.0, 9.5, aSeed.z * aSeed.z ) * one.z, a * 2.0 ) * fly; p.y -= 4.9 * fly * fly; goes = vec3( mix( 1.2, -2.0, aSeed.y ), mix( 4.0, 9.5, aSeed.z * aSeed.z ) * one.z - 9.8 * fly, a * 2.0 );
             size = mix( 0.22, 0.62, aSeed.y ) * ( 0.5 + age ) * one.z; show = step( 0.0, age ) * step( age, 1.0 ) * smoothstep( 1.0, 0.55, age ) * smoothstep( 1.0, 5.0, s );
           }
-          float turn = aSeed.y * 6.28 + age * 2.0; vUv = uv; vIn = vec4( aSeed.x * 17.0 + aSeed.y * 5.0, show, age, turn ); vSpot = p;
+          vUv = uv; vIn = vec4( aSeed.x * 17.0 + aSeed.y * 5.0, show, age, aSeed.w < 0.0 ? 1.0 : 0.0 ); vSpot = p;
+          // Shreds that are drawn out the way they fly.
+          vec2 way = normalize( ( viewMatrix * vec4( goes, 0.0 ) ).xy + vec2( 0.001, 0.0 ) ); uv = way * uv.x * ( aSeed.w < 0.0 ? 1.55 : 1.15 ) + vec2( -way.y, way.x ) * uv.y * ( aSeed.w < 0.0 ? 0.62 : 0.90 );
           vec4 eye = viewMatrix * vec4( p, 1.0 ); eye.xy += uv * size * ( show > 0.01 ? 1.0 : 0.0 );
           gl_Position = projectionMatrix * eye;
         }`,
@@ -169,14 +177,10 @@ export class Wave {
         varying vec2 vUv; varying vec4 vIn; varying vec3 vSpot; uniform vec3 uFoam; uniform vec4 uBolt, uSurge; uniform float uTime;
         ${SKY} ${NOISE} ${AIR}
         void main() {
-          float c = cos( vIn.w ), s = sin( vIn.w ); vec2 q = mat2( c, s, -s, c ) * vUv;
-          float deep = 0.0, shade = 0.0; // Round puffs that belong together.
-          for ( int k = 0; k < 8; k ++ ) {
-            float f = float( k ), b = f * 0.898 + vIn.x, far = k == 0 ? 0.0 : 0.36 + 0.20 * fract( vIn.x * 3.1 + f * 0.37 ), big = ( k == 0 ? 0.60 : 0.22 + 0.20 * fract( vIn.x * 1.7 + f * 0.61 ) ) * ( 1.0 - 0.30 * vIn.z );
-            vec2 o = ( q - far * vec2( cos( b ), sin( b ) ) ) / big; float h = 1.0 - dot( o, o );
-            if ( h > deep ) { deep = h; vec2 w = mat2( c, -s, s, c ) * o; shade = w.y * 0.45 - w.x * 0.15 + 0.20 * sqrt( max( h, 0.0 ) ) + 0.55 * vUv.y; }
-          }
-          float a = smoothstep( 0.0, 0.16, deep ) * vIn.y; if ( a < 0.02 ) discard;
+          vec2 q = vUv * vec2( 1.5, 2.6 ) + vIn.x * 7.3; q.x -= vIn.z * 1.2;
+          float rag = 0.6 * noise( q * 1.15 ) + 0.4 * noise( q * 2.7 + 3.0 ), r = length( vUv * vec2( 1.0 + 0.25 * vUv.x, 1.0 ) ), body = 1.0 - r + ( rag - 0.5 ) * 1.25 - 0.42 - 0.30 * vIn.z;
+          float w = fwidth( body ) + 0.02, a = smoothstep( -w, w, body ) * smoothstep( 1.0, 0.86, r ) * vIn.y; if ( a < 0.02 ) discard;
+          float shade = ( rag - 0.45 ) * 1.5 + 0.35 * vUv.y + 0.5 * body;
           vec3 tone = uFoam * mix( vec3( 0.42, 0.62, 0.70 ), vec3( 1.02, 1.00, 0.96 ), smoothstep( -0.45, 0.55, shade ) );
           tone += uFoam * uBolt.w * 0.30; tone = mix( tone, dot( tone, vec3( 0.33 ) ) * vec3( 1.75, 0.86, 0.26 ), 0.80 * min( uSurge.w, 1.0 ) );
           gl_FragColor = vec4( airy( tone, vSpot, 0.7 ), a * 0.94 );

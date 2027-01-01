@@ -22,7 +22,7 @@ export class Bits {
           vec2 o = mat2( c, s, -s, c ) * aCorner * aLook.x;
           if ( aLook.z > 1.5 && aLook.z < 2.5 || aLook.z > 4.5 ) o *= vec2( 1.0, ( aLook.z > 5.5 ? 0.24 : 0.55 ) * cos( aLook.y * 3.0 ) );
           vec4 p = viewMatrix * vec4( position, 1.0 );
-          if ( aLook.z > 2.5 && aLook.z < 3.5 ) p = viewMatrix * vec4( position + vec3( aCorner.x, 0.0, aCorner.y ) * aLook.x, 1.0 ); else p.xy += o * ( aLook.z > 4.5 ? smoothstep( 0.6, 3.0, -p.z ) : 1.0 );
+          if ( aLook.z > 2.5 && aLook.z < 3.5 ) p = viewMatrix * vec4( position + vec3( aCorner.x, 0.0, aCorner.y ) * aLook.x, 1.0 ); else p.xy += o * ( aLook.z > 3.5 ? smoothstep( 0.6, 3.4, -p.z ) : 1.0 );
           gl_Position = projectionMatrix * p; if ( aOwn > 0.5 && uWho > 0.5 && abs( aOwn - uWho ) > 0.5 ) gl_Position = vec4( 0.0, 0.0, 2.0, 1.0 );
         }`,
       fragmentShader: /* glsl */`
@@ -35,7 +35,7 @@ export class Bits {
           else if ( k < 3.5 ) { a = ( smoothstep( 0.14, 0.0, abs( d - 0.84 ) ) + 0.25 * smoothstep( 0.1, 0.84, d ) * step( d, 0.84 ) ) * left; add = 1.0; }
           else if ( k > 5.5 ) { a = step( abs( vUv.x ) + 0.5 * abs( vUv.y ), 0.96 ) * min( 1.0, left * 4.0 ); c *= 0.75 + 0.4 * step( 0.0, vUv.y ); }
           else if ( k > 4.5 ) { float w = 0.62 * ( 1.0 - vUv.x * vUv.x ) * ( 1.0 - 0.35 * vUv.x ); a = smoothstep( 0.0, 0.10, w - abs( vUv.y ) ) * min( 1.0, left * 4.0 ); c *= 0.82 + 0.3 * smoothstep( -0.5, 0.6, vUv.x ); }
-          else { a = smoothstep( 1.0, 0.5, d ) * min( 1.0, left * 2.0 ) * 0.9; }
+          else { float w = 0.34 * ( 1.0 - vUv.x * vUv.x ) * ( 1.0 + 0.55 * vUv.x ) * ( 0.8 + 0.3 * sin( vUv.x * 9.0 + vLook.x * 90.0 ) ); a = smoothstep( 0.0, 0.12, w - abs( vUv.y + 0.12 * sin( vUv.x * 4.0 ) ) ) * min( 1.0, left * 2.5 ) * 0.92; }
           gl_FragColor = vec4( c * a, a * ( 1.0 - add ) );
         }` })
     this.mesh = new Mesh(g, this.material); this.mesh.frustumCulled = false; this.mesh.renderOrder = 8
@@ -54,7 +54,7 @@ export class Bits {
       const along = bit.rides && shifts[bit.rides - 1]
       if (along) { bit.p[0] += along.x * 0.93; bit.p[1] += along.y; bit.p[2] += along.z * 0.93 }
       bit.v[0] *= k; bit.v[1] = bit.v[1] * k - bit.fall * dt; bit.v[2] *= k
-      bit.turn += bit.spin * dt
+      if (bit.kind === KIND.spray) bit.turn = Math.atan2(bit.v[1] - bit.v[2] * 0.25, bit.v[0]); else bit.turn += bit.spin * dt // A splash is drawn out the way it flies.
       const size = bit.size * (1 + bit.grow * t) * (bit.kind === KIND.star ? Math.sin(Math.PI * Math.min(1, 0.15 + t * 0.85)) + 0.15 : 1)
       for (let c = 0; c < 4; c++) { this.at.set(bit.p, i * 12 + c * 3); this.look.set([size, bit.turn, bit.kind, 1 - t], i * 16 + c * 4); this.tint.set(bit.tint, i * 12 + c * 3); this.own[i * 4 + c] = bit.who }
     })

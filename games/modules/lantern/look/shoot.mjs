@@ -57,6 +57,20 @@ async function run({ page }, [job, ...rest]) {
       console.log(name.padEnd(8), median, p95, 'flow', flow, (await page.run('stats()')).look.triangles)
     }
   }
+  if (job === 'shares') { // What each of the later effects costs by itself: the same stretch with it and without it, in turns, and the middle of five.
+    const o = JSON.parse(rest[0] ?? '{}'), middle = list => list.sort((a, b) => a - b)[list.length >> 1]
+    for (const [name, from, off, on] of [
+      ['foam of the wave, whole', 39000, 's.wave.group.scale.setScalar(0); s.wave.group.children.forEach(one => { one.material.visible = false })', 's.wave.group.children.forEach(one => { one.material.visible = true })'],
+      ['water on the lens', 36900, 's.picture.last.uniforms.uLens.value.set = function () { this.x = this.y = this.z = this.w = 0; return this }', 'delete s.picture.last.uniforms.uLens.value.set'],
+      ['what breaks', 21700, 's.things.shatter = () => {}', 'delete s.things.shatter'],
+      ['light down the pier', 20, 's.runners.forEach(one => { Object.defineProperty(one, "flash", { get: () => -9, set() {}, configurable: true }) })', 's.runners.forEach(one => { delete one.flash })'],
+    ]) {
+      await page.run(`open2(${JSON.stringify({ ...o, from: from - 400 })})`); await page.run(`flow(${from - 400}, ${from})`)
+      const list = { with: [], without: [] }
+      for (let k = 0; k < 5; k++) { await page.run(`{ const s = show2().stage; ${on}; 1 }`); list.with.push(await page.run(`flow(${from}, ${from + 500})`)); await page.run(`{ const s = show2().stage; ${off}; 1 }`); list.without.push(await page.run(`flow(${from}, ${from + 500})`)) }
+      console.log(name.padEnd(24), 'with', middle(list.with), 'without', middle(list.without), 'share', (middle(list.with) - middle(list.without)).toFixed(2), 'ms')
+    }
+  }
   if (job === 'places') { // What one picture costs with the chip kept busy, place by place.
     const o = JSON.parse(rest[0] ?? '{}')
     for (const [name, from] of [['pier', 4000], ['grove', 20000], ['storm', 34200], ['wave', 38000], ['wave two lanes', 40000], ['after', 45000], ['tower', 54000], ['gate', 58000], ['finish', 63000]].filter(([name]) => !o.only || o.only.includes(name))) { // "only":["storm","wave"]

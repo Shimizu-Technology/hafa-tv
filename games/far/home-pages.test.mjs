@@ -393,7 +393,10 @@ for (const [width, height, text] of [[320, 568, null], [320, 568, '200%'], [390,
     if (!table) return
     const { server, evening, page, come } = table
     const phone = await page(width, height, `${server.guestUrl}/#${server.getCode()}`)
-    if (text) await phone.run(`document.documentElement.style.fontSize = '${text}'`)
+    if (text) {
+      await phone.until('Boolean(document.documentElement)')
+      await phone.run(`document.documentElement.style.fontSize = '${text}'`)
+    }
     await phone.until(comeIn)
     // As many people as with the guest, so that only the button is new.
     const bot = server.addBotPlayer({ name: 'Isa' })
