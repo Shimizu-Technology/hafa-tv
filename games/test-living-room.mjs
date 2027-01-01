@@ -18,7 +18,7 @@ export const says = text => `document.body.innerText.includes(${JSON.stringify(t
 export const press = text => `(() => { const node = [...document.querySelectorAll('button')].find(node => !node.disabled && node.offsetParent && node.innerText.includes(${JSON.stringify(text)})); node?.click(); return Boolean(node) })()`
 const moduleDirs = [MODULES_DIR]
 
-export async function openRoom(t, { model = DANCER, ...options } = {}) {
+export async function openRoom(t, { model = DANCER, config = {}, ...options } = {}) {
   const browser = await openBrowser(t, { args: [
     '--ignore-certificate-errors', `--host-resolver-rules=MAP ${HOST} 127.0.0.1`,
     '--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', '--autoplay-policy=no-user-gesture-required'
@@ -27,7 +27,7 @@ export async function openRoom(t, { model = DANCER, ...options } = {}) {
   const guestAssets = loadGuestAssets({ publicDir: fileURLToPath(new URL('public', import.meta.url)), art: loadContent().art, modules: (await loadModules(moduleDirs)).modules })
   for (const [route, asset] of modelAssets(t, model)) guestAssets.set(route, asset)
   // Every phone here has the same address, and one address may only open so many connections.
-  const server = await startTvServer({ moduleDirs, options: { guestAssets, sharedPeer: '192.0.2.1', peerLimit: 60, ...options } })
+  const server = await startTvServer({ moduleDirs, config, options: { guestAssets, sharedPeer: '192.0.2.1', peerLimit: 60, ...options } })
   t.after(() => server.close())
   const { hub, screenOrigin, origin } = server.games
   const tv = await browser.page({ width: 1280, height: 720, url: `${screenOrigin}/` })

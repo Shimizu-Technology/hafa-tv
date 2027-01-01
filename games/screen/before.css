@@ -111,7 +111,7 @@
 .before-chip {
   position: relative;
   width: 148px;
-  height: 160px;
+  height: 156px;
   margin: 0 8px 8px 8px;
   padding: 0;
   border: 0;
@@ -147,7 +147,7 @@
   position: absolute;
   left: 0;
   right: 0;
-  top: 114px;
+  bottom: 0;
   height: 42px;
   padding: 0 8px;
   overflow: hidden;
@@ -160,13 +160,13 @@
   white-space: nowrap;
 }
 
-/* Whole: a little over the sides, and on two lines if it has to be. */
+/* Whole: a little over the sides, and if it has to be on two lines, up over the circle. 8 px stay between two of them. */
 .before-name.is-long {
-  right: -8px;
-  left: -8px;
+  right: -4px;
+  left: -4px;
   height: auto;
   min-height: 42px;
-  padding: 7px 2px 8px 2px;
+  padding: 7px 0 8px 0;
   letter-spacing: -0.02em;
   font-size: 24px;
   line-height: 27px;
@@ -210,13 +210,24 @@
   display: block;
 }
 
-/* Played last time, and isn't in yet. */
-.before-chip.is-last .before-disc {
-  border: 5px dashed #ffd68e;
+/* Nobody is in yet: everybody could be. Only then is somebody left out. */
+.before-layout.is-open .before-disc {
+  background: #fff2d1;
+  border-color: #cdb9ac;
 }
 
-.before-chip.is-last .before-face {
-  opacity: 0.85;
+.before-layout.is-open .before-face {
+  opacity: 1;
+}
+
+.before-layout.is-open .before-guest .before-disc {
+  background: rgba(47, 36, 56, 0.6);
+  border-color: rgba(255, 242, 209, 0.7);
+}
+
+/* Played last time, and isn't in yet. */
+.before-layout.is-open .before-chip.is-last .before-disc {
+  border: 5px dashed #ffc14f;
 }
 
 /* In, and without a phone in a game on the phones. */
@@ -522,29 +533,28 @@
 }
 
 .before-layout.is-many .before-disc {
-  left: 28px;
-  width: 92px;
-  height: 92px;
-  padding: 4px 8px;
+  left: 32px;
+  width: 84px;
+  height: 84px;
+  padding: 3px 7px;
 }
 
 .before-layout.is-many .before-chip.is-in .before-disc {
   border-width: 7px;
-  padding: 2px 6px;
+  padding: 1px 5px;
 }
 
 .before-layout.is-many .before-face {
-  width: 66px;
-  height: 66px;
+  width: 60px;
+  height: 60px;
 }
 
 .before-layout.is-many .before-guest .before-disc {
-  font-size: 56px;
-  line-height: 68px;
+  font-size: 52px;
+  line-height: 62px;
 }
 
 .before-layout.is-many .before-name {
-  top: 82px;
   height: 36px;
   font-size: 26px;
   line-height: 35px;
@@ -553,7 +563,7 @@
 .before-layout.is-many .before-name.is-long {
   height: auto;
   min-height: 36px;
-  padding: 4px;
+  padding: 6px 0;
   font-size: 24px;
   line-height: 24px;
 }
@@ -570,7 +580,7 @@
 }
 
 .before-layout.is-most .before-disc {
-  left: 8px;
+  left: 12px;
 }
 
 .before-layout.is-most .before-name {

@@ -148,7 +148,8 @@
         }
       }
       var focusable = []
-      var isNobodyIn = (view.players || []).length === 0
+      var isNobodyIn = (view.players || []).length === 0 && Object.keys(pressed).every(function (person) { return !pressed[person] })
+      shown.layout.className = shown.layout.className.replace(' is-open', '') + (isNobodyIn ? ' is-open' : '')
       list.forEach(function (one) {
         var ref = shown.chipNodes[one.key]
         var isIn = Boolean(one.seat)

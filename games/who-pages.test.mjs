@@ -3,8 +3,12 @@
 // a picture of every state. Nobody of any house is called that here.
 
 import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import test from 'node:test'
 import { until } from './live/tv-server.mjs'
+import { DEFAULT_AVATARS } from './packs.mjs'
 import { GUARD, openRoom, pause, press as tap, says } from './test-living-room.mjs'
 
 const NAMES = [['Kai'], ['Lani'], ['Tano', true], ['Isa'], ['Malia']]
@@ -163,6 +167,42 @@ const chip = name => `[...document.querySelectorAll('.who-chip')].find(node => n
 const putIn = (page, name) => page.until(`(() => { const node = ${chip(name)}; if (!node?.classList.contains('is-in')) node?.click(); return node?.classList.contains('is-in') })()`)
 const START = `document.querySelector('.before-start')`
 const begin = page => page.until(`(() => { if (${START} && !${START}.disabled) ${START}.click(); return !${START} })()`)
+
+test('another evening: the two of last time are in and playing with one press, and nobody was put in before it', { timeout: 120_000 }, async t => {
+  const stateDir = mkdtempSync(join(tmpdir(), 'hafa-people-'))
+  t.after(() => rmSync(stateDir, { recursive: true, force: true }))
+  const people = NAMES.map(([name, little = false], n) => ({ person: `h${n}`, name, avatar: DEFAULT_AVATARS[n], colorSlot: n, little }))
+  writeFileSync(join(stateDir, 'people.json'), JSON.stringify({ v: 1, people, tonight: { at: 1, in: ['h1', 'h2'] }, last: ['h1', 'h2'] }))
+  const room = await openRoom(t, { model: PAIR, config: { stateDir } })
+  if (!room) return
+  const { tv, state, press } = room
+  await room.at('lobby')
+  await room.addCamera()
+  await tv.until(`document.querySelectorAll('.tv-wall-tile').length >= 12`)
+  await pause(GUARD)
+  await room.walkTo('bubbles')
+  await press('Enter')
+  await room.at('before')
+  await tv.until(startSays('Start with Lani and Tano'))
+  assert.deepEqual([state().noPhone.length, await room.ring()], [0, 'before:start'])
+  await pause(GUARD)
+  await room.shot('1-9-the-two-of-last-time')
+  await press('Enter')
+  await until(() => state().status === 'playing', 'the game')
+  assert.deepEqual(state().noPhone.map(({ person }) => person), ['h1', 'h2'])
+  room.hub.dispatch({ type: 'operator-stop', game: 'bubbles', stage: state().stageNumber })
+
+  // On the phones it asks for theirs, and doesn't begin.
+  for (const person of ['h1', 'h2']) room.hub.dispatch({ type: 'operator-out', person })
+  room.hub.dispatch({ type: 'operator-open', game: 'coconut' })
+  await room.at('before')
+  await tv.until(startSays('Same again with Lani and Tano'))
+  await pause(GUARD)
+  await press('Enter')
+  await until(() => state().noPhone.length === 2, 'both are in')
+  await tv.until(says('Lani and Tano need a phone each.'))
+  assert.equal(state().status, 'lobby')
+})
 
 test('four people and a game for two: turns in a fair order, “Next” is always there, and everybody is in the results', { timeout: 150_000 }, async t => {
   const house = await openHouse(t)
