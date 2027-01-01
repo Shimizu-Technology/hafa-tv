@@ -740,7 +740,7 @@ test('a real phone page sends it and the real TV page draws it, under the rules 
 // ---------------------------------------------------------------- without a server
 
 const PLAYER = { id: 'p1', connected: true, connectionId: 'c1' }
-const STATE = { status: 'playing', stageNumber: 4, game: { kind: 'pier', state: { camera: 'p1' } }, players: [PLAYER] }
+const STATE = { status: 'playing', stageNumber: 4, game: { kind: 'pier', state: { camera: 'p1' } }, players: [PLAYER], remotes: [] }
 const ASK = { connection: 'c1', round: 4, n: 1 }
 
 test('a player from far away is never the one who sends it, whatever the game says', () => {
