@@ -29,11 +29,6 @@ export class PoseLandmarker {
   }
 }`
 
-// Somebody in the middle who holds both hands up.
-export const HANDS_UP = DANCER.replace('body[13] = p(0.60, 0.44); body[14] = p(0.40, 0.44)', 'body[13] = p(0.60, 0.27); body[14] = p(0.40, 0.27)')
-  .replace('body[15] = p(0.58, 0.51); body[16] = p(0.42, 0.51)', 'body[15] = p(0.60, 0.15); body[16] = p(0.40, 0.15)')
-  .replace('const up = t', 'const up = false && t')
-
 // Everything the camera page asks for, with `model` as its body model.
 export function modelAssets(t, model) {
   const dir = mkdtempSync(join(tmpdir(), 'hafa-model-'))

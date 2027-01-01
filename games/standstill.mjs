@@ -33,8 +33,13 @@ export const waitsForPhone = state => gameOn(state) !== null && !isFreeOfPhones(
   state.players.filter(({ away }) => !away).length < gameOn(state).min
 
 export const clockOf = ({ pause, still }, now) => (pause ? pause.at : now) - still
-// When something due on the game's clock comes, on the room's. Never, as long as it stands still.
-export const dueAt = ({ pause, still }, due) => (pause || due === null ? null : due + still)
+// When something due on the game's clock comes, on the room's. Never, as long as it stands still. With parts of a
+// millisecond the sum may come out a hair too early, and then the game would still say "not yet" when the room calls.
+export function dueAt({ pause, still }, due) {
+  if (pause || due === null) return null
+  const at = due + still
+  return at - still < due ? at + 0.001 : at
+}
 
 export const standStill = (state, why, now) => ({ ...state, pause: { at: state.pause?.at ?? now, why, stage: state.stageNumber } })
 export const goOnPlaying = (state, now) => (state.pause ? { ...state, pause: null, still: state.still + now - state.pause.at } : state)

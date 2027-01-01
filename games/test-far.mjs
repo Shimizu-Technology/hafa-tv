@@ -209,7 +209,7 @@ export async function openHouse({
           decide(one)
         }
         if (state()?.status !== 'playing') break
-        wait(Math.max(1, Math.min(pace ? 50 : 400, hub.getRoom().nextDeadline() - time)))
+        wait(Math.max(1, Math.min(pace ? 50 : 400, (hub.getRoom().nextDeadline() ?? Infinity) - time)))
       }
       onStep()
       if (pace) await pace(time)

@@ -11,7 +11,6 @@ const $ = id => document.getElementById(id)
 const now = () => performance.now()
 const STEPS = new Set(['meet', 'run', 'play', 'rest'])
 const START = 'Turn the camera on'
-const STAY_MS = 2_000 // A breath, so that arms that happen to be up when it asks are no answer.
 const AWAY_SAY_MS = 2_000
 const AWAY_STOP_MS = 10_000
 const STREAM_QUIET_MS = 9_000
@@ -105,8 +104,6 @@ const inGame = () => view?.status === 'playing' && Boolean(panel())
 const gameName = () => view?.title || (view?.game === 'pier' ? 'Pier Run' : 'Game camera')
 const isCamera = () => inGame() && panel().role === 'camera'
 const stepOf = () => panel()?.step
-// No game: nobody has done anything for long, and two hands up keep the TV from going back to the photos.
-const isStay = () => view?.game === 'stay'
 const running = () => stepOf() === 'run' || stepOf() === 'play'
 // Whoever holds it has seen them. That's remembered for this camera only, so one that's added again shows them again.
 function placed() {
@@ -146,8 +143,8 @@ const pictures = createPictures({
   now, large: largePicture,
   take: () => largePicture() ? pairedPicture.take() : smallPicture.take(),
   letGo() { pairedPicture.letGo(); smallPicture.letGo() },
-  seat: () => connection && isCamera() && !isStay() ? target() : null,
-  aim: () => attempt?.preview && synced && connection && awayAt === null && !document.hidden && isCamera() && !isStay() && (!largePicture() || stepOf() === 'play') ? target() : null,
+  seat: () => connection && isCamera() ? target() : null,
+  aim: () => attempt?.preview && synced && connection && awayAt === null && !document.hidden && isCamera() && (!largePicture() || stepOf() === 'play') ? target() : null,
   reply: () => input.reply() ?? hereLine.reply() ?? 0,
   hasRoom: () => input.waiting() <= 2,
   gap: () => pictureGap({ running: running(), model: attempt?.model, large: largePicture() }),
@@ -258,10 +255,6 @@ function render() {
       sign = 'Couldn’t switch cameras'
       hint = 'Try again.'
       mode = 'warning'
-    } else if (isStay() && mine.live) {
-      sign = 'Still here?'
-      hint = 'Hold both hands up.'
-      mode = 'live'
     } else if (tracking !== undefined && tracking !== SIGN.good) {
       const words = WORDS[tracking]
       sign = words[0]
@@ -340,7 +333,7 @@ function render() {
   $('outline-only').hidden = mode === 'end' || isWaiting || !(mine || canStart()) || pictures.refused()
   $('outline-only').setAttribute('aria-checked', String(outlineOnly))
   setText('privacy', hasLeft || (mode === 'end' && !usedCamera) ? '' : isWaiting ? (permission.keeps() ? 'The camera stays open, so Safari doesn’t ask again. No picture is taken.' : 'The camera is off.')
-    : outlineOnly || isStay() ? 'No picture leaves this device.' : pictures.refusal() === 'home-only' ? HOME_ONLY
+    : outlineOnly ? 'No picture leaves this device.' : pictures.refusal() === 'home-only' ? HOME_ONLY
     : pictures.refused() ? 'No picture leaves this device.' : 'Your picture goes only to your TV. Nothing is saved.')
   $('info').setAttribute('aria-expanded', String(reportOpen))
   $('report').hidden = isWaiting || !(usedCamera && (!mine || reportOpen))
@@ -659,7 +652,7 @@ function pose(mine, here, body) {
       if (body[i].jump) mine.jumps[i] = (mine.jumps[i] + 1) % 100
     }
   } else if (here.jump && !rest) input.fire(here)
-  const ready = rest && now() - stageAt >= (isStay() ? STAY_MS : 10_000)
+  const ready = rest && now() - stageAt >= 10_000
   const again = (body ?? [here]).map((player, i) => mine.again[i]({ ...player, at: here.at, rest, ready }))
   if (!mine.againSent && again.some(Boolean)) {
     mine.againSent = true
