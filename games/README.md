@@ -134,11 +134,21 @@ The TV holds one large picture at a time, with up to two seconds of images durin
 
 ### The picture drawn here
 
-With `HAFA_GAMES_STAGE=1080` (or `720`) in TV mode, a game with a painter is also drawn on this Mac, by a Chrome nobody sees (`show.mjs`; "A painter for the TV's video" in `modules/README.md`). Without it nothing of this starts. It's only on 127.0.0.1, under a name that changes each time, and its page knows no names and no room code. No round waits for it: if it's missing, slow or breaks, the log says so and the game goes on. The lines of a game:
+With `HAFA_GAMES_STAGE=1080` (or `720`) in TV mode, a game with a painter is also drawn on this Mac, by a Chrome nobody sees (`show.mjs`; "A painter for the TV's video" in `modules/README.md`). Without it nothing of this starts. It's only on 127.0.0.1, under a name that changes each time, and its page knows no names and no room code.
+
+The picture goes to the TV as video, straight from that Chrome to the TV's page (`stage/show-video.js`, `stage/show-tv.js`). Only the signed-in TV can ask for it, at `/video/<its key>/`. It starts under the title, hidden, and takes the place of the game's own canvas at the first step of a count-in, never in the middle of a run.
+
+- **Everything waits for the picture.** Each one carries its round and its step. The TV's page shows frames, sounds, quick signs and the next round when their picture is on the screen, and doesn't draw its own scene meanwhile.
+- **The rules know the delay.** The TV says once a second how far behind its picture is, at most 400 ms. What somebody does is judged by what they saw when they did it.
+- **It may go away.** No video a second before the count-in: that run is on the canvas. A standstill of more than a second in a run, for whatever reason: the canvas is back at once, without a pause, and the video comes back with the next run at the earliest. Nobody can be hit from 0.3 s into a standstill until a second after the canvas is back.
+
+It's kept 150 ms behind (`BEHIND_MS` in `stage/show-tv.js`, measured on the TV), and at most 300 after it ran dry. The lines of a game:
 
 - `gamesShow:lantern:start`, and `ready:painter=…:ms=…` when the first picture is there: ms of its page, and since the start
 - `run:…` after each run, in ms unless it says otherwise: `pictures` drawn, `fps10` (600 is 60 a second), the usual and longest `gap` between two, `late` (how many came after more than 25 ms), `draw` (work for one picture: half, 95 of 100, most), `feed` (from a frame leaving the server until it's in a picture, the same three), `cues` and `cue` (the same for a jump's quick sign: half, most), `behind` (the most the picture was behind the newest frame)
+- `tv:shown`, `tv:none` (no even video at the count-in, so that run is on the canvas), and when it was lost in a run, `tv:still` or `tv:gone` (its line ended) with the usual and the longest `delay` in ms
 - `end:ms=…` when its Chrome is gone
+- `left-over=…`: how many profiles of a server that was killed were cleaned away at the start
 - `chrome-unavailable`, `chrome-gone`, `painter-error`, `behind` (the page didn't read, and starts again from a whole scene) and `profile-cleanup` when something went wrong
 
 ### Choosing and starting a game

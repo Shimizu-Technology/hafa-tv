@@ -320,6 +320,18 @@ To switch it off, take the line out and run `start`. The next `code` from a new 
 
 An installer from before this section stops at the new setting with `unknown setting`. `rollback` with this one leaves the page out of a version that was installed without it.
 
+## Games drawn on this Mac
+
+A game that can be drawn with more than the TV can do (now Lantern Run) goes to the TV as a video, drawn by a Chrome that nobody sees. It needs Google Chrome in `/Applications` and is off by default.
+
+1. Add `GAMES_STAGE=1080` to `/private/var/db/hafa-games-install/config`. With `720` the Mac has less to do.
+2. Run `start` and `verify`. `start` ends any game in progress.
+3. Open the game and play. `gamesShow:lantern:ready` and then `gamesShow:lantern:tv:shown` in the log mean that the TV shows the video. `tv:none`, `tv:still` and `tv:gone` say when it didn't ("The picture drawn here" in `games/README.md`). The game goes on without it.
+
+To switch it off, take the line out and run `start`. That Chrome runs only while such a game is open. If the game server is killed, it ends by itself, and the next start cleans its temporary folder.
+
+`rollback` to a version from before this section leaves it out and says so, and a newer one brings it back. An installer from before it stops at the new setting with `unknown setting`.
+
 ## Update and go back
 
 Prepare the new release, then run `code` and, straight after it, `start` from it. Between the two, a restart of the Mac would already run the new version. The version before it is kept only if it has worked and its files are unchanged, so a second broken release can't push out the good one. Running `code` twice with the same release changes nothing.
