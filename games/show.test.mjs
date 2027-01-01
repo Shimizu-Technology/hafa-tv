@@ -2,13 +2,16 @@
 
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
-import { accessSync } from 'node:fs'
+import { spawn } from 'node:child_process'
+import { accessSync, existsSync, mkdtempSync, mkdirSync, readdirSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import test from 'node:test'
 import { call, startTvServer, until } from './live/tv-server.mjs'
 import { MODULES_DIR, loadModules } from './modules.mjs'
 import { configFromEnv, startGames } from './server.mjs'
-import { createShow, showLine } from './show.mjs'
-import { CHROME, launchStageChrome } from './stage-chrome.mjs'
+import { createShow, showLine, tvSaid } from './show.mjs'
+import { CHROME, launchStageChrome, sweepStageProfiles } from './stage-chrome.mjs'
 
 const { modules } = await loadModules([MODULES_DIR])
 const tvView = (stageNumber, step) => ({ code: 'ABCD', players: [{ name: 'Made Up' }], stageNumber, panel: { step } })
@@ -139,6 +142,49 @@ test('what the page says is a line of whole numbers or nothing, and a painter th
   await until(() => chromes.length === 2, 'the next try')
 })
 
+const SDP = 'v=0\r\na=candidate:1 1 udp 100 made-up.local 39001 typ host\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n'
+test('the page\'s offer waits for the TV, the TV\'s answer goes to the page once, and again to a page whose line was away', async t => {
+  const { chromes, show } = setUp(t)
+  assert.deepEqual(show.offer(), {})
+  assert.equal(show.answer({ n: 1, sdp: SDP }, '192.0.2.9'), false)
+  show.published(room('lantern'), tvView(1, 'ready'))
+  await until(() => chromes[0]?.url, 'the page')
+  const { url } = chromes[0], { origin } = new URL(url)
+  const offer = (body, from = origin) => fetch(url + 'offer', { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: from }, body: JSON.stringify(body) }).then(res => res.status)
+  assert.equal(await offer({ n: 1, sdp: SDP }, 'http://elsewhere.test'), 404)
+  for (const body of [{ sdp: SDP }, { n: 'x', sdp: SDP }, { n: 1, sdp: 'hello' }, { n: 1 }]) assert.equal(await offer(body), 404)
+  assert.equal(await offer({ n: 1, sdp: SDP }), 204)
+  const { n, sdp } = show.offer()
+  assert.equal(n, 1)
+  assert.match(sdp, /udp 100 127\.0\.0\.1 39001 typ host/)
+  const events = await listen(t, url + 'feed')
+  await until(() => show.watching(), 'the stream')
+  assert.equal(show.answer({ n: 2, sdp: SDP }, '192.0.2.9'), false)
+  assert.equal(show.answer({ n: 1, sdp: 'hello' }, '192.0.2.9'), false)
+  assert.equal(show.answer({ n: 1, sdp: SDP }, '192.0.2.9'), true)
+  assert.equal(show.answer({ n: 1, sdp: SDP }, '192.0.2.9'), false)
+  assert.deepEqual(show.offer(), {})
+  await until(() => events.some(({ event }) => event === 'answer'), 'the answer')
+  assert.match(events.at(-1).data.sdp, /udp 100 192\.0\.2\.9 39001 typ host/)
+  const again = await listen(t, url + 'feed')
+  await until(() => again.length === 2, 'both again')
+  assert.deepEqual(again.map(({ event }) => event), ['view', 'answer'])
+})
+
+test('what the TV says of its video is a delay, a standstill or one of four words, and the log has nothing else', async t => {
+  const { lines, chromes, show } = setUp(t), heard = []
+  show.onTv(said => heard.push(said))
+  for (const wrong of [null, {}, { round: 1 }, { round: 'x', delay: 1 }, { round: 1, delay: 401 }, { round: 1, delay: -1 }, { round: 1, delay: 1.5 }, { round: 1, still: 1 }, { round: 1, word: 'a name' }, { round: 1, delay: 3, word: 'gone' }, { round: 1, name: 'x' }]) assert.equal(tvSaid(wrong), null)
+  assert.equal(show.said({ round: 1, delay: 200 }), false) // No game.
+  show.published(room('lantern'), tvView(1, 'play'))
+  await until(() => chromes[0]?.url, 'the page')
+  const all = [{ round: 1, word: 'shown' }, { round: 1, delay: 230 }, { round: 1, delay: 310 }, { round: 1, delay: 250 }, { round: 1, still: true }, { round: 1, word: 'still' }]
+  for (const one of all) assert.equal(show.said(one), true)
+  assert.equal(show.said({ round: 1, word: 'a name' }), false)
+  assert.deepEqual(heard, all)
+  assert.deepEqual(lines.filter(line => line.includes(':tv:')), ['gamesShow:lantern:tv:shown', 'gamesShow:lantern:tv:still:delay=250:most=310'])
+})
+
 test('without Chrome there is one line, and the game goes on', async t => {
   const lines = []
   const show = createShow({ modules, report: line => lines.push(line), chrome: '/nowhere/chrome', launch: launchStageChrome })
@@ -149,6 +195,18 @@ test('without Chrome there is one line, and the game goes on', async t => {
   assert.match(lines[1], /^gamesShow:lantern:chrome-(unavailable|gone)$/)
 })
 
+test('at a start the profiles of a server that is gone are taken away, and nobody else\'s', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'hafa-sweep-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const gone = spawn(process.execPath, ['-e', '0'])
+  await new Promise(resolve => gone.once('exit', resolve))
+  const stays = [`hafa-stage-${process.pid}-Ab`, `hafa-stage-${process.ppid}-Ab`, 'hafa-stage-Ab', 'hafa-browser-1-Ab', 'somebody']
+  for (const name of [`hafa-stage-${gone.pid}-Ab/Default`, ...stays]) mkdirSync(join(dir, name), { recursive: true })
+  assert.equal(await sweepStageProfiles(dir), 1)
+  assert.deepEqual(readdirSync(dir).sort(), stays.sort())
+  assert.equal(await sweepStageProfiles(join(dir, 'nowhere')), 0)
+})
+
 test('a server draws nothing unless it is told how high, and that is 1080 or 720', async () => {
   assert.equal(configFromEnv({}).stage, undefined)
   assert.equal(configFromEnv({ HAFA_GAMES_STAGE: '720' }).stage, '720')
@@ -157,6 +215,19 @@ test('a server draws nothing unless it is told how high, and that is 1080 or 720
 
 // What a household does, with the real Chrome of this Mac. The tests on Linux have neither Chrome there nor Metal.
 const hasChrome = (() => { try { accessSync(CHROME); return process.platform === 'darwin' } catch { return false } })()
+test('when the server is killed, its Chrome ends too, and the next start takes the profile', { skip: !hasChrome, timeout: 50_000 }, async t => {
+  const script = `import { launchStageChrome } from ${JSON.stringify(new URL('./stage-chrome.mjs', import.meta.url).href)}
+    const { child } = await launchStageChrome({ renders: false }); console.log(child.pid); setInterval(() => {}, 1000)`
+  const server = spawn(process.execPath, ['--input-type=module', '-e', script], { stdio: ['ignore', 'pipe', 'inherit'] })
+  const chrome = Number(await new Promise(resolve => server.stdout.once('data', resolve)))
+  t.after(() => { try { process.kill(chrome, 'SIGKILL') } catch {} })
+  const mine = () => readdirSync(tmpdir()).find(name => name.startsWith(`hafa-stage-${server.pid}-`))
+  await until(() => mine() && existsSync(join(tmpdir(), mine(), 'Default')), 'the profile')
+  server.kill('SIGKILL')
+  await until(() => { try { process.kill(chrome, 0); return false } catch { return true } }, 'the end of its Chrome')
+  assert.ok(mine())
+  await until(() => { void sweepStageProfiles(); return !mine() }, 'the profile to go')
+})
 test('opened on a phone, the real painter draws its first picture, and is gone with the game', { skip: !hasChrome, timeout: 50_000 }, async t => {
   const lines = [], pids = []
   const house = await startTvServer({ moduleDirs: [MODULES_DIR], config: { stage: '720' }, report: line => lines.push(line), options: { showOptions: { onProcess: pid => pids.push(pid) } } })

@@ -363,6 +363,51 @@ test('MSE catch-up holds at 1x, protects the floor, and raises the target after 
   controller.close()
 })
 
+test('for a game the video goes no further behind than it may, and comes nearer soon', () => {
+  let now = 0
+  const controller = catchUp.create({}, { target: 150, pace: 2, floor: 60, slack: 35, most: 300, calm: 4000 },
+    { now: () => now, setTimeout: () => 1, clearTimeout() {} })
+  const target = () => controller.status().at(-1)[0]
+  controller.observe(150)
+  for (const expected of [200, 300, 300, 300]) {
+    controller.waiting()
+    controller.playing()
+    assert.equal(target(), expected)
+  }
+  now = 3990
+  controller.observe(300)
+  assert.equal(target(), 300)
+  for (const expected of [200, 150, 150]) {
+    now += 4000
+    controller.observe(150)
+    assert.equal(target(), expected)
+  }
+  controller.close()
+})
+
+test('a picture keeps its moment of the game on its way to the TV, and the video goes on behind a hole once it has enough', () => {
+  let ranges = [[0, 0]]
+  const video = { currentTime: 0, seeking: false }
+  const fixture = mediaFixture(video, {
+    buffered: { get length() { return ranges.length }, start: i => ranges[i][0], end: i => ranges[i][1] }, appendBuffer() {}, remove() {},
+  }, { fps: 60, behind: 150, floor: 60, pace: 2, start: 30, jump: 'on', steer: 'off', duration: 'live', group: 1, catch: 'rate' })
+  const { media, pipeline, packets, picture, init, update } = fixture
+  const data = { readyState: 'open', bufferedAmount: 0, send: packet => packets.push(packet) }
+  assert.ok(media.send(data, 1, 1, picture, init, 0x42002a, [70_000, 1234.56]))
+  assert.deepEqual(Array.from(media.pieceHeader(packets[0]).moment), [70_000, 1234.56])
+  for (const packet of packets) pipeline.part(packet)
+  update()
+  ranges = [[0, 1 / 60]]
+  assert.deepEqual(Array.from(pipeline.timing(0.001, 0, null, true).moment), [70_000, 1234.56])
+  ranges = [[0, 1 / 60], [0.5, 0.6]]
+  update()
+  assert.equal(video.currentTime, 0)
+  ranges = [[0, 1 / 60], [0.5, 0.66]]
+  update()
+  assert.equal(video.currentTime, 0.5)
+  pipeline.close()
+})
+
 test('MSE motion meter separates real stalls from stepped media time and a one-second frame counter', () => {
   const meter = catchUp.meter()
   const quality = at => ({ totalVideoFrames: 60 * Math.floor(at / 1000), droppedVideoFrames: 0 })

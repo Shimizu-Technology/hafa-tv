@@ -74,7 +74,7 @@ function makeSigner(originStr = ORIGIN.origin) {
   }
 }
 
-function makeHarness({ allowedPeer = peer => peer.startsWith('192.0.2.') && peer !== '192.0.2.1', packs = content.packs, howToMs, readPhoto, screenPhoto, played, report } = {}) {
+function makeHarness({ allowedPeer = peer => peer.startsWith('192.0.2.') && peer !== '192.0.2.1', packs = content.packs, howToMs, readPhoto, screenPhoto, played, report, show } = {}) {
   let time = 10_000
   const random = mulberry32(42)
   const sentToDaemon = []
@@ -95,6 +95,7 @@ function makeHarness({ allowedPeer = peer => peer.startsWith('192.0.2.') && peer
     hub: { ...hub, ...(screenPhoto && { screenPhoto }), ...(played && { getRoom: () => { const room = hub.getRoom(); return room && { ...room, getState: () => ({ ...room.getState(), ...played() }) } } }) },
     ...(report && { report }),
     readPhoto,
+    show,
     getOrigin: () => ORIGIN,
     allowedPeer,
     assets: makeAssets(),
@@ -440,6 +441,38 @@ test('how a game went: four numbers from the signed-in TV make one line, and nob
   played = {}
   // It never ends anything.
   assert.equal((await h.call(`/stream/${streamKey}`)).status, 200)
+})
+
+test('the video of a game: only the signed-in TV gets its offer, answers it and says how it goes, and a server that draws none says so', async () => {
+  const heard = []
+  const show = { offer: () => ({ n: 1, sdp: 'an offer' }), answer: (body, tv) => { heard.push(['answer', body, tv]); return body?.n === 1 }, said: body => { heard.push(['said', body]); return body?.round === 1 } }
+  const h = makeHarness({ show })
+  const post = async (what, key, body, opts = {}) => (await h.call(`/video/${key}/${what}`, { method: 'POST', body, ...opts })).status
+  assert.equal((await h.call(`/video/${'a'.repeat(32)}/offer`)).status, 404) // No TV.
+  const { streamKey } = await h.openAndActivate(ATTEMPT_1)
+  const offer = await h.call(`/video/${streamKey}/offer`)
+  assert.deepEqual([offer.status, offer.data], [200, { n: 1, sdp: 'an offer' }])
+  for (const [key, opts] of [['b'.repeat(32), {}], [streamKey, { peer: OTHER_IP }], [streamKey, { headers: { 'sec-fetch-site': 'cross-site' } }]]) assert.equal((await h.call(`/video/${key}/offer`, opts)).status, 404)
+  for (const what of ['answer', 'said']) {
+    const body = { n: 1, round: 1 }
+    assert.equal(await post(what, 'b'.repeat(32), body), 404)
+    assert.equal(await post(what, streamKey, body, { peer: OTHER_IP }), 404)
+    assert.equal(await post(what, streamKey, body, { origin: 'https://other.example.test' }), 404)
+    assert.equal((await h.call(`/video/${streamKey}/${what}`)).status, 404)
+  }
+  assert.deepEqual(heard, [])
+  assert.equal(await post('answer', streamKey, { n: 1, sdp: 'mine' }), 200)
+  assert.equal(await post('said', streamKey, { round: 1, delay: 200 }), 200)
+  assert.deepEqual(heard, [['answer', { n: 1, sdp: 'mine' }, TV_IP], ['said', { round: 1, delay: 200 }]])
+  assert.equal(await post('answer', streamKey, { n: 2 }), 404)
+  assert.equal(await post('said', streamKey, { round: 1, word: 'x'.repeat(200) }), 404)
+  assert.equal((await h.call('/')).headers['content-security-policy'].includes('media-src blob:'), true)
+  assert.equal((await h.call(`/stream/${streamKey}`)).status, 200) // None of it ends anything.
+
+  const without = makeHarness(), { streamKey: key } = await without.openAndActivate(ATTEMPT_1)
+  assert.deepEqual((await without.call(`/video/${key}/offer`)).data, { off: true })
+  for (const what of ['answer', 'said']) assert.equal((await without.call(`/video/${key}/${what}`, { method: 'POST', body: { n: 1, round: 1 } })).status, 404)
+  assert.equal((await without.call('/')).headers['content-security-policy'].includes('media-src'), false)
 })
 
 const begins = (h, opts = {}) => h.call('/begin', { method: 'POST', body: null, ...opts })

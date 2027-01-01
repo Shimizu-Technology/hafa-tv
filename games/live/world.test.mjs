@@ -591,6 +591,34 @@ test('the page that draws for the TV\'s video gets what the TV gets, also while 
   assert.equal(p.state().game.state.step, 'play')
 })
 
+test('what the TV says of its video reaches the game: the delay, and that nobody can see it, for the round that is on and never for long', () => {
+  const heard = []
+  let say = null
+  const show = { watching: () => false, picture() {}, onWatcher() {}, published() {}, onTv: run => { say = run } }
+  const p = party({ show, rules: { late: (world, ms, isBlind) => heard.push([ms, isBlind]) } }), round = p.stage()
+  const now = () => { p.pass(40); return heard.at(-1) }
+  assert.deepEqual(now(), [0, false])
+  say({ round, word: 'shown' })
+  say({ round, delay: 250 })
+  assert.deepEqual(now(), [250, false])
+  say({ round: round + 1, delay: 90 })
+  say({ round, delay: 9_999 })
+  assert.deepEqual(now(), [400, false])
+  say({ round, still: true })
+  assert.deepEqual(now(), [400, true])
+  say({ round, still: false })
+  assert.deepEqual(now(), [400, true]) // They have to find their way again.
+  p.pass(600)
+  assert.deepEqual(now(), [400, false])
+  say({ round, still: true })
+  p.pass(2_100)
+  assert.deepEqual(now(), [400, false]) // A TV that says it once and no more doesn't make anybody safe for ever.
+  say({ round, word: 'gone' })
+  assert.deepEqual(now(), [0, true])
+  p.pass(1_100)
+  assert.deepEqual(now(), [0, false])
+})
+
 test('a TV behind by 2 s is cut off, the round waits for it, and it starts again from the scene', () => {
   const p = party()
   p.say(0)

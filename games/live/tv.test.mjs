@@ -305,6 +305,150 @@ test('a picture that stands still for too long is given up: it asks for a fresh 
   assert.equal(s.behind.length, 1)
 })
 
+test('with a video on the screen every frame, cue, view and the next round wait until their picture is on it, and without one nothing waits', () => {
+  let glass = null
+  const cues = [], views = []
+  const s = screen({ panel: { glass: () => glass, intent: codes => cues.push(codes[0]) } })
+  const view = (round, name) => { s.player.round(round); s.player.when(() => views.push(name)) }
+  const last = () => s.frames.at(-1)
+  view(1, 'run')
+  s.player.scene(scene(1, 0))
+  s.paint()
+  assert.deepEqual(views, ['run']) // No video yet.
+  glass = [1, 0]
+  for (let t = 1; t <= 30; t++) s.player.frame(at(1, t))
+  s.player.intent({ r: 1, t: 12, i: [3, 0] })
+  s.wait(1_000) // However long it takes.
+  s.paint()
+  assert.equal(last(), 0)
+  glass = [1, 10.5]
+  s.paint()
+  assert.equal(last(), 10)
+  assert.equal(s.picture(), 10.5)
+  assert.deepEqual(cues, [])
+  glass = [1, 11.4]
+  s.paint()
+  assert.deepEqual(cues, [3])
+
+  // The round is over on the Mac, and the video still shows its end.
+  view(2, 'result')
+  s.player.scene(scene(2, 0))
+  s.player.frame(at(2, 1))
+  for (const step of [20, 29.5, 30]) {
+    glass = [1, step]
+    s.paint()
+    assert.equal(last(), Math.floor(step))
+    assert.deepEqual(views, ['run'])
+  }
+  glass = [2, 0.5]
+  s.paint()
+  assert.deepEqual(views, ['run', 'result'])
+  s.paint()
+  assert.equal(s.scenes.length, 2)
+
+  // The video is lost while the next round waits for it: it comes at once, and its frames by the clock again.
+  view(3, 'again')
+  s.player.scene(scene(3, 0))
+  s.paint()
+  assert.deepEqual(views, ['run', 'result'])
+  glass = null
+  s.paint()
+  s.paint()
+  assert.deepEqual(views, ['run', 'result', 'again'])
+  for (let t = 1; t <= 20; t++) { s.wait(STEP / 2); s.player.frame(at(3, t)); s.paint(STEP / 2) }
+  assert.ok(last() >= 15 && last() < 100, last())
+  assert.deepEqual(s.broke, [])
+})
+
+// The video of a game on the TV, with a made-up line and decoder, and a clock moved by hand.
+function showTv() {
+  let time = 0, tick = null, picture = null
+  const said = [], changes = [], closed = []
+  const node = () => ({ style: {}, setAttribute() {}, addEventListener(name, run) { this[name] = run } })
+  const made = [], lines = []
+  const window = { HafaStageMedia: { open: () => ({ part() {}, close: () => closed.push('player'), timing: () => picture, state: () => null }) } }
+  class Line {
+    constructor() { lines.push(this); this.iceGatheringState = 'complete'; this.localDescription = { sdp: 'mine' } }
+    async setRemoteDescription() {}
+    async createAnswer() { return {} }
+    async setLocalDescription() {}
+    close() { closed.push('line') }
+  }
+  new Function('window', 'document', 'performance', 'RTCPeerConnection', 'setInterval', 'clearInterval', 'setTimeout', 'clearTimeout',
+    readFileSync(new URL('../stage/show-tv.js', import.meta.url), 'utf8'))(window, { createElement: () => { const one = node(); made.push(one); return one } },
+    { now: () => time }, Line, run => { tick = run; return 1 }, () => {}, () => 1, () => {})
+  const children = []
+  const parent = { get firstChild() { return children[0] }, insertBefore(one, before) { children.splice(Math.max(0, children.indexOf(before)), 0, one); one.parentNode = parent }, removeChild(one) { children.splice(children.indexOf(one), 1) } }
+  const video = window.HafaShowTv.open(parent, {
+    ask: async (path, body) => { if (body && path === 'said') said.push(body); return path === 'offer' ? { n: 1, sdp: 'theirs' } : {} },
+    delay: () => 250, changed: yes => changes.push(yes),
+  })
+  return {
+    video, said, changes, closed, children, lines,
+    async connect() {
+      await delay(0)
+      const channel = label => ({ label, readyState: 'open', close() {} })
+      for (const label of ['stage', 'video']) lines.at(-1).ondatachannel({ channel: channel(label) })
+      made[0].playing()
+    },
+    // The video goes on for this long, or stands still.
+    pass(ms, moment = null) {
+      for (const end = time + ms; time < end;) {
+        time += 50
+        if (moment) picture = { id: (picture?.id ?? 0) + 3, moment: typeof moment === 'function' ? moment() : moment }
+        tick()
+      }
+    },
+  }
+}
+
+test('the video takes the screen with a run\'s first picture, says its delay, and gives it back once after a second without a new one', async () => {
+  const s = showTv()
+  assert.equal(s.children.length, 2) // The video, and what's over it until it is shown.
+  await s.connect()
+  s.pass(500, [1, 0])
+  s.video.take(2)
+  assert.equal(s.video.glass(), null) // It hadn't come evenly for long enough.
+  assert.deepEqual(s.said, [{ round: 2, word: 'none' }])
+  s.pass(1_000, [3, 0])
+  s.video.take(4)
+  s.pass(200, [3, 0])
+  assert.deepEqual([s.video.glass(), s.video.isShown()], [[3, 0], false])
+  s.pass(50, [4, 1])
+  s.video.glass()
+  assert.deepEqual([s.video.isShown(), s.changes, s.children[1].style.display], [true, [true], 'none'])
+  s.said.length = 0
+  s.pass(3_000, [4, 2])
+  assert.ok(s.said.length >= 2 && s.said.every(one => one.round === 4 && one.delay === 250), JSON.stringify(s.said))
+  s.said.length = 0
+  s.pass(900)
+  assert.deepEqual([s.said.filter(one => !('delay' in one)), s.video.isShown()], [[{ round: 4, still: true }], true])
+  s.pass(200)
+  assert.deepEqual([s.said.at(-1), s.video.isShown(), s.video.glass(), s.children[1].style.display], [{ round: 4, word: 'still' }, false, null, ''])
+  assert.deepEqual(s.closed, ['player', 'line'])
+  s.said.length = 0
+  s.pass(3_000)
+  assert.deepEqual([s.changes, s.said], [[true, false], []]) // Nothing more in this run.
+  s.video.close()
+  assert.equal(s.children.length, 0)
+})
+
+test('a short hold-up changes nothing but says so, and a run that ends goes back to the canvas without a word', async () => {
+  const s = showTv()
+  await s.connect()
+  s.pass(1_500, [1, 0])
+  s.video.take(2)
+  s.pass(100, [2, 0])
+  s.video.glass()
+  s.said.length = 0
+  s.pass(600)
+  s.pass(100, [2, 20])
+  assert.deepEqual(s.said.filter(one => 'still' in one), [{ round: 2, still: true }, { round: 2, still: false }])
+  s.video.leave()
+  assert.deepEqual([s.changes, s.video.glass()], [[true, false], null])
+  assert.ok(!s.said.some(one => 'word' in one))
+})
+
 test('without a panel the list is emptied and nobody asks for a fresh start, until a panel comes that has nothing to start from', () => {
   const s = screen()
   const panel = { scene: ({ floor }) => s.order.push('scene', floor), frame: ({ x }) => s.order.push(x), draw() {} }
@@ -478,7 +622,7 @@ test('sounds: a browser that says no is silent and nothing breaks', () => {
 })
 
 test('what the TV loads keeps to the old browser\'s language', () => {
-  for (const file of ['./tv.js', './sound.js', '../samples/dots/screen.js']) {
+  for (const file of ['./tv.js', './sound.js', '../samples/dots/screen.js', '../stage/show-tv.js', '../stage/media.js', '../stage/catch-up.js', '../stage/common.js']) {
     const code = readFileSync(new URL(file, import.meta.url), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|\s)\/\/.*$/gm, '')
     for (const word of [/=>/, /\b(let|const|class|async|await)\b/, /`/, /\?\./, /\?\?/, /\.\.\./, /\.(replaceAll|flat|at|matchAll)\(/, /\b(roundRect|inset)\b/]) {
       assert.ok(!word.test(code), `${file} has ${word}`)
