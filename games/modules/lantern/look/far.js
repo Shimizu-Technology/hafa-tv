@@ -1,4 +1,5 @@
 // What lies around the pier: islets with palms, boats at their moorings, a village on stilts with its lamps lit, and the tower at the end of it all.
+import { TOWER, lanternTower } from './tower.js'
 import { Group, Mesh } from './three.js'
 import { Mold, box, clamp, lump, mix, randomFrom, rgb, rod, shade, sheet, smooth, turned } from './mold.js'
 import { PAINT as C, bush } from './pier.js'
@@ -123,22 +124,6 @@ export function boat(kind, tones, random) {
   return m.pour()
 }
 
-// Real size at the end of the run, and drawn larger the further away it is, so the goal can always be seen.
-export function tower() {
-  const m = new Mold(), cream = rgb('#fff0d8'), red = C.indigo
-  m.add(sheet((u, v) => { const a = u * TAU, r = (1 - v), k = 1 + 0.18 * Math.sin(a * 3 + 1) + 0.10 * Math.sin(a * 5); return [Math.cos(a) * r * 15 * k, -2 + 6.6 * smooth(1.05, 0.25, r) + 0.7 * Math.sin(a * 4 + r * 6) * r, Math.sin(a) * r * 11 * k] }, 40, 12, { flip: true }), (p, n) => shade(ROCK2, n[1] > 0.72 ? GREEN2 : ROCK, clamp(0.3 + p[1] * 0.15)))
-  const wall = [[3.0, 3.4], [2.75, 5.0], [2.5, 8], [2.25, 11], [2.02, 14], [1.85, 17], [1.78, 19]]
-  m.add(turned(Array.from({ length: 33 }, (_, i) => { const t = i / 32 * 6, k = Math.min(5, Math.floor(t)), f = t - k; return [mix(wall[k][0], wall[k + 1][0], f), mix(wall[k][1], wall[k + 1][1], f)] }), 24), p => (p[1] > 7.4 && p[1] < 10.3) || (p[1] > 14 && p[1] < 16.6) ? red : cream)
-  m.add(turned([[1.8, 18.8], [2.5, 19.2], [2.6, 19.5], [1.6, 19.6]], 24), C.dark)
-  for (let i = 0; i < 10; i++) { const a = i / 10 * TAU; m.add(rod([[Math.cos(a) * 2.45, 19.5, Math.sin(a) * 2.45], [Math.cos(a) * 2.45, 20.4, Math.sin(a) * 2.45]], 0.06, 5, 1), C.dark) }
-  m.add(rod(Array.from({ length: 21 }, (_, i) => [Math.cos(i / 20 * TAU) * 2.45, 20.4, Math.sin(i / 20 * TAU) * 2.45]), 0.07, 5, 20), C.dark)
-  m.add(turned([[1.25, 19.6], [1.3, 20.8], [1.25, 22.0]], 16), [3.2, 1.9, 0.8])
-  m.add(turned([[1.75, 22.0], [1.5, 22.6], [0.85, 23.5], [0.22, 24.0], [0.2, 24.4], [0, 24.6]], 20), red)
-  for (const [x, z, s] of [[-6.5, 3, 1.2], [6.8, 2, 1.0], [-3.5, 6, 0.9], [9.5, -1, 0.8]]) { m.push(x, 3.4 - Math.abs(x) * 0.17, z, x, 0, 0, s); hut(m, randomFrom(7), {}); m.pop() }
-  for (const [x, z] of [[-9, 1], [4.5, 5], [-5, -3], [8, 4]]) { m.push(x, 2.3, z); palm(m, 6, 0.2, x, randomFrom(3 + x), 8); m.pop() }
-  return m.pour()
-}
-
 const roadAhead = (road, d) => road.roadAt(d)
 
 export class Far {
@@ -182,10 +167,10 @@ export class Far {
     wings.add(lump(0.085, 0.075, 0.34, { round: 8, tall: 6 }), C.cream)
     const gull = wings.pour()
     this.gulls = [[-6, 9.5, 60], [-8.2, 10.4, 63], [-4.4, 10.6, 65], [-10.5, 11.6, 68], [13, 7.6, 46], [15, 8.3, 49], [-22, 13, 80]].map(([x, y, z], i) => { const mesh = new Mesh(gull, material); mesh.userData = { x, y, z, i }; mesh.layers.enable(1); mesh.frustumCulled = false; this.group.add(mesh); return mesh })
-    this.tower = new Mesh(tower(), material)
+    this.tower = new Mesh(lanternTower(), material)
     this.tower.layers.enable(1); this.tower.frustumCulled = false
     this.group.add(this.tower)
-    this.goal = { x: roadAt(922), d: 922 }
+    this.goal = { x: roadAt(907) + TOWER.x, d: TOWER.d }
   }
   // `here` is how far along the run the eye is.
   move(time, here) {
@@ -199,8 +184,8 @@ export class Far {
       const { x, y, z, i } = one.userData, beat = Math.sin(time * (5.2 + i * 0.23) + i * 1.9) * (0.45 + 0.55 * Math.sin(time * 0.6 + i))
       one.position.set(roadAhead(this.road, here + z) + x + ((time * 0.8 + i) % 30) * 0.5, y + 0.5 * Math.sin(time * 0.7 + i), -(here + z)); one.scale.set(1.05 - 0.10 * Math.abs(beat), 0.35 + beat, 1); one.rotation.set(0.1, -0.9 + 0.15 * Math.sin(time * 0.4 + i), 0.16 * Math.sin(time * 0.5 + i * 2))
     }
-    const left = Math.max(30, this.goal.d - here), shown = Math.min(left, 235 + left * 0.10), size = mix(1, 2.05, smooth(60, 420, left))
-    this.tower.position.set(mix(this.goal.x, this.goal.x - 9, smooth(60, 300, left)), LEVEL + 0.4, -(here + shown)); this.tower.scale.setScalar(size)
+    const left = Math.max(30, this.goal.d - here), shown = Math.min(left, 235 + left * 0.10), size = TOWER.size * mix(1, 1.8, smooth(215, 460, left))
+    this.tower.position.set(this.goal.x + 26 * smooth(215, 520, left), LEVEL + 0.4, -(here + shown)); this.tower.scale.setScalar(size)
   }
   close() { for (const mesh of this.group.children) mesh.geometry.dispose() }
 }

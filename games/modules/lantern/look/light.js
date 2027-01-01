@@ -42,6 +42,9 @@ export const light = {
   uFill: { value: hex('#ffc79a').multiplyScalar(0.4) }, // From behind the eye, so that what we look at is never just a dark shape.
   uBolt: { value: new Vector4(0, 0.5, -1, 0) }, // Lightning: where from, how bright.
   uBend: { value: new Vector4(0, 0, 0, 0) }, // The road near the runner as a curve: x = a + b s + c s s, with s metres after w.
+  uKindle: { value: new Vector4(0, 0, 0, 0) }, // Lamps that wait are lit as far along the road as x, and y metres around the top of the tower.
+  uTop: { value: new Vector3(0, 0, -950) },
+  uWarn: { value: new Vector4(0, 0, 0, 0) }, // Red arrows on the boards before something solid in the runner's own lane: where across, how far ahead, how strong.
   uTower: { value: 0 }, // The shade of the wave over the boards.
 }
 
@@ -94,9 +97,15 @@ export function paint({ map = null, colors = true, color = '#ffffff', gloss = 0,
     Object.assign(shader.uniforms, light, own)
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', `#include <common>
-        varying vec3 vSpot; ${fx ? 'attribute vec2 aFx; varying float vGlow; uniform float uTime; uniform vec4 uWind;' : ''} ${vertexHead}`)
+        varying vec3 vSpot; ${fx ? 'attribute vec2 aFx; varying float vGlow, vKindle; uniform vec4 uKindle; uniform vec3 uTop; uniform float uTime; uniform vec4 uWind;' : ''} ${vertexHead}`)
       .replace('#include <project_vertex>', `
-        ${fx ? `vGlow = aFx.x;
+        ${fx ? `vGlow = aFx.x; vKindle = 1.0;
+        if ( aFx.x > 1.99 ) { // A lamp that waits, or the light of one on what stands near it: a little too bright as it catches, and then steady.
+          float code = floor( aFx.x * 0.5 ); vec3 spot = ( modelMatrix * vec4( transformed, 1.0 ) ).xyz;
+          float past = code < 2.5 ? ( uKindle.x + spot.z ) * 0.5 : -1.0, near = ( uKindle.y - distance( spot, uTop ) ) * 0.22;
+          float on = max( smoothstep( 0.0, 1.0, past ), smoothstep( 0.0, 1.0, near ) ) + 0.9 * max( exp( -( past - 1.0 ) * ( past - 1.0 ) * 1.6 ), exp( -( near - 1.0 ) * ( near - 1.0 ) * 1.6 ) );
+          vGlow = ( aFx.x - code * 2.0 ) * on; if ( code == 2.0 || code == 4.0 ) vKindle = mix( 0.055, 1.0, on );
+        }
         if ( aFx.y != 0.0 ) {
           vec3 at = ( modelMatrix * vec4( transformed, 1.0 ) ).xyz;
           float gust = sin( uTime * 1.7 + at.x * 0.55 + at.z * 0.32 ) + 0.55 * sin( uTime * 3.4 + at.x * 1.3 - at.z * 0.7 );
@@ -113,8 +122,8 @@ export function paint({ map = null, colors = true, color = '#ffffff', gloss = 0,
         #include <project_vertex>`)
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', `#include <common>
-        varying vec3 vSpot; uniform vec3 uGloss; uniform float uEmit; ${fx ? 'varying float vGlow;' : ''}
-        ${feet ? 'uniform vec4 uFeet[ 6 ];' : ''}
+        varying vec3 vSpot; uniform vec3 uGloss; uniform float uEmit; ${fx ? 'varying float vGlow, vKindle;' : ''}
+        ${feet ? 'uniform vec4 uFeet[ 6 ], uWarn;' : ''}
         ${SHADE}
         ${head}`)
       .replace('#include <lights_lambert_pars_fragment>', `#include <lights_lambert_pars_fragment>
@@ -126,7 +135,7 @@ export function paint({ map = null, colors = true, color = '#ffffff', gloss = 0,
       .replace('vec3 outgoingLight = reflectedLight.directDiffuse + reflectedLight.indirectDiffuse + totalEmissiveRadiance;', `
         vec3 wide = inverseTransformDirection( normal, viewMatrix );
         vec3 look = normalize( cameraPosition - vSpot );
-        vec3 flat3 = diffuseColor.rgb;
+        vec3 flat3 = diffuseColor.rgb${fx ? ' * vKindle' : ''};
         vec3 glowing = vec3( 0.0 );
         float gloss = uGloss.x, rimmed = uGloss.z, hidden = 1.0;
         ${body}
@@ -160,6 +169,11 @@ export function paint({ map = null, colors = true, color = '#ffffff', gloss = 0,
         ${fx ? 'lit += uLampColor * vGlow * 0.42;' : ''}
         ${feet ? `
         // Wet ground is darker and shows the sky and the lantern upside down, most of all in the puddles.
+        if ( uWarn.z > 0.0 ) {
+          float s = -vSpot.z - uBend.w, x = abs( vSpot.x - ( uBend.x + uBend.y * s + uBend.z * s * s ) - uWarn.x ), lane = smoothstep( 0.80, 0.74, x ) * smoothstep( uWarn.y - 7.5, uWarn.y - 1.5, s ) * step( s, uWarn.y );
+          float bar = smoothstep( 0.44, 0.52, abs( fract( ( s + x * 0.85 ) * 0.62 - uTime * 1.6 ) * 2.0 - 1.0 ) );
+          flat3 = mix( flat3, mix( vec3( 0.30, 0.02, 0.03 ), vec3( 0.95, 0.07, 0.05 ), bar ), lane * uWarn.z * 0.82 ); glowing += vec3( 0.50, 0.035, 0.02 ) * lane * bar * uWarn.z;
+        }
         float pool = uWet * ( 0.45 + 0.55 * smoothstep( 0.0, 0.5, sin( vSpot.x * 1.9 + sin( vSpot.z * 0.83 ) * 1.4 ) * sin( vSpot.z * 0.61 + sin( vSpot.x * 1.3 ) ) + 0.12 ) );
         flat3 *= 1.0 - 0.42 * uWet;
         vec3 back = reflect( -look, normalize( wide + vec3( 0.03 * sin( vSpot.z * 9.0 + vSpot.x * 5.0 + uTime * 3.0 ), 0.0, 0.04 * sin( vSpot.x * 11.0 - vSpot.z * 6.0 + uTime * 4.0 ) ) * uWet ) );

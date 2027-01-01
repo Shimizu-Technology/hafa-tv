@@ -26,5 +26,5 @@ test('three.js is the one fixed version and nothing in the folder asks the net f
   const read = name => readFileSync(new URL(name, import.meta.url), 'utf8')
   assert.match(read('./three.js'), /188/)
   assert.match(read('./LICENSE.three.txt'), /MIT/)
-  for (const name of ['painter', 'pier', 'pip', 'sky', 'sea', 'far', 'things', 'folk', 'fx', 'light', 'picture', 'mood', 'storm', 'wave', 'weather']) assert.doesNotMatch(read(`./${name}.js`), /https?:|fetch\(|import\(/)
+  for (const name of ['painter', 'pier', 'pip', 'sky', 'sea', 'far', 'things', 'folk', 'fx', 'light', 'picture', 'mood', 'storm', 'wave', 'weather', 'tower', 'finish']) assert.doesNotMatch(read(`./${name}.js`), /https?:|fetch\(|import\(/)
 })

@@ -65,7 +65,7 @@ export function hangLantern(m, kind, tone, size, sway) {
       return glowing.map((one, i) => one * rib * core * [1, 0.95, 0.85][i])
     }, { ...o, glow: 0.8 })
     m.add(turned([[0.0, -0.40 * s], [0.06 * s, -0.39 * s], [0.055 * s, -0.365 * s]], 10), C.dark, o)
-    m.add(rod([[0, -0.40 * s, 0], [0, -0.55 * s, 0]], t => (0.018 - t * 0.006) * s, 6, 2), C.coral, { sway: sway * 1.4 })
+    m.add(rod([[0, -0.40 * s, 0], [0, -0.55 * s, 0]], t => (0.018 - t * 0.006) * s, 6, 2), C.gold, { sway: sway * 1.4 })
   } else {
     m.add(rod([[0, 0, 0], [0, -0.07 * s, 0]], 0.010 * s, 5, 1), C.dark, o)
     m.add(turned([[0.155, -0.165], [0.165, -0.150], [0.10, -0.095], [0.035, -0.065], [0.0, -0.06]].map(([r, y]) => [r * s, y * s]), 8), C.dark, o)
@@ -118,6 +118,7 @@ export class Pier {
     }
     for (let d = Math.max(0, this.from) + 9; d < this.to - 4; d += random.between(10.5, 19)) this.strings.push(d)
   }
+  get garland() { return [[C.lamp], [C.lamp, C.rose], [C.lamp, C.rose, C.teal], [C.rose, C.lamp, C.gold], [C.lamp, C.teal]] }
   isStall(d, side, room = 0) { return this.stalls.some(one => one.side === side && Math.abs(one.d - d) < one.long / 2 + room) }
 
   glowAt(x, y, z) {
@@ -262,7 +263,7 @@ export class Pier {
   // Lanterns on a rope from side to side, or a row of little flags.
   string(d, random) {
     const high = random.between(3.5, 4.0), flags = random() < 0.34, n = flags ? 11 : random.pick([5, 6, 7]), skew = random.between(-1.4, 1.4)
-    const tones = random.pick([[C.lamp], [C.lamp, C.coral], [C.lamp, C.rose, C.teal], [C.coral, C.lamp, C.gold], [C.lamp, C.teal]])
+    const tones = random.pick(this.garland)
     this.on(d, 0, 0, m => {
       const at = t => [mix(-3.15, 3.15, t), high - 0.62 * 4 * t * (1 - t), skew * (t - 0.5) * 2]
       for (const t of [0, 1]) { // Two poles with a lean outward.

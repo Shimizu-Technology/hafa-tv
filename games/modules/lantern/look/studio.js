@@ -91,11 +91,11 @@ window.pose = async ({ width, height, columns, cells, grey = 0 }) => {
 }
 
 // --- The pier, drawn by the painter itself from pretend data.
-let show = null, showed = 0
+let show = null, showed = 0, rested = false
 const shown = { play: { step: 'play', stageNumber: 1, courseLength: 907, people: 1, pace: 'standard' } }
 let asked = {}
 window.open2 = options => {
-  asked = { people: options.people ?? 1 }
+  asked = { people: options.people ?? 1 }; rested = false
   show?.close(); set = null; stage.replaceChildren()
   show = create(stage, options); showed = options.from ?? 0
   show.view({ ...shown.play, people: options.people ?? 1 })
@@ -106,10 +106,11 @@ const jpeg = (type, quality) => show.stage.canvas.toDataURL(type, quality).split
 // `end: [when, delivered]` lets the run stop there, with the lantern delivered or out.
 window.until = (ms, options = {}) => { runTo(ms, options); return jpeg(options.type ?? 'image/png', 0.96) }
 const runTo = (ms, { clean = false, people = 1, only = null, quiet = 40, end = null } = {}) => {
+  if (tape) end = [tape.end, null]
   while (showed < ms - 0.01) {
     const next = Math.min(ms, showed + 1000 / 60)
     if (end && next >= end[0]) {
-      if (showed < end[0]) show.view({ ...shown.play, step: 'rest', result: { runners: [{ delivered: end[1], health: 1, score: 1840, distance: 150, streak: 6, sparks: 2, endedAt: end[0] }] } })
+      if (showed < end[0]) show.view({ ...shown.play, step: 'rest', result: tape?.result ?? { runners: [{ delivered: end[1], health: 1, score: 1840, distance: 150, streak: 6, sparks: 2, endedAt: end[0] }] } })
       show.stage.skip = ms - next > quiet
       show.draw({ ...pictureAt(end[0], next, { clean, people }), isStill: true })
       showed = next
@@ -141,15 +142,21 @@ window.film = async (from, pictures, options) => {
   const url = await new Promise(resolve => { const reader = new FileReader(); reader.onload = () => resolve(reader.result); reader.readAsDataURL(new Blob(list)) })
   return url.slice(url.indexOf(',') + 1)
 }
+// One picture of a timed stretch, over the end of the run as well.
+const timed = ms => {
+  const over = tape && ms >= tape.end, codes = over ? [] : intentsBetween(ms - 1000 / 60, ms)
+  if (codes.length) show.intent(codes, ms, [0])
+  if (over && !rested) show.view({ ...shown.play, people: asked.people, step: 'rest', result: tape.result })
+  rested = over
+  show.draw(over ? { ...pictureAt(tape.end, ms, asked), isStill: true } : pictureAt(ms, ms, asked))
+}
 // How long whole pictures take: one pixel is read back after each, so the graphics chip has finished it.
 window.time = (from, to) => {
   const list = [], gl = show.stage.picture.renderer.getContext(), one = new Uint8Array(4)
   show.stage.skip = false
   for (let ms = from; ms < to; ms += 1000 / 60) {
-    const codes = intentsBetween(ms - 1000 / 60, ms)
-    if (codes.length) show.intent(codes, ms, [0])
     const began = performance.now()
-    show.draw(pictureAt(ms, ms, asked)); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, one)
+    timed(ms); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, one)
     list.push(performance.now() - began)
   }
   showed = to
@@ -160,7 +167,7 @@ window.time = (from, to) => {
 window.flow = (from, to) => {
   const gl = show.stage.picture.renderer.getContext(), one = new Uint8Array(4), began = performance.now()
   let n = 0
-  for (let ms = from; ms < to; ms += 1000 / 60, n++) show.draw(pictureAt(ms, ms, asked))
+  for (let ms = from; ms < to; ms += 1000 / 60, n++) timed(ms)
   gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, one)
   showed = to
   return +((performance.now() - began) / n).toFixed(2)

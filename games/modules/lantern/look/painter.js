@@ -11,6 +11,8 @@ import { Sea } from './sea.js'
 import { Sky } from './sky.js'
 import { Things } from './things.js'
 import { Wall, town } from './storm.js'
+import { Climb, bay, topOf } from './tower.js'
+import { Finish } from './finish.js'
 import { Wave } from './wave.js'
 import { Weather } from './weather.js'
 import { light, paint } from './light.js'
@@ -34,8 +36,8 @@ export function create(host, options = {}) {
   const gl = picture.renderer, scene = new Scene(), camera = new PerspectiveCamera(60, 1, 0.15, 3000)
   const grain = woodGrain()
   const wood = paint({ map: grain, fx: true, rim: 0.9, key: 'wood' }), boards = paint({ map: grain, fx: true, feet: true, rim: 0, key: 'boards' })
-  const grounds = [new Pier(World), new Pier(World, { from: PLACES.grove, to: PLACES.storm - 3, seed: 12 }), new Wall(World), new Pier(World, { from: PLACES.tower, to: PLACES.goal + 50, seed: 13 })], hills = town(World)
-  const far = new Far(World, wood, { more: hills.molds }), sky = new Sky(), things = new Things(wood), wave = new Wave(), weather = new Weather({ steady: options.steady })
+  const grounds = [new Pier(World), new Pier(World, { from: PLACES.grove, to: PLACES.storm - 3, seed: 12 }), new Wall(World), new Climb(World)], hills = town(World), around = bay(World), finish = new Finish(topOf(World), { steady: options.steady })
+  const far = new Far(World, wood, { more: [...hills.molds, ...around.molds] }), sky = new Sky(), things = new Things(wood), wave = new Wave(), weather = new Weather({ steady: options.steady })
   const chunks = grounds.flatMap(one => [...one.molds.values()]).flatMap(({ mold, deck, from }) => [[mold, wood], [deck, boards]].filter(([one]) => !one.empty).map(([one, material]) => {
     const mesh = new Mesh(one.pour(), material)
     mesh.castShadow = material === wood; mesh.receiveShadow = true
@@ -44,7 +46,7 @@ export function create(host, options = {}) {
     scene.add(mesh)
     return mesh
   }))
-  const sea = new Sea({ shores: [...far.shores, ...hills.shores], posts: grounds.flatMap(one => one.posts), width, height })
+  const sea = new Sea({ shores: [...far.shores, ...hills.shores, ...around.shores], posts: grounds.flatMap(one => one.posts), width, height })
   sky.mesh.layers.enable(1)
   const sun = new DirectionalLight('#ffffff', 1)
   sun.castShadow = true; sun.layers.enable(1)
@@ -52,8 +54,9 @@ export function create(host, options = {}) {
   Object.assign(sun.shadow.camera, { left: -27, right: 27, top: 11, bottom: -9, near: 1, far: 90 })
   const bits = new Bits(), body = makeBody()
   const runners = [0, 1].map(which => { const pip = new Pip(which, body), ribbon = new Ribbon(which ? '#4fe0d2' : '#ff9a3c'), place = new Group(); place.add(pip.group); place.visible = false; scene.add(place, ribbon.mesh); return { pip, ribbon, place, last: null, speed: 12, arms: 0 } })
-  scene.add(sky.mesh, sea.mesh, far.group, things.group, wave.group, weather.rain, bits.mesh, sun, sun.target)
+  scene.add(sky.mesh, sea.mesh, far.group, things.group, wave.group, weather.rain, finish.group, bits.mesh, sun, sun.target)
   grounds.forEach(one => one.molds.clear()); far.molds.length = 0
+  light.uTop.value.set(...topOf(World)); const plaza = new Vector3(World.roadAt(913), World.grade(913), -913)
   const origin = new Vector3(), v = new Vector3(), sunAt = new Vector3(), snap = new Matrix4()
   const stats = { loadMs: 0, frames: 0, calls: 0, triangles: 0 }
   let clock = 0, lastAt = null, first = true
@@ -90,6 +93,7 @@ export function create(host, options = {}) {
     if (first) { first = false; stats.loadMs = Math.round(performance.now() - began) }
   }
 
+  const isRunning = (frame, runner) => !frame.ended && !frame.title && runner.out === null
   function step(view, index, frame, dt) {
     const runner = runners[index], { pip, place } = runner, { pose } = view, here = view.distance
     place.position.set(0, 0, 0); place.updateMatrixWorld() // Pip moves in the runner's own frame; render() puts it into the world.
@@ -104,11 +108,14 @@ export function create(host, options = {}) {
     const arms = view.actor?.pose && view.actor.pose.code === 5 && frame.at < view.actor.pose.until || clock < runner.arms
     const over = frame.ended || view.runnerData?.[7]
     const mood = frame.title ? 'ready' : over ? (frame.delivered && !view.actor?.ended ? 'delivered' : 'lost') : 'run'
-    const bright = mood === 'lost' ? 0.12 : 0.8 + 0.35 * view.lightMood + 0.9 * Math.max(0, 1 - (clock - (runner.flash ?? -9)) / 1.2) + (view.hud.armed ? 0.25 : 0)
+    if (mood === 'lost') runner.out ??= clock; else runner.out = null
+    const ember = runner.out === null ? 0 : 0.55 * smooth(1.7, 3.3, clock - runner.out) // What the fireflies bring back.
+    const bright = mood === 'lost' ? 0.06 + ember * (1 + 0.12 * Math.sin(clock * 9)) : 0.8 + 0.35 * view.lightMood + 0.9 * Math.max(0, 1 - (clock - (runner.flash ?? -9)) / 1.2) + (view.hud.armed ? 0.25 : 0)
     const fresh = pip.mood === null
     weather.step(index, here, clock); wave.step(index, view.wave, dt); setMood(here)
     pip.blow = mood.storm
-    pip.update({ x: pose.x, deck: pose.deck, hop: pose.hop, speed: mood === 'run' ? Math.max(4, runner.speed) : 0, tuck: clamp(pose.dip / 0.29), knock: pose.knock, arms: arms && mood === 'run', mood, bright, face: options.face }, dt)
+    pip.lantern.group.visible = mood !== 'delivered'
+    pip.update({ x: pose.x, deck: pose.deck, hop: pose.hop, speed: mood === 'run' ? Math.max(4, runner.speed) : 0, tuck: clamp(pose.dip / 0.29), knock: pose.knock, arms: arms && mood === 'run', mood, bright, face: options.face ?? (ember > 0.3 ? 'wonder' : undefined) }, dt)
     if (fresh && mood !== 'run') { pip.snapLook = true; pip.update({ x: pose.x, deck: pose.deck, hop: 0, speed: 0, tuck: 0, knock: 9e3, mood, bright }, 1 / 60) }
     for (const what of pip.events) {
       const foot = pip.feet[what === 'stepR' ? 1 : 0]
@@ -132,24 +139,36 @@ export function create(host, options = {}) {
     place.position.copy(at)
     // At the finish the camera goes round Pip on the same path, but far enough away to show the whole dance.
     const show = frame.ended && frame.delivered && !view.actor?.ended ? smooth(0, 1250, frame.at - frame.endAt) : 0
-    camera.position.set(at.x + mix(cam.x, Math.min(cam.x, 1.75), show), at.y + mix(cam.y, 1.75, show), at.z - cam.z * (1 + 0.75 * show))
-    camera.rotation.set(-cam.pitch - 0.13 * show, -cam.yaw, -(cam.roll ?? 0), 'YXZ')
+    const since = frame.ended ? (frame.at - frame.endAt) / 1000 : null, rise = show * smooth(0.9, 7, since ?? 0) // Later it draws back slowly, and the bay comes in.
+    camera.position.set(at.x + mix(cam.x, Math.min(cam.x, 1.50), show) + 0.5 * rise, at.y + mix(cam.y, 1.22, show) + 0.70 * rise, at.z - cam.z * (1 + 0.22 * show) + 1.5 * rise)
+    camera.rotation.set(mix(-cam.pitch, 0.19, show) - 0.05 * rise, mix(-cam.yaw, 0.70, show), -(cam.roll ?? 0), 'YXZ')
+    // A lantern that went out: the eye comes close and stays low, beside Pip, and whatever was hit gets out of the way.
+    const sad = runner.out === null || runner.out === undefined ? 0 : smooth(0.25, 1.5, clock - runner.out)
+    if (sad > 0) {
+      const aside = people > 1 ? 0.75 : 1.15, turn = Math.atan2(aside, 3.0) + (people > 1 ? 0.02 : 0.20)
+      camera.position.set(mix(camera.position.x, at.x + view.pose.x + aside, sad), mix(camera.position.y, at.y + view.pose.deck + 1.02, sad), mix(camera.position.z, at.z + 3.0, sad))
+      camera.rotation.set(mix(camera.rotation.x, 0.02, sad), mix(camera.rotation.y, turn, sad), 0, 'YXZ')
+    }
     const part = Math.floor(width / people)
     camera.fov = cam.fov * 180 / Math.PI; camera.aspect = part / height; camera.updateProjectionMatrix(); camera.updateMatrixWorld()
     const here = view.distance
     setMood(here)
     picture.last.uniforms.uGlowing.value = mood.glow; picture.last.uniforms.uShaft.value = mood.shaft
     weather.show(index, camera.position, v.set(0, 0, -runner.speed), clock, smooth(PLACES.storm - 6, PLACES.storm + 30, here) * (1 - smooth(PLACES.tower - 40, PLACES.tower + 10, here)))
-    wave.show(index, World, here, clock, mood.storm)
+    wave.show(index, World, here, clock, mood.storm); wave.group.visible = wave.group.visible && here > PLACES.storm - 70 && here < PLACES.tower + 20
     light.uTower.value = mood.storm * clamp((view.wave.depth ?? view.wave.rise) * (1 - view.wave.pushback / 5.4))
     const b0 = World.roadAt(here), b1 = World.roadAt(here + 14), b2 = World.roadAt(here + 28); light.uBend.value.set(b0, (4 * b1 - 3 * b0 - b2) / 28, (b2 - 2 * b1 + b0) / 392, here)
     for (const mesh of chunks) mesh.visible = mesh.userData.from < here + 175 && mesh.userData.from + 30 > here - 8
     far.move(clock, here)
-    things.show(view.obstacles, view.pickups, at, clock, v.copy(pip.lampAt).add(at).clone(), view.pose.x)
+    light.uKindle.value.x = here + (frame.ended ? 60 : 27); finish.show(index, runner.out === null ? since : clock - runner.out, frame.delivered && runner.out === null, v.copy(pip.lampAt).add(at), plaza, frame.delivered ? since : null)
+    const obstacles = sad > 0 ? view.obstacles.map(one => one.z < 3 && one.z > -6 ? { ...one, y: one.y - 5 * sad } : one) : view.obstacles
+    things.show(obstacles, view.pickups, at, clock, v.copy(pip.lampAt).add(at).clone(), view.pose.x)
     const lamp = light.uLamps.value[index]; lamp.set(lamp.x + at.x, lamp.y + at.y, lamp.z + at.z, lamp.w); if (people === 1) light.uLamps.value[1].set(0, -99, 0, 0)
     pip.feet.forEach((foot, k) => { const up = foot.y - view.pose.deck; light.uFeet.value[k].set(at.x + foot.x, at.y + view.pose.deck, at.z + foot.z, 0.15 + clamp(up) * 0.25) })
     light.uFeet.value[2].set(at.x + pip.waist.x, at.y + view.pose.deck, at.z + pip.waist.z, 0.42 + view.pose.hop * 0.12)
-    const close = view.obstacles.filter(one => one.kind !== 'open' && one.z > -1.5 && one.z < 30).slice(0, 3)
+    const ahead = isRunning(frame, runner) ? obstacles.find(one => (one.kind === 'wall' || one.kind === 'barrel') && one.state === 'approaching' && one.z > 0.3 && one.z < 17 && Math.abs(one.x - view.road.sample(one.z).x - view.pose.x) < 0.9) : null
+    light.uWarn.value.set(ahead ? ahead.x - view.road.sample(ahead.z).x : 0, ahead?.z ?? 0, ahead ? smooth(17, 11, ahead.z) : 0, 0)
+    const close = obstacles.filter(one => one.kind !== 'open' && one.z > -1.5 && one.z < 30).slice(0, 3)
     for (let k = 0; k < 3; k++) { const one = close[k]; one && one.kind !== 'boom' ? light.uFeet.value[3 + k].set(at.x + one.x, at.y + one.y, at.z - one.z, one.kind === 'wall' ? 0.85 : 0.55) : light.uFeet.value[3 + k].set(0, -99, 0, 0.1) }
     // The shadow window moves in whole steps of its own grain, so edges don't crawl.
     const eye = sun.shadow.camera, grainSize = 54 / 4096
@@ -199,7 +218,7 @@ export function create(host, options = {}) {
       canvas.removeEventListener('webglcontextlost', lost, false)
       valid = false
       for (const mesh of chunks) mesh.geometry.dispose()
-      for (const one of [far, sky, sea, things, wave, weather, bits, ...runners.map(one => one.ribbon)]) one.close()
+      for (const one of [far, sky, sea, things, wave, weather, finish, bits, ...runners.map(one => one.ribbon)]) one.close()
       for (const one of [wood, boards, grain, body, ...runners.map(one => one.pip.mesh.material)]) one.dispose()
       sun.dispose(); picture.close(); mount.remove(); void panel
     },

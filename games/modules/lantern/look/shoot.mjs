@@ -25,11 +25,11 @@ async function run({ page }, [job, ...rest]) {
   }
   if (job === 'film') { // from, to, out.mp4, options: every picture of a stretch, sixty a second. "mb": how big the file may get.
     const [from, to, out] = rest, options = JSON.parse(rest[3] ?? '{}'), all = Math.round((to - from) * 0.06), master = `${out}.h264`, file = openSync(master, 'w'), rate = (options.mb ?? 13) * 8e3 / (all / 60)
-    await page.run(`open2(${JSON.stringify(options)})`)
+    const began = Date.now(); await page.run(`open2(${JSON.stringify(options)})`)
     for (let i = 0; i < all; i += 120) writeSync(file, Buffer.from(await page.run(`film(${+from + (i + 1) * 1000 / 60}, ${Math.min(120, all - i)}, ${JSON.stringify({ ...options, last: i + 120 >= all })})`), 'base64'))
-    closeSync(file)
+    closeSync(file); const drawn = Date.now()
     execFileSync('ffmpeg', ['-v', 'error', '-y', '-r', '60', '-i', master, '-c:v', 'libx264', '-preset', 'faster', '-b:v', `${Math.round(rate)}k`, '-maxrate', `${Math.round(rate * 1.8)}k`, '-bufsize', `${Math.round(rate * 2)}k`, '-pix_fmt', 'yuv420p', '-movflags', '+faststart', out], { stdio: 'inherit' })
-    unlinkSync(master)
+    unlinkSync(master); console.log(`${all} pictures: drawn in ${drawn - began} ms, packed in ${Date.now() - drawn} ms`)
   }
   if (job === 'load') { // What the making costs, part by part, on a cold page.
     console.log(JSON.stringify(await page.run(`(async () => {
@@ -55,7 +55,7 @@ async function run({ page }, [job, ...rest]) {
   }
   if (job === 'places') { // What one picture costs with the chip kept busy, place by place.
     const o = JSON.parse(rest[0] ?? '{}')
-    for (const [name, from] of [['pier', 4000], ['grove', 20000], ['storm', 34200], ['wave', 38000], ['wave two lanes', 40000], ['after', 45000], ['tower', 54000]].filter(([name]) => !o.only || o.only.includes(name))) { // "only":["storm","wave"]
+    for (const [name, from] of [['pier', 4000], ['grove', 20000], ['storm', 34200], ['wave', 38000], ['wave two lanes', 40000], ['after', 45000], ['tower', 54000], ['gate', 58000], ['finish', 63000]].filter(([name]) => !o.only || o.only.includes(name))) { // "only":["storm","wave"]
       await page.run(`open2(${JSON.stringify({ ...o, from: from - 400 })})`); await page.run(`flow(${from - 400}, ${from})`)
       const list = []; for (let k = 0; k < 3; k++) list.push(await page.run(`flow(${from}, ${from + 1000})`))
       const each = await page.run(`time(${from + 1000}, ${from + 2000})`), stats = await page.run('stats()')

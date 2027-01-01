@@ -6,7 +6,7 @@ import { FOLK, folk } from './folk.js'
 import { palm } from './far.js'
 
 const TAU = Math.PI * 2
-const STONE = ['#66748f', '#566683', '#747c96', '#4e607c', '#7f88a0', '#60708a'].map(one => rgb(one)), MORTAR = rgb('#1c2238'), IRON = rgb('#33304a'), ROCK = rgb('#4c5470'), ROCK2 = rgb('#6d7690'), MOSS = rgb('#3f7f70'), BRASS = rgb('#c8893c')
+const SHUT = rgb('#2a2547'), STONE = ['#66748f', '#566683', '#747c96', '#4e607c', '#7f88a0', '#60708a'].map(one => rgb(one)), MORTAR = rgb('#1c2238'), IRON = rgb('#33304a'), ROCK = rgb('#4c5470'), ROCK2 = rgb('#6d7690'), MOSS = rgb('#3f7f70'), BRASS = rgb('#c8893c')
 const CLOTH = [[C.teal, C.cream], [C.gold, C.plum], [C.indigo, C.gold], [C.plum, C.cream], [C.leaf, C.gold]].map(([a, b]) => [a.map(one => one * 1.15), b])
 
 export class Wall extends Pier {
@@ -16,12 +16,12 @@ export class Wall extends Pier {
     this.bastions = []
     for (let d = this.from + 27; d < this.to - 12; d += random.between(36, 54)) this.bastions.push(d)
   }
+  get stone() { return STONE }
   isBastion(d, room = 0) { return this.bastions.some(one => Math.abs(one - d) < 2.5 + room) }
 
   deck(random) {
     const { roadAt, grade } = this.road
-    this.lampPosts = []
-    for (let d = this.from + 6, side = -1; d < this.to; d += random.between(5.5, 8), side = -side) if (!(side < 0 && this.isBastion(d))) this.lampPosts.push([d, side])
+    this.lampPosts = this.lampSpots(random)
     const all = [...this.lampPosts.map(([d, s]) => [roadAt(d) + s * 2.2, grade(d) + 1.4, -d, 0.95]), ...this.bastions.map(d => [roadAt(d) - 2.9, grade(d) + 1.5, -d, 1.1])]
     // Every lane is laid of two rows of slabs; between the lanes runs a dark gutter with a small lamp every few steps, so that the lanes can be read in the spray.
     for (const middle of [-1.7675, 0, 1.7675]) {
@@ -30,7 +30,7 @@ export class Wall extends Pier {
         const long = random.between(1.5, 2.5), split = random.between(-0.22, 0.22), one = random() < 0.22
         this.near = all.filter(([, , z]) => z < -d + 8 && z > -d - long - 8)
         for (const k of one ? [0] : [-1, 1]) {
-          const half = 0.845, a = k > 0 ? split : -half, b = k < 0 ? split : half, tone = random.pick(STONE).map(c => c * random.between(0.88, 1.10))
+          const half = 0.845, a = k > 0 ? split : -half, b = k < 0 ? split : half, tone = random.pick(this.stone).map(c => c * random.between(0.88, 1.10))
           this.board(this.mold(Math.max(this.from, d)).deck, middle + (a + b) / 2, b - a - 0.012, d + 0.02, d + long - 0.02, tone, { lift: random.between(-0.008, 0.008), grain: null, shift: 0, nails: false, bevel: 0.04 })
         }
         d += long
@@ -42,13 +42,18 @@ export class Wall extends Pier {
       if (d % 4 < 2) for (const s of [-1, 1]) m.add(lump(0.048, 0.030, 0.075, { round: 8, tall: 4 }), [3.0, 1.55, 0.45], { at: [roadAt(d) + s * 0.885, grade(d) + 0.004, -d], glow: 0.6 })
     }
   }
+  lampSpots(random) {
+    const list = []
+    for (let d = this.from + 6, side = -1; d < this.to; d += random.between(5.5, 8), side = -side) if (!(side < 0 && this.isBastion(d))) list.push([d, side])
+    return list
+  }
   petals() {}
 
   sides(random) {
     const { roadAt, grade } = this.road
     // Left: a parapet with a coping, in two heights. Right: only a kerb. That side belongs to the sea.
     for (let d = this.from; d < this.to;) {
-      const long = random.between(1.15, 1.9), tall = Math.floor(d / 5.5) % 3 ? 0.60 : 0.86, tone = random.pick(STONE).map(one => one * 0.86)
+      const long = random.between(1.15, 1.9), tall = Math.floor(d / 5.5) % 3 ? 0.60 : 0.86, tone = random.pick(this.stone).map(one => one * 0.86)
       if (!this.isBastion(d + long / 2, -0.9)) this.on(d + long / 2, -(HALF + 0.36), 0, m => {
         m.add(box(0.56, tall, long - 0.03, { bevel: 0.05, skew: 0.012, random }), p => tone.map(one => one * mix(0.66, 1.06, clamp(p[1] / tall + 0.5))), { at: [0, tall / 2 - 0.04, 0] })
         m.add(box(0.72, 0.15, long - 0.05, { bevel: 0.045, skew: 0.010, random }), shade(tone, C.cream, 0.22), { at: [0, tall + 0.02, 0] })
@@ -56,7 +61,7 @@ export class Wall extends Pier {
       d += long
     }
     for (let d = this.from; d < this.to;) {
-      const long = random.between(1.3, 2.3), tone = random.pick(STONE).map(one => one * 0.80)
+      const long = random.between(1.3, 2.3), tone = random.pick(this.stone).map(one => one * 0.80)
       this.on(d + long / 2, HALF + 0.30, 0, m => m.add(box(0.46, 0.44, long - 0.04, { bevel: 0.06, skew: 0.018, random }), p => tone.map(one => one * mix(0.62, 1.10, clamp(p[1] / 0.4 + 0.5))), { at: [0, -0.06, 0] }))
       d += long
     }
@@ -64,7 +69,7 @@ export class Wall extends Pier {
     for (const side of [-1, 1]) for (let d = this.from; d < this.to; d += 2.6) {
       const m = this.mold(d).mold, low = d => levelAt(d) - 1.4 - grade(d)
       for (let row = 0; row < 3; row++) for (let k = 0; k < 2; k++) {
-        const a = d + k * 1.3 - (row % 2) * 0.6, tone = random.pick(STONE).map(one => one * (0.62 - row * 0.10))
+        const a = d + k * 1.3 - (row % 2) * 0.6, tone = random.pick(this.stone).map(one => one * (0.62 - row * 0.10))
         m.add(sheet((u, v) => { const e = a + 0.03 + u * 1.24, t = (row + 0.04 + v * 0.92) / 3, x = HALF + 0.50 + 1.0 * t * t; return [roadAt(e) + side * x, grade(e) + mix(-0.28, low(e), t), -e] }, 2, 2, { flip: side > 0 }), (p, n, u, v) => shade(tone, MOSS, row > 0 ? 0.25 + 0.4 * v : 0).map(one => one * (0.8 + 0.2 * v)))
       }
       m.add(sheet((u, v) => { const e = d + u * 2.6, t = v, x = HALF + 0.46 + 1.0 * t * t; return [roadAt(e) + side * x, grade(e) + mix(-0.25, low(e), t), -e] }, 2, 2, { flip: side > 0 }), MORTAR)
@@ -125,7 +130,7 @@ export class Wall extends Pier {
       for (let y = low, row = 0; y < high; row++) { // Ring by ring out of blocks.
         const h = Math.min(0.62, high - y), n = 11
         for (let i = 0; i < n; i++) {
-          const a = (i + (row % 2) * 0.5) / n * TAU, tone = random.pick(STONE).map(one => one * random.between(0.72, 0.95) * mix(0.55, 1, clamp((y + 1.5) / 3)))
+          const a = (i + (row % 2) * 0.5) / n * TAU, tone = random.pick(this.stone).map(one => one * random.between(0.72, 0.95) * mix(0.55, 1, clamp((y + 1.5) / 3)))
           m.add(sheet((u, v) => { const b = a + (u - 0.5) * TAU / n * 0.975, R = r(y) + 0.035 * Math.sin(Math.PI * u) * Math.sin(Math.PI * v); return [Math.cos(b) * R, y + 0.02 + v * (h - 0.035), Math.sin(b) * R] }, 3, 1, { flip: true }), tone)
         }
         y += h
@@ -153,7 +158,7 @@ export class Wall extends Pier {
       const low = levelAt(d) - 1.4 - this.road.grade(d)
       for (const s of [-1, 1]) {
         for (let y = low, row = 0; y < 5.2; row++) {
-          const h = random.between(0.5, 0.7), tone = random.pick(STONE)
+          const h = random.between(0.5, 0.7), tone = random.pick(this.stone)
           for (let i = 0; i < 4; i++) m.add(box(0.86, h - 0.03, 0.98, { bevel: 0.07, skew: 0.02, random }), tone.map(one => one * random.between(0.72, 0.98)), { at: [s * (HALF + 0.72 + (i % 2) * 0.84), y + h / 2, (i < 2 ? -0.5 : 0.5) + (row % 2) * 0.06] })
           y += h
         }
@@ -161,25 +166,37 @@ export class Wall extends Pier {
         m.add(turned([[1.28, 5.5], [0.92, 6.2], [0.35, 7.2], [0, 7.5]], 4), C.teal.map(one => one * 0.9), { at: [s * (HALF + 1.14), 0, 0], turn: [0, Math.PI / 4, 0] })
         m.push(s * (HALF + 0.30), 3.3, 1.15); hangLantern(m, 'glass', C.lamp, 2.2, 0.01); m.pop()
       }
-      for (let i = 0; i < 13; i++) { const a = mix(0.10, Math.PI - 0.10, i / 12), R = 3.25; m.add(box(0.90, 0.78, 1.25, { bevel: 0.07, skew: 0.02, random }), random.pick(STONE).map(one => one * 0.95), { at: [Math.cos(a) * R, 3.7 + Math.sin(a) * R * 0.62, 0], turn: [0, 0, a - Math.PI / 2 + (a - Math.PI / 2) * -0.3] }) }
+      for (let i = 0; i < 13; i++) { const a = mix(0.10, Math.PI - 0.10, i / 12), R = 3.25; m.add(box(0.90, 0.78, 1.25, { bevel: 0.07, skew: 0.02, random }), random.pick(this.stone).map(one => one * 0.95), { at: [Math.cos(a) * R, 3.7 + Math.sin(a) * R * 0.62, 0], turn: [0, 0, a - Math.PI / 2 + (a - Math.PI / 2) * -0.3] }) }
       for (const x of [-1.5, 0, 1.5]) { m.push(x, 5.05 - Math.abs(x) * 0.28, 0); hangLantern(m, 'round', C.lamp, 1.7, 0.05); m.pop() }
     })
   }
 }
 
+// A house of plaster with a steep roof, and its windows lit.
+export function house(random, w, h, l, roof, { waits = 0, pale = 0.45 } = {}) {
+  const m = new Mold({ waits }), wall = shade(C.cream, STONE[1], pale)
+  m.add(box(w, h, l, { bevel: 0.05 }), p => wall.map(one => one * mix(0.55, 1, clamp(p[1] / h + 0.5))), { at: [0, h / 2, 0], glow: 0.16 })
+  m.add(sheet((u, v) => { const t = u * 2 - 1; return [t * w * 0.62, h + (1 - Math.abs(t)) * w * 0.55 - 0.05, (v - 0.5) * l * 1.18] }, 4, 1, { flip: true }), (p, n, u, v) => roof.map(one => one * (0.9 + 0.2 * v)))
+  for (const s of [-1, 1]) m.add({ p: [-w / 2, h, s * l / 2, w / 2, h, s * l / 2, 0, h + w * 0.47, s * l / 2], n: [0, 0, s, 0, 0, s, 0, 0, s], uv: [0, 0, 0, 0, 0, 0], i: s > 0 ? [0, 1, 2] : [0, 2, 1] }, wall)
+  const beam = shade(C.dark, C.plum, 0.25), frame = shade(C.beam, C.cream, 0.15)
+  for (const x of [-1, 1]) for (const z of [-1, 1]) m.add(box(0.13, h, 0.13, { bevel: 0.02 }), beam, { at: [x * w / 2, h / 2, z * l / 2] }) // Beams at the corners and under the roof, and a foot of stone.
+  m.add(box(w + 0.16, 0.34, l + 0.16, { bevel: 0.04 }), STONE[2].map(one => one * 0.8), { at: [0, 0.10, 0] })
+  for (const s of [-1, 1]) { m.add(box(0.12, 0.12, l * 1.16, { bevel: 0.02 }), beam, { at: [s * w * 0.60, h - 0.02, 0] }); for (const t of [-1, 1]) m.add(rod([[t * w * 0.64, h - 0.08, s * l * 0.59], [0, h + w * 0.55, s * l * 0.59]], 0.055, 5, 1), frame) }
+  m.add(box(0.34, 0.8, 0.34, { bevel: 0.03 }), STONE[1], { at: [w * 0.28, h + w * 0.42, -l * 0.2] })
+  const lit = (x, y, z, wide, deep) => {
+    const on = random() < 0.80, far = wide < deep
+    m.add(box(far ? 0.06 : wide + 0.16, 0.70, far ? deep + 0.16 : 0.06, { bevel: 0.015 }), frame, { at: [x, y, z] }); m.add(box(far ? 0.16 : wide + 0.24, 0.07, far ? deep + 0.24 : 0.16, { bevel: 0.015 }), frame, { at: [x, y - 0.36, z] })
+    m.add(box(wide, 0.52, deep, { bevel: 0.02 }), on ? [3.1, 1.55, 0.46] : SHUT, { at: [x * 1.01, y, z * 1.004], glow: on ? 1 : 0 })
+    if (on) m.add(box(far ? 0.10 : 0.04, 0.52, far ? 0.04 : 0.10, { bevel: 0.008 }), beam, { at: [x * 1.012, y, z * 1.006] })
+  }
+  for (let y = 0.95; y < h - 0.3; y += 1.15) { for (const s of [-1, 1]) for (const z of [-0.28, 0.24]) lit(s * w / 2, y, z * l, 0.08, 0.38); for (const x of [-0.26, 0.24]) lit(x * w, y, l / 2, 0.38, 0.08) }
+  return m
+}
+
 // Across the harbour: the town climbs its hill with every window lit. And leaning palms on the stones between.
 export function town(road, { from = PLACES.storm, to = PLACES.tower, seed = 77 } = {}) {
   const random = randomFrom(seed), molds = [], shores = [], roofs = [C.plum, C.teal, C.indigo, rgb('#8a5a4a')]
-  const house = (w, h, l, roof) => {
-    const m = new Mold(), wall = shade(C.cream, STONE[1], 0.45)
-    m.add(box(w, h, l, { bevel: 0.05 }), p => wall.map(one => one * mix(0.55, 1, clamp(p[1] / h + 0.5))), { at: [0, h / 2, 0] })
-    m.add(sheet((u, v) => { const t = u * 2 - 1; return [t * w * 0.62, h + (1 - Math.abs(t)) * w * 0.55 - 0.05, (v - 0.5) * l * 1.18] }, 4, 1, { flip: true }), (p, n, u, v) => roof.map(one => one * (0.9 + 0.2 * v)))
-    for (const s of [-1, 1]) m.add({ p: [-w / 2, h, s * l / 2, w / 2, h, s * l / 2, 0, h + w * 0.47, s * l / 2], n: [0, 0, s, 0, 0, s, 0, 0, s], uv: [0, 0, 0, 0, 0, 0], i: s > 0 ? [0, 1, 2] : [0, 2, 1] }, wall)
-    const lit = (x, y, z, wide, deep) => { if (random() < 0.80) m.add(box(wide, 0.52, deep, { bevel: 0.02 }), [3.1, 1.55, 0.46], { at: [x, y, z], glow: 1 }) }
-    for (let y = 0.9; y < h - 0.3; y += 1.15) { for (const s of [-1, 1]) for (const z of [-0.28, 0.24]) lit(s * w / 2, y, z * l, 0.08, 0.38); for (const x of [-0.26, 0.24]) lit(x * w, y, l / 2, 0.38, 0.08) }
-    return m
-  }
-  const houses = Array.from({ length: 6 }, (_, i) => house(random.between(1.9, 2.8), [2.2, 3.4, 2.6, 4.4, 3.2, 2.0][i], random.between(2.0, 3.0), roofs[i % 4]))
+  const houses = Array.from({ length: 6 }, (_, i) => house(random, random.between(1.9, 2.8), [2.2, 3.4, 2.6, 4.4, 3.2, 2.0][i], random.between(2.0, 3.0), roofs[i % 4]))
   const palms = [0, 1, 2].map(i => { const m = new Mold(); palm(m, 5.2 + i * 0.7, -0.42 - i * 0.05, -0.75, randomFrom(seed + i), 9); return m })
   for (let d = from + 16; d < to; d += random.between(34, 48)) {
     const m = new Mold(), x0 = road.roadAt(d) - random.between(24, 31), z0 = -d, long = random.between(12, 17), deep = random.between(9, 12), tall = random.between(5, 9), level = levelAt(d)

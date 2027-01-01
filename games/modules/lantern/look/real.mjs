@@ -1,6 +1,6 @@
 // A whole run through the game's own rules (run.mjs), played by a careful runner, as the list of frames the TV would get. For the studio only.
 import { STEP_MS } from '../../../live/world.mjs'
-import { begin, play, result, show } from '../run.mjs'
+import { begin, isDone, play, result, show } from '../run.mjs'
 import { MOVE, RUN_MS } from '../tuning.mjs'
 
 const { open, jump, duck } = MOVE
@@ -31,6 +31,7 @@ export function record({ people = 1, flare = false, miss = [], pace = 'standard'
     })
     play(round, places, { at })
     frames.push(show(round))
+    if (isDone(round)) break
   }
-  return { tick: STEP_MS, frames, codes, result: result(round) }
+  return { tick: STEP_MS, frames, codes, end: (frames.length - 1) * STEP_MS, result: result(round) }
 }

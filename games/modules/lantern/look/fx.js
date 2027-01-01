@@ -3,7 +3,7 @@ import { AdditiveBlending, BufferAttribute, BufferGeometry, Color, DynamicDrawUs
 import { randomFrom } from './mold.js'
 
 const MOST = 260, CORNERS = [[-1, -1], [1, -1], [1, 1], [-1, 1]]
-export const KIND = { dust: 0, star: 1, paper: 2, ring: 3, spray: 4 }
+export const KIND = { dust: 0, star: 1, paper: 2, ring: 3, spray: 4, petal: 5 }
 
 export class Bits {
   constructor() {
@@ -20,9 +20,9 @@ export class Bits {
         void main() {
           vUv = aCorner; vLook = aLook; vTint = aTint; float c = cos( aLook.y ), s = sin( aLook.y );
           vec2 o = mat2( c, s, -s, c ) * aCorner * aLook.x;
-          if ( aLook.z > 1.5 && aLook.z < 2.5 ) o *= vec2( 1.0, 0.55 * cos( aLook.y * 3.0 ) );
+          if ( aLook.z > 1.5 && aLook.z < 2.5 || aLook.z > 4.5 ) o *= vec2( 1.0, 0.55 * cos( aLook.y * 3.0 ) );
           vec4 p = viewMatrix * vec4( position, 1.0 );
-          if ( aLook.z > 2.5 && aLook.z < 3.5 ) p = viewMatrix * vec4( position + vec3( aCorner.x, 0.0, aCorner.y ) * aLook.x, 1.0 ); else p.xy += o;
+          if ( aLook.z > 2.5 && aLook.z < 3.5 ) p = viewMatrix * vec4( position + vec3( aCorner.x, 0.0, aCorner.y ) * aLook.x, 1.0 ); else p.xy += o * ( aLook.z > 4.5 ? smoothstep( 0.6, 3.0, -p.z ) : 1.0 );
           gl_Position = projectionMatrix * p;
         }`,
       fragmentShader: /* glsl */`
@@ -33,6 +33,7 @@ export class Bits {
           else if ( k < 1.5 ) { vec2 q = abs( vUv ); float s = pow( q.x, 0.5 ) + pow( q.y, 0.5 ); a = smoothstep( 1.0, 0.86, s ); a = max( a, 0.35 * pow( max( 1.0 - d, 0.0 ), 2.0 ) ) * min( 1.0, left * 3.0 ); add = 1.0; }
           else if ( k < 2.5 ) { a = step( max( abs( vUv.x ), abs( vUv.y ) ), 0.92 ) * min( 1.0, left * 4.0 ); }
           else if ( k < 3.5 ) { a = ( smoothstep( 0.14, 0.0, abs( d - 0.84 ) ) + 0.25 * smoothstep( 0.1, 0.84, d ) * step( d, 0.84 ) ) * left; add = 1.0; }
+          else if ( k > 4.5 ) { float w = 0.62 * ( 1.0 - vUv.x * vUv.x ) * ( 1.0 - 0.35 * vUv.x ); a = smoothstep( 0.0, 0.10, w - abs( vUv.y ) ) * min( 1.0, left * 4.0 ); c *= 0.82 + 0.3 * smoothstep( -0.5, 0.6, vUv.x ); }
           else { a = smoothstep( 1.0, 0.5, d ) * min( 1.0, left * 2.0 ) * 0.9; }
           gl_FragColor = vec4( c * a, a * ( 1.0 - add ) );
         }` })
@@ -74,7 +75,7 @@ export class Bits {
   }
   paper(x, y, z, count) {
     const r = this.random
-    for (let i = 0; i < count; i++) this.add({ kind: KIND.paper, p: [x + r.between(-2.4, 2.4), y + r.between(1.8, 3.6), z + r.between(-2.2, 1.0)], v: [r.between(-0.8, 0.8), r.between(-0.6, 1.6), r.between(-0.5, 0.5)], fall: 1.6, life: r.between(1.6, 3.0), size: r.between(0.045, 0.085), drag: 1.4, spin: r.between(-5, 5), tint: r.pick([[0.95, 0.24, 0.18], [1.0, 0.62, 0.12], [0.08, 0.55, 0.52], [1.0, 0.86, 0.62], [0.85, 0.28, 0.42]]) })
+    for (let i = 0; i < count; i++) this.add({ kind: KIND.petal, p: [x + r.between(-2.4, 2.4), y + r.between(1.8, 3.6), z + r.between(-2.2, 1.0)], v: [r.between(-0.8, 0.8), r.between(-0.6, 1.6), r.between(-0.5, 0.5)], fall: 1.6, life: r.between(1.6, 3.0), size: r.between(0.045, 0.085), drag: 1.4, spin: r.between(-5, 5), tint: r.pick([[0.95, 0.24, 0.18], [1.0, 0.62, 0.12], [0.08, 0.55, 0.52], [1.0, 0.86, 0.62], [0.85, 0.28, 0.42]]) })
   }
   clear() { this.list = [] }
   close() { this.geometry.dispose(); this.material.dispose() }

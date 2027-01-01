@@ -208,7 +208,8 @@ const spot = new Vector3(), turnBy = new Quaternion(), angles = new Euler(), sca
 
 // Where finished pieces are collected. Colours may be a colour or a function of the place inside the piece.
 export class Mold {
-  constructor() { this.p = new Numbers(); this.n = new Numbers(); this.uv = new Numbers(); this.c = new Numbers(); this.fx = new Numbers(); this.i = []; this.matrix = new Matrix4(); this.stack = [] }
+  // `waits`: its lamps are dark until the light gets to them (light.js). 2: along the road, 6: in the bay.
+  constructor({ waits = 0 } = {}) { this.waits = waits; this.p = new Numbers(); this.n = new Numbers(); this.uv = new Numbers(); this.c = new Numbers(); this.fx = new Numbers(); this.i = []; this.matrix = new Matrix4(); this.stack = [] }
   push(x = 0, y = 0, z = 0, turnY = 0, turnX = 0, turnZ = 0, size = 1) {
     this.stack.push(this.matrix)
     if (typeof size === 'number') scale.set(size, size, size); else scale.set(...size)
@@ -235,7 +236,8 @@ export class Mold {
       const local = asks ? [x, y, z] : null, tone = many ? color(local, [nx, ny, nz], u, w) : color
       K[i3] = tone[0]; K[i3 + 1] = tone[1]; K[i3 + 2] = tone[2]
       if (grain === null) { U[i2] = 0.5; U[i2 + 1] = 0.995 } else { U[i2] = u * 0.25 + shift; U[i2 + 1] = (grain + 0.06 + w * 0.88) / 9 }
-      F[i2] = glows ? glow(local) : glow; F[i2 + 1] = sways ? sway(local) : sway
+      const bright = glows ? glow(local) : glow
+      F[i2] = this.waits && bright > 0 ? this.waits + (Math.max(tone[0], tone[1], tone[2]) > 1.25 ? 2 : 0) + Math.min(bright, 1.9) : bright; F[i2 + 1] = sways ? sway(local) : sway
     }
     p.length += count * 3; n.length += count * 3; uv.length += count * 2; c.length += count * 3; fx.length += count * 2
     for (let j = 0; j < piece.i.length; j++) this.i.push(base + piece.i[j])
