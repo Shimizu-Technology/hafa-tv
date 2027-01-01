@@ -132,6 +132,15 @@ Silly Mirror declares `"body": { "sit": true, "mirror": "large" }` in its manife
 The TV holds one large picture at a time, with up to two seconds of images during the echo trick. Changing tricks or leaving the round clears that history and cancels the pending image. Turning the camera off or choosing Outline only clears the current picture and the echoes. The rest and results use drawn figures.
 
 
+### The picture drawn here
+
+With `HAFA_GAMES_STAGE=1080` (or `720`) in TV mode, a game with a painter is also drawn on this Mac, by a Chrome nobody sees (`show.mjs`; "A painter for the TV's video" in `modules/README.md`). Without it nothing of this starts. It's only on 127.0.0.1, under a name that changes each time, and its page knows no names and no room code. No round waits for it: if it's missing, slow or breaks, the log says so and the game goes on. The lines of a game:
+
+- `gamesShow:lantern:start`, and `ready:painter=…:ms=…` when the first picture is there: ms of its page, and since the start
+- `run:…` after each run, in ms unless it says otherwise: `pictures` drawn, `fps10` (600 is 60 a second), the usual and longest `gap` between two, `late` (how many came after more than 25 ms), `draw` (work for one picture: half, 95 of 100, most), `feed` (from a frame leaving the server until it's in a picture, the same three), `cues` and `cue` (the same for a jump's quick sign: half, most), `behind` (the most the picture was behind the newest frame)
+- `end:ms=…` when its Chrome is gone
+- `chrome-unavailable`, `chrome-gone`, `painter-error`, `behind` (the page didn't read, and starts again from a whole scene) and `profile-cleanup` when something went wrong
+
 ### Choosing and starting a game
 
 Three screens can choose a game, change its settings and start it. They follow the same rules, the last one wins, and every page is sent the result.

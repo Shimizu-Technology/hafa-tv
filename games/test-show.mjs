@@ -5,14 +5,15 @@
 //
 //   node games/test-show.mjs --out folder               one run: how even the pictures are, and whether both pages drew the same
 //   node games/test-show.mjs --out folder --two         two people
-//   node games/test-show.mjs --out folder --film        also side by side, the stage and the TV's own canvas at the same moment
+//   node games/test-show.mjs --out folder --film        also keeps the pictures of both pages, and then
+//   node games/test-show.mjs --out folder --cut         puts them side by side, the stage and the TV's own canvas at the same moment
 //   ... --for 15 (seconds of the run, and not all of it)   --height 720   --profile clumsy   --pace easy
 //
 // Both pages use the game's own world.js, so what each of them was about to draw is written down there, with the time.
 
 import { execFileSync, spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { loadavg } from 'node:os'
 import { join, resolve } from 'node:path'
 import { setTimeout as pause } from 'node:timers/promises'
@@ -64,11 +65,12 @@ const WATCH = `(() => {
     const n = window.taken = (window.taken || 0) + 1, frame = new VideoFrame(canvas, { timestamp: n * 16667 })
     encoder.encode(frame, { keyFrame: n % 60 === 1 }); frame.close(); times.push(clock())
   }
-  window.reel = async isOver => {
-    if (isOver && encoder) { window.isFilming = false; await encoder.flush() }
-    const list = pieces, when = times; pieces = []; times = []
+  // In pieces, and only after the run: on its way through here, a film would hold up the game.
+  window.endReel = async () => { window.isFilming = false; await encoder.flush(); return times }
+  window.reel = async () => {
+    const list = pieces.splice(0, 200)
     const url = await new Promise(done => { const reader = new FileReader(); reader.onload = () => done(reader.result); reader.readAsDataURL(new Blob(list)) })
-    return [url.slice(url.indexOf(',') + 1), when]
+    return list.length ? url.slice(url.indexOf(',') + 1) : null
   }
 })()`
 
@@ -113,7 +115,7 @@ function compare(tv, stage) {
 async function even(path, times, [wide, high], from, to, out) {
   const size = wide * high * 1.5, slots = Math.floor((to - from) * 60 / 1000)
   const reader = spawn('ffmpeg', ['-v', 'error', '-f', 'h264', '-i', path, '-fps_mode', 'passthrough', '-vf', `scale=${wide}:${high}:flags=area`, '-f', 'rawvideo', '-pix_fmt', 'yuv420p', '-'], { stdio: ['ignore', 'pipe', 'inherit'] })
-  const writer = spawn('ffmpeg', ['-v', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'yuv420p', '-s', `${wide}x${high}`, '-r', '60', '-i', '-', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '12', out], { stdio: ['pipe', 'inherit', 'inherit'] })
+  const writer = spawn('ffmpeg', ['-v', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'yuv420p', '-s', `${wide}x${high}`, '-r', '60', '-i', '-', '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '10', out], { stdio: ['pipe', 'inherit', 'inherit'] })
   const done = once(writer, 'close')
   let slot = 0, n = 0, parts = [], held = 0, before = null
   const write = async data => { slot++; if (!writer.stdin.write(data)) await once(writer.stdin, 'drain') }
@@ -218,13 +220,6 @@ async function main() {
     opened = since()
     const started = await command({ type: 'start-game', game: 'lantern' })
     if (started.status !== 200) throw new Error(`It didn't start: ${started.bytes}`)
-    const reels = { stage: [[], []], tv: [[], []] }
-    const fetchReel = async isOver => {
-      for (const [name, run] of [['stage', stage], ['tv', tv.run]]) {
-        const [data, times] = await run(`reel(${isOver})`)
-        reels[name][0].push(Buffer.from(data, 'base64')); reels[name][1].push(...times)
-      }
-    }
     await until(() => stage, 'the stage')
     await until(() => lines.some(([, line]) => /gamesShow:lantern:(ready|painter|chrome)/.test(line)), 'the first picture of the stage', 60_000)
     if (isFilm) {
@@ -238,11 +233,16 @@ async function main() {
     await until(() => game()?.step === 'play', 'the run', 30_000); marks.play = since() - opened
     console.log(JSON.stringify(marks))
     const enough = since() + Number(value('for', 999)) * 1000
-    while (game()?.step === 'play' && since() < enough) { await pause(1_000); if (isFilm) await fetchReel(false) }
+    while (game()?.step === 'play' && since() < enough) await pause(200)
     load.push(loadavg()[0])
     const score = game().results?.at(-1)
     await pause(isFilm ? 5_000 : 1_500)
-    if (isFilm) await fetchReel(true)
+    if (isFilm) for (const [name, run] of [['stage', stage], ['tv', tv.run]]) {
+      const data = []
+      writeFileSync(join(out, `${name}.json`), JSON.stringify(await run('endReel()')))
+      for (let piece; (piece = await run('reel()')) !== null;) data.push(Buffer.from(piece, 'base64'))
+      writeFileSync(join(out, `${name}.h264`), Buffer.concat(data))
+    }
     const [seenTv, seenStage] = [await tv.run('drawn'), await stage('drawn')]
     const report = { people: count, height, pace, load: load.map(Math.round), marks, score: score?.score, same: compare(seenTv, seenStage),
       wrong: { tv: await tv.run('wrong'), stage: await stage('wrong') }, said: lines.map(([, line]) => line).filter(line => line.startsWith('gamesShow')) }
@@ -266,23 +266,27 @@ async function main() {
     report.said = lines.map(([, line]) => line).filter(line => line.startsWith('gamesShow'))
     writeFileSync(join(out, `${count === 2 ? 'two' : 'one'}-${height}${isFilm ? '-film' : ''}.json`), JSON.stringify(report, null, 2))
     console.log(JSON.stringify(report, null, 2))
-    if (!isFilm) return
-    for (const [name, [data, times]] of Object.entries(reels)) { writeFileSync(join(out, `${name}.h264`), Buffer.concat(data)); writeFileSync(join(out, `${name}.json`), JSON.stringify(times)) }
-    const from = Math.max(reels.stage[1][0], reels.tv[1][0]), to = Math.min(reels.stage[1].at(-1), reels.tv[1].at(-1))
-    for (const name of ['stage', 'tv']) await even(join(out, `${name}.h264`), reels[name][1], [960, 540], from, to, join(out, `${name}-even.mp4`))
-    execFileSync('ffmpeg', ['-v', 'error', '-y', '-i', join(out, 'stage-even.mp4'), '-i', join(out, 'tv-even.mp4'), '-filter_complex', 'hstack=inputs=2', '-an',
-      '-c:v', 'libx264', '-preset', 'medium', '-crf', value('crf', '27'), '-maxrate', value('rate', '1500k'), '-bufsize', '3000k', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', join(out, 'side-by-side.mp4')])
-    for (const name of ['stage-even.mp4', 'tv-even.mp4', 'tv.h264', 'tv.json']) rmSync(join(out, name))
   } finally {
     for (const run of after.reverse()) await run()
   }
 }
 
+// The film of what --film left in the folder.
+async function cut(out) {
+  const times = name => JSON.parse(readFileSync(join(out, `${name}.json`))), names = ['stage', 'tv'], all = names.map(times)
+  const from = Math.max(...all.map(list => list[0])), to = Math.min(...all.map(list => list.at(-1)))
+  await Promise.all(names.map((name, i) => even(join(out, `${name}.h264`), all[i], [960, 540], from, to, join(out, `${name}-even.mp4`))))
+  execFileSync('ffmpeg', ['-v', 'error', '-y', '-i', join(out, 'stage-even.mp4'), '-i', join(out, 'tv-even.mp4'), '-filter_complex', 'hstack=inputs=2', '-an',
+    '-c:v', 'libsvtav1', '-preset', '8', '-b:v', '1400k', '-g', '300', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', join(out, 'side-by-side.mp4')])
+  for (const name of names) for (const file of ['-even.mp4', '.h264', '.json']) rmSync(join(out, name + file))
+}
+
 // `node --test` runs this file too, because of its name: without a folder it only says how to use it.
 if (process.argv[1] && resolve(process.argv[1]) === import.meta.filename) {
   if (!has('out')) {
-    console.log('node games/test-show.mjs --out folder [--two] [--film] [--for 15] [--height 720] [--profile good] [--pace standard]')
-  } else {
+    console.log('node games/test-show.mjs --out folder [--two] [--film | --cut] [--for 15] [--height 720] [--profile good] [--pace standard]')
+  } else if (has('cut')) await cut(resolve(value('out')))
+  else {
     await main()
     process.exit() // The made-up house keeps a few lines open.
   }

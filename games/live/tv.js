@@ -36,6 +36,7 @@
     var first = 0 // The same, for the frame that arrived soonest.
     var head = 0 // The step on the screen.
     var least = options.leastDelay || LEAST_DELAY_MS // The page that draws for the TV's video has no line in between: stage/show.js.
+    var calm = options.calm || 100 // How many ms it takes to win back one ms of delay, once frames come evenly again.
     var delay = least
     var loop = null
     var paintedAt = null
@@ -102,7 +103,7 @@
         var change = passed / STEP_MS * 0.2
         next += Math.max(-change, Math.min(change, off * 0.1))
       }
-      delay = Math.max(least, delay - passed / 100)
+      delay = Math.max(least, delay - passed / calm)
       head = Math.max(head, Math.min(next, newest.t))
 
       var due = 0

@@ -4,8 +4,8 @@ import { createServer } from 'node:http'
 import { isIPv4 } from 'node:net'
 import { networkInterfaces } from 'node:os'
 import { pathToFileURL } from 'node:url'
-import { applySecurityHeaders, readJsonBody } from './http.mjs'
 import { CHROME, launchStageChrome } from './stage-chrome.mjs'
+import { applySecurityHeaders, readJsonBody } from './http.mjs'
 
 const JS = 'text/javascript; charset=utf-8'
 export const STAGE_SIGNAL_BYTES = 24 * 1024

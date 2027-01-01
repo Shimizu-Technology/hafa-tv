@@ -10,6 +10,7 @@
   'use strict'
   const STEP_MS = root.HafaLive.STEP_MS
   const LEAST_DELAY_MS = STEP_MS + 2 // Frames come from this computer, so only their timers are a little uneven.
+  const CALM_MS = 20 // So after a stall the picture is soon as close behind the game as before.
   const LATE_MS = 25
   const WAITS = { at: 0, ms: -3000, mix: 0, isStill: true } // Before the first frame of a run: as it stands at "3".
   const { painter: file, height } = document.body.dataset
@@ -50,7 +51,8 @@
     now: () => pictureAt ?? now(),
     broke,
     behind: connect,
-    leastDelay: LEAST_DELAY_MS
+    leastDelay: LEAST_DELAY_MS,
+    calm: CALM_MS
   })
 
   // The numbers of a body game, as its panel on the TV gives them to the painter there: draw() in games/body/screen.js.

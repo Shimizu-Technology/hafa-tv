@@ -1,5 +1,7 @@
 # The painted Lantern Run
 
+`games/show.mjs` opens it for a running game, and `games/stage/show.js` is the page around it. They do what follows, without the sound.
+
 **What the stage has to do**
 
 1. Serve this folder as it is at one address, `.js` as `text/javascript`. `studio.*`, `shoot.mjs`, `sheet.mjs`, `real.mjs`, `pretend.js` and the test are not needed there.

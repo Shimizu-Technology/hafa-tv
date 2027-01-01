@@ -19,13 +19,13 @@ const { HafaLive } = page('./tv.js')
 const { HafaSound } = page('./sound.js')
 const STEP = HafaLive.STEP_MS
 
-function screen({ panel: more } = {}) {
+function screen({ panel: more, options } = {}) {
   let time = 1_000
   let next = null
   const seen = { scenes: [], frames: [], draws: [], broke: [], behind: [], order: [] }
   const player = HafaLive.createPlayer({
     now: () => time, raf: run => { next = run; return 1 }, cancel: () => { next = null }, broke: error => seen.broke.push(error.message),
-    behind: () => seen.behind.push(time),
+    behind: () => seen.behind.push(time), ...options,
   })
   const s = {
     ...seen, player,
@@ -131,6 +131,15 @@ test('0 to 40 ms of jitter raises the delay, and a steady line brings it back do
   const recovering = pictures.find(({ at }) => at >= 6_000)
   assert.ok(recovering.behind > 55 && recovering.behind < 85, `${recovering.behind} ms`)
   assert.ok(pictures.slice(-50).every(({ behind }) => behind <= 50))
+})
+
+test('with no line in between, a page on the same computer may be closer behind, and is so again soon after a stall', () => {
+  const late = t => (t >= 60 && t < 63 ? 40 : 0), options = { leastDelay: STEP + 2, calm: 20 }
+  const pictures = line(screen({ options }), 150, { late })
+  const after = list => list.filter(({ at }) => at > 62 * STEP + 1_500)
+  glides(pictures.slice(130), STEP / 2)
+  assert.ok([...pictures.slice(30, 115), ...after(pictures)].every(({ behind }) => behind >= STEP && behind <= STEP + 6))
+  assert.ok(after(line(screen({ options: { leastDelay: STEP + 2 } }), 150, { late }))[0].behind > STEP + 12, 'the TV takes its time')
 })
 
 test('packets arriving three at a time still paint smoothly on a TV with a 30 Hz paint loop', () => {

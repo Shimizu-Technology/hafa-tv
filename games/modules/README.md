@@ -375,6 +375,16 @@ test('it rings, and the TV shows it', async () => {
 
 **Test it without a camera** with the made-up people of `games/test-body.mjs`: `playBody(t, { a, b })` plays a whole game, `pretendBodyTv` draws it, and `node games/test-body.mjs reach --two --out some/folder` plays a round on real pages and makes a picture of every step. A game with photos gets made-up ones there, and with `startTable({ ..., photos })`. `--still` is a TV that asked for less motion, and a bot's own `pictures` are taken at the moments it names. Somebody who plays your game well goes into `person(place, count)` of its `bot.test.mjs`. A person of the bench is a function: it gets `{ step, ms, clock, still, show }` and returns how they stand, or `null` for nobody. `ms` starts at 0 in each of `meet`, `play` and `rest`, and `clock` is the round's, in steps, below 0 in the 3-2-1. Rules for all of them: the middle of the picture is the middle, nothing passes through the figure, small children and somebody on a chair can play, and there's no running forward, spinning or diving.
 
+### A painter for the TV's video
+
+A game can also be drawn on the Mac, with more than a TV can do, and go to the TV as a video. `games/show.mjs` opens the painter in a hidden Chrome when somebody opens the game, and closes it with the game. It's off unless the server has `HAFA_GAMES_STAGE`, and until the video itself is there nobody sees the picture: the TV goes on drawing `screen.js`.
+
+    "stage": { "painter": "look/painter.js", "scripts": ["world.js"] }
+
+`scripts` are files of `tv` that the page loads first, in this order. `painter` is a module in the game's `look/` folder. It imports only files beside it, 2 MB in all, and neither the TV nor a phone ever gets them. It exports `create(host, { width, height })`, which returns `isReady()`, `view(panel)`, `intent(codes, at, ages)`, `draw(picture)` and `close()`, as the painter in Lantern Run's `scene.js` does. It gets the same frames and cues as the TV, in the same order, and decides nothing.
+
+`node games/test-show.mjs --out folder` plays a real round with a made-up person, compares what the TV's page and the painter were given to draw, and says how even the pictures were. With `--film` and then `--cut` it makes a film of both, side by side.
+
 ## Computer players
 
 In a live game, somebody alone plays against the computer, and the computer players go from the round after a second person comes in. `games/rivals.mjs` has the parts that are the same in every game.
