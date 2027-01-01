@@ -73,19 +73,25 @@
       var join = el('div', 'before-join')
       var qr = tools.qr()
       join.appendChild(qr)
+      // The address, for a phone whose camera doesn't do it: with the words, not under the code.
+      var address = qr.querySelector('.room-address')
+      address.hidden = before.camera
+      words.appendChild(address)
       head.appendChild(join)
       layout.appendChild(head)
 
       layout.appendChild(el('h2', 'warm-title before-ask', 'Who\u2019s playing?'))
       var chips = el('div', 'before-chips')
       layout.appendChild(chips)
+      var order = el('div', 'before-order')
       var turns = el('div', 'before-turns')
-      layout.appendChild(turns)
+      var watch = el('p', 'before-watch', '')
+      order.appendChild(turns)
+      order.appendChild(watch)
+      layout.appendChild(order)
       var tell = el('p', 'before-tell')
       var joinSay = el('span', 'before-join-say', '')
       tell.appendChild(joinSay)
-      // The address, for a phone whose camera doesn't do it: beside the words, not under the code.
-      tell.appendChild(qr.querySelector('.room-address'))
       layout.appendChild(tell)
 
       var foot = el('div', 'before-foot')
@@ -102,7 +108,7 @@
       layout.appendChild(foot)
       parent.appendChild(layout)
       shown = {
-        game: before.game, layout: layout, chips: chips, chipNodes: {}, chipsSig: '', turns: turns, turnsSig: '', join: join, tell: tell, joinSay: joinSay, qr: qr,
+        game: before.game, layout: layout, chips: chips, chipNodes: {}, chipsSig: '', turns: turns, turnsSig: '', watch: watch, join: join, tell: tell, joinSay: joinSay, qr: qr,
         camera: camera, cameraSig: '', choices: choices, choicesSig: '', choiceNodes: {}, say: say, start: start, startWord: startWord, startWho: startWho, rows: []
       }
     }
@@ -283,6 +289,7 @@
         var game = setup.games.filter(function (one) { return one.id === before.game })[0]
         var who = fillChips(view, before)
         fillTurns(view, before)
+        shown.watch.textContent = watching(view, before)
         fillJoin(view, before, game)
         var cameraSays = fillCamera(view, before)
         var choices = fillChoices(setup, before)
@@ -301,7 +308,7 @@
         shown.start.setAttribute('aria-disabled', !canStart || state.isStarting ? 'true' : 'false')
         shown.canStart = canStart
         shown.missing = before.noPhone || []
-        var words = state.notice || cameraSays || (canStart ? watching(view, before)
+        var words = state.notice || cameraSays || (canStart ? ''
           : game && game.why === 'players' ? '' : tools.whyNot(game, setup)) // What's missing stands beside the code already.
         shown.say.textContent = words
         shown.say.hidden = !words

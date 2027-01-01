@@ -414,7 +414,7 @@ test('eight are in and nobody has a phone: the ring is where something can be do
   await tv.until(says('Six can play.'))
   await pause(GUARD)
   await house.shot('7-3-six-lanes')
-  assert.match(await house.text('.before-say'), /Maria Teresa and Wilhelmina watch this one\./)
+  assert.match(await house.text('.before-watch'), /Maria Teresa and Wilhelmina watch this one\./)
 })
 
 test('the remote’s quick presses, a guest’s phone, and a start that gets lost: what’s on the screen is what’s true', { timeout: 120_000 }, async t => {

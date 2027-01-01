@@ -120,9 +120,9 @@
     paint.flower(g, 1246, 628, 0.95, 1.1, '#ffc3a0')
     paint.flower(g, 84, 690, 1, 0.7, '#f3a08a')
     // Where the words are it's evening already, and the light stays around the sun.
-    g.fillStyle = paint.grad(g, 0, 0, WIDE, 0, [[0, 'rgba(47,36,56,0.84)'], [0.34, 'rgba(47,36,56,0.66)'], [0.66, 'rgba(47,36,56,0.3)'], [1, 'rgba(47,36,56,0.42)']])
+    g.fillStyle = paint.grad(g, 0, 0, WIDE, 0, [[0, 'rgba(47,36,56,0.8)'], [0.36, 'rgba(47,36,56,0.6)'], [0.68, 'rgba(47,36,56,0.22)'], [1, 'rgba(47,36,56,0.34)']])
     g.fillRect(0, 0, WIDE, HIGH)
-    g.fillStyle = paint.grad(g, 0, 300, 0, HIGH, [[0, 'rgba(47,36,56,0)'], [0.3, 'rgba(47,36,56,0.42)'], [1, 'rgba(47,36,56,0.72)']])
+    g.fillStyle = paint.grad(g, 0, 300, 0, HIGH, [[0, 'rgba(47,36,56,0)'], [0.3, 'rgba(47,36,56,0.36)'], [1, 'rgba(47,36,56,0.64)']])
     g.fillRect(0, 300, WIDE, HIGH - 300)
     paint.grain(g, 0, 0, WIDE, HIGH, rand, 13)
   }

@@ -12,6 +12,7 @@
 
 .before-head {
   flex: 0 0 236px;
+  height: 236px; /* The code may reach down beside the question. */
   display: flex;
   align-items: flex-start;
 }
@@ -60,7 +61,7 @@
   font-size: 34px;
   font-weight: 700;
   line-height: 1.2;
-  color: #c5e2cf;
+  color: #fff2d1;
 }
 
 .before-camera {
@@ -123,9 +124,11 @@
 
 .before-disc {
   display: block;
+  position: absolute; /* A button would put it in the middle of its height. */
+  top: 0;
+  left: 12px;
   width: 124px;
   height: 124px;
-  margin: 0 auto;
   padding: 7px 11px;
   border: 5px solid rgba(255, 242, 209, 0.5);
   border-radius: 50%;
@@ -159,11 +162,12 @@
 
 /* Whole: a little over the sides, and on two lines if it has to be. */
 .before-name.is-long {
-  right: -6px;
-  left: -6px;
+  right: -8px;
+  left: -8px;
   height: auto;
   min-height: 42px;
-  padding: 7px 4px 8px 4px;
+  padding: 7px 2px 8px 2px;
+  letter-spacing: -0.02em;
   font-size: 24px;
   line-height: 27px;
   overflow-wrap: anywhere;
@@ -260,10 +264,28 @@
   outline: none;
 }
 
+.before-order {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  margin-top: 8px;
+}
+
 .before-turns {
+  flex: 0 1 auto;
   display: flex;
   flex-wrap: wrap;
-  margin-top: 2px;
+}
+
+/* More are in than can play. */
+.before-watch {
+  flex: 1 1 0;
+  min-width: 0;
+  margin: 0 0 6px 8px;
+  font-size: 25px;
+  font-weight: 700;
+  line-height: 1.1;
+  color: #ffd68e;
 }
 
 .before-turn {
@@ -298,7 +320,7 @@
 }
 
 .before-tell {
-  margin: 2px 0 0 0;
+  margin: 8px 0 0 0;
   font-size: 30px;
   font-weight: 700;
   line-height: 1.2;
@@ -403,7 +425,7 @@
   width: 186px;
   height: 186px;
   margin: 0;
-  padding: 10px;
+  padding: 2px;
   border-radius: 10px;
   box-shadow: none;
 }
@@ -417,17 +439,22 @@
   color: #46313d;
 }
 
-.before-tell .room-address {
-  display: inline;
-  margin: 0 0 0 14px;
+.before-words .room-address {
+  margin: 12px 0 0 0;
   font-size: 25px;
   font-weight: 700;
-  color: #fff2d1;
+  text-align: left;
+  color: #e8d3c4;
+}
+
+.before-words .room-address[hidden] {
+  display: none;
 }
 
 /* A large house: two rows of smaller badges. */
 .before-layout.is-many .before-head {
   flex-basis: 178px;
+  height: 178px;
 }
 
 .before-layout.is-many .before-picture {
@@ -445,8 +472,44 @@
   font-size: 54px;
 }
 
+/* The letters beside the code, so that the names have the whole width under it. */
 .before-layout.is-many .before-join {
-  margin-top: 40px;
+  margin-top: 42px;
+}
+
+.before-layout.is-many .before-join .qr-panel.qr-panel-compact {
+  width: 320px;
+}
+
+.before-layout.is-many .before-join .qr-top-row {
+  display: flex;
+  flex-direction: row-reverse;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.before-layout.is-many .before-join .qr-panel-compact .qr-frame-lg {
+  width: 150px;
+  height: 150px;
+  padding: 0;
+}
+
+.before-layout.is-many .before-join .room-code-lg {
+  margin: 0 0 0 8px;
+  font-size: 32px;
+  letter-spacing: 0.08em;
+}
+
+.before-layout.is-many .before-order {
+  margin-top: 4px;
+}
+
+.before-layout.is-many .before-start {
+  min-height: 92px;
+}
+
+.before-layout.is-many .before-tell {
+  font-size: 27px;
 }
 
 .before-layout.is-many .before-ask {
@@ -459,6 +522,7 @@
 }
 
 .before-layout.is-many .before-disc {
+  left: 28px;
   width: 92px;
   height: 92px;
   padding: 4px 8px;
@@ -503,6 +567,10 @@
   width: 108px;
   margin-right: 4px;
   margin-left: 4px;
+}
+
+.before-layout.is-most .before-disc {
+  left: 8px;
 }
 
 .before-layout.is-most .before-name {
