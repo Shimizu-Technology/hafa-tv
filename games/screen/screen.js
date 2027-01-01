@@ -3885,6 +3885,7 @@
       },
       liveScene: function (data) { if (live) live.scene(data) },
       liveFrame: function (data) { if (live) live.frame(data) },
+      liveIntent: function (data) { if (live) live.intent(data) },
       liveMirror: function (data) { if (live) live.mirror(data) },
       far: tellFar,
       setReplaced: function (flag) {
@@ -4194,6 +4195,11 @@
       if (stream !== es) return
       heard()
       renderer.liveScene(safeParseJson(ev.data))
+    })
+
+    es.addEventListener('intent', function (ev) {
+      if (stream !== es) return
+      renderer.liveIntent(safeParseJson(ev.data))
     })
 
     es.addEventListener('frame', function (ev) {

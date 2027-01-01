@@ -70,7 +70,7 @@ export function createCameraInput({
     timer = setTimer(() => dueIn() > 0 ? plan() : send(), dueIn())
   }
 
-  function send(jump) {
+  function send(jump, intent = null) {
     clearTimer(timer)
     const to = where()
     if (!to) return
@@ -79,7 +79,7 @@ export function createCameraInput({
       timer = setTimer(plan, SEND_GAP_MS)
       return
     }
-    if (jump && onTheWay.size >= places()) cancel([...onTheWay].find(job => !job.jump) ?? onTheWay.values().next().value)
+    if ((jump || intent) && onTheWay.size >= places()) cancel([...onTheWay].find(job => !job.jump) ?? onTheWay.values().next().value)
     sentAt = now()
     const { length } = jumps
     const way = (reply ?? estimate() ?? 0) / 2
@@ -93,7 +93,8 @@ export function createCameraInput({
       job.stop.abort()
       end({ ok: false, status: 0 })
     }, CAMERA_TIMEOUT_MS)
-    void post({ ...to, n: ++number, x: null, y: null, button, more }, {
+    const [x, y] = intent ?? [null, null]
+    void post({ ...to, n: ++number, x, y, button, more }, {
       signal: job.stop.signal, keepalive: Boolean(jump),
     }).then(end)
 
@@ -116,5 +117,5 @@ export function createCameraInput({
     plan()
   }
 
-  return { refresh: plan, fire: send, release, waiting: () => onTheWay.size, reply: () => reply === null ? null : Math.round(reply) }
+  return { refresh: plan, fire: send, intent: codes => send(null, codes), release, waiting: () => onTheWay.size, reply: () => reply === null ? null : Math.round(reply) }
 }

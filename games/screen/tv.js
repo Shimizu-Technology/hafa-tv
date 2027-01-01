@@ -608,6 +608,11 @@
       renderer.liveScene(safeParseJson(ev.data))
     })
 
+    es.addEventListener('intent', function (ev) {
+      if (stream !== es || ended || closing) return
+      renderer.liveIntent(safeParseJson(ev.data))
+    })
+
     es.addEventListener('frame', function (ev) {
       if (stream !== es || ended || closing) return
       heard()

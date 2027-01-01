@@ -114,7 +114,7 @@ export function createRoomHub({
     tv: {
       here: () => screenStream !== null,
       unsent: () => bufferedBytes(screenStream.res),
-      send: (event, json) => writeChunkToScreen(screenStream, `event: ${event}\ndata: ${json}\n\n${mirrorNews()}`),
+      send: (event, json) => writeChunkToScreen(screenStream, `event: ${event}\ndata: ${json}\n\n${event === 'intent' ? '' : mirrorNews()}`),
       drop() {
         report('liveScreenBehind')
         const behind = screenStream

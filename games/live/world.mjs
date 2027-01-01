@@ -102,6 +102,13 @@ export function openRound(roomState, seed) {
     },
     frame,
     scene,
+    // This cue never steps or judges the world or enters the interpolation queue.
+    intent(id, input, time) {
+      const codes = live.intent?.(world, id, input, time)
+      if (!Array.isArray(codes) || codes.length !== 2 ||
+          !codes.every(code => Number.isInteger(code) && code >= 0 && code <= 5) || !codes.some(Boolean)) return null
+      return wrap(`"i":${JSON.stringify(codes)}`)
+    },
     // What this player's phone may know of the round right now, as JSON: 'null' or a few numbers. Throws on anything else.
     note: id => (live.note ? noteText(live.note(world, id)) : 'null'),
     // What the room has to hear now, in the middle of the round: a whole number, or null for nothing.
@@ -420,7 +427,12 @@ export function createLiveClock({
     input(id, connection, input, time) {
       if (!round) return 'not-live'
       if (input.round !== round.stage) return 'old-round'
-      return slots.put(id, connection, input, lived(time), time)
+      const refused = slots.put(id, connection, input, lived(time), time)
+      if (refused === null && tv.here() && tv.unsent() === 0) {
+        const cue = round.intent(id, input, time)
+        if (cue !== null) tv.send('intent', cue)
+      }
+      return refused
     },
     // This player's phone is gone, or another page of theirs took over: it holds nothing, and it needs its note again.
     letGo(id) {

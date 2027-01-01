@@ -197,7 +197,7 @@ export function outlineOf(joints, width) {
   })
 }
 
-export function createMoves({ arms = false, outline = false, rejected = () => {}, assigned = false } = {}) {
+export function createMoves({ arms = false, outline = false, preview = false, rejected = () => {}, assigned = false } = {}) {
   const jumps = createJumps()
   const heading = () => createSign({ holdMs: 300, initial: SIGN.good })
   let framingSign = heading()
@@ -474,7 +474,10 @@ export function createMoves({ arms = false, outline = false, rejected = () => {}
 
     const framingBody = body.head && player.head !== null ? { ...body, head: [body.head[0], player.head] } : body
     const sign = framingSign.see(framing(framingBody, width, arms, base, inAir || verticalSpeed < -1.4), at)
+    // An upward start may animate the runner before the jump detector has enough foot evidence to award a jump.
+    const lifting = preview && !arms && base !== null && look.y < middle.y - middle.size * 0.045 && verticalSpeed < -1.65
     pose = { sign, side, crouch, lean, left: a.height, right: b.height, jump }
+    if (lifting) pose.lifting = true
     return outline ? { ...pose, outline: outlineOf(joints, width) } : pose
   }
 
@@ -483,8 +486,8 @@ export function createMoves({ arms = false, outline = false, rejected = () => {}
 
 // Ranks two-body assignments together so a single detection never feeds both places. A face in the
 // raw right half belongs to A because the TV reflects the picture.
-export function createBodyMoves({ arms, people, rejected = () => {} }) {
-  const options = { arms, outline: true, rejected }
+export function createBodyMoves({ arms, people, preview, rejected = () => {} }) {
+  const options = { arms, outline: true, preview, rejected }
   if (people !== 2) {
     const see = createMoves(options)
     return look => [see({ ...look, centre: 0.5 })]
@@ -561,17 +564,20 @@ export function createBodyMoves({ arms, people, rejected = () => {} }) {
 }
 
 // The same held gesture counts once in this rest, even when it was raised before the TV asked.
-export function createRestGesture() {
+export function createRestGesture({ holdMs = 1_000, neutral = false } = {}) {
+  let armed = !neutral
   let since = null
   let lastAt = -Infinity
   let sent = false
   return ({ at, rest, ready, left, right, sign }) => {
-    if (!rest) sent = false
+    if (!rest) { sent = false; armed = !neutral }
     if (at - lastAt > 250) since = null
     lastAt = at
-    if (!rest || sign === SIGN.nobody || sign === SIGN.dark || left < 75 || right < 75) since = null
-    else since ??= at
-    if (sent || !ready || since === null || at - since < 1_000) return false
+    const visible = sign !== SIGN.nobody && sign !== SIGN.dark && (!neutral || sign !== SIGN.turned)
+    if (rest && visible && left < 60 && right < 60) armed = true
+    if (!rest || !visible || left < 75 || right < 75) since = null
+    else if (armed) since ??= at
+    if (sent || !ready || since === null || at - since < holdMs) return false
     sent = true
     return true
   }

@@ -190,6 +190,10 @@
       frame: function (data) {
         if (data && data.r === stage && started()) take(data)
       },
+      intent: function (data) {
+        if (!data || data.r !== stage || !panel || !panel.intent) return
+        panel.intent(data.i, now())
+      },
       mirror: function (said) {
         mirror = said && said.src ? said : null
         showMirror()

@@ -1120,7 +1120,7 @@
       root.HafaGames.add(id, {
         mount: mount, update: update, scene: scene, frame: frame, draw: draw, mirror: mirror, unmount: unmount,
         // The page gives a game with a look of its own the whole screen, but not while a camera is being chosen.
-        isWhole: theirs.isWhole, results: theirs.results
+        isWhole: theirs.isWhole, results: theirs.results, intent: theirs.intent
       })
     }
   }

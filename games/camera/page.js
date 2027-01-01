@@ -3,6 +3,7 @@
 import { createCamera, isIPad } from '/camera/capture.mjs'
 import { createRestGesture, SIGN } from '/camera/moves.mjs'
 import { createCameraInput } from '/camera/input.mjs'
+import { createIntent } from '/camera/intent.mjs'
 import { createPicturePair, createPictures, createShrinker, pictureGap } from '/camera/picture.mjs'
 import { createAwake, createPermission, createSeat, deviceName, readHash } from '/camera/house.mjs'
 import { createLine, createOutline, createReport, HOME_ONLY, WORDS } from '/camera/mirror.mjs'
@@ -360,9 +361,13 @@ function take(next) {
     if (largePicture()) pictures.stop()
     const newRound = next.stageNumber !== view?.stageNumber
     if (attempt) {
-      if (newRound) pauseInput(attempt)
+      if (newRound) {
+        pauseInput(attempt)
+        attempt.intents = [createIntent(), createIntent()]
+      }
       if (nextStep === 'rest') {
-        attempt.again = [createRestGesture(), createRestGesture()]
+        const retry = next.panel?.body?.retry
+        attempt.again = [createRestGesture(retry), createRestGesture(retry)]
         attempt.againSent = false
       }
     }
@@ -651,8 +656,12 @@ function pose(mine, here, body) {
     for (let i = 0; i < body.length; i++) {
       if (body[i].jump) mine.jumps[i] = (mine.jumps[i] + 1) % 100
     }
+    if (shared()?.intent && stepOf() === 'play') {
+      const codes = mine.intents.map((see, i) => see(body[i], here.at))
+      if (codes.some(Boolean)) input.intent(codes)
+    }
   } else if (here.jump && !rest) input.fire(here)
-  const ready = rest && now() - stageAt >= 10_000
+  const ready = rest && now() - stageAt >= (shared()?.retry?.cameraMs ?? 10_000)
   const again = (body ?? [here]).map((player, i) => mine.again[i]({ ...player, at: here.at, rest, ready }))
   if (!mine.againSent && again.some(Boolean)) {
     mine.againSent = true
@@ -666,6 +675,7 @@ const capture = createCamera({
   playing: () => ({
     arms: shared() ? shared().sit : panel()?.moves === 'arms',
     people: shared()?.people,
+    intent: shared()?.intent,
     rest: stepOf() === 'rest',
     meet: stepOf() === 'meet',
     rotation: attempt?.rotation,
@@ -926,7 +936,7 @@ async function start(automatic = false) {
   usedCamera = true
   facing = preferredLens
   const mine = attempt = {
-    again: [createRestGesture(), createRestGesture()], jumps: [0, 0], auto: automatic, drawAt: 0, nobodyAt: null, lastLook: -Infinity,
+    again: [createRestGesture(), createRestGesture()], intents: [createIntent(), createIntent()], jumps: [0, 0], auto: automatic, drawAt: 0, nobodyAt: null, lastLook: -Infinity,
     step: 'get', to: target(),
   }
   const claiming = sayOn(mine, 'soon')
