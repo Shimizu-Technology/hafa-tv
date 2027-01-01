@@ -305,6 +305,7 @@ test('the evening belongs to the living room: the phone goes, the camera game go
     for (const [width, height] of [[320, 568], [844, 390], [390, 844]]) {
       await page.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: true })
       await page.until(`innerWidth === ${width}`)
+      await pause(1_000) // What has just moved takes no tap yet, and comes in slowly.
       const bad = await page.run(`[...document.querySelectorAll('${where} button')].filter(node => node.offsetParent).filter(node => {
         const { left, right, height } = node.getBoundingClientRect()
         return left < 0 || right > innerWidth || height < 44 || node.scrollWidth > node.clientWidth
@@ -339,7 +340,7 @@ test('the evening belongs to the living room: the phone goes, the camera game go
 
   // Story one: somebody plays in front of the camera, and the phone it was started with is put away.
   await phone.send('Page.navigate', { url: 'about:blank' })
-  skip()
+  while (['meet', 'run'].includes(step())) { skip(); await pause(40) }
   await it(() => step() === 'play', 'the round')
   await pause(12_000) // Longer than a phone takes to be away.
   assert.deepEqual([seat().status, seat().pause, step()], ['playing', null, 'play'])

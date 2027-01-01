@@ -899,7 +899,7 @@ test('the real phone page: everybody sets their own thumb on the first screen of
   const word = () => page.run(`document.querySelector('.thumb-stop[aria-checked="true"]').textContent`)
 
   await tap('.more-btn')
-  await tap('.menu-item') // Your thumb
+  await tap('.menu-item:nth-of-type(3)') // Your thumb, after Another game and Pause
   await page.until(`document.querySelector('.thumb-field')`)
   assert.equal(await word(), 'Normal')
   const field = await middle('.thumb-field')
@@ -938,7 +938,7 @@ test('the real phone page: everybody sets their own thumb on the first screen of
   }
   const slow = await steer()
   await tap('.more-btn')
-  await tap('.menu-item') // Your thumb
+  await tap('.menu-item:nth-of-type(3)') // Your thumb, after Another game and Pause
   await page.until(`document.querySelector('.thumb-card')`)
   assert.equal(await word(), 'Calm')
   await tap('.thumb-stop:nth-child(5)')
