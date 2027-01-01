@@ -307,6 +307,7 @@ export function createTvScreenController({
         sessionId: null,
         challenge: null, // The newest, once a page has signed in.
         streamKey: null,
+        started: null, // The first stage of the game it has just started.
         finishing: false,
         finishSent: false,
         lastAccepted: null,
@@ -657,7 +658,10 @@ export function createTvScreenController({
         const stage = hub.getRoom?.()?.getState().stageNumber
         if (mark !== undefined) command.stage = stageOf(mark, stage)
         else if (command.type === 'operator-start') command.stage = stage
-        hub.dispatch(command)
+        // Back, and the start before it is through already: the room takes that one back.
+        if (command.type === 'operator-back' && attempt.started) command.started = attempt.started
+        const result = hub.dispatch(command)
+        if (attempt) attempt.started = command.type === 'operator-start' && result?.ok ? hub.getRoom?.()?.getState().gameSince : null
       } else if (eventName === 'pulse') {
         hub.tick()
       }

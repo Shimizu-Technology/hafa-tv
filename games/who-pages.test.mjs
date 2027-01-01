@@ -131,6 +131,7 @@ test('from the photos, with the remote alone: two people, side by side, a score 
   await until(() => state().game?.kind === 'crab', 'the other game')
 })
 
+const startSays = text => `document.querySelector('.before-start')?.getAttribute('aria-label') === '${text}'`
 const onPhone = screen => `document.getElementById('app').dataset.screen === '${screen}'`
 // On the smallest phone, a large one, one on its side, and with the largest letters: nothing sticks out, and every button is
 // big enough for a thumb.
@@ -299,6 +300,13 @@ test('one phone that is nobody’s: it says who plays, starts, leaves, comes bac
   await pause(700)
   await house.shot('3-5-it-asks-once', back)
   await back.run(`document.getElementById('confirm-ok').click()`)
+  // That one stops, and both screens say what comes and who plays. Nothing starts by itself.
+  await back.until(onPhone('before'))
+  await house.at('before')
+  await tv.until(says('Crab Freeze'))
+  assert.equal(state().status, 'lobby')
+  await pause(700)
+  await begin(back)
   await until(() => state().game?.kind === 'crab', 'the other game')
   assert.equal(state().noPhone.length, 2, 'the same two')
   assert.ok(tv && hub && step)
@@ -332,6 +340,7 @@ test('a game on the phones with three people and two phones: the third is asked 
     phones.push(phone)
   }
   await tv.until(says('Tano needs a phone'))
+  await tv.until(startSays('Start without Tano'))
   await house.walk('before:start')
   await house.shot('4-3-one-needs-a-phone')
   for (const [n, phone] of phones.entries()) await house.shot(`4-4-before-on-phone-${n + 1}`, phone)
@@ -363,4 +372,132 @@ test('a game on the phones with three people and two phones: the third is asked 
   await press('Enter')
   await until(() => state().noPhone.length === 0, 'they sit out')
   await tv.until(`!${says('needs a phone')}`)
+})
+
+const HOUSE = [...NAMES.map(([name]) => name), 'Bartholomew', 'Maria Teresa', 'Wilhelmina', 'Christopher', 'Sina', 'Nalu', 'Mmmmmmmmmmmm']
+test('eight are in and nobody has a phone: the ring is where something can be done, and the first phone that comes is somebody’s', { timeout: 120_000 }, async t => {
+  const house = await openHouse(t)
+  if (!house) return
+  const { tv, hub, state, press } = house
+  await house.at('lobby')
+  for (const name of HOUSE.slice(NAMES.length)) hub.people.edit('add', { name, little: false })
+  HOUSE.forEach((_, n) => hub.people.go(`h${n}`))
+  for (let n = 0; n < 8; n++) assert.ok(hub.dispatch({ type: 'operator-in', person: `h${n}` }).ok)
+  assert.ok(hub.dispatch({ type: 'operator-open', game: 'coconut' }).ok)
+  await house.at('before')
+  await pause(GUARD)
+  assert.equal(await house.ring(), 'who:h0', 'there is nothing to start')
+  assert.equal(await tv.run(`document.querySelector('.before-start').getAttribute('aria-disabled')`), 'true')
+  await house.shot('7-1-eight-and-no-phone')
+  // However far down, the ring never stands on a Start that does nothing. What can be chosen is still there.
+  await press(...Array(6).fill('ArrowDown'), ...Array(4).fill('ArrowRight'))
+  assert.match(await house.ring(), /^set:/)
+  await press(...Array(8).fill('ArrowUp'))
+  assert.match(await house.ring(), /^who:/)
+  // Nobody’s name is cut, however many live here.
+  assert.deepEqual(await tv.run(`[...document.querySelectorAll('.before-chip .before-name')].filter(node => node.scrollWidth > node.clientWidth || node.offsetHeight > node.closest('.before-chip').clientHeight).map(node => node.textContent)`), [])
+  const phone = await house.phone({ size: [320, 568] })
+  await phone.until(says('Whose phone is this?'))
+  await pause(400)
+  await fits(house, phone, 'eight-who-is-it')
+  await phone.until(`(${chip('Maria')})?.click() ?? true`)
+  await until(() => state().players[0]?.name === 'Maria Teresa', 'Maria Teresa')
+  await tv.until(startSays('Start without them'))
+  await house.walk('before:start')
+  await house.shot('7-2-one-has-a-phone')
+  await press('Enter')
+  await until(() => state().status === 'playing', 'the game')
+
+  // Bowling has six lanes.
+  assert.ok(hub.dispatch({ type: 'operator-play', game: 'bowling', stage: state().stageNumber }).ok)
+  await house.at('before')
+  await tv.until(says('Six can play.'))
+  await pause(GUARD)
+  await house.shot('7-3-six-lanes')
+  assert.match(await house.text('.before-say'), /Maria Teresa and Wilhelmina watch this one\./)
+})
+
+test('the remote’s quick presses, a guest’s phone, and a start that gets lost: what’s on the screen is what’s true', { timeout: 120_000 }, async t => {
+  const house = await openHouse(t)
+  if (!house) return
+  const { tv, hub, state, press } = house
+  await house.at('lobby')
+  await house.addCamera()
+  await tv.run(`window.wrong = []; addEventListener('error', event => window.wrong.push(event.message))`)
+  assert.ok(hub.dispatch({ type: 'operator-open', game: 'bubbles' }).ok)
+  await house.at('before')
+  await pause(GUARD)
+  await house.puts('h0')
+  await press('Enter') // The only one, out again.
+  await until(() => state().noPhone.length === 0, 'nobody is in')
+  await tv.until(`document.querySelectorAll('.before-chip.is-in').length === 0`)
+  assert.deepEqual(await tv.run('window.wrong'), [])
+
+  // A guest who's in front of the TV has a phone after all: the list has them, and nobody new comes.
+  const phone = await house.phone({ runs: true })
+  await phone.until(onPhone('before'))
+  assert.ok(hub.dispatch({ type: 'operator-guest' }).ok)
+  const { avatar } = state().noPhone[0]
+  await phone.until(says('Guest'))
+  await phone.until(tap('This phone is nobody’s'))
+  await phone.until(`document.querySelector('.whose-card')`)
+  await phone.until(says('Another guest'))
+  await phone.until(`(() => { const row = [...document.querySelectorAll('.whose-card button')].find(node => node.querySelector('img')?.src.includes('${avatar}')); row?.click(); return Boolean(row) })()`)
+  await until(() => state().players.length === 1, 'the guest’s phone')
+  assert.deepEqual([state().players[0].person, state().noPhone.length, state().remotes.length], ['g0', 0, 0])
+
+  // Nobody's, and then somebody's before that was answered: one goes after the other, and the last one counts.
+  await phone.run(`window.real = window.fetch; window.held = []; window.fetch = (...all) => String(all[1]?.body).includes('"be"')
+    ? new Promise((done, no) => window.held.push(() => window.real(...all).then(done, no))) : window.real(...all)`)
+  for (const text of ['Nobody’s', 'Lani']) {
+    await phone.until(tap('’s phone.'))
+    await phone.until(`document.querySelector('.whose-card')`)
+    await phone.until(`(() => { const row = [...document.querySelectorAll('.whose-card button')].find(node => node.textContent.includes('${text}')); row?.click(); return Boolean(row) })()`)
+    await phone.until(`!document.querySelector('.whose-card')`)
+  }
+  await pause(300)
+  assert.equal(await phone.run('window.held.length'), 1, 'the second waits for the first')
+  await phone.run(`window.fetch = window.real; window.held.splice(0).forEach(go => go())`)
+  await until(() => state().players[0]?.person === 'h1', 'Lani’s phone')
+
+  // Back, Start, Back, all while the TV's first word is still on its way: Back is what counts.
+  await house.walk('before:start')
+  await tv.run(`window.real = window.fetch; window.held = []; window.fetch = (...all) => new Promise((done, no) => window.held.push(() => window.real(...all).then(done, no)))`)
+  await press('ArrowUp', 'Enter', 'ArrowDown', 'Backspace', 'ArrowDown')
+  await house.walk('before:start')
+  await press('Enter', 'Backspace')
+  await tv.run(`window.fetch = window.real; window.held.splice(0).forEach(go => go())`)
+  await house.at('lobby')
+  await pause(1_500)
+  assert.deepEqual([state().status, state().before], ['lobby', false])
+
+  // Back after Start, while that one is still on its way: no game goes on, and the screen before it is there.
+  assert.ok(hub.dispatch({ type: 'operator-open', game: 'bubbles' }).ok)
+  await house.at('before')
+  await pause(GUARD)
+  await house.walk('before:start')
+  const { beganWith, gameSince } = state()
+  await tv.run(`window.held = []; window.fetch = (...all) => String(all[1]?.body).includes('"Start ')
+    ? new Promise((done, no) => window.held.push(() => window.real(...all).then(done, no))) : window.real(...all)`)
+  await press('Enter')
+  await tv.until('window.held.length === 1')
+  await press('Backspace')
+  await tv.run(`window.fetch = window.real; window.held.splice(0).forEach(go => go())`)
+  await until(() => state().status === 'lobby' && state().gameSince > gameSince, 'it began, and ended')
+  assert.deepEqual([state().before, state().settings.chosen, state().beganWith], [true, 'bubbles', beganWith])
+  await house.at('before')
+  await tv.until(`document.querySelector('.before-start').textContent === 'Start'`)
+  hub.dispatch({ type: 'operator-back' })
+  await house.at('lobby')
+
+  // A start that never gets there: the button is a button again.
+  assert.ok(hub.dispatch({ type: 'operator-open', game: 'bubbles' }).ok)
+  await house.at('before')
+  await pause(GUARD)
+  await house.walk('before:start')
+  await tv.run(`window.fetch = () => new Promise(() => {})`)
+  await press('Enter')
+  await tv.until(says('Starting\u2026'))
+  await tv.until(`document.querySelector('.before-start').textContent === 'Start'`)
+  assert.equal(await tv.run(`document.querySelector('.before-start').getAttribute('aria-disabled')`), 'false')
 })

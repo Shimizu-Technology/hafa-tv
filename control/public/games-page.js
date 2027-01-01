@@ -738,37 +738,34 @@ export function gamesScreen({
     }
   }
 
-  // That game now, whatever is on. This phone goes along if it's one of the players, or if they're too few without it.
-  // `seen` is what was on the page then: nothing that began since is stopped. A game for more phones than there are is only
-  // chosen, and then the TV shows how to join. What was on stops first, so a refusal changes nothing.
+  // That game now. While one is on, that one stops and the TV shows the screen before the new one: who plays, and Start. So
+  // it does for a game that needs more phones than there are. This phone goes along if it's one of the players, or if
+  // they're too few without it. `seen` is what was on the page then: nothing that began since is stopped.
   async function play(id, { seen = view.state, dialog } = {}) {
     const { room } = seen
     const game = gameById(seen, id)
     const enough = isEnough(room, game)
     const goesIn = needsMe(game) && canEnter() && (Boolean(view.seat) || !enough)
     const at = { room: room.id, stage: room.stage }
-    const ok = enough ? await act('play', { game: id, ...at }, game.title + ' started.', dialog)
-      : await act('choose', { game: id }, game.title + ' is next.', dialog, room.status === 'playing' && ['stop', { game: room.game, ...at }])
+    const done = state => game.title + (state.room?.status === 'playing' ? ' started.' : ' is next. Start it here or on the TV.')
+    const ok = await act('play', { game: id, ...at }, done, dialog)
     if (ok && goesIn) goIn()
   }
 
-  // `first` is a write before it. That one may come too late: the game it would stop is over.
-  async function act(command, payload, done, dialog, first) {
+  async function act(command, payload, done, dialog) {
     if (!view.active || view.actionBusy) return
     view.actionBusy = true
     if (dialog) holdDialog(dialog)
     render()
     try {
-      let reply = first ? await sendWrite(...first) : null
-      if (first && !reply) return
-      if (!reply?.error || reply.error.message === 'not-now') reply = await sendWrite(command, payload)
+      const reply = await sendWrite(command, payload)
       if (!reply) return
       // What it is now is asked for, before anything here says so.
       if (view.now && !reply.error) await refreshGames('now')
       if (!view.active) return
       if (dialog) closeAction(dialog)
       if (reply.error) return void showRefusal(reply.error, command)
-      setFeedback(done)
+      setFeedback(typeof done === 'function' ? done(reply.state) : done)
       // On a phone Start is a screen or more below what a game shows.
       if (['start', 'play'].includes(command) && isShown()) window.scrollTo(0, 0)
       return true
@@ -864,12 +861,12 @@ export function gamesScreen({
       return {
         title: [on ? 'Stop ' + gameTitle(state, room.game) + ' and play ' + game.title + '?' : 'Play ' + game.title + '?'],
         text: [(on ? '' : gameTitle(state, room.game) + ' is over. ') +
-          (enough ? 'Everybody in the room comes along.' : game.title + ' needs ' + players(game.min) + ' with phones. The TV shows how to join.')],
+          (enough ? on ? 'Everybody in the room comes along. First the TV shows who plays.' : 'Everybody in the room comes along.' : game.title + ' needs ' + players(game.min) + ' with phones. The TV shows how to join.')],
         label: (enough ? 'Play ' : 'Open ') + game.title, keep: on ? 'Keep playing' : 'Cancel'
       }
     }
     askFirst({
-      opener, room: room.id, game: room.game, words, ...words(drawn), look: 'primary', sending: 'Starting…', key: 'games-switch',
+      opener, room: room.id, game: room.game, words, ...words(drawn), look: 'primary', sending: 'Opening…', key: 'games-switch',
       run: dialog => play(id, { seen: drawn, dialog })
     })
   }

@@ -15,6 +15,10 @@ import { person } from './photo-library.fixture.mjs'
 const says = text => `document.body.innerText.includes(${JSON.stringify(text)})`
 const tap = control => `(() => { const node = document.querySelector('[data-control="${control}"]'); if (!node || node.disabled || !node.offsetParent) return false; node.click(); return true })()`
 const isOn = person => `(document.querySelector('[data-control="person:${person}"]')?.getAttribute('aria-pressed') === 'true')`
+// What a tap sends waits here until the test lets it go.
+const HOLD = `window.real = window.fetch; window.held = []; window.fetch = (...all) => String(all[0]).includes('/games/people/')
+  ? new Promise((done, no) => held.push(() => real(...all).then(done, no))) : real(...all)`
+const LET_GO = 'window.fetch = real; held.splice(0).forEach(go => go())'
 const look = `(() => {
   const wrong = []
   const root = document.querySelector('dialog[open]') ?? document.querySelector('.games-people')
@@ -80,6 +84,18 @@ test('written down once, one tap is in, and the phone that started it is nobodyâ
   await phone.until(tap('person:g0'))
   await phone.until(`!document.querySelector('[data-control="person:g0"]')`)
 
+  // Two taps on the way at once, and then somebody else changes it: the page says what's true.
+  await phone.run(HOLD)
+  await phone.until(`${isOn('h1')} && ${tap('person:h1')}`)
+  await phone.until(tap('people-guest'))
+  await phone.until('held.length === 2')
+  await phone.run(LET_GO)
+  await until(() => !list()[1].in && house.games.hub.people.state().guests.length === 1, 'both')
+  await phone.until(`!${isOn('h1')} && ${isOn('g0')}`)
+  house.games.hub.people.come('h1')
+  house.games.hub.people.go('g0')
+  await phone.until(`${isOn('h1')} && !document.querySelector('[data-control="person:g0"]')`)
+
   // The list can be changed, and somebody taken off it. That takes two taps.
   await phone.until(tap('people-list'))
   await phone.until(tap('change:h1'))
@@ -96,8 +112,19 @@ test('written down once, one tap is in, and the phone that started it is nobodyâ
   await phone.until(tap('person-remove'))
   await phone.until(says('Tap again to do it'))
   assert.equal(list().length, 3)
+  // The answer comes when another sheet is open, and that one stays.
+  await phone.run(HOLD)
   await phone.until(tap('person-remove'))
+  await phone.until('held.length === 1')
+  await phone.run(`document.querySelector('dialog[open] .sheet-close').click()`)
+  await phone.until(`!document.querySelector('dialog[open]')`)
+  await phone.until(tap('people-add'))
+  await phone.until(`document.querySelector('dialog[open] [data-control="person-name"]')`)
+  await phone.run(LET_GO)
   await until(() => list().length === 2, 'off the list')
+  await phone.until(`!document.querySelector('[data-control="person:h2"]')`)
+  assert.ok(await phone.run(`Boolean(document.querySelector('dialog[open] [data-control="person-name"]'))`))
+  await phone.run(`document.querySelector('dialog[open] .sheet-close').click()`)
 
   // The games open, with the same two in it. This phone plays nothing.
   void house.tv.openGames()

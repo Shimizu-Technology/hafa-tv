@@ -47,8 +47,9 @@
     // ---- Whose phone this is
 
     const REFUSED = { 'person-taken': ' already has a phone.', 'room-full': 'Eight can play. Somebody has to sit out first.', 'not-now': 'Not during a game.' }
+    let said = Promise.resolve() // One after the other, so the last wish counts, also when the server asks an older one to wait.
     async function be(person, name) {
-      const res = await page.send({ type: 'be', person })
+      const res = await (said = said.then(() => page.send({ type: 'be', person })))
       if (res.ok) return
       const code = res.data && res.data.error
       page.say(code === 'person-taken' ? name + REFUSED[code] : REFUSED[code] || 'That didn’t work. Try again.')
@@ -61,16 +62,18 @@
       const theirs = players.filter(one => hasPhone(one) && one.connected && one.id !== you.id).map(({ person }) => person)
       // Whoever is in and has none comes first: they're why this was opened.
       const needs = ({ person }) => players.some(one => one.person === person && !hasPhone(one))
-      const list = [...people].sort((a, b) => Number(needs(b)) - Number(needs(a)))
+      // A guest who's in front of the TV may have a phone after all.
+      const guests = players.filter(one => one.person && !hasPhone(one) && !people.some(({ person }) => person === one.person))
+      const list = [...guests, ...people].sort((a, b) => Number(needs(b)) - Number(needs(a)))
       page.openMenu(opener, {
         title: 'Whose phone is this?',
         className: 'whose-card',
         items: [
           ...list.filter(({ person }) => person !== you.person).map(one => ({
-            text: one.name, more: theirs.includes(one.person) ? 'Has a phone already' : !needs(one) ? '' : view.before && view.before.camera ? 'Is in' : 'Is in, and needs a phone',
-            off: theirs.includes(one.person), art: face(one), onTap: () => be(one.person, one.name),
+            text: page.nameOf(one), more: theirs.includes(one.person) ? 'Has a phone already' : !needs(one) ? '' : view.before && view.before.camera ? 'Is in' : 'Is in, and needs a phone',
+            off: theirs.includes(one.person), art: face(one), onTap: () => be(one.person, page.nameOf(one)),
           })),
-          ...(you.remote ? [{ text: 'A guest', more: 'Plays tonight.', art: page.art('star', ''), onTap: () => be('guest') }] : []),
+          ...(you.remote ? [{ text: guests.length > 0 ? 'Another guest' : 'A guest', more: 'Plays tonight.', art: page.art('star', ''), onTap: () => be('guest') }] : []),
           ...(you.remote ? [] : [{ text: 'Nobody’s', more: 'It’s the remote then, and plays nothing.', art: remoteMark(), onTap: () => be(null) }]),
         ],
         closeText: 'Close',
@@ -215,12 +218,17 @@
     }
 
     async function toggle(person, isIn) {
-      const wanted = !(waiting.get(person) ?? isIn)
-      waiting.set(person, wanted)
+      const tap = { wanted: !(waiting.get(person)?.wanted ?? isIn), isHeard: false }
+      waiting.set(person, tap)
       render()
-      const res = await page.setUp({ type: wanted ? 'person-in' : 'person-out', person })
-      if (!res.ok || res.forgotten) {
-        waiting.delete(person)
+      const res = await page.setUp({ type: tap.wanted ? 'person-in' : 'person-out', person })
+      const isLast = waiting.get(person) === tap
+      if (res.ok && !res.forgotten) {
+        // The view that shows it is on its way. Without one for so long it's as the server says.
+        tap.isHeard = true
+        if (isLast) setTimeout(() => { if (waiting.get(person) === tap) { waiting.delete(person); render() } }, 1_500)
+      } else {
+        if (isLast) waiting.delete(person)
         const code = res.data && res.data.error
         if (!res.ok) page.say(REFUSED[code] || 'That didn’t work. Try again.')
         render()
@@ -234,8 +242,9 @@
       const nodes = new Map()
       for (const { key, person, who, seat } of list) {
         const isIn = Boolean(seat)
-        if (waiting.get(person) === isIn) waiting.delete(person)
-        const looksIn = waiting.get(person) ?? isIn
+        const tap = waiting.get(person)
+        if (tap && tap.isHeard && tap.wanted === isIn) waiting.delete(person)
+        const looksIn = waiting.get(person)?.wanted ?? isIn
         const canTap = you.isHost && person
         let node = shown.nodes.get(key)
         if (!node || (node.nodeName === 'BUTTON') !== Boolean(canTap)) {
@@ -278,7 +287,8 @@
       const [first, next, ...later] = before.turns
       shown.turns.hidden = !next
       shown.turns.replaceChildren(...(next ? [el('b', '', 'First '), names(first), el('b', '', ' Next '), names(next),
-        ...(later.length > 0 ? [el('b', '', ' Then '), names(later.flat())] : [])] : []))
+        ...(later.length > 0 ? [el('b', '', ' Then '), names(later.flat())] : []),
+        ...(before.watch ? [el('b', '', ' ' + before.most + ' can play. '), names(before.watch) + (before.watch.length === 1 ? ' watches this one.' : ' watch this one.')] : [])] : []))
 
       const without = before.noPhone || []
       const asks = !before.camera && (without.length > 0 || (you.remote && Boolean(view.people)))

@@ -16,7 +16,7 @@
 import { BACK_AGAIN, FAR, FEET, HEAD, MIDDLE, OUT_MS, SLOW, STOPS, canPlay, follow, newCrowd, placeOf, steps, takeMiddles } from './people.mjs'
 import { HOUSE } from '../house-camera.mjs'
 import { STEP_MS } from '../live/world.mjs'
-import { isLastOf, newTurns, nextAfter, placesOf, roundsFor, tookTurn, upNow, withOne, without } from '../turns.mjs'
+import { isLastOf, isNobodys, lateTurns, newTurns, nextAfter, placesOf, roundsFor, tookTurn, upNow, whose, withOne, withThumb, without } from '../turns.mjs'
 
 export * from './people.mjs'
 
@@ -132,18 +132,19 @@ export function bodyGame({ sit, seconds, unit, thumb = false, begin, play, show,
   const upIn = state => (!state.turns ? [] : ['play', 'rest'].includes(state.step) ? state.up : upNow(state.turns))
   const isLast = state => (continuous && Boolean(state.stopping)) || (state.turns ? isLastOf(state.turns, state.round, ROUNDS) : lastRound(state))
   const toCamera = (state, now, off = false) => ({ ...state, step: 'camera', camera: null, on: false, off, closed: false, turning: false, thumb: null, dueAt: now + CAMERA_MS })
-  const toMeet = (state, meets = 1) => ({ ...state, step: 'meet', on: true, off: false, thumb: null, middles: null, meets, dueAt: null })
+  const toMeet = (state, meets = 1) => ({ ...state, ...sideBySide(state), step: 'meet', on: true, off: false, thumb: null, middles: null, meets, dueAt: null })
+  const sideBySide = ({ turns, people }) => (turns ? { turns: { ...turns, sides: people } } : {}) // Again, after a thumb.
   const toEnd = state => ({ ...state, step: 'over', dueAt: null })
   // The only way into a round, so the game stops at its round limit.
-  const toPlay = (state, seats) => (isLast(state) ? toEnd(state) : {
-    ...state, step: 'play', round: state.round + 1, ...whoPlays(state, seats), shown: false, dueAt: null,
+  const toPlay = (state, seats, took) => (isLast(state) ? toEnd(state) : {
+    ...state, step: 'play', round: state.round + 1, ...whoPlays(state, seats, took), shown: false, dueAt: null,
     ...(continuous ? { continued: state.step === 'play' } : {}),
   })
-  // A thumb plays alone: for whoever has it, or for whoever's turn it is when that phone is nobody's.
-  function whoPlays(state, seats) {
+  function whoPlays(state, seats, took) {
     const { turns, thumb } = state
-    const up = !turns ? [] : thumb === null ? upNow(turns) : turns.order.includes(thumb) ? [thumb] : upNow(turns).slice(0, 1)
-    return { up, slots: slotsNow({ ...state, step: 'play', up }, seats) }
+    const now = !turns ? { up: [] } : thumb === null ? { up: upNow(turns) } : withThumb(turns, seats, thumb, took)
+    const one = thumb === null || !turns ? null : seats.find(({ id }) => id === now.up[0])
+    return { ...now, ...(one ? { little: one.little } : {}), slots: slotsNow({ ...state, step: 'play', ...now }, seats) }
   }
   // The next round. Somebody else comes to the camera first and finds their place.
   const toNext = (state, seats) => (state.turns && state.camera !== null && !isLast(state) && upNow(state.turns).join() !== state.up.join()
@@ -221,7 +222,7 @@ export function bodyGame({ sit, seconds, unit, thumb = false, begin, play, show,
       const isNext = state.step === 'rest' && (state.camera === null || lost) && !isLast(state) && now >= state.breathAt
       if (!isChoosing && !isNext && !waits) return { refuse: 'not-now' }
       if (state.camera !== null && state.camera !== player.id && !lost && !waits) return { refuse: 'already' } // Somebody is just setting it up.
-      return { state: toPlay({ ...state, camera: null, on: false, off: false, thumb: player.id, little: player.little, slot: player.colorSlot ?? state.slot }, seats), window: true }
+      return { state: toPlay({ ...state, camera: null, on: false, off: false, thumb: player.id, little: player.little, slot: player.colorSlot ?? state.slot }, seats, true), window: true }
     }
     if (action.type === 'again') {
       const isReady = state.step === 'rest' && !isLast(state) && now >= state.breathAt && hasPlayer(state, room)
@@ -230,14 +231,15 @@ export function bodyGame({ sit, seconds, unit, thumb = false, begin, play, show,
     return { refuse: 'unknown' }
   }
 
-  function seat(before, { player, change, now }) {
+  function seat(before, { seats, player, change, now }) {
     let state = before
     if (state.turns && isPlayer(player) && player.id !== HOUSE) {
       if (change === 'joined') state = { ...state, turns: withOne(state.turns, player.id) }
       if (change === 'left' || change === 'removed') state = { ...state, turns: without(state.turns, player.id) }
     } else if (change === 'joined' && player.person && !continuous) { // No turns yet.
-      // The first who says that they're in, while whoever stood there plays.
-      state = { ...state, turns: newTurns([player.id], state.options.people === 'two' ? 2 : 1) }
+      // The first who says that they're in, while whoever stood there plays. That round stays theirs.
+      const turns = lateTurns(seats, player, state.camera, state.people)
+      state = { ...state, turns, up: turns.order.filter(id => id === state.thumb) }
     }
     if (!['left', 'removed', 'away'].includes(change)) return { state }
     // The house's camera is only called away when its page had time to come back. So that's as good as gone.
@@ -272,15 +274,16 @@ export function bodyGame({ sit, seconds, unit, thumb = false, begin, play, show,
 
   // What each of them reached in their best turn. In a game where two do it together that's what the two of them did.
   function withPlaces({ results }, seats, best) {
-    const mine = id => results.filter(({ who }) => who?.includes(id))
-      .map(({ who, each, score }) => (who.length > 1 && Number.isInteger(each?.[who.indexOf(id)]) ? each[who.indexOf(id)] : score))
+    const mine = id => results.filter(one => whose(one).includes(id))
+      .map(({ who = [], each, score }) => (who.length > 1 && Number.isInteger(each?.[who.indexOf(id)]) ? each[who.indexOf(id)] : score))
     const reached = Object.fromEntries(seats.filter(isPlayer).map(({ id }) => [id, mine(id)]).filter(([, all]) => all.length > 0).map(([id, all]) => [id, Math.max(...all)]))
     const places = placesOf(reached)
+    const top = Math.max(places[0]?.score ?? -1, bestOf(results.filter(one => isNobodys(seats, one))) ?? -1)
     return {
       moment: {
-        title: `Best: ${counted(places.length > 0 ? places[0].score : best)}!`,
+        title: `Best: ${counted(top < 0 ? best : top)}!`,
         text: results.length === 1 ? 'One round together' : `${results.length} rounds together`,
-        ids: places.filter(({ place }) => place === 1).map(({ id }) => id),
+        ids: places.filter(({ place, score }) => place === 1 && score === top).map(({ id }) => id),
       },
       standings: [
         ...places.map(one => ({ ...one, note: counted(one.score) })),
@@ -313,7 +316,8 @@ export function bodyGame({ sit, seconds, unit, thumb = false, begin, play, show,
     const last = state.shown ? state.results.at(-1) : null
     return {
       slot: slotOf(seats, state.camera ?? state.thumb) ?? state.slot,
-      actorId: seats.some(seat => seat.id === state.thumb && isPlayer(seat)) ? state.thumb : null,
+      // Who plays with a thumb. The phone may be somebody else's.
+      actorId: state.thumb !== null && upIn(state).length > 0 ? upIn(state)[0] : seats.some(seat => seat.id === state.thumb && isPlayer(seat)) ? state.thumb : null,
       round: state.round,
       score: last?.score ?? null,
       best: bestOf(state.results),
@@ -323,7 +327,7 @@ export function bodyGame({ sit, seconds, unit, thumb = false, begin, play, show,
       lost: isLost(state, { seats, house }),
       house: house && { rev: house.rev, name: house.name, doing: house.doing, ...(house.isNew ? { isNew: true } : {}) },
       unit,
-      pill: ['play', 'rest'].includes(state.step) ? `Round ${state.round} of ${state.turns ? roundsFor(state.turns, ROUNDS) : ROUNDS}` : '',
+      pill: ['play', 'rest'].includes(state.step) ? `Round ${state.round} of ${Math.max(state.round, state.turns ? roundsFor(state.turns, ROUNDS) : ROUNDS)}` : '',
       ...turnsView(state),
     }
   }

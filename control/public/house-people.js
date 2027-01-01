@@ -68,19 +68,23 @@ export function housePeople({ api, awake, viewer, openModal, closeModal, onAcces
     timer = setTimeout(look, people?.off && !failed ? PEOPLE_OFF_MS : PEOPLE_POLL_MS)
   }
 
+  // Answered. A newer tap on the same person still waits for its own answer.
+  const settle = (person, tap) => { if (tapped.get(person) === tap) tapped.delete(person) }
+
   // True when it went through. `says` is where a sheet puts why not. Without one it's the toast.
   async function send(what, body, says = null) {
     turn += 1
     const mine = turn
+    const tap = tapped.get(body.person)
     try {
       const answer = await api('/api/games/people/' + what, body)
       if (stopped) return true
-      if (body.person && mine === turn) tapped.clear()
+      settle(body.person, tap)
       if (mine === turn) hear(answer)
       return true
     } catch (error) {
       if (stopped) return false
-      tapped.delete(body.person)
+      settle(body.person, tap)
       draw()
       if (error.message === 'access-denied') await onAccessLost()
       else if (says) says.textContent = whyNot(error)
@@ -106,8 +110,8 @@ export function housePeople({ api, awake, viewer, openModal, closeModal, onAcces
 
   // In, or out again. It shows at once what was tapped, and then what Hafa TV says.
   function toggle(person, isIn) {
-    const wanted = !(tapped.get(person) ?? isIn)
-    tapped.set(person, wanted)
+    const wanted = !(tapped.get(person)?.wanted ?? isIn)
+    tapped.set(person, { wanted })
     draw()
     void send(wanted ? 'in' : 'out', { person })
   }
@@ -128,14 +132,14 @@ export function housePeople({ api, awake, viewer, openModal, closeModal, onAcces
     const list = [
       ...house.map(({ person, name, in: isIn, last }) => {
         const element = chipOf(person, name, () => toggle(person, people.people.find(one => one.person === person)?.in))
-        const on = tapped.get(person) ?? isIn
+        const on = tapped.get(person)?.wanted ?? isIn
         element.setAttribute('aria-pressed', String(on))
         element.setAttribute('aria-label', name + (on ? ', plays' : last ? ', played last time' : ''))
         return element
       }),
       ...people.guests.map((person, i) => {
         const element = chipOf(person, people.guests.length > 1 ? 'Guest ' + (i + 1) : 'Guest', () => toggle(person, true))
-        element.setAttribute('aria-pressed', String(tapped.get(person) ?? true))
+        element.setAttribute('aria-pressed', String(tapped.get(person)?.wanted ?? true))
         return element
       })
     ]
@@ -236,7 +240,8 @@ export function housePeople({ api, awake, viewer, openModal, closeModal, onAcces
       clearTimeout(sure)
       sure = null
       remove.disabled = true
-      if (await send('remove', { person }, says)) return closeSheet()
+      const mine = sheet
+      if (await send('remove', { person }, says)) return void (sheet === mine && closeSheet())
       remove.disabled = false
       remove.textContent = text
     }, 'danger')

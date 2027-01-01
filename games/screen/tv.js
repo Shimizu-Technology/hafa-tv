@@ -60,7 +60,9 @@
 
   function shouldSendQueuedSignal(next, curView, curScreen) {
     if (!next || typeof next.name !== 'string' || !next.name) return false
-    if (next.screen && curScreen !== next.screen) return false
+    // Back while a start was on its way: the game that came of it is the one it's for.
+    var isBackFromStart = next.kind === 'close' && next.game && curView && curView.status === 'playing' && curView.game === next.game
+    if (next.screen && curScreen !== next.screen && !isBackFromStart) return false
     if (next.stage !== null && next.stage !== undefined && (!curView || curView.stageNumber !== next.stage)) {
       return false
     }
@@ -295,6 +297,7 @@
     queueTvSignal('Play ' + wanted.game + ' ' + wanted.stage % STAGE_MARKS, { kind: 'play', game: wanted.from })
   }
 
+  var startSent = null // The last one that went out: { game, stage }.
   function queueTvSignal(signalName, meta) {
     if (ended || closing || !active || typeof signalName !== 'string' || !signalName) return
     var item = {
@@ -318,12 +321,18 @@
       }
       signalQueue.push(item)
     } else if (item.kind === 'start' || item.kind === 'continue' || item.kind === 'skip' || item.kind === 'stop' ||
-        item.kind === 'pause' || item.kind === 'go-on' || item.kind === 'play' || item.kind === 'close') {
+        item.kind === 'pause' || item.kind === 'go-on' || item.kind === 'play') {
       for (var k = signalQueue.length - 1; k >= 0; k--) {
         if (signalQueue[k].kind === item.kind) signalQueue.splice(k, 1)
       }
       signalQueue.push(item)
     } else {
+      // Back from the screen before a game: what was still to be opened or started there isn't wanted any more.
+      if (item.kind === 'close') {
+        var nowOn = renderer.getView()
+        if (startSent && nowOn && nowOn.stageNumber === startSent.stage) item.game = startSent.game
+        signalQueue = signalQueue.filter(function (one) { return ['close', 'choose', 'start'].indexOf(one.kind) < 0 })
+      }
       signalQueue.push(item)
     }
     if (!sending) {
@@ -347,6 +356,7 @@
         clearTimeout(pulseTimer)
         pulseTimer = null
       }
+      if (next.kind === 'start') startSent = { game: next.game, stage: next.stage }
       sendSigned(next.name)
       return true
     }

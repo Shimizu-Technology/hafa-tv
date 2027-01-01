@@ -80,7 +80,7 @@
 //   - { type: 'be', tokenHash, person }        (this phone is that person's, 'guest' for a new guest's, or null for
 //     nobody's: then it's a remote. A `join` has `person` or `remote: true` for the same, in place of an animal)
 //   The screen before the chosen game, on every screen at once:
-//   - { type: 'operator-open', game }, { type: 'operator-back' }
+//   - { type: 'operator-open', game }, { type: 'operator-back', started? }
 //   - { type: 'open-game', tokenHash, game, stage }, { type: 'close-game', tokenHash, stage }   (crown only)
 //   Only games/far/ sends this one, and a `join` with `far: true`: somebody plays from far away:
 //   - { type: 'far', open }
@@ -169,8 +169,8 @@ import { byPlace, factsOf } from './shelf.mjs'
 import { isAgainstWords } from './rivals.mjs'
 import { endGameToResults, newStage } from './stages.mjs'
 import {
-  MAX_SEATS, addRemote, beforeOf, comeIn, everyone, goOut, guestIn, hasPeople, isRemote, peopleView, phoneIs, phoneWith, phonesOf,
-  sideBySide, sidesOf, tellPeople, whoIsIn, withPhone,
+  MAX_SEATS, addRemote, beforeOf, comeIn, everyone, goOnBy, goOut, guestIn, hasPeople, isRemote, peopleView, phoneIs, phoneWith, phonesOf,
+  sideBySide, tellPeople, whoIsIn, withPhone,
 } from './who.mjs'
 import { clockOf, dueAt, goOnPlaying, howMany, needsPhoneOf, settle, standStill, takesNoPlay, waitEndsAt, waitsForPhone } from './standstill.mjs'
 
@@ -235,7 +235,7 @@ export const COMMAND_KEYS = {
   'operator-out': new Set(['type', 'person']),
   'operator-guest': new Set(['type']),
   'operator-open': new Set(['type', 'game']),
-  'operator-back': new Set(['type']),
+  'operator-back': new Set(['type', 'started']),
   'house-act': new Set(['type', 'stage', 'action', 'fields']),
   'operator-start': new Set(['type', 'game', 'stage']),
   'operator-continue': new Set(['type', 'game']),
@@ -665,7 +665,7 @@ function startGame(state, by, now, random, events, { known = false } = {}) {
       stage: currentStageName(next),
       stageNumber: next.stageNumber,
     },
-    state: game.inFront ? { ...next, beganWith: (state.beganWith + sidesOf(state, game)) % 840 } : next, // 840: for 1 to 8 people.
+    state: game.inFront ? { ...next, beganWith: (state.beganWith + goOnBy(state, game)) % 840 } : next, // 840: for 1 to 8 people.
     events,
   }
 }
@@ -690,7 +690,15 @@ function openGame(state, game, now, events) {
   const result = changeSetup(state, { game, ahead: true }, now, events)
   return result.ok ? { ...result, state: { ...result.state, before: true } } : result
 }
-const closeGame = (state, now, events) => ({ ok: true, status: 200, reply: {}, state: { ...state, before: false, lastActivityAt: now }, events })
+// `started`: the first stage of a game that this same screen has just started. Back was pressed before it knew, so nothing was
+// started at all: that game ends, the screen before it is there again, and whoever was to begin still does.
+function closeGame(state, now, events, started = null) {
+  if (state.status !== 'playing' || started !== state.gameSince) return toTheGames(state, now, events)
+  const game = state.games.get(state.game.kind)
+  const beganWith = game.inFront ? (state.beganWith + 840 - goOnBy(state, game)) % 840 : state.beganWith
+  return openGame(backToLobby({ ...state, ...noPoints(state), beganWith }, events), game.id, now, events)
+}
+const toTheGames = (state, now, events) => ({ ok: true, status: 200, reply: {}, state: { ...state, before: false, lastActivityAt: now }, events })
 
 // Who's in has changed (who.mjs): `came` and `went` are the seats the game has to hear of.
 function whoChanged(before, result, now, random, events) {
@@ -775,13 +783,22 @@ function stopGame(state, { game, stage }, now, events) {
   return { ok: true, status: 200, reply: { stopped: true }, state: { ...backToLobby({ ...state, ...noPoints(state) }, events), lastActivityAt: now }, events }
 }
 
-// Play this one now, whatever is on. Whoever asked saw `stage`: a game that began since then isn't stopped by it, so of
-// two people who ask at the same moment the second one stops nothing. What can't be played stops nothing either.
+// Play this one now. While a game is on, that one stops and the screen before the new one opens, where everybody sees what
+// it is and who plays; the next "play" or "start" begins it. So it is when somebody or a phone is still missing, whatever
+// is on. Whoever asked saw `stage`: nothing that began since then is stopped by it, so of two people who ask at the same
+// moment the second one changes nothing. What can't be played stops nothing either.
 function playNow(state, { game, stage, known }, by, now, random, events) {
   const refuse = (status, code) => ({ ok: false, status, code, state, events })
   if (!Number.isInteger(stage)) return refuse(400, 'invalid-stage')
   if (!state.games.has(game)) return refuse(400, 'invalid-game')
   if (stage < state.gameSince || stage > state.stageNumber) return refuse(409, 'stage-changed')
+  const { why } = missingFor(state.games.get(game), state)
+  if (why && why !== 'players') return refuse(409, `needs-${why}`)
+  if (state.status === 'playing') {
+    const opened = openGame(backToLobby({ ...state, ...noPoints(state) }, events), game, now, events)
+    return { ...opened, reply: { game }, state: { ...opened.state, gameSince: opened.state.stageNumber } }
+  }
+  if (why) return { ...openGame(state, game, now, events), reply: { game } }
   const before = state.before && game === state.settings.chosen // That screen said nothing about another game.
   const started = startGame({ ...state, before, settings: { ...state.settings, chosen: game } }, by, now, random, events, { known: known === true })
   if (!started.ok) return { ...started, state }
@@ -1047,7 +1064,7 @@ function take(state, command, now, random) {
   }
 
   if (command.type === 'operator-open') return openGame(cur, command.game, now, events)
-  if (command.type === 'operator-back') return closeGame(cur, now, events)
+  if (command.type === 'operator-back') return closeGame(cur, now, events, command.started)
   if (command.type.startsWith('operator-') && WHO[command.type]) return whoChanged(cur, WHO[command.type](cur, command), now, random, events)
 
   if (command.type === 'operator-stop') return stopGame(cur, command, now, events)
@@ -1410,6 +1427,7 @@ function take(state, command, now, random) {
   if (command.type === 'leave') {
     events.push({ type: 'player-left', playerId: player.id })
     const nextState = handlePlayerDeparture(cur, player, false, now, random, events)
+    if (player.person) events.push({ type: 'who-changed', played: false })
     return { ok: true, status: 200, reply: { left: true }, state: nextState, events }
   }
 
@@ -1632,8 +1650,8 @@ export function viewFor(state, viewer, now = state.lastNow) {
       return {
         viewer: 'player',
         status: 'unjoined',
-        full: everyone(state).length >= MAX_SEATS,
-        ...(everyone(state).length >= MAX_SEATS ? { message: ROOM_FULL_MESSAGE } : {}),
+        // Somebody who's in without a phone can still have this one.
+        ...(everyone(state).length >= MAX_SEATS && state.noPhone.length === 0 ? { full: true, message: ROOM_FULL_MESSAGE } : { full: false }),
       }
     }
 

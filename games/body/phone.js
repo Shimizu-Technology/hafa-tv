@@ -140,15 +140,19 @@ export function bodyPhone({ hello, cheer, thumb: pad = null }) {
     page('watch', { title, words: isOn ? cheer : 'It starts in a moment.', face: { right: 0.95 }, buttons: byThumb })
   }
 
+  // Everybody has their turn, whoever's phone it is.
+  const nextOne = () => (view.body.role === 'thumb' && view.next && view.next[0]) || null
+  const turnOf = id => `${nameOf(id)}\u2019s turn`
+
   function rest() {
     const { score, unit, line, last, camera, cameraId, lost, actorId, thumb, body } = view
     const mine = body.role === 'thumb'
     const byCamera = camera || cameraId !== null // The house's own has no player.
     const buttons = []
-    if (!last && !lost && (byCamera || mine)) buttons.push(sender('Play again', 'btn-primary body-big', 'again'))
+    if (!last && !lost && (byCamera || mine)) buttons.push(sender(nextOne() ? turnOf(nextOne()) : 'Play again', 'btn-primary body-big', 'again'))
     if (!last && thumb && (!byCamera || lost) && !mine) buttons.push(sender('My turn!', 'btn-primary body-big', 'thumb'))
     const another = lost && !last ? [sender('Choose the camera again', 'btn-secondary body-small', 'camera', { on: 'no' })] : []
-    const who = !mine && actorId ? `${nameOf(actorId)}: ` : ''
+    const who = actorId && actorId !== view.you.id ? `${nameOf(actorId)}: ` : ''
     page('rest', {
       title: score === null ? 'Ready?' : `${score} ${unit[score === 1 ? 0 : 1]}!`,
       words: last ? 'That was the last round.' : line === null ? '' : `${who}${line}`,
@@ -170,7 +174,8 @@ export function bodyPhone({ hello, cheer, thumb: pad = null }) {
   }
 
   function thumbPad() {
-    const { words, button: name } = pad ?? { words: 'Slide your thumb' } // The loader wants one, and may be fooled.
+    const { words: how, button: name } = pad ?? { words: 'Slide your thumb' } // The loader wants one, and may be fooled.
+    const words = view.actorId && view.actorId !== view.you.id ? `${nameOf(view.actorId)}: ${how}` : how
     const look = PAINTS[view.slot % PAINTS.length]
     const surface = ctx.el('div', 'body-pad')
     surface.setAttribute('role', 'application')
@@ -225,7 +230,7 @@ export function bodyPhone({ hello, cheer, thumb: pad = null }) {
     if (step !== 'camera') another = false
     if (body.role === 'camera' && !(step === 'rest' && last)) void closeCamera()
     // Only what this page is about makes it new: somebody who comes or goes changes nothing under a thumb.
-    const next = JSON.stringify([view.stageNumber, step, body.role, view.cameraId, view.off, last, view.lost, view.score, view.you.colorSlot, view.you.isHost, step === 'camera' || step === 'meet' ? view.house : null, step === 'camera' ? hasCamera : null, another])
+    const next = JSON.stringify([view.stageNumber, step, body.role, view.cameraId, view.off, last, view.lost, view.score, nextOne(), view.you.colorSlot, view.you.isHost, step === 'camera' || step === 'meet' ? view.house : null, step === 'camera' ? hasCamera : null, another])
     if (next !== key) {
       key = next
       build()

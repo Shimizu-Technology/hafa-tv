@@ -55,12 +55,18 @@ export function newRemote(state, phone) {
   }
 }
 
-// Ones that went away long ago make room for the next.
-const roomForOne = remotes => (remotes.length < MAX_REMOTES ? remotes : remotes.filter(one => one !== (remotes.find(({ connected }) => !connected) ?? remotes[0])))
+// Ones that went away make room for the next. Never the phone that chooses, and none that's in the game as its camera or
+// its thumb: those are three at the most.
+function roomForOne({ remotes, hostId, game }) {
+  if (remotes.length < MAX_REMOTES) return remotes
+  const free = remotes.filter(({ id }) => ![hostId, game?.state?.camera, game?.state?.thumb].includes(id))
+  const out = free.find(({ connected }) => !connected) ?? free[0]
+  return remotes.filter(one => one !== out)
+}
 
 export function addRemote(before, phone) {
   const { state, remote } = newRemote(before, phone)
-  return { state: { ...state, remotes: [...roomForOne(state.remotes), remote] }, remote }
+  return { state: { ...state, remotes: [...roomForOne(state), remote] }, remote }
 }
 
 const freeSlot = (state, wanted) => {
@@ -199,6 +205,11 @@ export function inTurn(state, sides) {
 
 export const sidesOf = (state, game) => (state.settings.options[game.id].people === 'two' ? 2 : 1)
 
+// How many a game has a place for. In bowling six have a lane each, and whoever comes after them watches this one.
+const placesIn = ({ plays }) => (plays?.how === 'turns' ? plays.most : MAX_SEATS)
+// So many further begins the next one, and whoever watched is the first in it.
+export const goOnBy = (state, game) => (everyone(state).length > placesIn(game) ? placesIn(game) : sidesOf(state, game))
+
 // Nobody reads a list of settings before a game: two things to choose at most, and who plays side by side comes first.
 // The rest stays in the settings. How many bowl is who's in, once people are.
 const BOWLERS = ['bowlers', 'party']
@@ -217,6 +228,7 @@ export function beforeOf(state, icon) {
   const inFront = Boolean(game.inFront)
   const sides = sidesOf(state, game)
   const order = inFront && hasPeople(state) ? inTurn(state, sides).map(({ id }) => id) : []
+  const most = placesIn(game)
   // Where nobody says who plays, it's whoever stands there.
   const canShare = inFront && Boolean(sidesKey(game)) && (state.people.length === 0 && !hasPeople(state) ? true : order.length > 1)
   return {
@@ -229,7 +241,8 @@ export function beforeOf(state, icon) {
       pictures: inFront && !game.manifest.howTo ? [{ src: icon, size: 92, x: 50, y: 50, move: 'still' }] : howToPictures(game.manifest ?? game),
       choices: choicesOf(state, canShare),
       camera: inFront,
-      turns: firstTime(order, sides),
+      turns: firstTime(order.slice(0, most), sides),
+      ...(order.length > most ? { most, watch: order.slice(most) } : {}),
       ...(canShare ? { sides } : {}),
       ...(inFront ? {} : { noPhone: state.noPhone.map(({ id }) => id) }),
     },

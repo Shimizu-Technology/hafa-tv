@@ -246,11 +246,15 @@ test('a game is on: Back asks, OK opens the bar, and the letters are small', { t
   await table.at('how-to')
   assert.deepEqual([table.state().stageNumber, table.state().pause], [stageNumber, null])
 
-  // Two presses from the list to another game, with everybody in the room.
+  // Two presses from the list to the screen before another game, with everybody in the room, and OK starts it there.
   await table.press('Backspace', 'ArrowRight', 'Enter')
   await table.at('choosing')
   await walkTo(table, 'match')
   await table.press('Enter', 'Enter')
+  await table.at('before')
+  assert.equal(table.state().status, 'lobby')
+  await pause(1_600)
+  await table.press('Enter')
   await table.until(() => table.state().game?.kind === 'match', 'the other game')
   assert.deepEqual([table.state().status, table.state().settings.chosen, table.state().players.length], ['playing', 'match', 2])
   table.run({ type: 'operator-stop', game: 'match', stage: table.state().stageNumber })

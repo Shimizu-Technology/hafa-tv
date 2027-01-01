@@ -35,6 +35,8 @@
     return names.slice(0, -1).join(', ') + ' and ' + names[names.length - 1]
   }
 
+  var NUMBERS = { 4: 'Four', 5: 'Five', 6: 'Six', 7: 'Seven' }
+
   // Nobody is in yet, and these played last time: Start offers them, and only its press puts them in.
   function lastOnes(view) {
     return (view.players || []).length > 0 ? [] : (view.people || []).filter(function (one) { return one.last })
@@ -148,6 +150,7 @@
         var looksIn = Object.prototype.hasOwnProperty.call(pressed, one.person) ? pressed[one.person] : isIn
         var text = tools.name(one.who)
         ref.name.textContent = text
+        ref.name.className = 'before-name' + (text.length > 8 ? ' is-long' : '')
         var needsPhone = looksIn && one.seat && !before.camera && before.noPhone.indexOf(one.seat.id) >= 0
         ref.node.className = 'before-chip' + (looksIn ? ' is-in' : isNobodyIn && one.last ? ' is-last' : '') + (one.seat && one.seat.away ? ' is-away' : '') + (needsPhone ? ' is-asked' : '')
         ref.disc.style.borderColor = looksIn ? tools.color(one.seat || one.who) : ''
@@ -171,6 +174,7 @@
       if (shown.turnsSig === sig) return
       shown.turnsSig = sig
       while (shown.turns.firstChild) shown.turns.removeChild(shown.turns.firstChild)
+      if (groups.length === 0) return
       var withNames = groups.length * groups[0].length <= 4
       groups.forEach(function (ids, i) {
         var turn = el('div', 'before-turn' + (i === 0 ? ' is-first' : ''))
@@ -245,6 +249,16 @@
       })
     }
 
+    function namesOf(view, ids) {
+      return view.players.filter(function (seat) { return ids.indexOf(seat.id) >= 0 }).map(tools.name)
+    }
+
+    // More are in than the game has places for.
+    function watching(view, before) {
+      var names = namesOf(view, before.watch || [])
+      return names.length === 0 ? '' : (NUMBERS[before.most] || before.most) + ' can play. ' + listed(names) + (names.length === 1 ? ' watches' : ' watch') + ' this one.'
+    }
+
     // The ring's rows, from top to bottom. The names stand in lines of however many fit.
     function inLines(items) {
       var lines = []
@@ -271,32 +285,46 @@
         fillTurns(view, before)
         fillJoin(view, before, game)
         var cameraSays = fillCamera(view, before)
-        shown.choiceRows = fillChoices(setup, before)
+        var choices = fillChoices(setup, before)
         var canStart = Boolean(game && game.ok) && setup.chosen === before.game
+        // Nobody is in, and one press takes those of last time. On the phones they're asked for one then.
+        var again = state.isStarting ? [] : lastOnes(view)
+        // Whoever has no phone sits out, and Start says so.
+        var without = before.camera || !canStart ? [] : namesOf(view, before.noPhone)
+        shown.startWord.textContent = state.isStarting ? 'Starting\u2026' : again.length > 0 && !canStart ? 'Same again' : 'Start'
+        shown.startWho.textContent = again.length > 0 ? 'with ' + (again.length > 3 ? 'the ' + again.length + ' of last time' : listed(again.map(tools.name)))
+          : without.length === 0 || state.isStarting ? '' : 'without ' + (without.length > 2 ? 'them' : listed(without))
+        shown.startWho.hidden = !shown.startWho.textContent
+        shown.start.setAttribute('aria-label', (shown.startWord.textContent + ' ' + shown.startWho.textContent).trim())
+        shown.isReady = canStart
+        canStart = canStart || again.length > 0
         shown.start.setAttribute('aria-disabled', !canStart || state.isStarting ? 'true' : 'false')
-        var again = lastOnes(view)
-        var canAgain = again.length > 0 && !state.isStarting
-        if (canAgain) shown.start.setAttribute('aria-disabled', 'false')
-        shown.startWord.textContent = state.isStarting ? 'Starting\u2026' : canAgain && !canStart ? 'Same again' : 'Start'
-        shown.startWho.textContent = !canAgain ? '' : 'with ' + (again.length > 3 ? 'the ' + again.length + ' of last time' : listed(again.map(tools.name)))
-        shown.startWho.hidden = !canAgain
-        var sitsOut = !before.camera && canStart && before.noPhone.length > 0
-        // What's missing stands beside the code already.
-        var words = state.notice || cameraSays || (canStart ? (sitsOut ? 'Or start, and whoever has no phone sits out.' : '')
-          : game && game.why === 'players' ? '' : tools.whyNot(game, setup))
+        shown.canStart = canStart
+        shown.missing = before.noPhone || []
+        var words = state.notice || cameraSays || (canStart ? watching(view, before)
+          : game && game.why === 'players' ? '' : tools.whyNot(game, setup)) // What's missing stands beside the code already.
         shown.say.textContent = words
         shown.say.hidden = !words
-        var choices = shown.choiceRows
         // Start is beside the last line of them.
         var last = choices.pop() || []
-        shown.rows = inLines(who).concat(choices, [last.concat({ key: 'before:start', el: shown.start })])
+        // While it can't start, the ring passes Start by: what's missing is said beside the code.
+        if (canStart || state.isStarting || who.length + choices.length + last.length === 0) last = last.concat({ key: 'before:start', el: shown.start })
+        shown.rows = inLines(who).concat(choices, last.length > 0 ? [last] : [])
         return shown.rows
       },
+      canStart: function () { return Boolean(shown && shown.canStart) },
       // With nobody in, the first thing to do is to say who plays, or to take the ones of last time. A house that has
-      // written nobody down just starts.
+      // written nobody down just starts. While phones are missing there's nothing to start, and the ring is on the first
+      // who has none: out, or in with a phone.
       firstKey: function (view) {
         var somebody = (view.players || []).length > 0 || lastOnes(view).length > 0
+        if (somebody && shown && !shown.canStart) {
+          var seat = (view.players || []).filter(function (one) { return one.person && shown.missing.indexOf(one.id) >= 0 })[0]
+          if (seat) return 'who:' + seat.person
+          somebody = false
+        }
         var first = !somebody && shown && shown.rows.length > 1 ? shown.rows[0][0].key : ''
+        if (shown && !shown.canStart) return first || shown.rows[0][0].key
         return first.indexOf('who:') === 0 && first !== 'who:guest' ? first : 'before:start'
       },
       press: function (key, view) {
@@ -317,7 +345,7 @@
             pressed[one.person] = true
             tools.signal('In ' + one.person)
           })
-          tools.start() // Where phones are missing this does nothing yet.
+          if (shown.isReady || again.length === 0) tools.start()
         }
       },
       // The room said no, or the packet never got there: what it says counts.

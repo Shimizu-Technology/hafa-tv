@@ -1208,7 +1208,7 @@ test('control socket: another game in the middle of a round, and a pause. What c
   assert.equal((await now()).paused, null)
 
   const second = (await call('/play', { game: 'draw', room, stage: first.room.stage })).data
-  assert.deepEqual([second.room.status, second.room.game, second.chosen, second.room.players.length], ['playing', 'draw', 'draw', 2])
+  assert.deepEqual([second.room.status, second.room.game, second.chosen, second.room.players.length], ['lobby', null, 'draw', 2], 'the screen before it')
   const late = await call('/play', { game: 'match', room, stage: first.room.stage })
   assert.deepEqual([late.status, late.data.error], [409, 'stage-changed'], 'the second of two taps stops nothing')
   assert.equal((await call('/play', { game: 'match', room: 'room-2', stage: second.room.stage })).data.error, 'stage-changed')

@@ -157,6 +157,19 @@
   white-space: nowrap;
 }
 
+/* Whole: a little over the sides, and on two lines if it has to be. */
+.before-name.is-long {
+  right: -6px;
+  left: -6px;
+  height: auto;
+  min-height: 42px;
+  padding: 7px 4px 8px 4px;
+  font-size: 24px;
+  line-height: 27px;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
 .before-in,
 .before-needs {
   display: none;
@@ -471,6 +484,14 @@
   height: 36px;
   font-size: 26px;
   line-height: 35px;
+}
+
+.before-layout.is-many .before-name.is-long {
+  height: auto;
+  min-height: 36px;
+  padding: 4px;
+  font-size: 24px;
+  line-height: 24px;
 }
 
 .before-layout.is-many .before-in,

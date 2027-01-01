@@ -54,6 +54,10 @@ test('with the remote alone: choose a game, play it, go on between rounds, chang
   assert.match(await room.text('#switch-modal'), /^Stop .+ and play .+\?/)
   await room.shot('tv-question')
   await room.press('Enter')
+  await room.at('before')
+  await pause(GUARD)
+  await room.shot('tv-before-the-other-one')
+  await room.press('Enter')
   await until(() => state().game?.kind === 'pier', 'the other game')
   await until(() => step() === 'meet', 'the camera to go along')
 
@@ -107,7 +111,7 @@ test('the phone that started it goes: the TV shows nothing of it, and two hands 
 
   // A game on the phones needs that one. The TV says what it waits for, and it goes on by itself.
   assert.ok(hub.dispatch({ type: 'connect', ...phone }).ok)
-  assert.ok(hub.dispatch({ type: 'play-game', tokenHash: 'one', game: 'canoe', stage: state().stageNumber }).ok)
+  for (const type of ['play-game', 'start-game']) assert.ok(hub.dispatch({ type, tokenHash: 'one', game: 'canoe', stage: state().stageNumber }).ok)
   await until(() => state().game?.kind === 'canoe', 'the race')
   hub.dispatch({ type: 'disconnect', ...phone })
   await tv.until(says('Open the game on a phone and it goes on'))
@@ -165,7 +169,7 @@ test('OK on a paused game goes on with it and does nothing else, and on one that
   await until(() => state().pause === null, 'the game to go on')
   assert.equal(state().stageNumber, stageNumber, 'the how-to is still there')
 
-  assert.ok(hub.dispatch({ type: 'operator-play', game: 'canoe', stage: state().stageNumber }).ok)
+  for (const type of ['operator-play', 'operator-start']) assert.ok(hub.dispatch({ type, game: 'canoe', stage: state().stageNumber }).ok)
   await room.at('panel')
   await pause(GUARD)
   // The bar is open when the phone goes.

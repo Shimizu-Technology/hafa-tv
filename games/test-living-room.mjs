@@ -59,6 +59,7 @@ export async function openRoom(t, { model = DANCER, ...options } = {}) {
         const [here, there] = [at(document.querySelector('.is-focused')), at(document.querySelector('[data-game-id="${game}"]'))]
         return Math.abs(here[1] - there[1]) > 9 ? (there[1] > here[1] ? 'ArrowDown' : 'ArrowUp') : there[0] > here[0] ? 'ArrowRight' : 'ArrowLeft'
       })()`
+      await tv.until(`document.querySelector('.is-focused') && document.querySelector('[data-game-id="${game}"]')`)
       for (let i = 0; i < 20 && await room.ring() !== `game:${game}`; i++) await room.press(await tv.run(where))
       assert.equal(await room.ring(), `game:${game}`)
     },

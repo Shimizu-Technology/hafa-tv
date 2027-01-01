@@ -169,7 +169,7 @@
 
   function resultsWinnerLine(view) {
     const standings = (view && Array.isArray(view.standings)) ? view.standings : []
-    const hasPoints = !standings.some(entry => entry.score === null)
+    const hasPoints = standings.length === 0 || standings.some(entry => entry.score !== null) // Who only watched has none.
     const youId = view && view.you ? view.you.id : null
     // One line says how it went against the computer, for whoever came in later with the name of the one who played.
     if (view && view.againstComputer && view.moment) {
@@ -2164,14 +2164,15 @@
     if (!still(state.view)) return
     if (!res.ok) return tellTrouble()
     const { games } = res.data
+    const mayOpen = game => game.ok || game.why === 'players' // Who is missing is asked for on the screen before it.
     const here = (games.find(({ id }) => id === on) || {}).title || 'this game'
     openMenu(moreBtn, {
       title: 'Another game',
       className: 'games-card',
       items: games.filter(({ id }) => id !== on).map(game => ({
-        text: game.title, more: game.ok ? game.plays : whyNotText(game), off: !game.ok, art: makeGameIconNode(game, 'menu-item-art'),
-        onTap: () => openConfirm('Stop ' + here + ' and play ' + game.title + '?', 'Everybody in the room comes along.', 'Play ' + game.title, async () => {
-          const res = await sendDo({ type: 'play-game', game: game.id, stage, ...(knowsGame(game.id) ? { known: true } : {}) })
+        text: game.title, more: mayOpen(game) ? game.plays : whyNotText(game), off: !mayOpen(game), art: makeGameIconNode(game, 'menu-item-art'),
+        onTap: () => openConfirm('Stop ' + here + ' and play ' + game.title + '?', 'Everybody in the room comes along, and you see first who plays.', 'Play ' + game.title, async () => {
+          const res = await sendDo({ type: 'play-game', game: game.id, stage })
           if (!res.ok && still(state.view)) tellTrouble()
         }, null, still, { no: 'Keep playing', isCalm: true }),
       })),

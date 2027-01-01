@@ -512,7 +512,7 @@
       if (cell.total) words(g, cell.total, x + wide / 2 - 2, top + 76, 31, { align: 'center', colour: '#46313d', room: wide - 14 })
     })
     top += 110
-    var high = Math.min(60, 252 / said.rows.length)
+    var high = Math.min(60, (said.later ? 218 : 252) / said.rows.length)
     said.rows.forEach(function (row, i) {
       var y = top + i * high
       if (row.isNow) B.rect(g, -8, y, 436, high - 3, 14, 'rgba(255,236,196,0.2)')
@@ -522,6 +522,7 @@
       words(g, row.score, 414, y + high * 0.5 + 14, 40, { style: 'display', align: 'right', colour: row.isNow ? C.gold : C.cream })
       g.globalAlpha = 1
     })
+    if (said.later) words(g, said.later, 2, top + said.rows.length * high + 28, 28, { colour: C.mint, room: 430 })
   }
 
   var card = null
@@ -542,6 +543,14 @@
     g.globalAlpha = 1
   }
 
+  // Whoever came in after the first roll.
+  function laterOnes(view) {
+    var names = (view.later || []).map(function (id) {
+      return (view.players || []).filter(function (one) { return one.id === id }).map(kit.name)[0]
+    }).filter(Boolean)
+    return names.length === 0 ? '' : names.length > 2 ? names.length + ' more bowl in the next game' : names.join(' and ') + (names.length === 1 ? ' bowls' : ' bowl') + ' in the next game'
+  }
+
   function sayCard(view, values, all, row) {
     var phase = values[0], frameNo = values[2], d = values[3], cards = values[6]
     var num = d[10]
@@ -557,6 +566,7 @@
       frame: phase === FINISH ? 'LAST FRAME' : (frameNo + 1 === num ? 'LAST FRAME' : 'FRAME ' + (frameNo + 1) + ' OF ' + num) + (phase !== NEXT && phase < REACT ? '  \u00b7  ROLL ' + (rolls + 1) : ''),
       title: phase === FINISH ? 'That\u2019s it!' : turnOf(name),
       ask: ask,
+      later: laterOnes(view),
       cells: [0, 1, 2, 3, 4].slice(0, num).map(function (i) {
         var code = mine[from + i] || 0
         return { isNow: from + i === frameNo, marks: marksOf(code), total: code % 1000 ? String(code % 1000 - 1) : '' }

@@ -232,6 +232,11 @@ test('another game at any moment: looking stops nothing, one question, and every
   await confirm(lion)
   await lion.until(`document.getElementById('confirm-dialog').hidden`)
   for (let i = 0; i < 100 && room().game?.kind === 'quick'; i++) await new Promise(done => setTimeout(done, 20))
+  // The screen before it first, on every phone. Start starts it.
+  assert.equal(room().status, 'lobby')
+  for (const page of phones) await page.until(onScreen('before'))
+  // The first moment after it has come, a tap was still meant for the question.
+  await lion.until(`(() => { const start = document.querySelector('.before-start'); if (start && !start.disabled) start.click(); return !${onScreen('before')} })()`)
   assert.equal(room().status, 'playing')
   assert.notEqual(room().game.kind, 'quick')
   assert.deepEqual(room().players.map(({ id }) => id), before)
