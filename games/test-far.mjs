@@ -53,7 +53,7 @@ export async function openHouse({
     now: time, random, packs: content.packs, avatars: content.avatars, modules, photos, howToMs, year: () => 2026,
   })
   const hub = createRoomHub({
-    now: () => time, processorTime: () => 0, random, autoTimer: false, allAwayCloseMs: null,
+    now: () => time, processorTime: () => 0, random, autoTimer: false,
     nextConnectionId: () => `c${++connections}`, report: event => problems.push(event),
   })
 

@@ -80,7 +80,10 @@
 //   - It holds what each game last asked to `keep` until the room ends. That is in no view, answer or log either, and
 //     never goes on into the next room: there the same id is somebody else.
 //   - Skip ends the round without points and always starts a new stage.
-//   - Fewer players than the game needs: over at once when they left, after 30 s when they're only away.
+//   - Fewer players than the game needs: over at once when they left, after 30 s when they're only away. In front of the
+//     camera nobody needs a phone, so there a phone that's away is nobody who's missing.
+//   - A game can stand still: because somebody asked, or because every phone it needs has gone. Your rules never hear of
+//     it: their `now` stands still too (games/standstill.mjs).
 //   - What a game must do itself, because only it knows its rounds: keep latecomers out until the next one,
 //     stop waiting for whoever left, and read `little` when a round starts. games/rounds.mjs has the helpers.
 //   - A view is at most 6 KiB and names nothing `players`, `you`, `timeLeftMs`, `stageNumber` or `photo`: the
@@ -94,6 +97,7 @@ import { HOUSE } from './house-camera.mjs'
 import { cleanText } from './packs.mjs'
 import { computeStandings } from './scoring.mjs'
 import { endGameToResults, newStage } from './stages.mjs'
+import { howMany } from './standstill.mjs'
 
 export const MAX_VIEW_BYTES = 6 * 1024
 export const MAX_REPLY_BYTES = 512
@@ -210,7 +214,8 @@ export function moduleGame({ manifest, rules, data = {}, year = yearNow }) {
   })
   const seatsOf = state => Object.freeze(state.players.map(player => seatOf(player, state.hostId)))
   const photosFor = state => (withPhotos ? { photos: state.photos, year: year() } : {})
-  const present = state => state.players.filter(player => !player.away).length
+  const inFront = { inFront: hasCamera }
+  const present = state => howMany(inFront, state, player => !player.away)
 
   function panel(view, who) {
     if (!isObject(view)) throw new TypeError(`${id}: ${who} must return an object`)
@@ -340,7 +345,7 @@ export function moduleGame({ manifest, rules, data = {}, year = yearNow }) {
   function seat(state, player, change, now, random, events) {
     if (change === 'back' && !player.away) return state
     const gone = change === 'left' || change === 'removed'
-    if (gone && state.players.length < min) return tooFew(state, events)
+    if (gone && howMany(inFront, state, () => true) < min) return tooFew(state, events)
     const current = state.players.find(other => other.id === player.id) ?? player
     const next = apply(state, rules.seat(state.game.state, {
       seats: seatsOf(state),
@@ -361,6 +366,7 @@ export function moduleGame({ manifest, rules, data = {}, year = yearNow }) {
     goal: manifest.goal,
     group: manifest.group,
     body: manifest.body ?? null, // Somebody plays it in front of a camera.
+    inFront: hasCamera, // So nobody needs a phone in the hand: standstill.mjs.
     camera: manifest.camera ?? false, // So it is here too, by the game's own page.
     plays: manifest.plays ?? null,
     alone: manifest.alone ?? false,

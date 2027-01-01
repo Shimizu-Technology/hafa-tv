@@ -9,17 +9,33 @@ import { GAMES_PER_KIND, RECORDED_DIR, SAMPLE_SEEDS, digest, recordGame } from '
 
 // Nothing drawn, no points: in these a turn ended after right guesses at a blank canvas, or (200) paid
 // a drawer who had gone away before drawing anything. In the match games and the others the crown goes back to
-// whoever had it when their phone comes back.
+// whoever had it when their phone comes back. In 16 of them every phone is away for a while, and the game now waits
+// for one (standstill.mjs): all the match games that came in with that, and draw 150.
 const CHANGED_ON_PURPOSE = {
   match: {
+    7: 'ece83140b377c3d0',
     28: '5d5be85517c94ee4',
+    35: 'de81ffcfe77a7979',
+    37: 'e8e34cdb2228bf19',
+    38: '588f601de392a6b6',
+    44: '8435f77bcd2c460b',
     82: '78f21b46e44bd200',
+    93: '0f2bd4cbe2e3c2ab',
     98: '69af81151bd68738',
+    104: '57bde438d065497f',
     110: 'dd3e4d60043ea946',
+    118: 'c8d3d89255134ac6',
     123: '69cfaefead7eedcd',
+    132: '6e56ed05e2ea37b3',
+    140: 'dd40296cad7ffc05',
+    147: '4167f8fe3e78b78e',
+    154: '5b3268394ee70e68',
+    166: 'e0e1aab86f0b9edd',
     172: '3f829f98d2baf6c9',
     176: '620aa397717c1aa9',
     177: '158d73e2a6863a33',
+    186: '47915e43e39c7f26',
+    197: 'b3d05a1b6ed99d2d',
     199: '982d592c435309de',
   },
   draw: {
@@ -43,6 +59,7 @@ const CHANGED_ON_PURPOSE = {
     115: '970601d5891f7dea',
     120: '2185d3c993f91d1f',
     138: '6c5a3aa7ddcffdaa',
+    150: '21f1e976f9fbfc02',
     154: 'ff0abcb22234b013',
     155: 'bc9c6f3127817bfe',
     157: '93cf78ca5dfa6701',

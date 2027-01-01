@@ -387,6 +387,11 @@ export function createLiveClock({
         waited += livedAt - lastTickAt
         nextStepAt = time + STEP_MS
       }
+      // The game stands still (standstill.mjs), and what's pressed meanwhile counts for nothing after it.
+      if (room.getState().pause) {
+        slots.read(seatsNow(), livedAt, time)
+        nextStepAt = time + STEP_MS
+      }
       lastTickAt = livedAt
       if (time >= nextStepAt) {
         guard(() => {

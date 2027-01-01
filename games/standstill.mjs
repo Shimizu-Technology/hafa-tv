@@ -1,0 +1,48 @@
+// When a game stands still, who it needs, and when an evening is over. Pure, and the one place for all three: the room
+// (room.mjs) calls settle() after everything that happens.
+//
+// WHO IT NEEDS. A player isn't a phone. In front of the camera nobody holds one: a seat counts there until somebody
+// gives it up, whatever its phone does, and whoever stands in front of the house's camera is one more. A game on the
+// phones needs the phones.
+//
+// STANDING STILL. `state.pause` is { at, why, stage }, or null:
+//   asked     somebody paused it, on the family's page or the phone that chooses
+//   choosing  somebody looks at the games on the TV. What's under them waits
+//   away      a game that needs a phone, and every phone has gone. It goes on by itself as soon as one is back
+// A game has a clock of its own, which is the room's without the time it stood still (`state.still`). Its rules only
+// ever get that one, so whatever they wait for is as far away after a pause as it was before. A new stage ends a pause.
+//
+// WHEN IT'S OVER. While a round or any other step of a game goes by itself, never: every one of those ends by itself.
+// Otherwise it's so long since the last sign of anybody: a tap, a key, or the end of a game they played.
+
+// How many there are for this game. `isHere` says which phones count, where a game needs them.
+export const howMany = (game, { players, house }, isHere) =>
+  (game.inFront ? players.length + (house ? 1 : 0) : players.filter(isHere).length)
+
+const gameOn = state => (state.status === 'playing' ? state.games.get(state.game.kind) : null)
+
+// Somebody plays in front of the camera right now, and not with a thumb on a phone.
+export const isFreeOfPhones = state => Boolean(gameOn(state)?.inFront) && (state.game.state?.thumb ?? null) === null
+
+const waitsForPhone = state => gameOn(state) !== null && !isFreeOfPhones(state) &&
+  state.players.length > 0 && state.players.every(player => player.away)
+
+export const clockOf = ({ pause, still }, now) => (pause ? pause.at : now) - still
+// When something due on the game's clock comes, on the room's. Never, as long as it stands still.
+export const dueAt = ({ pause, still }, due) => (pause || due === null ? null : due + still)
+
+export const standStill = (state, why, now) => ({ ...state, pause: { at: state.pause?.at ?? now, why, stage: state.stageNumber } })
+export const goOnPlaying = (state, now) => (state.pause ? { ...state, pause: null, still: state.still + now - state.pause.at } : state)
+
+// `goesByItself` tells whether the game's next step comes without anybody.
+export function settle(state, now, goesByItself) {
+  if (state.status === 'closed') return state
+  let next = state
+  if (next.pause && (gameOn(next) === null || next.pause.stage !== next.stageNumber)) next = goOnPlaying(next, now)
+  const waits = waitsForPhone(next)
+  if (waits && !next.pause) next = standStill(next, 'away', now)
+  else if (!waits && next.pause?.why === 'away') next = goOnPlaying(next, now)
+  const isQuiet = !(gameOn(next) && !next.pause && goesByItself(next))
+  if (isQuiet === (next.quietSince !== null)) return next
+  return { ...next, quietSince: isQuiet ? now : null }
+}

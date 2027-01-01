@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { HOW_TO_MS } from './how-to.mjs'
 import { DEFAULT_AVATARS } from './packs.mjs'
-import { LEAVING_MS, NOBODY_MS, createRoom } from './room.mjs'
+import { AWAY_MS, LEAVING_MS, NOBODY_MS, createRoom } from './room.mjs'
 import { makeKidsPack, makeWordsPack, mulberry32 } from './test-helpers.mjs'
 
 // The smallest new game: it lasts until someone taps.
@@ -288,16 +288,14 @@ test('stopping a game leaves the same room behind from the TV as from the phone 
   assert.deepEqual([fromTv.status, fromTv.scores], ['lobby', [0, 0]])
 })
 
-const MINUTE = 60_000
-test('with nobody here and no game on, the TV says it goes back to the photos, and does', () => {
-  const t = table({ players: 1, nobodyMs: NOBODY_MS })
-  t.wait(NOBODY_MS)
-  assert.equal(t.tv().leaving, undefined) // A phone is here.
-  t.lock(1)
+test('with no sign of anybody and no game on, the TV says it goes back to the photos, and does', () => {
+  const t = table({ players: 1 })
   t.wait(NOBODY_MS - LEAVING_MS - 1)
   assert.equal(t.tv().leaving, undefined)
   t.wait(1)
   assert.deepEqual([t.tv().leaving, t.tv().leavingInMs], [true, LEAVING_MS])
+  t.lock(1)
+  t.wait(AWAY_MS)
   t.unlock(1) // Somebody picked their phone up.
   assert.equal(t.tv().leaving, undefined)
   t.lock(1)
@@ -311,21 +309,17 @@ test('with nobody here and no game on, the TV says it goes back to the photos, a
 })
 
 test('a game that is on goes on, and its results stay long enough to be read', () => {
-  const t = table({ players: 1, nobodyMs: NOBODY_MS })
+  const t = table({ players: 2 })
   t.start('tap')
   t.send(1, 'continue')
-  t.lock(1)
-  t.wait(MINUTE) // The game ends because nobody plays it any more.
+  t.run({ type: 'leave', tokenHash: 't2' })
+  t.run({ type: 'leave', tokenHash: 't1' })
   assert.equal(t.at(), 'results')
+  t.wait(NOBODY_MS - LEAVING_MS - 1)
   assert.equal(t.tv().leaving, undefined)
-  t.wait(NOBODY_MS - MINUTE - 1_000)
+  t.wait(1)
   assert.equal(t.tv().leaving, true)
   t.wait(LEAVING_MS)
   assert.equal(t.at(), 'closed')
 })
 
-test('without `nobodyMs` only the 15 minutes count', () => {
-  const t = table({ players: 0 })
-  t.wait(10 * MINUTE)
-  assert.deepEqual([t.at(), t.tv().leaving], ['lobby', undefined])
-})

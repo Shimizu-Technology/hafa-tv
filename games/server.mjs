@@ -41,7 +41,7 @@ import { NOBODY_MS, createRoom } from './room.mjs'
 import { HOW_TO_MS } from './how-to.mjs'
 import { changeSettings, defaultSettings } from './settings.mjs'
 import { cameraQr, createCameraFile, createHouseCamera } from './house-camera.mjs'
-import { ALL_AWAY_CLOSE_MS, createRoomHub } from './stream.mjs'
+import { createRoomHub } from './stream.mjs'
 import { RECONNECT_MS, createTvLink } from './tv-link.mjs'
 
 export const GUEST_DEFAULT_PORT = 8756
@@ -280,7 +280,7 @@ export async function startGames(config, {
         used: lastRoom?.getState().used,
         photos,
         howToMs,
-        ...(isTv ? { nobodyMs } : {}),
+        nobodyMs,
         onProblem: (id, error) => report(`gamesModuleProblem:${id}:${whereItBroke(error)}`),
       })
       if (room.getState().code !== lastCode) break
@@ -305,7 +305,6 @@ export async function startGames(config, {
     random,
     report,
     autoTimer,
-    allAwayCloseMs: isTv ? null : ALL_AWAY_CLOSE_MS,
     keepsMirror: isTv,
     houseCamera: anyCode ? createHouseCamera({ now, file: createCameraFile(config.stateDir, report) }) : null,
     cameraQr: code => cameraQr(anyCode.encodeQR, origin.origin, code),

@@ -481,8 +481,8 @@ test('after three hours it is over, whatever is on: everybody is out, their seat
   const { evening, wait, state, guests, lines, phones } = await openHouse({ far: 2 })
   let left = EVENING_MS - 60_000
   while (left > 0) {
-    wait(10 * 60_000 > left ? left : 10 * 60_000)
-    left -= 10 * 60_000
+    wait(5 * 60_000 > left ? left : 5 * 60_000)
+    left -= 5 * 60_000
     phones[0].say({ type: 'set-name', name: 'Still here' }) // So the room stays open.
   }
   assert.equal(evening.state().phase, 'open')

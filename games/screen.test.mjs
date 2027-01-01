@@ -87,7 +87,6 @@ function makeHarness({ allowedPeer = peer => peer.startsWith('192.0.2.') && peer
     now: () => time,
     random,
     autoTimer: false,
-    allAwayCloseMs: null,
     sseHeaders: GAME_SECURITY_HEADERS,
     onRoomClosed: reason => controller.handleRoomClosed(reason),
   })
@@ -1212,7 +1211,7 @@ test('8757 refuses no-attempt and non-TV peers before TLS/slots and drops stale 
   const server = createScreenServer({
     tls,
     sockets,
-    hub: createRoomHub({ autoTimer: false, allAwayCloseMs: null }),
+    hub: createRoomHub({ autoTimer: false }),
     getOrigin: () => new URL(`https://games.example.test:${boundPort}`),
     allowedPeer: () => true,
     assets: makeAssets(),

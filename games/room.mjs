@@ -28,8 +28,8 @@
 // Settings are the chosen game and every game's options (settings.mjs). `id` is the room's own random
 // name for the control socket, because stage numbers start again in the next room. `howToMs` is how long
 // the how-to before a game may stay (how-to.mjs). Without it there is none; the real server always has it.
-// `nobodyMs` is how long a room without a game waits for a phone or a key on the remote before it closes, and
-// the TV says so LEAVING_MS before. Without it only the 15 minutes count, as in party mode.
+// `nobodyMs` is how long a room in which no game goes by itself waits for a tap, a key or two hands up before it closes,
+// and every screen says so LEAVING_MS before. Who a game needs and when it stands still: standstill.mjs.
 // `photos` is the list for the games with family photos, [{ id, kind, name, year }]. The room holds it for them
 // and puts none of it in a view. `year()` says which calendar year it is.
 //
@@ -56,8 +56,12 @@
 //   - { type: 'let-choose', tokenHash, targetPlayerId }          (crown only: hands the crown on, for good)
 //   - { type: 'stop-game', tokenHash, game, stage }               (crown only: that game stops, back to choosing)
 //   - { type: 'end-games', tokenHash }                            (crown only: closes the room, back to the photos)
+//   - { type: 'play-game', tokenHash, game, stage, known? }       (crown only, as `operator-play` below)
+//   - { type: 'list-games', tokenHash }                          (crown only: the games with what each needs, in any stage)
+//   - { type: 'pause-game', tokenHash, game }, { type: 'go-on', tokenHash, game }   (crown only: it stands still, and goes on)
+//   - { type: 'stay', tokenHash }                                 (somebody is still here)
 //   - { type: 'leave', tokenHash }
-//   - { type: 'remote-key', key }      ('end-game' closes room; others reset 15-min idle timer)
+//   - { type: 'remote-key', key }      ('end-game' closes room; any other is a sign of somebody)
 //   - { type: 'close', reason }        (first cause wins; later closes do nothing)
 //   Only games/live/ sends this one, when a live round's world is over or broke:
 //   - { type: 'world', stage, outcome } or { type: 'world', stage, error }
@@ -79,6 +83,9 @@
 //   - { type: 'operator-skip', game?, stage }
 //   - { type: 'operator-stop', game, stage }   (that game stops for everybody, as with `stop-game`. `stage` is one it was
 //     on when somebody pressed: a game that was started again since goes on)
+//   - { type: 'operator-play', game, stage }   (that game now, whatever is on: everybody in the room comes along. What can't
+//     be played stops nothing. `stage` as for `operator-stop`)
+//   - { type: 'operator-pause', game, choosing? }, { type: 'operator-go-on', game }   (`choosing`: to look at the games on the TV)
 //   - { type: 'operator-remove', targetPlayerId, stage? }
 //
 // Events emitted in result.events (never contain unrevealed answers or player choices):
@@ -104,7 +111,9 @@
 // Views (viewFor(state, viewer, now)):
 //   viewer = { role: 'tv' } | { role: 'player', tokenHash } | { role: 'player', playerId }
 //   - TV view includes `setup: { chosen, packKind, options, games }` in the lobby and the results. During a game it
-//     has `canSkip`. `leaving: true` with `leavingInMs` means nobody is here and it's about to close.
+//     has `canSkip`. `leaving: true` with `leavingInMs` means nobody is here and it's about to close, and `hands: true`
+//     that two hands up in front of the house's camera keep it open. `paused` is why a game stands still. With 'choosing'
+//     the view is the list of games instead of the game.
 //   - Joined player view includes `setup: { game, title, icon, uses, plays, ok, why, packKind, needed, crown }`: the chosen
 //     game, and who can change it (`crown: { id, name, avatar }`). For the crown also `little`, plus `games`
 //     and the chosen game's `options` in the lobby and the results.
@@ -142,14 +151,17 @@ import { changeSettings, readSettings, shownOptions } from './settings.mjs'
 import { byPlace, factsOf } from './shelf.mjs'
 import { isAgainstWords } from './rivals.mjs'
 import { endGameToResults, newStage } from './stages.mjs'
+import { clockOf, dueAt, goOnPlaying, howMany, isFreeOfPhones, settle, standStill } from './standstill.mjs'
 
 export const MAX_SEATS = 8
 export const ROOM_FULL_MESSAGE = 'This game is full. 8 can play.'
 export const AWAY_MS = 10_000
 export const HOST_HANDOVER_MS = 30_000
-export const ROOM_IDLE_MS = 15 * 60 * 1000
-export const NOBODY_MS = 5 * 60 * 1000
-export const LEAVING_MS = 20_000
+// So long without a sign of anybody while nothing goes on by itself, and the evening is over. Long enough for a drink, a
+// quarrel about the next game or a phone call, and the photos are back before anybody misses them. In the last minute
+// the TV says so: time to come back from the kitchen, and for the house's camera to turn on and see two hands up.
+export const NOBODY_MS = 10 * 60_000
+export const LEAVING_MS = 60_000
 export const READ_MS = 10_000 // How long a live game's own first screen stays at the least, the first time.
 
 export const COMMAND_KEYS = {
@@ -165,6 +177,11 @@ export const COMMAND_KEYS = {
   'let-choose': new Set(['type', 'tokenHash', 'targetPlayerId']),
   'stop-game': new Set(['type', 'tokenHash', 'game', 'stage']),
   'end-games': new Set(['type', 'tokenHash']),
+  'play-game': new Set(['type', 'tokenHash', 'game', 'stage', 'known']),
+  'list-games': new Set(['type', 'tokenHash']),
+  'pause-game': new Set(['type', 'tokenHash', 'game']),
+  'go-on': new Set(['type', 'tokenHash', 'game']),
+  'stay': new Set(['type', 'tokenHash']),
   'act': new Set(['type', 'tokenHash', 'stage', 'action', 'fields']),
   'skip': new Set(['type', 'tokenHash', 'stage']),
   'another-game': new Set(['type', 'tokenHash', 'stage']),
@@ -191,6 +208,9 @@ export const COMMAND_KEYS = {
   'operator-continue': new Set(['type', 'game']),
   'operator-skip': new Set(['type', 'game', 'stage']),
   'operator-stop': new Set(['type', 'game', 'stage']),
+  'operator-play': new Set(['type', 'game', 'stage']),
+  'operator-pause': new Set(['type', 'game', 'choosing']),
+  'operator-go-on': new Set(['type', 'game']),
   'operator-remove': new Set(['type', 'targetPlayerId', 'stage']),
 }
 
@@ -237,6 +257,9 @@ function freeColorSlot(players) {
   return slot
 }
 
+// Where nobody needs a phone, nobody is away because of one.
+export const isAway = (state, player) => player.away && !isFreeOfPhones(state)
+
 function publicPlayers(state) {
   return state.players.map(p => ({
     id: p.id,
@@ -245,8 +268,8 @@ function publicPlayers(state) {
     name: p.name,
     score: shownScore(state, p),
     isHost: p.id === state.hostId,
-    connected: p.connected,
-    away: p.away,
+    connected: p.connected || isFreeOfPhones(state),
+    away: isAway(state, p),
   }))
 }
 
@@ -311,7 +334,7 @@ const againstComputer = state => (isAgainstWords(state.lastResult.moment?.text) 
 
 // What a game still needs before it can start: { why }, with null for nothing. When there are photos
 // but too few, `short` is { more, what }: how many more, and what for in words.
-function missingFor(game, { packs, players, photos, far }) {
+function missingFor(game, { packs, players, photos, far, house }) {
   const { min, needs = [] } = game
   if (hasToWait(game, { players, far })) return { why: 'far' }
   if (needs.includes('photos')) {
@@ -319,14 +342,14 @@ function missingFor(game, { packs, players, photos, far }) {
     if (missing) return { why: 'photos', ...(missing.short ? { short: missing.short } : {}) }
   }
   if (needs.includes('words') && ![...packs.values()].some(pack => pack.kind === 'words')) return { why: 'words' }
-  return { why: players.filter(p => p.connected).length < min ? 'players' : null }
+  return { why: howMany(game, { players, house }, p => p.connected) < min ? 'players' : null }
 }
 
 // Every game with whether it can start now, and if not, what is missing. In the order every screen shows them.
-export function gameList({ games, packs, players, photos = [], far }) {
+export function gameList({ games, packs, players, photos = [], far, house }) {
   return [...games.values()].sort(byPlace).map(game => {
     const { id, title, group, min } = game
-    const missing = missingFor(game, { packs, players, photos, far })
+    const missing = missingFor(game, { packs, players, photos, far, house })
     return { id, title, group, min, max: MAX_SEATS, ok: missing.why === null, ...missing }
   })
 }
@@ -378,11 +401,13 @@ function checkStage(state, stage, { mismatchCode = 'stale-stage', command = null
   }
 }
 
-// Since when nobody has been here, on a phone or with the remote. Null while somebody is, or a game is on.
+// Since when there's been no sign of anybody. Null while a game goes on by itself.
 function nobodySince(state) {
-  if (!state.nobodyMs || state.status === 'playing' || state.players.some(player => player.connected)) return null
-  return Math.max(state.lastActivityAt, ...state.players.map(player => player.disconnectedAt ?? -Infinity))
+  return state.quietSince === null ? null : Math.max(state.lastActivityAt, state.quietSince)
 }
+
+// Does the next step of what's being played come without anybody? A live round always ends itself.
+const goesByItself = state => Boolean(playing(state).live) || playing(state).deadline(state.game) !== null
 
 // When it began to say that it's closing. Whatever happened after that has called it off.
 function leavingSince(state) {
@@ -399,7 +424,7 @@ function nobodyDueAt(state) {
 
 export function nextDeadline(state) {
   if (!state || state.status === 'closed') return null
-  let earliest = Math.min(state.lastActivityAt + ROOM_IDLE_MS, nobodyDueAt(state) ?? Infinity)
+  let earliest = nobodyDueAt(state) ?? Infinity
 
   for (const p of state.players) {
     if (!p.connected && !p.away && p.disconnectedAt !== null) {
@@ -416,7 +441,7 @@ export function nextDeadline(state) {
     }
   }
 
-  const gameDeadline = playing(state)?.deadline(state.game) ?? null
+  const gameDeadline = dueAt(state, playing(state)?.deadline(state.game) ?? null)
   if (gameDeadline !== null && gameDeadline < earliest) earliest = gameDeadline
 
   return earliest
@@ -425,16 +450,11 @@ export function nextDeadline(state) {
 function advanceSingleDeadline(state, now, random, events) {
   let cur = { ...state, lastNow: now }
 
-  // 1. 15-minute room idle timeout closes the room from any state.
-  if (now >= cur.lastActivityAt + ROOM_IDLE_MS) {
-    return closeState(cur, 'idle-timeout', events)
-  }
-
-  // Sooner when nobody is here and no game is on. The TV says it first.
+  // 1. Nobody has been here for a while, and no game goes on by itself. The TV says it first.
   const nobodyDue = nobodyDueAt(cur)
   if (nobodyDue !== null && now >= nobodyDue) {
     if (leavingSince(cur) !== null) return closeState(cur, 'idle-timeout', events)
-    cur = { ...cur, leavingAt: now }
+    cur = { ...cur, leavingAt: now, hands: null }
   }
 
   // 2. Mark disconnected players as `away` after 10 s.
@@ -466,7 +486,7 @@ function advanceSingleDeadline(state, now, random, events) {
   }
 
   // 4. The game's own next step, because of the time or because someone went away.
-  return playing(cur)?.advance(cur, now, random, events, wentAway) ?? cur
+  return settle(playing(cur)?.advance(cur, clockOf(cur, now), random, events, wentAway) ?? cur, now, goesByItself)
 }
 
 function advanceTime(state, targetNow, random, events) {
@@ -524,12 +544,12 @@ function handlePlayerDeparture(state, departingPlayer, wasRemoved, now, random, 
     return cur
   }
 
-  // End the game at once when everyone leaves.
-  if (remainingPlayers.length === 0) {
+  // End the game at once when everyone leaves, unless somebody plays in front of the house's camera.
+  if (howMany(cur.games.get(cur.game.kind), cur, () => true) === 0) {
     return playing(cur).end?.(cur, 'everyone-left', null, events) ?? endGameToResults(cur, 'everyone-left', null, events)
   }
 
-  return playing(cur).seat(cur, departingPlayer, wasRemoved ? 'removed' : 'left', now, random, events)
+  return playing(cur).seat(cur, departingPlayer, wasRemoved ? 'removed' : 'left', clockOf(cur, now), random, events)
 }
 
 function removePlayer(state, target, now, random, events) {
@@ -560,8 +580,8 @@ function startGame(state, by, now, random, events, { known = false } = {}) {
   const ready = { ...state, players, lastResult: null, lastActivityAt: now, gameSince: state.stageNumber + 1 }
   const first = state.howToMs > 0 && !again && !known
   const next = first && !game.live
-    ? showHowTo(ready, game, options, now, state.howToMs, events)
-    : game.start(ready, options, now, random, events, first ? Math.min(READ_MS, state.howToMs) : 0)
+    ? showHowTo(ready, game, options, clockOf(state, now), state.howToMs, events)
+    : game.start(ready, options, clockOf(state, now), random, events, first ? Math.min(READ_MS, state.howToMs) : 0)
   return {
     ok: true,
     status: 200,
@@ -591,7 +611,7 @@ function changeSetup(state, { ahead = false, ...change }, now, events) {
 const isReadyScreen = state => playing(state).isReadyScreen?.(state.game) ?? false
 
 function leaveHowTo(state, now, random, events) {
-  const next = goOn({ ...state, lastActivityAt: now }, now, random, events)
+  const next = goOn({ ...state, lastActivityAt: now }, clockOf(state, now), random, events)
   return { ok: true, status: 200, reply: { stageNumber: next.stageNumber }, state: next, events }
 }
 
@@ -605,14 +625,39 @@ function stopGame(state, { game, stage }, now, events) {
   return { ok: true, status: 200, reply: { stopped: true }, state: { ...backToLobby({ ...state, players }, events), lastActivityAt: now }, events }
 }
 
+// Play this one now, whatever is on. Whoever asked saw `stage`: a game that began since then isn't stopped by it, so of
+// two people who ask at the same moment the second one stops nothing. What can't be played stops nothing either.
+function playNow(state, { game, stage, known }, by, now, random, events) {
+  const refuse = (status, code) => ({ ok: false, status, code, state, events })
+  if (!Number.isInteger(stage)) return refuse(400, 'invalid-stage')
+  if (!state.games.has(game)) return refuse(400, 'invalid-game')
+  if (stage < state.gameSince || stage > state.stageNumber) return refuse(409, 'stage-changed')
+  const started = startGame({ ...state, settings: { ...state.settings, chosen: game } }, by, now, random, events, { known: known === true })
+  if (!started.ok) return { ...started, state }
+  events.push({ type: 'set-up-changed' })
+  return started
+}
+
+// They name the game, so what comes late does nothing to the next one. Twice is once.
+function pauseGame(state, { game, choosing }, now, events) {
+  if (state.status !== 'playing' || state.game.kind !== game) return { ok: false, status: 409, code: 'not-now', state, events }
+  const why = choosing ? 'choosing' : state.pause?.why ?? 'asked'
+  return { ok: true, status: 200, reply: { paused: why }, state: { ...standStill(state, why, now), lastActivityAt: now }, events }
+}
+
+function resumeGame(state, { game }, now, events) {
+  if (state.status !== 'playing' || state.game.kind !== game) return { ok: false, status: 409, code: 'not-now', state, events }
+  return { ok: true, status: 200, reply: { paused: null }, state: { ...goOnPlaying(state, now), lastActivityAt: now }, events }
+}
+
 function skipRound(state, by, notNowCode, now, random, events) {
   const game = playing(state)
-  if (!game?.canSkip?.(state, now, by)) return { ok: false, status: 409, code: notNowCode, state, events }
-  const next = { ...game.skip(state, now, random, by, events), lastActivityAt: now }
+  if (!game?.canSkip?.(state, clockOf(state, now), by)) return { ok: false, status: 409, code: notNowCode, state, events }
+  const next = { ...game.skip(state, clockOf(state, now), random, by, events), lastActivityAt: now }
   return { ok: true, status: 200, reply: { skipped: true, stageNumber: next.stageNumber }, state: next, events }
 }
 
-export function createRoomState({ now, random, packs: rawPacks, avatars = DEFAULT_AVATARS, settings, modules = [], id = 'room', used = {}, photos = [], year, howToMs = 0, nobodyMs = 0 }) {
+export function createRoomState({ now, random, packs: rawPacks, avatars = DEFAULT_AVATARS, settings, modules = [], id = 'room', used = {}, photos = [], year, howToMs = 0, nobodyMs = NOBODY_MS }) {
   assertNow(now)
   const packsResult = validatePacks(rawPacks)
   if (!packsResult.ok) {
@@ -648,7 +693,11 @@ export function createRoomState({ now, random, packs: rawPacks, avatars = DEFAUL
     lastResult: null,
     howToMs,
     nobodyMs,
+    quietSince: now, // standstill.mjs has these three.
+    pause: null,
+    still: 0,
     leavingAt: null,
+    hands: null, // What the house's camera does while it's asked whether anybody is still here: null, 'soon' or 'yes'.
     house: undefined, // The house's camera: { rev, name, doing }, null for none, or undefined where the server has no camera page.
     photos, // Names and years to be guessed: in no view, no answer and no event.
     used, // What each game has used up (module-game.mjs). Still here once closed, for the next room. In no view and no answer.
@@ -657,6 +706,11 @@ export function createRoomState({ now, random, packs: rawPacks, avatars = DEFAUL
 }
 
 export function stepRoom(state, command, now, random) {
+  const result = take(state, command, now, random)
+  return { ...result, state: settle(result.state, now, goesByItself) }
+}
+
+function take(state, command, now, random) {
   assertNow(now, state.lastNow)
   if (!command || typeof command !== 'object' || Array.isArray(command)) {
     return { ok: false, status: 400, code: 'invalid-command', state, events: [] }
@@ -734,18 +788,24 @@ export function stepRoom(state, command, now, random) {
 
   if (command.type === 'photos') {
     const told = { ...cur, photos: command.photos }
-    return { ok: true, status: 200, state: playing(told)?.photos?.(told, now, random, events) ?? told, events }
+    return { ok: true, status: 200, state: playing(told)?.photos?.(told, clockOf(told, now), random, events) ?? told, events }
   }
 
   if (command.type === 'house-camera') {
     const told = { ...cur, house: command.camera }
-    return { ok: true, status: 200, state: playing(told)?.house?.(told, cur.house, now, random, events) ?? told, events }
+    return { ok: true, status: 200, state: playing(told)?.house?.(told, cur.house, clockOf(told, now), random, events) ?? told, events }
   }
 
   if (command.type === 'house-act') {
+    if (asksForHands(cur)) {
+      const { action, fields } = command
+      if (action === 'again' && cur.hands === 'yes') return { ok: true, status: 200, state: { ...cur, hands: null, lastActivityAt: now }, events }
+      if (action !== 'camera') return { ok: false, status: 409, code: 'not-now', state: cur, events }
+      return { ok: true, status: 200, state: { ...cur, hands: ['soon', 'yes'].includes(fields?.on) ? fields.on : null }, events }
+    }
     const game = playing(cur)
     if (!game?.houseAct || !cur.house) return { ok: false, status: 409, code: 'not-now', state: cur, events }
-    const result = game.houseAct(cur, command, now, random, events)
+    const result = game.houseAct(cur, command, clockOf(cur, now), random, events)
     if (!result.ok) return { ...result, state: cur, events }
     return { ok: true, status: 200, reply: result.reply, state: { ...result.state, lastActivityAt: now }, events }
   }
@@ -787,8 +847,8 @@ export function stepRoom(state, command, now, random) {
     const game = playing(cur)
     if (!game?.live) return { ok: false, status: 409, code: 'not-now', state: cur, events }
     if (command.error) throw command.error
-    if (command.told !== undefined) return { ok: true, status: 200, state: game.worldTold(cur, command.told, now, random, events), events }
-    const next = game.worldOver(cur, command.outcome, now, random, events)
+    if (command.told !== undefined) return { ok: true, status: 200, state: game.worldTold(cur, command.told, clockOf(cur, now), random, events), events }
+    const next = game.worldOver(cur, command.outcome, clockOf(cur, now), random, events)
     return { ok: true, status: 200, state: { ...next, lastActivityAt: now }, events }
   }
 
@@ -822,6 +882,9 @@ export function stepRoom(state, command, now, random) {
   }
 
   if (command.type === 'operator-stop') return stopGame(cur, command, now, events)
+  if (command.type === 'operator-play') return playNow(cur, command, 'owner', now, random, events)
+  if (command.type === 'operator-pause') return pauseGame(cur, command, now, events)
+  if (command.type === 'operator-go-on') return resumeGame(cur, command, now, events)
 
   if (command.type === 'operator-remove') {
     const stageCheck = command.stage === undefined
@@ -904,7 +967,7 @@ export function stepRoom(state, command, now, random) {
           rejoined: true,
           connectionId,
         },
-        state: (existing.away && playing(nextState)?.seat(nextState, existing, 'back', now, random, events)) || nextState,
+        state: (existing.away && playing(nextState)?.seat(nextState, existing, 'back', clockOf(nextState, now), random, events)) || nextState,
         events,
       }
     }
@@ -999,7 +1062,7 @@ export function stepRoom(state, command, now, random) {
         rejoined: false,
         connectionId,
       },
-      state: playing(nextState)?.seat(nextState, newPlayer, 'joined', now, random, events) ?? nextState,
+      state: playing(nextState)?.seat(nextState, newPlayer, 'joined', clockOf(nextState, now), random, events) ?? nextState,
       events,
     }
   }
@@ -1057,6 +1120,8 @@ export function stepRoom(state, command, now, random) {
       ...crowned,
       players: nextPlayers,
       nextConnectionSeq: cur.nextConnectionSeq + 1,
+      // Somebody opened their phone again. A line that only blinked says nothing about anybody.
+      ...(player.away && cur.quietSince !== null ? { quietSince: now } : {}),
     }
 
     return {
@@ -1068,7 +1133,7 @@ export function stepRoom(state, command, now, random) {
         replacedTab: replacingActiveTab,
         isHost: player.id === nextState.hostId,
       },
-      state: (!player.connected && playing(nextState)?.seat(nextState, player, 'back', now, random, events)) || nextState,
+      state: (!player.connected && playing(nextState)?.seat(nextState, player, 'back', clockOf(nextState, now), random, events)) || nextState,
       events,
     }
   }
@@ -1158,8 +1223,16 @@ export function stepRoom(state, command, now, random) {
     return { ok: true, status: 200, reply: { little }, state: { ...cur, players, lastActivityAt: now }, events }
   }
 
-  if (command.type === 'let-choose' || command.type === 'stop-game' || command.type === 'end-games') {
+  // "Yes, we're still here", from any phone.
+  if (command.type === 'stay') return { ok: true, status: 200, reply: {}, state: { ...cur, lastActivityAt: now }, events }
+
+  if (['let-choose', 'stop-game', 'end-games', 'play-game', 'list-games', 'pause-game', 'go-on'].includes(command.type)) {
     if (player.id !== cur.hostId) return { ok: false, status: 403, code: 'not-host', state: cur, events }
+    if (command.type === 'play-game') return playNow(cur, command, 'crown', now, random, events)
+    if (command.type === 'pause-game') return pauseGame(cur, command, now, events)
+    if (command.type === 'go-on') return resumeGame(cur, command, now, events)
+    // During a game the view has no room for them, so the phone asks when somebody wants to see them.
+    if (command.type === 'list-games') return { ok: true, status: 200, reply: { games: gamesWithIcons(cur) }, state: cur, events }
     if (command.type === 'end-games') {
       return { ok: true, status: 200, reply: { closed: true }, state: closeState(cur, 'tv-end-game', events), events }
     }
@@ -1262,7 +1335,7 @@ export function stepRoom(state, command, now, random) {
     if (!act) {
       return { ok: false, status: 409, code: 'wrong-stage', state: cur, events }
     }
-    const result = act(cur, player, command, now, events)
+    const result = act(cur, player, command, clockOf(cur, now), events)
     if (!result.ok) {
       const { status, code, message, details } = result
       return { ok: false, status, code, ...(message ? { message } : {}), ...(details ? { details } : {}), state: cur, events }
@@ -1277,7 +1350,7 @@ export function stepRoom(state, command, now, random) {
       const refusal = stageCheck.ok ? { ok: false, status: 409, code: 'not-now' } : stageCheck
       return { ...refusal, state: cur, events }
     }
-    const result = game.act(cur, player, command, now, random, events)
+    const result = game.act(cur, player, command, clockOf(cur, now), random, events)
     if (!result.ok) return { ...result, state: cur, events }
     return { ok: true, status: 200, reply: result.reply, state: { ...result.state, lastActivityAt: now }, events }
   }
@@ -1299,6 +1372,16 @@ export function stepRoom(state, command, now, random) {
 // The house's camera, for the lists of games at home: who chooses is never somebody far away.
 const houseView = ({ house }) => (house === undefined ? {} : { house })
 
+// Before it goes back to the photos, two hands up in front of the house's camera are as good as a key. Not while a game
+// stands still: then the camera is that game's.
+const asksForHands = state => leavingSince(state) !== null && state.status !== 'playing' &&
+  Boolean(state.house) && ['ready', 'on'].includes(state.house.doing)
+// For the camera's page it looks like the rest after a round, which is where it looks for two hands.
+const handsView = ({ hands, stageNumber }) => ({
+  viewer: 'camera', status: 'playing', stageNumber, game: 'stay', title: 'Hafa TV',
+  panel: { body: { step: hands === 'yes' ? 'rest' : 'camera', role: hands === null ? null : 'camera', people: 1, sit: true }, camera: hands === 'yes', cameraId: null },
+})
+
 export function viewFor(state, viewer, now = state.lastNow) {
   assertNow(now)
   if (!viewer || typeof viewer !== 'object') {
@@ -1312,6 +1395,9 @@ export function viewFor(state, viewer, now = state.lastNow) {
     const players = publicPlayers(state)
     const packs = packSummaries(state.packs)
     const leaving = leavingSince(state)
+    const clock = clockOf(state, now)
+    // Somebody looks at the games over the one that's on. That one waits, so what it shows isn't sent.
+    const isChoosing = state.pause?.why === 'choosing'
     const base = {
       viewer: 'tv',
       status: state.status,
@@ -1319,9 +1405,10 @@ export function viewFor(state, viewer, now = state.lastNow) {
       code: state.code,
       seatsMax: MAX_SEATS,
       players,
-      ...(leaving === null ? {} : { leaving: true, leavingInMs: Math.max(0, leaving + LEAVING_MS - now) }),
-      ...(state.status === 'playing'
-        ? { canSkip: playing(state).canSkip?.(state, now, 'owner') ?? false }
+      ...(leaving === null ? {} : { leaving: true, leavingInMs: Math.max(0, leaving + LEAVING_MS - now), ...(asksForHands(state) ? { hands: true } : {}) }),
+      ...(state.pause ? { paused: state.pause.why } : {}),
+      ...(state.status === 'playing' && !isChoosing
+        ? { canSkip: playing(state).canSkip?.(state, clock, 'owner') ?? false }
         : {
             setup: {
               chosen: state.settings.chosen,
@@ -1356,9 +1443,10 @@ export function viewFor(state, viewer, now = state.lastNow) {
       }
     }
     // playing
+    if (isChoosing) return { ...base, stage: 'choosing', game: state.game.kind, title: state.games.get(state.game.kind).title }
     return {
       ...base,
-      ...playing(state).tv(state, now),
+      ...playing(state).tv(state, clock),
     }
   }
 
@@ -1403,6 +1491,8 @@ export function viewFor(state, viewer, now = state.lastNow) {
       status: state.status,
       stageNumber: state.stageNumber,
       you,
+      ...(leavingSince(state) === null ? {} : { leaving: true }),
+      ...(state.pause ? { paused: state.pause.why } : {}),
       setup: {
         game: chosen.id,
         title: chosen.title,
@@ -1471,15 +1561,16 @@ export function viewFor(state, viewer, now = state.lastNow) {
     return {
       ...base,
       ...(playing(state).manifest ? { players: publicPlayers(state) } : {}),
-      ...playing(state).phone(state, player, now),
+      ...playing(state).phone(state, player, clockOf(state, now)),
     }
   }
 
   // The house's camera has no seat and hears of nothing but the game it's wanted for.
   if (viewer.role === 'camera') {
+    if (asksForHands(state)) return handsView(state)
     const game = state.house && playing(state)
     if (!game?.housePhone) return { viewer: 'camera', status: 'waiting' }
-    return { viewer: 'camera', status: 'playing', stageNumber: state.stageNumber, ...game.housePhone(state, now) }
+    return { viewer: 'camera', status: 'playing', stageNumber: state.stageNumber, ...game.housePhone(state, clockOf(state, now)) }
   }
 
   throw new TypeError(`Unknown viewer role: ${viewer.role}`)
@@ -1542,9 +1633,9 @@ export function createRoom({ onProblem = null, ...options }) {
 
   return {
     getState: () => state,
-    canSkip: () => look(() => playing(state)?.canSkip?.(state, state.lastNow, 'owner') ?? false, () => false),
+    canSkip: () => look(() => playing(state)?.canSkip?.(state, clockOf(state, state.lastNow), 'owner') ?? false, () => false),
     nextDeadline: () => (broken && inModule() ? state.lastNow : nextDeadline(state)),
-    stepEndsAt: () => (broken && inModule() ? state.lastNow : playing(state)?.deadline(state.game) ?? null), // Of the game alone.
+    stepEndsAt: () => (broken && inModule() ? state.lastNow : dueAt(state, playing(state)?.deadline(state.game) ?? null)), // Of the game alone.
     dispatch,
     tick: (now, random) => dispatch({ type: 'tick' }, now, random),
     view: (viewer, now = state.lastNow) =>

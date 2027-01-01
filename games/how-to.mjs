@@ -27,7 +27,9 @@ export function backToLobby(state, events) {
 
 const gameOf = state => state.games.get(state.game.kind)
 const enough = (state, here) => state.players.filter(here).length >= gameOf(state).min
-const leftOver = (state, events) => (enough(state, player => !player.away) ? state : backToLobby(state, events))
+// With nobody left at all it waits for them: standstill.mjs.
+const leftOver = (state, events) =>
+  (enough(state, player => !player.away) || state.players.every(player => player.away) ? state : backToLobby(state, events))
 
 export function goOn(state, now, random, events) {
   const { options } = state.game
