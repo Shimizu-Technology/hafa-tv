@@ -72,7 +72,7 @@ export class Cut extends Pier {
     // Trees on both sides, the near ones leaning over the way.
     for (const side of [-1, 1]) {
       for (let d = from + 1; d < to; d += random.between(4.2, 6.6)) {
-        const far = random.between(4.5, 6.0) + (side > 0 && d < 286 ? 1.3 : 0.2), X = roadAt(d) + side * far, size = random.between(0.85, 1.08)
+        const far = random.between(4.5, 6.0) + (side > 0 && d < 286 ? 1.3 : 0.8), X = roadAt(d) + side * far, size = random.between(0.85, 1.08)
         if (random() > 0.35 + open(d)) continue
         this.posts.push([X, -d, 1.2]); this.mold(d).mold.stamp(random.pick(kinds), [X, levelAt(d), -d], [0, (side > 0 ? Math.PI : 0) + random.between(-0.55, 0.55), 0], size)
       }
@@ -94,7 +94,7 @@ export class Cut extends Pier {
     this.arch(from + 3.2, random, ferns, cushions, 0, 1.18)
     // Crooked lamps.
     for (const [d, side] of this.lampPosts) this.on(d, side * (HALF + 0.30), 0, m => {
-      const high = random.between(2.2, 2.6), a = -side
+      const high = random.between(3.3, 3.7), a = -side
       m.add(rod([V(side * 0.10, -2.2, 0), V(0, 0.5, 0.04), V(side * 0.12, high * 0.7, -0.05), V(a * 0.10, high + 0.15, 0), V(a * 0.55, high + 0.20, 0.03)], t => 0.085 - t * 0.045, 7, 12), bark)
       m.push(0, 0, 0); lash(m, 0.088, 0.42, shade(MOSS, C.rope, 0.5)); m.pop()
       m.push(a * 0.52, high + 0.16, 0.03); hangLantern(m, 'glass', C.lamp, 1.45, 0.03); m.pop()

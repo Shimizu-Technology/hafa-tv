@@ -121,7 +121,7 @@ export class Things {
   constructor(material) {
     this.group = new Group()
     this.shapes = { rail: [1, 2, 3].map(rail), boom: [1, 2].map(boom), wall: [3, 4, 5, 2].map(pile), barrel: [barrel()], star: star(), post: mastPost(), plank: [WARN, PALE, DARK.map(one => one * 1.8)].map(tone => { const m = new Mold(); m.add(box(0.72, 0.13, 0.05, { bevel: 0.015 }), tone, { grain: 3 }); return m.pour() }) }
-    this.material = paint({ map: material.map, fx: true, rim: 0.9, clear: 0.72, emit: 0.10, fill: 0.9, lens: true, key: 'hazard' }) // Stands clear of the haze, so that it is seen from far off.
+    this.material = paint({ map: material.map, fx: true, rim: 0.9, clear: 0.72, emit: 0.10, fill: 0.9, lens: 'ahead', key: 'hazard' }) // Stands clear of the haze, so that it is seen from far off.
     this.starPaint = paint({ fx: true, emit: 0.75, gloss: 0.3, key: 'star' })
     this.halo = new PlaneGeometry(1, 1)
     this.haloPaint = new ShaderMaterial({ ...GLOW, transparent: true, depthWrite: false, blending: AdditiveBlending, uniforms: { uTint: { value: new Color('#ffd98a') }, uBright: { value: 0.50 } } })

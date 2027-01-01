@@ -76,7 +76,7 @@ export class Wall extends Pier {
     }
     // Lamps on crooked iron. Those on the sea side stand in front of the wave: a row of warm lights against the green.
     for (const [d, side] of this.lampPosts) this.on(d, side * (HALF + 0.32), 0, m => {
-      const high = random.between(2.75, 3.05), a = -side
+      const high = random.between(3.45, 3.75), a = -side
       m.add(turned([[0.17, 0], [0.16, 0.34], [0.10, 0.44], [0.075, 0.9], [0.06, high - 0.4], [0.055, high]], 9), IRON)
       for (const y of [0.44, 1.5]) m.add(turned([[0.07, y - 0.05], [0.115, y - 0.02], [0.115, y + 0.02], [0.07, y + 0.05]], 9), BRASS)
       m.add(rod([[0, high - 0.06, 0], [a * 0.10, high + 0.20, 0], [a * 0.42, high + 0.26, 0], [a * 0.60, high + 0.04, 0]], t => 0.042 - t * 0.012, 7, 12), IRON)

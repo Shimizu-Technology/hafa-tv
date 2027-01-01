@@ -39,7 +39,7 @@ export function create(host, options = {}) {
 
   const gl = picture.renderer, scene = new Scene(), camera = new PerspectiveCamera(60, 1, 0.15, 3000)
   const grain = woodGrain()
-  const wood = paint({ map: grain, fx: true, rim: 0.9, key: 'wood' }), boards = paint({ map: grain, fx: true, feet: true, rim: 0, key: 'boards' })
+  const wood = paint({ map: grain, fx: true, rim: 0.9, key: 'wood' }), nearWood = paint({ map: grain, fx: true, rim: 0.9, lens: 'near', key: 'close' }), boards = paint({ map: grain, fx: true, feet: true, rim: 0, key: 'boards' })
   const grounds = [new Pier(World), new Cut(World), new Wall(World), new Climb(World), ...HIGH.map(one => new HighRoad(World, one))], leafLight = new LeafLight(grounds[1].shafts), hills = town(World), around = bay(World), signs = new Signs({ steady: options.steady }), spots = new Spots(World), finish = new Finish(topOf(World), { steady: options.steady })
   const far = new Far(World, wood, { more: [...hills.molds, ...around.molds] }), sky = new Sky(), things = new Things(wood), wave = new Wave(), weather = new Weather({ steady: options.steady })
   const chunks = grounds.flatMap(one => [...one.molds.values()].map(each => ({ ...each, high: one instanceof HighRoad, far: one instanceof Cut ? 96 : 175 }))).flatMap(({ mold, deck, back, from, high, far }) => [[mold, wood, true], [deck, boards, false], [back, wood, false]].filter(([one]) => !one.empty).map(([one, material, whole]) => {
@@ -171,7 +171,8 @@ export function create(host, options = {}) {
     light.uTower.value = mood.storm * clamp((view.wave.depth ?? view.wave.rise) * (1 - view.wave.pushback / 5.4))
     const b0 = World.roadAt(here), b1 = World.roadAt(here + 14), b2 = World.roadAt(here + 28); light.uBend.value.set(b0, (4 * b1 - 3 * b0 - b2) / 28, (b2 - 2 * b1 + b0) / 392, here)
     for (const mesh of chunks) mesh.visible = (!mesh.userData.high || panel.pace !== 'easy') && mesh.userData.from < here + mesh.userData.far && mesh.userData.from + 30 > here - 8
-    for (const mesh of chunks) if (mesh.userData.whole && mesh.userData.far < 150) mesh.userData.from < here + 45 ? mesh.layers.enable(1) : mesh.layers.disable(1) // In the wood only what is near is seen in the water.
+    for (const mesh of chunks) if (mesh.material !== boards) mesh.material = mesh.userData.from < here && mesh.userData.from + 34 > here - 7 ? nearWood : wood // What comes near the eye dissolves; only the pieces around it pay for that.
+    for (const mesh of chunks) if (mesh.userData.whole && mesh.userData.far < 150) mesh.userData.from < here + (people > 1 ? 22 : 45) ? mesh.layers.enable(1) : mesh.layers.disable(1) // In the wood only what is near is seen in the water.
     far.move(clock, here)
     light.uKindle.value.x = here + (frame.ended ? 60 : 27); finish.show(index, runner.out === null ? since : clock - runner.out, frame.delivered && runner.out === null, v.copy(pip.lampAt).add(at), plaza, frame.delivered ? since : null)
     spots.show(frame.title ? 1 + Number(runners[1].waits) : 0, flag, at, here, clock, view.pose.x)
@@ -217,6 +218,7 @@ export function create(host, options = {}) {
     scene.traverse(one => { if (!one.visible) { hide.push(one); one.visible = true } if (one.isMesh && one.frustumCulled) { all.push(one); one.frustumCulled = false } })
     setMood(500); camera.position.set(0, 2, 0); camera.updateMatrixWorld(); camera.layers.set(0)
     picture.main.viewport.set(0, 0, 64, 36); gl.setRenderTarget(picture.main); gl.shadowMap.needsUpdate = true; gl.render(scene, camera); picture.main.viewport.set(0, 0, width, height)
+    const first = chunks.find(one => one.material === wood); first.material = nearWood; gl.shadowMap.needsUpdate = true; gl.render(scene, camera); first.material = wood
     for (const one of all) one.frustumCulled = true
     for (const one of hide) one.visible = false
   }
@@ -238,7 +240,7 @@ export function create(host, options = {}) {
       valid = false
       for (const mesh of chunks) mesh.geometry.dispose()
       for (const one of [far, sky, sea, things, wave, weather, leafLight, finish, signs, spots, bits, ...runners.map(one => one.ribbon)]) one.close()
-      for (const one of [wood, boards, grain, body, ...runners.map(one => one.pip.mesh.material)]) one.dispose()
+      for (const one of [wood, nearWood, boards, grain, body, ...runners.map(one => one.pip.mesh.material)]) one.dispose()
       sun.dispose(); picture.close(); mount.remove(); void panel
     },
     stage: { scene, camera, picture, canvas, runners, sea, far, sun, sky, things, wave, weather, chunks, skip: false },

@@ -229,7 +229,7 @@ export class Pier {
       for (let d = this.from + (side > 0 ? 1.2 : 0); d < this.to; d += random.between(2.7, 4.0)) {
         const inStall = this.isStall(d, side, 0.15), lamp = this.lampPosts.find(([e, s]) => s === side && Math.abs(e - d) < 1.9 && !inStall)
         if (lamp) { d = lamp[0] }
-        const high = lamp ? random.between(2.55, 2.85) : random.between(0.86, 1.12), x = side * (HALF + 0.30), r = random.between(0.095, 0.125)
+        const high = lamp ? random.between(3.30, 3.60) : random.between(0.86, 1.12), x = side * (HALF + 0.30), r = random.between(0.095, 0.125)
         if (!inStall) this.on(d, x, 0, m => {
           const tone = shade(C.beam, C.dark, random() * 0.6), tilt = random.between(-0.03, 0.03)
           m.push(0, 0, 0, random() * 3, 0, tilt)

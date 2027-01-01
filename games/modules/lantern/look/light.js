@@ -89,6 +89,9 @@ const SHADE = /* glsl */`
   }
 `
 
+// Dissolves before it touches the lens. Hazards follow the curve of lensFade in world.js, the scenery goes by its distance to the eye.
+const LENS = { ahead: '( cameraPosition.z - vSpot.z - 0.4 ) / 2.25', near: '( distance( cameraPosition, vSpot ) - 1.2 ) / 1.5' }
+
 // One material for everything solid. `fx` geometry has the attribute aFx: [glow of a lamp nearby, sway in the wind].
 export function paint({ map = null, colors = true, color = '#ffffff', gloss = 0, shine = 24, rim = 1, fill = 0.35, side = FrontSide, fx = false, feet = false,
   emit = 0, head = '', body = '', vertexHead = '', vertexBody = '', uniforms = {}, air = true, clear = 0, lens = false, key = '' } = {}) {
@@ -199,10 +202,10 @@ export function paint({ map = null, colors = true, color = '#ffffff', gloss = 0,
           outgoingLight += skyAt( reflect( -look, wide ) ) * gloss * ( 0.05 + 0.55 * edge );
         }`)
       .replace('#include <opaque_fragment>', `${air ? `outgoingLight = mix( throughAir( outgoingLight, vSpot ), outgoingLight, ${clear.toFixed(2)} );` : ''}
-        ${lens ? 'float off = clamp( ( cameraPosition.z - vSpot.z - 0.4 ) / 2.25, 0.0, 1.0 ); diffuseColor.a = clamp( off * off * ( 3.0 - 2.0 * off ) * 1.25 - 0.25 * fract( 52.9829189 * fract( dot( gl_FragCoord.xy, vec2( 0.06711056, 0.00583715 ) ) ) ), 0.0, 1.0 );' : ''} // Dissolves before it touches the lens: the same curve as lensFade in world.js.
+        ${lens ? 'float off = clamp( ' + LENS[ lens ] + ', 0.0, 1.0 ); diffuseColor.a = clamp( off * off * ( 3.0 - 2.0 * off ) * 1.25 - 0.25 * fract( 52.9829189 * fract( dot( gl_FragCoord.xy, vec2( 0.06711056, 0.00583715 ) ) ) ), 0.0, 1.0 );' : ''}
         #include <opaque_fragment>`)
   }
-  material.alphaToCoverage = lens
+  material.alphaToCoverage = Boolean(lens)
   material.customProgramCacheKey = () => [key, fx, feet, air, fill, clear, lens, head.length, body.length, vertexBody.length, Boolean(map)].join()
   return material
 }
