@@ -1,0 +1,106 @@
+// The studio: looks at Pip and the pier with pretend data. Nothing here is loaded by the game.
+import { Color, DirectionalLight, Mesh, PerspectiveCamera, PlaneGeometry, Scene, ShaderMaterial, Vector3 } from './three.js'
+import { Picture } from './picture.js'
+import { Pip } from './pip.js'
+import { makeBody } from './pip-body.js'
+import { SKY, light, paint } from './light.js'
+import { create } from './painter.js'
+import { intentsBetween, pictureAt } from './pretend.js'
+
+const stage = document.getElementById('stage')
+let body = null
+const getBody = () => body ??= makeBody()
+
+// One pose of Pip, as of `seconds` into a little piece of acting given by now(t).
+const ACTS = {
+  run: t => ({ x: 0, deck: 0, hop: 0, speed: 13, tuck: 0, knock: 9e3, mood: 'run' }),
+  fast: t => ({ x: 0, deck: 0, hop: 0, speed: 19, tuck: 0, knock: 9e3, mood: 'run' }),
+  left: t => ({ x: 1.72 - 1.72 * ease(t / 0.2), deck: 0, hop: 0, speed: 13, tuck: 0, knock: 9e3, mood: 'run' }),
+  right: t => ({ x: 1.72 * ease(t / 0.2) - 1.72, deck: 0, hop: 0, speed: 13, tuck: 0, knock: 9e3, mood: 'run' }),
+  jump: t => ({ x: 0, deck: 0, hop: t > 0 && t < 0.46 ? 1.2 * Math.sin(Math.PI * t / 0.46) : 0, speed: 13, tuck: 0, knock: 9e3, mood: 'run' }),
+  duck: t => ({ x: 0, deck: 0, hop: 0, speed: 13, tuck: t > 0 ? 1 : 0, knock: 9e3, mood: 'run' }),
+  flare: t => ({ x: 0, deck: 0, hop: 0, speed: 13, tuck: 0, knock: 9e3, arms: t > 0, bright: t > 0 ? 1.7 : 1, mood: 'run' }),
+  hit: t => ({ x: 0, deck: 0, hop: 0, speed: t > 0 ? 8 : 13, tuck: 0, knock: t > 0 ? t * 1000 : 9e3, mood: 'run' }),
+  lost: t => ({ x: 0, deck: 0, hop: 0, speed: 0, tuck: 0, knock: 9e3, mood: t > 0 ? 'lost' : 'run', bright: 0.15 }),
+  dance: t => ({ x: 0, deck: 0, hop: 0, speed: 0, tuck: 0, knock: 9e3, mood: t > 0 ? 'delivered' : 'run', bright: 1.4 }),
+  ready: t => ({ x: 0, deck: 0, hop: 0, speed: 0, tuck: 0, knock: 9e3, mood: 'ready' }),
+}
+const ease = n => { n = Math.min(1, Math.max(0, n)); return 1 - (1 - n) ** 3 }
+
+let set = null
+function photoSet(width, height) {
+  if (set) return set
+  const canvas = document.createElement('canvas')
+  stage.replaceChildren(canvas)
+  const picture = new Picture(canvas, { width, height }), scene = new Scene(), camera = new PerspectiveCamera(28, 1, 0.1, 60)
+  const sun = new DirectionalLight('#ffffff', 1)
+  sun.castShadow = true; sun.shadow.mapSize.set(2048, 2048); sun.shadow.radius = 2.2; sun.shadow.bias = -0.0006; sun.shadow.normalBias = 0.018
+  Object.assign(sun.shadow.camera, { left: -2.4, right: 2.4, top: 2.6, bottom: -2.4, near: 1, far: 16 })
+  const floor = new Mesh(new PlaneGeometry(60, 60).rotateX(-Math.PI / 2), paint({ colors: false, color: '#b98a68', feet: true, rim: 0, key: 'floor' }))
+  floor.receiveShadow = true
+  const back = new Mesh(new PlaneGeometry(2, 2), new ShaderMaterial({ depthTest: false, depthWrite: false, uniforms: light,
+    vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4( position.xy, 1.0, 1.0 ); }',
+    fragmentShader: `varying vec2 vUv; ${SKY} void main(){ gl_FragColor = vec4( mix( skyAt( normalize( vec3( 0.3, 0.02, -1.0 ) ) ), skyAt( normalize( vec3( -0.6, 0.55, -0.7 ) ) ), smoothstep( 0.1, 1.0, vUv.y ) ) * 0.9, 1.0 ); }` }))
+  back.renderOrder = -10; back.frustumCulled = false
+  scene.add(sun, sun.target, floor, back)
+  return set = { canvas, picture, scene, camera, sun }
+}
+
+// cells: [{ act, at, from: [turn in degrees, height, distance], look: height, which, face, turned }]
+window.pose = async ({ width, height, columns, cells, grey = 0 }) => {
+  const { canvas, picture, scene, camera, sun } = photoSet(width, height), gl = picture.renderer
+  const rows = Math.ceil(cells.length / columns), w = Math.floor(width / columns), h = Math.floor(height / rows)
+  gl.setRenderTarget(picture.main); gl.setScissorTest(false); gl.setClearColor(new Color('#2a1f3d'), 1); gl.clear()
+  const pips = [new Pip(0, getBody()), new Pip(1, getBody())]
+  light.uSunDir.value.set(0.62, 0.56, 0.55).normalize() // In the studio the key light comes over the shoulder.
+  cells.forEach((cell, i) => {
+    const pip = pips[cell.which ?? 0], act = ACTS[cell.act], start = cell.warm ?? 1.2
+    pip.reset(); pip.phase = cell.phase ?? 0.1
+    for (let t = -start; t < cell.at; t += 1 / 60) pip.update({ ...act(t), face: cell.face, look: cell.look ?? (act(1).mood === 'run' ? Math.PI : 0) }, 1 / 60)
+    scene.add(pip.group)
+    const turn = (cell.from?.[0] ?? 0) * Math.PI / 180, far = cell.from?.[2] ?? 5.2, tall = cell.from?.[1] ?? 1.5, aim = cell.aim ?? 0.92
+    light.uSunDir.value.set(Math.sin(turn + 0.95), 0.72, Math.cos(turn + 0.95)).normalize()
+    light.uSunSpot.value.set(Math.sin(turn + 1.9), 0.25, Math.cos(turn + 1.9)).normalize()
+    sun.position.copy(light.uSunDir.value).multiplyScalar(7); sun.target.position.set(0, 0.8, 0)
+    camera.fov = cell.fov ?? 28
+    camera.position.set(pip.group.position.x + Math.sin(turn) * far, tall, Math.cos(turn) * far); camera.aspect = w / h; camera.updateProjectionMatrix()
+    camera.lookAt(new Vector3(pip.group.position.x, aim + pip.group.position.y * 0.7, 0)); camera.updateMatrixWorld()
+    light.uFeet.value.forEach(one => one.set(0, -99, 0, 0.1))
+    pip.feet.forEach((foot, k) => light.uFeet.value[k].set(foot.x, 0, foot.z, 0.17).setW(0.16 + foot.y * 0.3))
+    light.uFeet.value[2].set(pip.waist.x, pip.waist.y - 0.5, pip.waist.z, 0.40)
+    gl.shadowMap.needsUpdate = true
+    const y = rows - 1 - Math.floor(i / columns)
+    picture.main.viewport.set((i % columns) * w, y * h, w, h); picture.main.scissor.set((i % columns) * w, y * h, w, h); picture.main.scissorTest = true
+    gl.setRenderTarget(picture.main); gl.render(scene, camera)
+    scene.remove(pip.group)
+  })
+  picture.main.viewport.set(0, 0, width, height); picture.main.scissorTest = false
+  picture.last.uniforms.uGrey.value = grey
+  picture.finish(null)
+  return canvas.toDataURL('image/png').split(',')[1]
+}
+
+// --- The pier, drawn by the painter itself from pretend data.
+let show = null, showed = 0
+const shown = { play: { step: 'play', stageNumber: 1, courseLength: 907, people: 1, pace: 'standard' } }
+window.open2 = options => {
+  show?.close(); set = null; stage.replaceChildren()
+  show = create(stage, options); showed = 0
+  show.view(shown.play)
+  return show.isReady()
+}
+const jpeg = (type, quality) => show.stage.canvas.toDataURL(type, quality).split(',')[1]
+// Runs on from where it was to `ms`, sixty pictures a second, drawing only the last ones, and gives back the picture.
+window.until = (ms, { clean = false, quiet = 40 } = {}) => {
+  while (showed < ms - 0.01) {
+    const next = Math.min(ms, showed + 1000 / 60)
+    const codes = intentsBetween(showed, next)
+    if (codes.length) show.intent(codes, next, [0])
+    show.stage.skip = ms - next > quiet
+    show.draw(pictureAt(next, next, { clean }))
+    showed = next
+  }
+  return jpeg('image/png')
+}
+window.stats = () => show.metrics()
+window.ready = true
