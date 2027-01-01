@@ -37,6 +37,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      # The tests of Lantern Run's sound read its recordings with it.
+      - run: sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends ffmpeg
       - run: node --test --test-shard=${{ matrix.part }}/${{ strategy.job-total }} --test-skip-pattern="real HTTPS game server"
   # These time what a browser draws (two games in four pages, the TV's picture check), so nothing else runs beside them.
   long:
