@@ -99,6 +99,11 @@ window.open2 = options => {
   show?.close(); set = null; stage.replaceChildren()
   show = create(stage, options); showed = options.from ?? 0
   shown.play = { ...PLAY, ...options.panel, people: options.people ?? 1 }; show.view({ ...shown.play, step: options.step ?? 'play' })
+  if (options.probe) { // "probe":["rail","wall","boom"]: one of each, 30 m ahead, left to right, and a spark in front of each. Can it be told apart from there?
+    const things = show.stage.things, own = things.show, { roadAt, grade, laneOf } = window.HafaLanternWorld
+    things.show = (list, picks, origin, ...rest) => { const here = -origin.z, x = d => roadAt(d) - roadAt(here), y = d => grade(d) - grade(here); own.call(things, options.probe.map((kind, lane) => ({ kind, lane, id: 1, z: 30, x: x(here + 30) + laneOf(lane), barrelX: x(here + 30) + laneOf(lane), y: y(here + 30), heading: 0, pickup: null })),
+      [0, 1, 2].map(lane => ({ kind: 'spark', x: x(here + 24) + laneOf(lane), y: y(here + 24) + 0.5, z: 24 })), origin, ...rest) }
+  }
   return show.isReady()
 }
 const jpeg = (type, quality) => show.stage.canvas.toDataURL(type, quality).split(',')[1]

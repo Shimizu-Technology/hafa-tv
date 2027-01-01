@@ -16,6 +16,7 @@ function leaves(m, at, r, random, { flat = 0.60, count = 40, dark = 0, billows =
   const parts = [[0, 0.06, 0, 0.74]]
   for (let i = 0; i < billows; i++) { const a = (i + random.between(-0.25, 0.25)) / billows * TAU; parts.push([Math.cos(a) * 0.56, random.between(-0.14, 0.16), Math.sin(a) * 0.56, random.between(0.36, 0.50)]) }
   for (const [x, y, z, size] of parts) m.add(lump(r * size, r * size * (flat + 0.16), r * size, { round: (size > 0.6 ? 12 : 10) + fine, tall: (size > 0.6 ? 7 : 6) + Math.round(fine / 2) }), (p, n) => tone(n[1] * 0.62 + (y + p[1] / r) * 0.9 - (1 - size) * 0.1), { at: [at[0] + x * r, at[1] + y * r, at[2] + z * r], sway: 0.05, shift: 'leaf' })
+  if (!count) return
   const out = { p: [], n: [], uv: [], i: [] }, tones = []
   for (let i = 0; i < count; i++) {
     const [px, py, pz, size] = random.pick(parts), a = random() * TAU, e = Math.asin(random.between(-0.25, 0.95)), c = Math.cos(e), dir = [Math.cos(a) * c, Math.sin(e), Math.sin(a) * c], R = r * size * 0.97, long = random.between(0.22, 0.42), w = long * 0.24
@@ -39,7 +40,7 @@ function mangrove(random, { tall = 9, lean = 1.6, crown = 2.2, roots = 9, plain 
   }
   const ends = [top]
   for (let i = 0; i < 4; i++) { const t = random.between(0.55, 0.9), a = random() * TAU, r = random.between(1.3, 2.4), y = mix(knee, tall, t), from = V(lean * t * t, y, 0), to = V(lean * t * t + Math.cos(a) * r, y + random.between(0.6, 1.5), Math.sin(a) * r); ends.push(to); m.add(rod([from, V(mix(from[0], to[0], 0.5), mix(y, to[1], 0.3), mix(0, to[2], 0.5)), to], t2 => 0.13 - t2 * 0.07, 6, 5), bark) }
-  ends.forEach((end, i) => { leaves(m, [end[0], end[1] + 0.3, end[2]], crown * (i ? random.between(0.62, 0.85) : 1), random, plain ? { billows: 4, count: 8 } : { billows: i ? 5 : 6, count: i ? 24 : 40 }); if (i % 2 && !plain) leaves(m, [end[0] + random.between(-1, 1), end[1] - 0.25, end[2] + random.between(-1, 1)], crown * 0.5, random, { count: 14, billows: 4 }) })
+  ends.forEach((end, i) => { leaves(m, [end[0], end[1] + 0.3, end[2]], crown * (i ? random.between(0.62, 0.85) : 1), random, plain ? { billows: 4, count: 0 } : { billows: i ? 5 : 6, count: 0 }); if (i % 2 && !plain) leaves(m, [end[0] + random.between(-1, 1), end[1] - 0.25, end[2] + random.between(-1, 1)], crown * 0.5, random, { count: 14, billows: 4 }) })
   for (let i = 0; i < 5; i++) { const end = random.pick(ends), x = end[0] + random.between(-1, 1), z = end[2] + random.between(-1, 1), long = random.between(0.5, 1.3); m.add(rod([V(x, end[1] - 0.2, z), V(x + 0.08, end[1] - 0.2 - long * 0.5, z), V(x, end[1] - 0.2 - long, z)], t => 0.022 - t * 0.010, 4, 5), shade(MOSS, DEEP, 0.35), { sway: p => (end[1] - p[1]) * 0.05 }) }
   return m
 }
@@ -62,7 +63,7 @@ export class Cut extends Pier {
     const { roadAt, grade } = this.road, { from, to } = this
     const kinds = [[9.0, 1.7, 2.3], [10.5, 2.5, 2.6], [8.2, 1.1, 2.0], [11.5, 3.0, 2.8]].map(([tall, lean, crown]) => mangrove(random, { tall, lean, crown }))
     const distant = [[9.5, 1.5, 2.6], [11, 2.2, 2.9]].map(([tall, lean, crown]) => mangrove(random, { tall, lean, crown, roots: 6, plain: true }))
-    const ferns = [0.75, 1.0, 1.25].map(size => fern(random, size)), dark = [0, 1, 2].map(i => { const m = new Mold(); leaves(m, [0, 0, 0], 3.2, random, { count: i ? 12 : 50, dark: 0.34 + i * 0.16, flat: 0.72, billows: i ? 5 : 7, fine: i ? 2 : 5 }); return m }), cushions = [0, 1, 2].map(() => { const m = new Mold(); leaves(m, [0, 0, 0], 1.5, random, { count: 30, flat: 0.45 }); return m })
+    const ferns = [0.75, 1.0, 1.25].map(size => fern(random, size)), dark = [0, 1, 2].map(i => { const m = new Mold(); leaves(m, [0, 0, 0], 3.2, random, { count: 0, dark: 0.34 + i * 0.16, flat: 0.72, billows: i ? 5 : 7, fine: i ? 2 : 5 }); return m }), cushions = [0, 1, 2].map(() => { const m = new Mold(); leaves(m, [0, 0, 0], 1.5, random, { count: 30, flat: 0.45 }); return m })
     this.shafts = []
     const open = d => smooth(from + 2, from + 14, d) * (1 - smooth(to - 34, to - 6, d)) // How closed the wood is here.
     // A beam along each edge, and round posts that carry the way.
@@ -71,7 +72,7 @@ export class Cut extends Pier {
     // Trees on both sides, the near ones leaning over the way.
     for (const side of [-1, 1]) {
       for (let d = from + 1; d < to; d += random.between(4.2, 6.6)) {
-        const far = random.between(4.5, 6.0), X = roadAt(d) + side * far, size = random.between(0.85, 1.08)
+        const far = random.between(4.5, 6.0) + (side > 0 && d < 286 ? 1.3 : 0.2), X = roadAt(d) + side * far, size = random.between(0.85, 1.08)
         if (random() > 0.35 + open(d)) continue
         this.posts.push([X, -d, 1.2]); this.mold(d).mold.stamp(random.pick(kinds), [X, levelAt(d), -d], [0, (side > 0 ? Math.PI : 0) + random.between(-0.55, 0.55), 0], size)
       }
@@ -86,7 +87,7 @@ export class Cut extends Pier {
       }
     }
     // The roof: cushions of leaves above the way, with holes, and light that comes down through them.
-    for (let d = from + 8; d < to - 8; d += random.between(1.5, 2.9)) if (random() < open(d) * 0.92) { const x = random.between(-5.0, 5.0); this.on(d, x, random.between(5.3, 7.2) - Math.abs(x) * 0.16, m => m.stamp(random.pick(cushions), [0, 0, 0], [0, random() * TAU, 0], random.between(0.42, 0.98))) }
+    for (let d = from + 8; d < to - 8; d += random.between(1.5, 2.9)) if (random() < open(d) * 0.92) { const x = random.between(-5.0, 5.0); this.on(d, x, random.between(6.3, 8.2) - Math.abs(x) * 0.16, m => m.stamp(random.pick(cushions), [0, 0, 0], [0, random() * TAU, 0], random.between(0.42, 0.98))) }
     for (let d = from + 10; d < to - 20; d += random.between(6.5, 11)) this.shafts.push([roadAt(d) + random.between(-5.5, 3.5), grade(d), -d, random.between(0.7, 1.7), random.between(0.55, 1), random()])
     // Arches of root over the way, each with its lantern.
     for (let d = from + 21, i = 0; d < to - 16; d += random.between(19, 27), i++) this.arch(d, random, ferns, cushions, i)
@@ -117,7 +118,7 @@ export class Cut extends Pier {
 
   arch(d, random, ferns, cushions, i, size = 1) {
     this.on(d, 0, 0, m => {
-      const low = levelAt(d) - 0.6 - this.road.grade(d), high = random.between(4.5, 5.0) * size
+      const low = levelAt(d) - 0.6 - this.road.grade(d), high = random.between(5.4, 5.9) * size
       for (let k = 0; k < 4; k++) { // Several roots wound around each other.
         const o = k * 1.6, w = (3.9 + 0.35 * Math.sin(o * 2)) * size, z = 0.38 * Math.sin(o), line = []
         for (let j = 0; j <= 12; j++) { const t = j / 12, a = Math.PI * t, twist = 0.26 * Math.sin(t * 9 + o); line.push(V(-Math.cos(a) * w * (1 - 0.06 * Math.sin(a)) + twist * 0.5, mix(low, high, Math.sin(a) ** 0.62) + twist * 0.5, z + 0.30 * Math.cos(t * 8 + o))) }

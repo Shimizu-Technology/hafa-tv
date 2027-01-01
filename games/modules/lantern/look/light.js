@@ -91,7 +91,7 @@ const SHADE = /* glsl */`
 
 // One material for everything solid. `fx` geometry has the attribute aFx: [glow of a lamp nearby, sway in the wind].
 export function paint({ map = null, colors = true, color = '#ffffff', gloss = 0, shine = 24, rim = 1, fill = 0.35, side = FrontSide, fx = false, feet = false,
-  emit = 0, head = '', body = '', vertexHead = '', vertexBody = '', uniforms = {}, air = true, clear = 0, key = '' } = {}) {
+  emit = 0, head = '', body = '', vertexHead = '', vertexBody = '', uniforms = {}, air = true, clear = 0, lens = false, key = '' } = {}) {
   const material = new MeshLambertMaterial({ color, map, vertexColors: colors, side })
   const own = { uGloss: { value: new Vector3(gloss, shine, rim) }, uEmit: { value: emit }, ...uniforms }
   material.userData.uniforms = own
@@ -142,7 +142,7 @@ export function paint({ map = null, colors = true, color = '#ffffff', gloss = 0,
         #ifdef USE_MAP
           if ( vMapUv.y > 0.99 && vMapUv.x < 0.3 ) { // Leaves: dabs of a broad brush, lighter on top and darker below.
             vec3 q = vSpot * vec3( 3.1, 4.6, 3.1 ); float dab = sin( q.x + 1.7 * sin( q.z * 0.7 ) + q.y * 0.5 ) * sin( q.y + 1.3 * sin( q.x * 0.8 ) ) + 0.55 * sin( q.z * 1.3 - q.y * 0.9 + 1.1 * sin( q.x * 1.4 ) );
-            flat3 *= 1.0 + 0.34 * smoothstep( 0.30, 0.42, dab ) * smoothstep( -0.3, 0.7, wide.y ) - 0.22 * smoothstep( -0.42, -0.56, dab );
+            float there = smoothstep( 3.0, 9.0, distance( cameraPosition, vSpot ) ); flat3 *= 1.0 + there * ( 0.34 * smoothstep( 0.30, 0.42, dab ) * smoothstep( -0.3, 0.7, wide.y ) - 0.22 * smoothstep( -0.42, -0.56, dab ) );
           }
         #endif
         float gloss = uGloss.x, rimmed = uGloss.z, hidden = 1.0;
@@ -199,9 +199,11 @@ export function paint({ map = null, colors = true, color = '#ffffff', gloss = 0,
           outgoingLight += skyAt( reflect( -look, wide ) ) * gloss * ( 0.05 + 0.55 * edge );
         }`)
       .replace('#include <opaque_fragment>', `${air ? `outgoingLight = mix( throughAir( outgoingLight, vSpot ), outgoingLight, ${clear.toFixed(2)} );` : ''}
+        ${lens ? 'float off = clamp( ( cameraPosition.z - vSpot.z - 0.4 ) / 2.25, 0.0, 1.0 ); diffuseColor.a = clamp( off * off * ( 3.0 - 2.0 * off ) * 1.25 - 0.25 * fract( 52.9829189 * fract( dot( gl_FragCoord.xy, vec2( 0.06711056, 0.00583715 ) ) ) ), 0.0, 1.0 );' : ''} // Dissolves before it touches the lens: the same curve as lensFade in world.js.
         #include <opaque_fragment>`)
   }
-  material.customProgramCacheKey = () => [key, fx, feet, air, fill, clear, head.length, body.length, vertexBody.length, Boolean(map)].join()
+  material.alphaToCoverage = lens
+  material.customProgramCacheKey = () => [key, fx, feet, air, fill, clear, lens, head.length, body.length, vertexBody.length, Boolean(map)].join()
   return material
 }
 

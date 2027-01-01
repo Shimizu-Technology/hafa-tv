@@ -92,7 +92,9 @@ function barrel() {
   const m = new Hazard()
   m.push(0, 0, 0, 0, 0, Math.PI / 2); m.push(0, -0.62, 0)
   m.add(turned([[0, 0.02], [0.50, 0], [0.56, 0.02], [0.66, 0.30], [0.70, 0.62], [0.66, 0.94], [0.56, 1.22], [0.50, 1.24], [0, 1.22]], 20), (p, n, u) => shade(WARN, C.honey2, 0.15).map(one => one * (0.80 + 0.22 * Math.abs(Math.sin(u * 38)))))
-  for (const y of [0.17, 0.42, 0.82, 1.07]) m.add(turned([[0.60, y - 0.05], [0.69 - Math.abs(y - 0.62) * 0.16, y - 0.04], [0.70 - Math.abs(y - 0.62) * 0.16, y + 0.04], [0.60, y + 0.05]], 20), PALE)
+  const wide = y => 0.705 - 0.36 * (y - 0.62) ** 2 // Two broad pale bands between dark hoops: in grey it must look like nothing else on the way.
+  for (const y of [0.34, 0.90]) m.add(turned([[0.60, y - 0.13], [wide(y - 0.13) + 0.012, y - 0.125], [wide(y) + 0.014, y], [wide(y + 0.13) + 0.012, y + 0.125], [0.60, y + 0.13]], 24), (p, n, u) => PALE.map(one => one * (0.90 + 0.14 * Math.abs(Math.sin(u * 38)))))
+  for (const y of [0.06, 0.62, 1.18]) m.add(turned([[0.50, y - 0.055], [wide(y) + 0.030, y - 0.045], [wide(y) + 0.030, y + 0.045], [0.50, y + 0.055]], 24), DARK)
   m.pop(); m.pop()
   return m.pour()
 }
@@ -119,7 +121,7 @@ export class Things {
   constructor(material) {
     this.group = new Group()
     this.shapes = { rail: [1, 2, 3].map(rail), boom: [1, 2].map(boom), wall: [3, 4, 5, 2].map(pile), barrel: [barrel()], star: star(), post: mastPost(), plank: [WARN, PALE, DARK.map(one => one * 1.8)].map(tone => { const m = new Mold(); m.add(box(0.72, 0.13, 0.05, { bevel: 0.015 }), tone, { grain: 3 }); return m.pour() }) }
-    this.material = paint({ map: material.map, fx: true, rim: 0.9, clear: 0.72, emit: 0.10, fill: 0.9, key: 'hazard' }) // Stands clear of the haze, so that it is seen from far off.
+    this.material = paint({ map: material.map, fx: true, rim: 0.9, clear: 0.72, emit: 0.10, fill: 0.9, lens: true, key: 'hazard' }) // Stands clear of the haze, so that it is seen from far off.
     this.starPaint = paint({ fx: true, emit: 0.75, gloss: 0.3, key: 'star' })
     this.halo = new PlaneGeometry(1, 1)
     this.haloPaint = new ShaderMaterial({ ...GLOW, transparent: true, depthWrite: false, blending: AdditiveBlending, uniforms: { uTint: { value: new Color('#ffd98a') }, uBright: { value: 0.50 } } })
@@ -134,7 +136,7 @@ export class Things {
     this.lamp = lamp; this.runner = x; this.nshards = 0
     this.npool = this.nposts = this.nstars = this.nmotes = 0
     for (const one of obstacles) {
-      const { kind, lane, id, z } = one, gone = one.vanishing ?? 0, broken = one.breakAmount ?? 0
+      const { kind, lane, id, z } = one, gone = one.lensFade === 0 ? 1 : one.vanishing ?? 0, broken = one.breakAmount ?? 0
       if (broken > 0.01) { if (kind !== 'open' && broken < 1) this.shatter(one, broken, origin); continue }
       if (kind !== 'open' && gone < 0.98) {
         const mesh = this.take('pool', () => { const made = new Mesh(this.shapes.rail[0], this.material); made.castShadow = made.receiveShadow = true; return made })

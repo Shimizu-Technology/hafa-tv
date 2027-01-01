@@ -263,7 +263,7 @@ export class Pier {
 
   // Lanterns on a rope from side to side, or a row of little flags.
   string(d, random) {
-    const high = random.between(3.5, 4.0), flags = random() < 0.34, n = flags ? 11 : random.pick([5, 6, 7]), skew = random.between(-1.4, 1.4)
+    const high = random.between(4.7, 5.2), flags = random() < 0.34, n = flags ? 11 : random.pick([5, 6, 7]), skew = random.between(-1.4, 1.4)
     const tones = random.pick(this.garland)
     this.on(d, 0, 0, m => {
       const at = t => [mix(-3.15, 3.15, t), high - 0.62 * 4 * t * (1 - t), skew * (t - 0.5) * 2]
