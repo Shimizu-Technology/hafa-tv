@@ -924,13 +924,14 @@
     var lastConfirmedChosen = null
     var lastStartAt = -Infinity
     var screenEnteredAt = 0
+    var resultsSince = -Infinity // Since the game ended, not since somebody came back from the screen before another one.
     var resultsGuardTimer = null
     var statusNotice = ''
     var statusNoticeTimer = null
     var focusRows = [] // Array of arrays of { key, el }
 
     function isResultsSettling() {
-      return currentScreen === 'results' && (nowMono() - screenEnteredAt < RESULTS_GUARD_MS)
+      return currentScreen === 'results' && (nowMono() - resultsSince < RESULTS_GUARD_MS)
     }
 
     // OK was for what was here a moment ago.
@@ -3937,7 +3938,10 @@
           // Back from the screen before a game is to the list it was opened from.
           resultsChoosing = prevScreen === 'before'
           if (resultsChoosing) focusKey = 'game:' + resSetup.chosen
-          else playSound('win')
+          else {
+            playSound('win')
+            resultsSince = nowMono()
+          }
           resultsGuardTimer = setTimeout(function () {
             resultsGuardTimer = null
             if (mountedResults && !resultsChoosing && currentScreen === 'results') {

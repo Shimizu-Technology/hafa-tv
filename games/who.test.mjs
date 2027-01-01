@@ -312,6 +312,20 @@ test('who’s in tonight is in the next room, and with nobody in yet side by sid
   assert.equal(next.state().settings.options.bubbles.people, 'one')
 })
 
+test('the screen before a game is its how-to, and no other game’s', () => {
+  const t = evening({ howToMs: 15_000 })
+  t.joins('a', { person: 'h0' })
+  t.joins('b', { person: 'h1' })
+  const plays = game => t.must({ type: 'operator-play', game, stage: t.state().stageNumber })
+  t.open('canoe')
+  plays('canoe')
+  assert.notEqual(t.state().game.stage, 'how-to', 'they have just read it')
+  t.must({ type: 'operator-stop', game: 'canoe', stage: t.state().stageNumber })
+  t.open('bubbles')
+  plays('match')
+  assert.equal(t.state().game.stage, 'how-to', 'nobody has read that one')
+})
+
 test('a house that wrote nobody down sees nothing new', () => {
   const t = evening({ people: [] })
   t.joins('a', { avatar: DEFAULT_AVATARS[3] })

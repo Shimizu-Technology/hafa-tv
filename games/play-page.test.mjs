@@ -281,12 +281,14 @@ test('a game that can’t start says what it needs, and leads a family phone to 
   await phone.until(onScreen('avatar-pick'))
   await phone.run(`document.querySelector('.avatar-tile').click()`)
   await phone.until(`document.querySelector('.btn-who')?.click() || ${onScreen('lobby')}`)
-  const { chosen } = room().settings
   await phone.run(`document.querySelector('[data-game-id="imposter"]').click()`)
-  await phone.until(says('Imposter: 2 more people needed'))
+  await phone.until(`${onScreen('before')} && ${says('2 more people needed')}`)
   server.addBotPlayer({ name: 'Two' })
   server.addBotPlayer({ name: 'Three' })
-  await phone.until(`!document.querySelector('.menu-card')`) // They're here: it closes by itself.
+  await phone.until(`!document.querySelector('.before-start').disabled`) // They're here: now it can start.
+  await phone.run(`document.querySelector('.before-back').click()`)
+  await phone.until(onScreen('lobby'))
+  const { chosen } = room().settings
   await phone.run(`document.querySelector('[data-game-id="year"]').click()`)
   await phone.until(says('Somebody in the family does that'))
   assert.equal(await phone.run(`document.querySelector('.menu-card a')`), null)

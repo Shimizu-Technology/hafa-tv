@@ -46,7 +46,7 @@
 
 .before-title {
   margin: 0;
-  font-size: min(1.5rem, 9vw);
+  font-size: min(1.5rem, 12vw);
   font-weight: 900;
   line-height: 1.1;
   overflow-wrap: break-word;

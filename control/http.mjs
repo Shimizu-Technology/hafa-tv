@@ -229,6 +229,7 @@ export const controlRoutes = new Map(Object.entries({
   '/albums.js': readCode('albums.js', 'text/javascript; charset=utf-8'),
   '/albums-look.js': readCode('albums-look.js', 'text/javascript; charset=utf-8'),
   '/camera-row.js': readCode('camera-row.js', 'text/javascript; charset=utf-8'),
+  '/house-people.js': readCode('house-people.js', 'text/javascript; charset=utf-8'),
   '/far-evening.js': readCode('far-evening.js', 'text/javascript; charset=utf-8'),
   '/games-page.js': readCode('games-page.js', 'text/javascript; charset=utf-8'),
   '/tap-guard.js': readCode('tap-guard.js', 'text/javascript; charset=utf-8'),

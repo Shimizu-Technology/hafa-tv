@@ -57,6 +57,7 @@
   }
 
   const RESULTS_GUARD_MS = 1500
+  const A_SECOND_MS = 1050
   // What a guest from far away can send, and whoever plays at home can send back. A picture of each is in /far/.
   const WAVES = Object.freeze([['wave', 'Wave'], ['heart', 'Heart'], ['laugh', 'Laugh'], ['star', 'Star']])
   const WAVE_GAP_MS = 1100 // The server takes one a second from each.
@@ -2876,9 +2877,12 @@
   let lastSetup = Promise.resolve()
   function sendSetup(payload) {
     const line = state.connectionId
-    lastSetup = lastSetup.then(() => (
-      fresh && !document.hidden && state.connectionId === line ? sendDo(payload) : { ok: true, forgotten: true }
-    ))
+    const send = () => (fresh && !document.hidden && state.connectionId === line ? sendDo(payload) : { ok: true, forgotten: true })
+    lastSetup = lastSetup.then(send).then(async res => {
+      if (res.status !== 429) return res
+      await pause(A_SECOND_MS) // Somebody put five people in with five quick taps. The server counts them by the second.
+      return send()
+    })
     return lastSetup
   }
 
@@ -3005,7 +3009,9 @@
     const playIcon = el('span', 'kids-hero-play')
     playIcon.appendChild(makePlayTriangleSvg())
     heroBtn.append(artWrap, heroLabel, playIcon)
-    heroBtn.addEventListener('click', () => requestOpenGame(mountedCrownWall.game.id, mountedCrownWall.stage))
+    heroBtn.addEventListener('click', () => {
+      if (!state.pendingChooseGame) requestOpenGame(mountedCrownWall.game.id, mountedCrownWall.stage) // Or the button is about to change.
+    })
 
     const settingsDockBtn = el('button', 'dock-settings-btn')
     settingsDockBtn.type = 'button'

@@ -21,7 +21,7 @@ const pageStyle = name => readFileSync(new URL('./public/' + name + '.css', impo
 const albumsScript = pageFile('albums')
 const reviewScript = pageFile('rights') + pageFile('dates') + pageFile('review')
 const script = [
-  'rights', 'dates', 'people', 'parts', 'live', 'screen-height', 'screen-settings', 'settings-page', 'tv-now', 'photos-page', 'people-page', 'entry', 'sign-back', 'tap-guard', 'tv-shared', 'albums', 'albums-look', 'far-evening', 'camera-row', 'games-page', 'game-photos', 'photo-date', 'photo-changes', 'photo-select', 'photo-grid', 'photo-icons', 'photo-list', 'photo-viewer', 'check-page', 'qr', 'review', 'remote', 'show-now', 'played-page', 'tv-page', 'upload-pictures', 'dropped-photos', 'upload-page', 'away', 'updates', 'control'
+  'rights', 'dates', 'people', 'parts', 'live', 'screen-height', 'screen-settings', 'settings-page', 'tv-now', 'photos-page', 'people-page', 'entry', 'sign-back', 'tap-guard', 'tv-shared', 'albums', 'albums-look', 'far-evening', 'camera-row', 'house-people', 'games-page', 'game-photos', 'photo-date', 'photo-changes', 'photo-select', 'photo-grid', 'photo-icons', 'photo-list', 'photo-viewer', 'check-page', 'qr', 'review', 'remote', 'show-now', 'played-page', 'tv-page', 'upload-pictures', 'dropped-photos', 'upload-page', 'away', 'updates', 'control'
 ].map(pageFile).join('\n')
 const owner = { id: 'owner', name: 'Test owner', role: 'owner', state: 'active' }
 const tablet = { id: 'tablet', name: 'Test tablet', role: 'member', rights: ['tv-apps'], lastSeen: 0 }
@@ -320,9 +320,11 @@ function page(path, respond, storage = new Map(), env = {}) {
       const isFar = path.startsWith('/api/games/far')
       // One without the camera's page, unless a test is about that.
       const isCamera = path.startsWith('/api/games/camera')
-      if (!(isFar && !env.far) && !(isCamera && !env.camera)) calls.push({ path, data })
+      // An older game server, which has no list of who lives here.
+      const isPeople = path.startsWith('/api/games/people')
+      if (!(isFar && !env.far) && !(isCamera && !env.camera) && !isPeople) calls.push({ path, data })
       let result
-      try { result = isCamera ? await (env.camera?.(path, data) ?? { off: true }) : isFar ? await (env.far?.(path, data) ?? { phase: 'off', msLeft: null }) : await respond(path, data, number) } catch (error) {
+      try { result = isPeople ? { off: true } : isCamera ? await (env.camera?.(path, data) ?? { off: true }) : isFar ? await (env.far?.(path, data) ?? { phase: 'off', msLeft: null }) : await respond(path, data, number) } catch (error) {
         if (number && !env.repeats) lost.set(number, error)
         throw error
       }
@@ -11476,8 +11478,8 @@ test('games stand under what they are played with, and each card says it too, wi
   assert.equal(f.get('games-choose:sumo'), card)
 
   // The row about the house's camera has its place above the filters.
-  const [, place, filters] = f.screen.main.querySelector('.games-setup').children
-  assert.deepEqual([place.className, place.children.length, filters.className], ['games-camera', 0, 'games-filters'])
+  const [, people, place, filters] = f.screen.main.querySelector('.games-setup').children
+  assert.deepEqual([people.className, people.hidden, place.className, place.children.length, filters.className], ['games-people', true, 'games-camera', 0, 'games-filters'])
 })
 
 test('a filter shows one kind of game, stays while the page is open, and is not there without a game', async () => {

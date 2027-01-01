@@ -1,5 +1,6 @@
 import { cameraRow } from './camera-row.js'
 import { farRow } from './far-evening.js'
+import { housePeople } from './house-people.js'
 import { icon, initial, listCard, listRow, meButton } from './parts.js'
 import { can } from './rights.js'
 import { qrSvg } from './qr.js'
@@ -1096,10 +1097,11 @@ export function gamesScreen({
 
   // The house's camera, above the games. Until its first answer the page waits a moment, as for the family off island.
   const camera = cameraRow({ api, awake, viewer, openModal, closeModal, onAccessLost, onChange: () => { if (farWaits) render() } })
+  const people = housePeople({ api, awake, viewer, openModal, closeModal, onAccessLost, toast })
   const side = node('div', '', 'games-side')
   side.append(optionsPanel, startBar)
   const setup = node('div', '', 'games-setup')
-  setup.append(setupNote, camera.place, filters, wall)
+  setup.append(setupNote, people.place, camera.place, filters, wall)
   const content = node('div', '', 'games-content')
   content.append(roomPanel, setup, side)
 
@@ -1770,6 +1772,7 @@ export function gamesScreen({
       render() // What's known has grown old meanwhile.
       void refreshGames()
       camera.refresh()
+      people.refresh()
       if (needsTv()) void refreshTv()
     },
     onHashChange() {
@@ -1788,6 +1791,7 @@ export function gamesScreen({
       view.active = false
       clearTimeout(farTimer)
       camera.stop()
+      people.stop()
       stopEntering()
       window.removeEventListener?.('pageshow', onPageShow)
       small?.removeEventListener('change', onSize)

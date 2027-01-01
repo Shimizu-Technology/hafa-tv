@@ -217,6 +217,7 @@ test('every address across every kind of person: signed out, waiting, removed, e
     '/albums.js': { method: 'GET', who: 'public', status: [200] },
     '/albums-look.js': { method: 'GET', who: 'public', status: [200] },
     '/camera-row.js': { method: 'GET', who: 'public', status: [200] },
+    '/house-people.js': { method: 'GET', who: 'public', status: [200] },
     '/far-evening.js': { method: 'GET', who: 'public', status: [200] },
     '/games-page.js': { method: 'GET', who: 'public', status: [200] },
     '/tap-guard.js': { method: 'GET', who: 'public', status: [200] },
@@ -2342,7 +2343,7 @@ test('a browser may keep the page code but checks it each time, and nothing else
   const f = await fixture(t)
   const code = ['/control.js', '/qr.js', '/albums.js', '/albums-look.js', '/review.js', '/remote.js', '/tv-page.js', '/upload-page.js', '/upload-pictures.js', '/dropped-photos.js', '/base.css',
     '/parts.js', '/dates.js', '/photo-date.js', '/live.js', '/tv-now.js', '/screen-settings.js', '/settings-page.js', '/photos-page.js', '/people-page.js', '/entry.js', '/entry.css', '/photos.css',
-    '/albums.css', '/check.css', '/tv.css', '/games.css', '/people.css', '/games-page.js', '/camera-row.js', '/far-evening.js', '/tap-guard.js', '/sign-back.js', '/screen-height.js', '/tv-shared.js', '/game-icons/match.svg', '/game-photos.js', '/photo-changes.js', '/photo-select.js',
+    '/albums.css', '/check.css', '/tv.css', '/games.css', '/people.css', '/games-page.js', '/camera-row.js', '/house-people.js', '/far-evening.js', '/tap-guard.js', '/sign-back.js', '/screen-height.js', '/tv-shared.js', '/game-icons/match.svg', '/game-photos.js', '/photo-changes.js', '/photo-select.js',
     '/photo-grid.js', '/photo-icons.js', '/photo-list.js', '/photo-viewer.js', '/show-now.js', '/check-page.js', '/played-page.js']
   const tags = new Set()
   for (const path of code) {

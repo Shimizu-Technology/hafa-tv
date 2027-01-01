@@ -21,7 +21,8 @@ const setting = label => `[...document.querySelectorAll('.setting-seg-btn')].fin
 const isOn = label => `${setting(label)}.getAttribute('aria-pressed') === 'true'`
 const disclosure = text => `[...document.querySelectorAll('.disclosure-btn')].find(btn => btn.textContent.includes('${text}'))`
 const START = `document.querySelector('.dock-slot .kids-hero-btn:not(.kids-hero-btn-replay)')`
-const DOCK_SETTINGS = `document.querySelector('.dock-settings-btn')`
+const DOCK_SETTINGS = `document.querySelector('.dock-settings-btn:not(.before-back)')`
+const BACK = `document.querySelector('.before-back')` // From the screen before a game to the games.
 const REPLAY = `document.querySelector('.kids-hero-btn-replay')`
 const ALL = ['coconut', 'match', 'splash', 'canoe', 'sumo', 'draw', 'charades', 'photo', 'fake', 'imposter', 'likely', 'year']
 
@@ -62,18 +63,30 @@ async function openTable(t, { width = 390, height = 844, bots = 1, ...more } = {
   for (let n = 0; n < bots; n++) server.addBotPlayer({ name: `Bot ${n + 1}` })
   const tap = (page, node) => page.run(`${node}.click()`)
   const sent = (page, type) => page.run(`sent.filter(body => body.type === '${type}')`)
-  // The game on the button, as soon as the server says so.
+  // A tap on a game opens the screen before it, and from there it's back to the games: then it's on the button.
   async function choose(id) {
     await crown.until(`!${tile(id)}.classList.contains('is-unavailable')`) // Somebody may just have come in.
     await tap(crown, tile(id))
-    await crown.until(isChosen(id))
+    await crown.until(onScreen('before'))
+    await tap(crown, BACK)
+    await crown.until(`!${onScreen('before')} && ${isChosen(id)}`)
+  }
+  // To the screen before the game on the button. Start there, as soon as a tap isn't the second half of one on the wall.
+  async function toBefore() {
+    await tap(crown, START)
+    await crown.until(onScreen('before'))
+    await crown.run('new Promise(done => setTimeout(done, 550))')
+  }
+  async function start() {
+    await toBefore()
+    await tap(crown, START)
   }
   async function toGame() {
     await crown.until(onScreen('how-to'))
     await crown.until(`document.querySelector('.howto-ok-btn')?.click() || !${onScreen('how-to')}`)
   }
   const endGame = () => server.botDispatch({ tokenHash: room().players[1].tokenHash }, { type: 'act', stage: room().stageNumber, action: 'tap', fields: {} })
-  return { browser, server, room, crown, guest, tap, sent, choose, toGame, endGame }
+  return { browser, server, room, crown, guest, tap, sent, choose, toBefore, start, toGame, endGame }
 }
 
 test('what the phone reads from the server: the chosen game, who has the crown, and why it can wait', () => {
@@ -172,6 +185,9 @@ test('the crown phone chooses a game and its settings, and every phone shows wha
   assert.deepEqual(await crown.run(`[${isChosen('splash')}, ${isChosen('match')}, ${START}.textContent]`), [false, true, 'Play Picture Match-Up'])
   assert.equal(room().settings.chosen, 'match')
   await crown.run('letGo()')
+  await crown.until(onScreen('before'))
+  await guest.until(`${onScreen('before')} && ${says('Color Splash')} && ${says('Tasi chooses')}`)
+  await tap(crown, BACK)
   await crown.until(isChosen('splash'))
   assert.deepEqual([room().settings.chosen, room().status, await crown.run(`${START}.textContent`)], ['splash', 'lobby', 'Play Color Splash'])
   assert.deepEqual(await sent(crown, 'start-game'), [])
@@ -193,7 +209,7 @@ test('the crown phone chooses a game and its settings, and every phone shows wha
   await tap(crown, setting('1 round'))
   await crown.until(says('Could not change setting. Try again.'))
   await tap(crown, tile('canoe'))
-  await crown.until(says('Could not switch game. Try again.'))
+  await crown.until(says('Could not open that game. Try again.'))
   await tap(crown, disclosure('Players'))
   const second = `document.querySelectorAll('.manage-row')[1]`
   const little = `!${second}.querySelector('.little-star').hidden`
@@ -215,27 +231,35 @@ test('the crown phone chooses a game and its settings, and every phone shows wha
   server.hub.dispatch({ type: 'choose', game: 'fake' })
   await crown.until(isChosen('fake'))
   server.hub.dispatch({ type: 'leave', tokenHash: room().players.at(-1).tokenHash })
-  await crown.until(`${isChosen('fake')} && ${START}.disabled`)
+  await crown.until(`${isChosen('fake')} && ${says('1 more person needed')}`)
   assert.equal(await crown.run(`kept === ${tile('canoe')} && kept === document.activeElement`), true)
   assert.match(await crown.run(`${tile('photo')}.textContent`), /Needs photos/)
   await guest.until(`${says('Fake Answer')} && ${says('More people needed')}`)
-  // One that can't be played only says what's missing. Nothing is sent, and the chosen one stays.
+  // One that misses photos only says so. Nothing is sent, and the chosen one stays.
   await crown.run('sent.length = 0')
-  await tap(crown, tile('imposter'))
-  await crown.until(`${says('Imposter: 1 more person needed')} && ${says('They point their camera at the TV, and they’re in.')}`)
-  assert.deepEqual([(await sent(crown, 'choose-game')).length, await crown.run(isChosen('fake'))], [0, true])
+  await tap(crown, tile('photo'))
+  await crown.until(says('Games only use the photos you choose for them.'))
+  assert.deepEqual([(await sent(crown, 'open-game')).length, await crown.run(isChosen('fake'))], [0, true])
   await crown.run(`[...document.querySelectorAll('.menu-card button')].find(node => node.textContent === 'OK').click()`)
   await crown.until(`!document.querySelector('.menu-card')`)
+  // Where only somebody is missing, the screen before the game says so, and can't start it.
+  await tap(crown, tile('imposter'))
+  await crown.until(`${onScreen('before')} && ${says('1 more person needed. They point their camera at the TV.')}`)
+  assert.equal(await crown.run(`${START}.disabled`), true)
+  await tap(crown, BACK)
+  await crown.until(isChosen('imposter'))
 
   // Two quick taps: the second one leaves after the first was answered, so it is the one that counts.
   await crown.run('sent.length = 0; held = []')
   await tap(crown, tile('sumo'))
   await tap(crown, tile('coconut'))
-  assert.deepEqual((await sent(crown, 'choose-game')).map(body => body.game), ['sumo'])
+  assert.deepEqual((await sent(crown, 'open-game')).map(body => body.game), ['sumo'])
   await crown.run('letGo()')
-  await crown.until(isChosen('coconut'))
-  assert.deepEqual((await sent(crown, 'choose-game')).map(body => body.game), ['sumo', 'coconut'])
+  await crown.until(`document.querySelector('.before-title')?.textContent === 'Coconut Catch'`)
+  assert.deepEqual((await sent(crown, 'open-game')).map(body => body.game), ['sumo', 'coconut'])
   assert.equal(room().settings.chosen, 'coconut')
+  await tap(crown, BACK)
+  await crown.until(isChosen('coconut'))
 
   // The crown goes to the next player, and the choosing with it.
   server.hub.dispatch({ type: 'leave', tokenHash: room().players[0].tokenHash })
@@ -245,10 +269,10 @@ test('the crown phone chooses a game and its settings, and every phone shows wha
 test('Start takes the settings from any screen with it, also one tapped just before', { timeout: 90_000 }, async t => {
   const table = await openTable(t)
   if (!table) return
-  const { server, room, crown, guest, tap, sent, toGame } = table
+  const { server, room, crown, guest, tap, sent, toBefore } = table
   // Cards chosen on the TV.
   server.hub.dispatch({ type: 'set-up', game: 'match', key: 'pack', value: 'test-words' })
-  await tap(crown, DOCK_SETTINGS)
+  await toBefore()
   await crown.until(isOn('Test Words'))
   // A setting tapped just before Start gets there first.
   await crown.run('held = []')
@@ -256,8 +280,17 @@ test('Start takes the settings from any screen with it, also one tapped just bef
   await tap(crown, START)
   assert.deepEqual(await sent(crown, 'start-game'), [])
   await crown.run('letGo()')
-  await crown.until(onScreen('how-to'))
+  await crown.until(onScreen('match-get-ready')) // That screen said it all.
   assert.deepEqual((await sent(crown, 'start-game')).map(({ connection, ...body }) => body), [{ type: 'start-game', game: 'match', stage: 1 }])
+  assert.deepEqual([room().game.packId, room().game.totalQuestions, room().settings.options.match.pack], ['test-words', 5, 'test-words'])
+})
+
+test('started from Hafa TV’s own page, every phone shows how it goes', { timeout: 90_000 }, async t => {
+  const table = await openTable(t)
+  if (!table) return
+  const { server, room, crown, guest, toGame } = table
+  assert.ok(server.hub.dispatch({ type: 'operator-start', game: 'match', stage: room().stageNumber }).ok)
+  await crown.until(onScreen('how-to'))
   await guest.until(onScreen('how-to'))
   for (const page of [crown, guest]) assert.ok(await page.run(`${says('Match the picture on the TV!')} && document.querySelector('.howto-svg') !== null`))
   assert.deepEqual([await crown.run(`document.querySelector('.howto-ok-btn').hidden`), await guest.run(`document.querySelector('.howto-ok-btn').hidden`)], [false, true])
@@ -266,23 +299,40 @@ test('Start takes the settings from any screen with it, also one tapped just bef
   assert.deepEqual([await status(crown), await status(guest)], ['Starts by itself. Ready now? Tap the button.', 'Starts by itself. Watch the TV.'])
   await toGame()
   await crown.until(onScreen('match-get-ready'))
-  assert.deepEqual([room().game.packId, room().game.totalQuestions, room().settings.options.match.pack], ['test-words', 5, 'test-words'])
 })
 
 test('a double tap keeps the how-to, the results have one big button at a time, and a late tap counts for nothing', { timeout: 90_000 }, async t => {
   const table = await openTable(t)
   if (!table) return
   const { server, room, crown, guest, tap, sent, choose, toGame, endGame } = table
-  await choose('splash')
-  // Four taps in a row: one start, and none of them lands on the how-to.
+  // Four taps in a row on a game: none of them lands on Start, which stands where the last one may be.
+  await tap(crown, tile('splash'))
+  await crown.until(onScreen('before'))
   await crown.run(`${START}.click(); ${START}.click()`)
+  assert.deepEqual([(await sent(crown, 'start-game')).length, room().status], [0, 'lobby'])
+  await crown.run('new Promise(done => setTimeout(done, 550))')
+  await crown.run(`${START}.click(); ${START}.click()`)
+  await crown.until(onScreen('panel'))
+  assert.equal((await sent(crown, 'start-game')).length, 1)
+  // The same on the how-to, of a game that was started from Hafa TV's own page.
+  endGame()
+  await crown.until(onScreen('results'))
+  assert.ok(server.hub.dispatch({ type: 'operator-play', game: 'canoe', stage: room().stageNumber }).ok)
   await crown.until(onScreen('how-to'))
   await crown.run(`document.querySelector('.howto-ok-btn').click(); document.querySelector('.howto-ok-btn').click()`)
-  assert.deepEqual([(await sent(crown, 'start-game')).length, (await sent(crown, 'continue')).length], [1, 0])
-  assert.equal(room().game.stage, 'how-to')
+  assert.deepEqual([(await sent(crown, 'continue')).length, room().game.stage], [0, 'how-to'])
   await toGame()
   await crown.until(onScreen('panel'))
   assert.equal((await sent(crown, 'continue')).length, 1)
+  endGame()
+  await crown.until(onScreen('results'))
+  await crown.until(`!${REPLAY}.disabled`)
+  await tap(crown, `document.querySelector('.results-another-btn')`)
+  await tap(crown, tile('splash'))
+  await crown.until(onScreen('before'))
+  await crown.run('new Promise(done => setTimeout(done, 550))')
+  await tap(crown, START)
+  await crown.until(onScreen('panel'))
 
   // The results: one big button at a time, and Play again ignores immediate taps for 1.5 s so results can't vanish.
   endGame()
@@ -323,10 +373,9 @@ test('a double tap keeps the how-to, the results have one big button at a time, 
 test('the how-to waits for a phone that is locked, and goes on by itself', { timeout: 90_000 }, async t => {
   const table = await openTable(t, { bots: 0 })
   if (!table) return
-  const { server, room, crown, tap, choose } = table
-  await choose('sumo')
+  const { server, room, crown, tap } = table
   const [, { tokenHash, connectionId }] = room().players
-  await tap(crown, START)
+  assert.ok(server.hub.dispatch({ type: 'operator-play', game: 'sumo', stage: room().stageNumber }).ok)
   await crown.until(onScreen('how-to'))
   await crown.run('new Promise(done => setTimeout(done, 500))') // Past the time of a double tap.
   server.hub.dispatch({ type: 'disconnect', tokenHash, connectionId })
@@ -342,12 +391,11 @@ test('a phone that comes back says “One moment…” until the server has spok
   for (const onResults of [false, true]) {
     const table = await openTable(t)
     if (!table) return
-    const { crown, tap, sent, choose, toGame, endGame, room } = table
+    const { crown, tap, sent, choose, toBefore, start, endGame, room } = table
     const button = onResults ? REPLAY : START
     await choose('canoe')
     if (onResults) {
-      await tap(crown, START)
-      await toGame()
+      await start()
       await crown.until(onScreen('panel'))
       endGame()
       await crown.until(`${onScreen('results')} && !${REPLAY}.disabled`)
@@ -371,8 +419,14 @@ test('a phone that comes back says “One moment…” until the server has spok
     assert.deepEqual([(await crown.run('sent')).length, room().status], [before, status], 'nothing was kept')
     assert.deepEqual(await crown.run(`[${says('One moment…')}, ${says('Could not')}]`), [false, false])
     await tap(crown, button)
-    await crown.until(onScreen(onResults ? 'panel' : 'how-to')) // It knows the game the second time.
-    assert.equal((await sent(crown, 'start-game')).length, onResults ? 2 : 1)
+    await crown.until(onScreen(onResults ? 'panel' : 'before'))
+    assert.equal((await sent(crown, 'start-game')).length, onResults ? 2 : 0)
+    if (onResults) continue
+    await tap(crown, BACK)
+    await crown.until(onScreen('lobby'))
+    await toBefore()
+    await crown.block(['*/api/stream'])
+    assert.deepEqual(await crown.run(`document.dispatchEvent(new Event('visibilitychange')); [${START}.textContent, ${START}.disabled]`), ['One moment…', true], 'before a game too')
   }
 })
 
@@ -380,9 +434,8 @@ test('a tap still in the queue is forgotten when the phone is locked or its room
   for (const how of ['locked', 'back', 'another room']) {
     const table = await openTable(t)
     if (!table) return
-    const { server, room, crown, tap, sent, choose } = table
-    await choose('match')
-    await tap(crown, DOCK_SETTINGS)
+    const { server, room, crown, tap, sent, toBefore } = table
+    await toBefore()
     await crown.until(`Boolean(${setting('5')})`)
     await crown.run('held = []')
     await tap(crown, setting('5'))
@@ -408,7 +461,7 @@ test('a tap still in the queue is forgotten when the phone is locked or its room
       }
     }
     await crown.run('letGo()')
-    await crown.until(`!${START}.disabled && ${START}.textContent.startsWith('Play ')`)
+    await crown.until(`!${START}.disabled && /^(Play |Start$)/.test(${START}.textContent)`)
     await crown.run('new Promise(done => setTimeout(done, 300))')
     assert.deepEqual([await sent(crown, 'start-game'), room().status], [[], 'lobby'], how)
   }
@@ -417,7 +470,7 @@ test('a tap still in the queue is forgotten when the phone is locked or its room
 test('Start stays in view with twelve games on every size, nothing sticks out, and large text is large everywhere', { timeout: 90_000 }, async t => {
   const table = await openTable(t, { bots: 6, width: 320, height: 568 })
   if (!table) return
-  const { server, room, crown, guest, tap, choose, toGame, endGame } = table
+  const { server, room, crown, guest, tap, choose, toBefore, endGame } = table
   for (const { tokenHash } of room().players) server.hub.dispatch({ type: 'set-name', tokenHash, name: 'WWWWWWWWWWWW' })
   await choose('likely') // The longest title.
   const inView = async (button, label) => {
@@ -482,6 +535,11 @@ test('Start stays in view with twelve games on every size, nothing sticks out, a
   await crown.until(`!document.querySelector('.menu-card')`)
   await choose('likely')
   await everySize(guest, "the others' lobby")
+  await choose('splash')
+  await toBefore()
+  await everySize(crown, 'before a game', name => inView(START, name))
+  await guest.until(onScreen('before'))
+  await everySize(guest, 'before a game, for the others')
   // A refused start tells why, and nothing moves under the finger.
   const place = `JSON.stringify(${START}.getBoundingClientRect())`
   const before = await crown.run(place)
@@ -490,6 +548,8 @@ test('Start stays in view with twelve games on every size, nothing sticks out, a
   await crown.until(says('Could not start right now. Try again.'))
   assert.equal(await crown.run(place), before)
   await crown.run('lost = false')
+  await tap(crown, BACK)
+  await crown.until(onScreen('lobby'))
   await tap(crown, disclosure('Players'))
   await everySize(crown, 'lobby, players open')
 
@@ -497,10 +557,14 @@ test('Start stays in view with twelve games on every size, nothing sticks out, a
   await choose('splash')
   await crown.run(`document.documentElement.style.fontSize = '200%'; scrollTo(0, 1e6)`)
   await tap(crown, START)
+  await crown.until(onScreen('before'))
+  assert.deepEqual(await crown.run('[scrollY, document.documentElement.scrollHeight > innerHeight]'), [0, true])
+  await crown.run('scrollTo(0, 1e6)')
+  assert.ok(server.hub.dispatch({ type: 'operator-play', game: 'canoe', stage: room().stageNumber }).ok)
   await crown.until(onScreen('how-to'))
   assert.deepEqual(await crown.run('[scrollY, document.documentElement.scrollHeight > innerHeight]'), [0, true])
   await everySize(crown, 'how-to', name => inView(`document.querySelector('.howto-ok-btn')`, name))
-  await toGame()
+  await crown.until(`document.querySelector('.howto-ok-btn')?.click() || !${onScreen('how-to')}`)
   await crown.until(onScreen('panel'))
   endGame()
   await crown.until(onScreen('results'))
@@ -686,6 +750,11 @@ test('a light-mode phone stays dark on every page, keeps >= 4.5 contrast on join
 
   // 3. Crown lobby (with settings & name editor open) and guest lobby
   await crown.run(`${tile('splash')}.click()`)
+  await crown.until(onScreen('before'))
+  await auditDarkAndContrast(crown, 'before a game (crown)')
+  await guest.until(onScreen('before'))
+  await auditDarkAndContrast(guest, 'before a game (guest)')
+  await crown.run(`${BACK}.click()`)
   await crown.until(isChosen('splash'))
   await crown.run(`${DOCK_SETTINGS}.click()`)
   await crown.until(`document.querySelector('.menu-card .setting-row-card')`)
@@ -700,7 +769,7 @@ test('a light-mode phone stays dark on every page, keeps >= 4.5 contrast on join
   await auditDarkAndContrast(guest, 'lobby (guest)')
 
   // 4. How-to and in-game panel stay dark
-  await crown.run(`${START}.click()`)
+  assert.ok(server.hub.dispatch({ type: 'operator-play', game: 'splash', stage: server.getRoom().getState().stageNumber }).ok)
   await crown.until(onScreen('how-to'))
   await auditDarkAndContrast(crown, 'how-to')
   await crown.until(`document.querySelector('.howto-ok-btn')?.click() || !${onScreen('how-to')}`)

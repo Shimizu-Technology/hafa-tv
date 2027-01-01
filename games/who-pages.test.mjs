@@ -232,6 +232,12 @@ test('one phone that is nobody’s: it says who plays, starts, leaves, comes bac
   await pause(400)
   await house.shot('3-3-two-and-start', phone)
   await fits(house, phone, 'before')
+  // Five quick taps in a row are more than the server takes in a second, and still none of them gets lost.
+  const quick = ['Tano', 'Isa', 'Malia', 'Tano', 'Isa', 'Malia', 'Tano', 'Isa']
+  await phone.run(quick.map(name => `${chip(name)}.click()`).join(';'))
+  await until(() => state().noPhone.map(one => one.name).sort().join() === 'Isa,Kai,Lani,Tano', 'Tano and Isa in, Malia out again')
+  await phone.run(['Tano', 'Isa'].map(name => `${chip(name)}.click()`).join(';'))
+  await until(() => state().noPhone.length === 2, 'the two again')
   // Somebody new is two taps and a name.
   await phone.until(tap('+ Person'))
   await phone.until(`document.querySelector('.add-person')`)

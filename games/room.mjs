@@ -782,7 +782,8 @@ function playNow(state, { game, stage, known }, by, now, random, events) {
   if (!Number.isInteger(stage)) return refuse(400, 'invalid-stage')
   if (!state.games.has(game)) return refuse(400, 'invalid-game')
   if (stage < state.gameSince || stage > state.stageNumber) return refuse(409, 'stage-changed')
-  const started = startGame({ ...state, settings: { ...state.settings, chosen: game } }, by, now, random, events, { known: known === true })
+  const before = state.before && game === state.settings.chosen // That screen said nothing about another game.
+  const started = startGame({ ...state, before, settings: { ...state.settings, chosen: game } }, by, now, random, events, { known: known === true })
   if (!started.ok) return { ...started, state }
   events.push({ type: 'set-up-changed' })
   return started
