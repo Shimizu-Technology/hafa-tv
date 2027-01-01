@@ -151,7 +151,7 @@ import { changeSettings, readSettings, shownOptions } from './settings.mjs'
 import { byPlace, factsOf } from './shelf.mjs'
 import { isAgainstWords } from './rivals.mjs'
 import { endGameToResults, newStage } from './stages.mjs'
-import { clockOf, dueAt, goOnPlaying, howMany, isFreeOfPhones, settle, standStill, waitEndsAt, waitsForPhone } from './standstill.mjs'
+import { clockOf, dueAt, goOnPlaying, howMany, needsPhoneOf, settle, standStill, takesNoPlay, waitEndsAt, waitsForPhone } from './standstill.mjs'
 
 export const MAX_SEATS = 8
 export const ROOM_FULL_MESSAGE = 'This game is full. 8 can play.'
@@ -216,6 +216,9 @@ export const COMMAND_KEYS = {
 
 // Only the older game being played knows what these do. New games use `act`.
 const GAME_COMMANDS = new Set(['answer', 'draw-batch', 'draw-clear'])
+// Everything that plays, from whoever it comes. A camera that turns on or off says how the device is, and plays nothing.
+const PLAY = new Set([...GAME_COMMANDS, 'act', 'house-act', 'skip', 'skip-drawing', 'continue', 'operator-skip', 'operator-continue'])
+const isPlay = ({ type, action }) => PLAY.has(type) && action !== 'camera'
 
 function assertNow(now, minNow = -Infinity) {
   if (typeof now !== 'number' || !Number.isFinite(now)) {
@@ -257,8 +260,9 @@ function freeColorSlot(players) {
   return slot
 }
 
-// Where nobody needs a phone, nobody is away because of one.
-export const isAway = (state, player) => player.away && !isFreeOfPhones(state)
+// Where nobody needs somebody's phone, they aren't away because of it.
+export const isAway = (state, player) => player.away && needsPhoneOf(state, player)
+export const isConnected = (state, player) => player.connected || !needsPhoneOf(state, player)
 
 function publicPlayers(state) {
   return state.players.map(p => ({
@@ -268,7 +272,7 @@ function publicPlayers(state) {
     name: p.name,
     score: shownScore(state, p),
     isHost: p.id === state.hostId,
-    connected: p.connected || isFreeOfPhones(state),
+    connected: isConnected(state, p),
     away: isAway(state, p),
   }))
 }
@@ -658,14 +662,18 @@ function pauseGame(state, { game, choosing }, now, events) {
   return { ok: true, status: 200, reply: { paused: why }, state: { ...standStill(state, why, now), lastActivityAt: now }, events }
 }
 
+// What waits for a phone goes on with the phone, and with nothing else.
 function resumeGame(state, { game }, now, events) {
-  if (state.status !== 'playing' || state.game.kind !== game) return { ok: false, status: 409, code: 'not-now', state, events }
+  if (state.status !== 'playing' || state.game.kind !== game || state.pause?.why === 'away') return { ok: false, status: 409, code: 'not-now', state, events }
   return { ok: true, status: 200, reply: { paused: null }, state: { ...goOnPlaying(state, now), lastActivityAt: now }, events }
 }
 
+// Nothing is skipped while it stands still, for whatever reason.
+const canSkip = (state, by, now) => !state.pause && Boolean(playing(state)?.canSkip?.(state, clockOf(state, now), by))
+
 function skipRound(state, by, notNowCode, now, random, events) {
   const game = playing(state)
-  if (!game?.canSkip?.(state, clockOf(state, now), by)) return { ok: false, status: 409, code: notNowCode, state, events }
+  if (!canSkip(state, by, now)) return { ok: false, status: 409, code: notNowCode, state, events }
   const next = { ...game.skip(state, clockOf(state, now), random, by, events), lastActivityAt: now }
   return { ok: true, status: 200, reply: { skipped: true, stageNumber: next.stageNumber }, state: next, events }
 }
@@ -806,6 +814,11 @@ function take(state, command, now, random) {
   if (command.type === 'house-camera') {
     const told = { ...cur, house: command.camera }
     return { ok: true, status: 200, state: playing(told)?.house?.(told, cur.house, clockOf(told, now), random, events) ?? told, events }
+  }
+
+  // Before anything else looks at it. What's refused here was on its way when somebody paused, so the pages say nothing.
+  if (isPlay(command) && takesNoPlay(cur)) {
+    return { ok: false, status: 409, code: GAME_COMMANDS.has(command.type) ? 'wrong-stage' : 'not-now', state: cur, events }
   }
 
   if (command.type === 'house-act') {
@@ -1404,7 +1417,7 @@ export function viewFor(state, viewer, now = state.lastNow) {
       ...(leaving === null ? {} : { leaving: true, leavingInMs: Math.max(0, leaving + LEAVING_MS - now), ...(state.players.some(p => p.connected) ? { phone: true } : {}) }),
       ...(state.pause ? { paused: state.pause.why } : {}),
       ...(state.status === 'playing' && !isChoosing
-        ? { canSkip: playing(state).canSkip?.(state, clock, 'owner') ?? false }
+        ? { canSkip: canSkip(state, 'owner', now) }
         : {
             setup: {
               chosen: state.settings.chosen,
@@ -1628,7 +1641,7 @@ export function createRoom({ onProblem = null, ...options }) {
 
   return {
     getState: () => state,
-    canSkip: () => look(() => playing(state)?.canSkip?.(state, clockOf(state, state.lastNow), 'owner') ?? false, () => false),
+    canSkip: () => look(() => canSkip(state, 'owner', state.lastNow), () => false),
     nextDeadline: () => (broken && inModule() ? state.lastNow : nextDeadline(state)),
     stepEndsAt: () => (broken && inModule() ? state.lastNow : dueAt(state, playing(state)?.deadline(state.game) ?? null)), // Of the game alone.
     dispatch,

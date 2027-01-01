@@ -293,9 +293,12 @@ test('a pause stops the game’s clock and nothing else, for every kind of game'
   t.inFront('bubbles')
   assert.equal(t.does({ type: 'operator-pause', game: 'pier' }).code, 'not-now', 'it names the game')
   t.must({ type: 'operator-pause', game: 'bubbles' })
-  // The next round, another game or the end of it need nobody to go on first.
-  t.skip()
-  assert.equal(t.tv().paused, undefined)
+  // Another game or the end of it need nobody to go on first. The next round does.
+  assert.equal(t.tv().canSkip, false)
+  assert.equal(t.skip().ok, false)
+  t.must({ type: 'operator-play', game: 'pier', stage: t.state().stageNumber })
+  assert.deepEqual([t.tv().game, t.tv().paused], ['pier', undefined])
+  t.must({ type: 'operator-play', game: 'bubbles', stage: t.state().stageNumber })
   t.must({ type: 'operator-pause', game: 'bubbles' })
   t.must({ type: 'operator-stop', game: 'bubbles', stage: t.state().stageNumber })
   assert.deepEqual([t.tv().status, t.tv().paused], ['lobby', undefined])
@@ -313,6 +316,90 @@ test('somebody looks at the games on the TV: the game waits, and is where it was
   assert.deepEqual([t.tv().paused, t.tv().stageNumber, t.tv().panel.step], [undefined, stageNumber, 'play'])
 })
 
+// What everybody could send, in any game. The room has to refuse all of it by itself: nothing here asks a game.
+const PLAYS = [
+  { type: 'answer', choice: 0 }, { type: 'draw-batch', seq: 1, ops: [{ op: 'start', color: 0, points: [[1, 1]] }] }, { type: 'draw-clear' },
+  { type: 'act', action: 'again', fields: {} }, { type: 'act', action: 'thumb', fields: {} }, { type: 'act', action: 'vote', fields: { player: 'p2' } },
+  { type: 'skip' }, { type: 'skip-drawing' }, { type: 'continue' },
+]
+for (const choosing of [false, true]) {
+  test(`${choosing ? 'somebody looks at the games' : 'paused'}: no tap, no hands and no skip does anything, and the pause stays`, () => {
+    for (const [game, howToMs] of [['match', 0], ['match', 15_000], ['draw', 0], ['likely', 0], ['bubbles', 0]]) {
+      const t = evening({ players: 3, howToMs })
+      if (game === 'bubbles') t.inFront(game)
+      else t.must({ type: 'operator-play', game, stage: t.state().stageNumber })
+      if (game === 'bubbles') { t.over(ROUND.bubbles); t.wait(10_000); assert.equal(t.tv().panel.step, 'rest') }
+      if (game === 'match' && !howToMs) {
+        while (t.tv().stage !== 'question') t.wait(1_000)
+        for (const id of ['p2', 'p3']) for (const choice of [0, 1, 2, 3]) t.does({ type: 'answer', tokenHash: id, stage: t.state().stageNumber, choice })
+      }
+      t.must({ type: 'operator-pause', game, ...(choosing ? { choosing } : {}) })
+      const { game: before, stageNumber: stage } = t.state()
+      for (const play of PLAYS) for (const id of ['p1', 'p2']) assert.equal(t.does({ ...play, tokenHash: id, stage }).ok, false, `${game}: ${play.type}`)
+      assert.equal(t.house('again').ok, false)
+      assert.equal(t.skip().ok, false)
+      assert.equal(t.does({ type: 'operator-continue', game }).ok, false)
+      assert.deepEqual([t.state().game, t.state().stageNumber, t.tv().paused], [before, stage, choosing ? 'choosing' : 'asked'], game)
+      t.must({ type: 'operator-go-on', game })
+      assert.deepEqual([t.state().game, t.tv().paused], [before, undefined], game)
+    }
+  })
+}
+
+test('somebody leaves while the TV shows the games: the round may go on to its next step, and the games stay', () => {
+  const t = evening({ players: 2 })
+  t.play('p1', 'match')
+  while (t.tv().stage !== 'question') t.wait(1_000)
+  for (const choice of [0, 1, 2, 3]) t.does({ type: 'answer', tokenHash: 'p1', stage: t.state().stageNumber, choice })
+  const { stageNumber } = t.state()
+  t.must({ type: 'operator-pause', game: 'match', choosing: true })
+  t.must({ type: 'leave', tokenHash: 'p2' })
+  assert.ok(t.state().stageNumber > stageNumber, 'nobody is left to wait for')
+  assert.equal(t.tv().stage, 'choosing')
+  const { timeLeftMs } = (t.must({ type: 'operator-pause', game: 'match' }), t.must({ type: 'operator-go-on', game: 'match' }), t.tv())
+  assert.ok(timeLeftMs > 0)
+})
+
+test('the camera goes off or on while it’s paused: the room knows, and it stays paused', () => {
+  const t = evening()
+  t.inFront('bubbles')
+  t.over(ROUND.bubbles)
+  t.must({ type: 'operator-pause', game: 'bubbles' })
+  assert.ok(t.house('camera', { on: 'no' }).ok)
+  assert.equal(t.tv().panel.camera, false)
+  assert.ok(t.house('camera', { on: 'yes' }).ok)
+  assert.deepEqual([t.tv().panel.camera, t.tv().paused], [true, 'asked'])
+})
+
+test('what waits for a phone goes on with the phone, and nobody can say otherwise', () => {
+  const t = evening()
+  t.play('p1', 'canoe')
+  t.lock('p1')
+  t.wait(AWAY_MS)
+  assert.equal(t.tv().paused, 'away')
+  assert.equal(t.does({ type: 'operator-go-on', game: 'canoe' }).code, 'not-now')
+  assert.deepEqual([t.tv().paused, t.tv().canSkip, t.skip().ok], ['away', false, false])
+  t.unlock('p1')
+  assert.equal(t.tv().paused, undefined)
+})
+
+test('without the house’s camera the phone that is the camera is needed: it’s away, and the game waits for it', () => {
+  const t = evening({ players: 2, camera: null })
+  t.play('p1', 'bubbles')
+  t.must({ type: 'act', tokenHash: 'p1', stage: t.state().stageNumber, action: 'camera', fields: { on: 'yes' } })
+  if (t.state().game.state.step === 'ready') t.skip()
+  assert.equal(t.state().game.state.camera, 'p1')
+  t.lock('p2')
+  t.wait(AWAY_MS)
+  assert.deepEqual(t.tv().players.map(({ away, connected }) => [away, connected]), [[false, true], [false, true]], 'the other phone is no loss')
+  t.lock('p1')
+  t.wait(AWAY_MS)
+  assert.deepEqual([t.tv().paused, t.tv().players[0].away, t.tv().players[0].connected], ['away', true, false])
+  t.wait(WAIT_MS - 1)
+  assert.equal(t.tv().status, 'playing')
+  t.unlock('p1')
+  assert.deepEqual([t.tv().paused, t.tv().players[0].away], [undefined, false])
+})
 
 test('every game on the phones ends with what there is when nobody takes the phones up again, and the games stay open', () => {
   for (const [game, players] of [['match', 1], ['draw', 2], ['canoe', 1], ['charades', 2]]) {

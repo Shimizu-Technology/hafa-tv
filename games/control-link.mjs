@@ -17,10 +17,9 @@ import { isAbsolute, join, resolve } from 'node:path'
 import { StartupError } from '../lan-tls.mjs'
 import { readJsonBody } from './http.mjs'
 import { HOLDER_RE, isHomeAddress } from './passes.mjs'
-import { MAX_SEATS, currentResultsStandings, gameList, isAway, shownScore } from './room.mjs'
+import { MAX_SEATS, currentResultsStandings, gameList, isAway, isConnected, shownScore } from './room.mjs'
 import { shownOptions } from './settings.mjs'
 import { byPlace, factsOf } from './shelf.mjs'
-import { isFreeOfPhones } from './standstill.mjs'
 
 export const CONTROL_SOCKET_NAME = 'control.sock'
 export const CONTROL_DIR_MODE = 0o750
@@ -198,7 +197,7 @@ function playersOf(state) {
     score: shownScore(state, player),
     place: standings.find(entry => entry.id === player.id)?.place ?? null,
     isHost: player.id === state.hostId,
-    connected: player.connected || isFreeOfPhones(state),
+    connected: isConnected(state, player),
     away: isAway(state, player),
   }))
 }
