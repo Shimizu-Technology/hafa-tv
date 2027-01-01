@@ -1653,3 +1653,52 @@ test('the camera: an older game server has none, a house without games neither, 
     assert.equal((await f.post('/api/games/camera/code', { of: null }, member.browser)).status, 503, String(code))
   }
 })
+
+// ---- The people of the house
+
+test('the people of the house: whoever may run games sees them and says who is in, nobody else does, and no name is written down', async t => {
+  const { srv, f, control, config, owner, member, other, lines } = await farHouse(t)
+  const kai = { person: 'h0', name: 'Kaimana', avatar: 'avatar-01', colorSlot: 0, little: false, in: true, last: false }
+  const at = { off: false, people: [kai], guests: ['g0'] }
+  srv.setHandler(({ path }, res) => path.startsWith('/people') && (sendJson(res, 200, at), true))
+  const look = who => delay(5).then(() => f.http('/api/games/people', { cookie: who.browser }))
+  const post = (command, body, who, headers) => f.post('/api/games/people/' + command, body, who.browser, headers)
+  for (const who of [owner, member]) assert.deepEqual((await look(who)).data, at)
+  const commands = {
+    in: { person: 'h0' }, out: { person: 'g0' }, guest: {}, add: { name: 'Leilani', little: true },
+    change: { person: 'h0', name: 'Leilani', avatar: 'avatar-02', little: false }, remove: { person: 'h0' },
+  }
+  const posted = () => srv.calls.filter(({ method, path }) => method === 'POST' && path.startsWith('/people')).length
+  for (const [command, body] of Object.entries(commands)) {
+    const before = posted()
+    for (const who of [other, { browser: undefined }]) assert.equal((await post(command, body, who)).status, 403, command)
+    assert.equal((await post(command, body, member, { Origin: 'https://evil.test' })).status, 403, command)
+    assert.equal((await post(command, { ...body, extra: 1 }, member)).status, 400, command)
+    assert.equal(posted(), before)
+    assert.deepEqual((await post(command, body, member)).data, at, command)
+    assert.deepEqual(srv.calls.findLast(({ method }) => method === 'POST').body, body)
+  }
+  assert.equal((await look(other)).status, 403)
+  for (const error of ['room-full', 'house-full', 'bad-person', 'name-taken', 'unknown-person', 'not-saved']) {
+    srv.setHandler(({ path }, res) => path.startsWith('/people') && (sendJson(res, 409, { error }), true))
+    const { status, data } = await post('add', commands.add, member)
+    assert.deepEqual([status, data.error], [409, error])
+  }
+  await control.close()
+  const kept = readFileSync(join(config.state, 'control.sqlite')).toString('latin1') + lines.join('\n')
+  for (const name of ['Kaimana', 'Leilani']) assert.ok(!kept.includes(name), name)
+})
+
+test('the people of the house: an older game server has none, and a wrong answer never gets through', async t => {
+  const { srv, f, member } = await farHouse(t)
+  const look = () => delay(5).then(() => f.http('/api/games/people', { cookie: member.browser }))
+  srv.setHandler(({ path }, res) => path.startsWith('/people') && (sendJson(res, 400, { error: 'bad-request' }), true))
+  assert.deepEqual((await look()).data, { off: true })
+  const kai = { person: 'h0', name: 'Kai', avatar: 'avatar-01', colorSlot: 0, little: false, in: true, last: false }
+  for (const wrong of [{}, { off: false }, { off: false, people: [{ ...kai, person: 'x' }], guests: [] }, { off: false, people: [{ ...kai, secret: 1 }], guests: [] },
+    { off: false, people: [], guests: ['h0'] }, { off: false, people: [kai, kai], guests: [] }]) {
+    srv.setHandler(({ path }, res) => path.startsWith('/people') && (sendJson(res, 200, wrong), true))
+    const { status, data } = await f.post('/api/games/people/guest', {}, member.browser)
+    assert.ok(status >= 500 && !JSON.stringify(data).includes('Kai'), JSON.stringify(wrong))
+  }
+})

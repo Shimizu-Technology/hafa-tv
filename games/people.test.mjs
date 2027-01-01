@@ -1,0 +1,225 @@
+// The people of the house: where they're kept, who may change them, and that their names stay in the house.
+
+import assert from 'node:assert/strict'
+import { EventEmitter } from 'node:events'
+import { chmodSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import test from 'node:test'
+import { hashToken } from './http.mjs'
+import { DEFAULT_AVATARS } from './packs.mjs'
+import { COLORS, EVENING_MS, MAX_PEOPLE, createPeople, createPeopleFile } from './people.mjs'
+import { createRoom } from './room.mjs'
+import { createRoomHub } from './stream.mjs'
+import { openHouse } from './test-far.mjs'
+import { makeKidsPack, makeWordsPack, mulberry32 } from './test-helpers.mjs'
+
+const NAMES = ['Zebedee', 'Yolanda', 'Xanthippe']
+const written = NAMES.map((name, n) => ({ person: `h${n}`, name, avatar: DEFAULT_AVATARS[n], colorSlot: n, little: n === 2 }))
+
+function folder(t) {
+  const dir = mkdtempSync(join(tmpdir(), 'people-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  return dir
+}
+
+test('written down once: a restart knows them, and nobody else on the machine reads the file', t => {
+  const dir = folder(t)
+  const reports = []
+  const open = () => createPeople({ file: createPeopleFile(dir, event => reports.push(event)), now: () => 1_000 })
+  const people = open()
+  for (const [n, name] of NAMES.entries()) assert.deepEqual(people.add({ name, little: n === 2 }), { ok: true, person: `h${n}` })
+  assert.deepEqual(people.list(), written, 'everybody gets an animal and a colour of their own')
+  people.sat(['h0', 'h2', 'g0'], true)
+  assert.deepEqual([open().list(), open().last(), open().tonight()], [written, ['h0', 'h2'], ['h0', 'h2', 'g0']])
+  assert.equal(statSync(join(dir, 'people.json')).mode & 0o777, 0o600)
+  assert.deepEqual(reports, [])
+})
+
+test('what is no person is not kept, and the house is full at twelve', () => {
+  const people = createPeople({ now: () => 0 })
+  for (const bad of [{}, { name: '' }, { name: '<b>' }, { name: 'x'.repeat(30) }, { name: 'Ok', avatar: 'dragon' }, { name: 'Ok', little: 'yes' }]) {
+    assert.equal(people.add(bad).code, 'bad-person', JSON.stringify(bad))
+  }
+  for (let n = 0; n < MAX_PEOPLE; n++) assert.equal(people.add({ name: `Somebody ${n}` }).ok, true)
+  assert.equal(people.add({ name: 'One more' }).code, 'house-full')
+  assert.ok(people.list().every(({ colorSlot }) => colorSlot < COLORS))
+  assert.equal(people.change('h1', { name: 'Somebody 0' }).code, 'name-taken')
+  assert.equal(people.change('h1', { little: true }).ok, true)
+  assert.equal(people.remove('h0').ok, true)
+  assert.equal(people.remove('h0').code, 'unknown-person')
+  assert.deepEqual(people.add({ name: 'One more' }), { ok: true, person: 'h0' }, 'the free place')
+})
+
+test('a few hours later nobody is in, and whoever played last is still known', () => {
+  let now = 5_000
+  const people = createPeople({ now: () => now })
+  for (const name of NAMES) people.add({ name })
+  people.sat(['h0', 'h1'], true)
+  people.sat(['h1', 'h2'], false)
+  now += EVENING_MS - 1
+  assert.deepEqual(people.tonight(), ['h1', 'h2'])
+  now += 1
+  assert.deepEqual([people.tonight(), people.last()], [[], ['h0', 'h1']])
+  people.sat(['h1'], false)
+  people.remove('h1')
+  assert.deepEqual([people.tonight(), people.last()], [[], ['h0']])
+  now -= 60_000
+  assert.deepEqual(people.tonight(), [], 'a clock that was put back')
+})
+
+test('a file that is broken, or can’t be written, says so without a name, and a change that isn’t kept isn’t one', t => {
+  const dir = folder(t)
+  const reports = []
+  const open = () => createPeople({ file: createPeopleFile(dir, (...given) => reports.push(...given)), now: () => 1 })
+  for (const text of ['{', '[]', 'null', JSON.stringify({ v: 1, people: [{ ...written[0], name: '<Zebedee>' }], tonight: { at: 0, in: [] }, last: [] }),
+    JSON.stringify({ v: 1, people: [written[0], written[0]], tonight: { at: 0, in: [] }, last: [] }),
+    JSON.stringify({ v: 1, people: written, tonight: { at: 0, in: ['x9'] }, last: [] })]) {
+    writeFileSync(join(dir, 'people.json'), text)
+    assert.deepEqual(open().list(), [], text)
+  }
+  rmSync(join(dir, 'people.json'))
+  const people = open()
+  people.add({ name: NAMES[0] })
+  chmodSync(dir, 0o500)
+  assert.equal(people.add({ name: NAMES[1] }).code, 'not-saved')
+  assert.deepEqual(people.list().map(({ name }) => name), [NAMES[0]])
+  chmodSync(dir, 0o700)
+  assert.deepEqual(new Set(reports), new Set(['gamesPeopleFileFailed']))
+  assert.ok(!readFileSync(join(dir, 'people.json'), 'utf8').includes(NAMES[1]))
+})
+
+// A real hub with a room, and phones on made-up streams.
+function house({ open = true } = {}) {
+  let time = 10_000
+  const random = mulberry32(5)
+  const people = createPeople({ now: () => time })
+  for (const [n, name] of NAMES.entries()) people.add({ name, little: n === 2 })
+  const reports = []
+  const newRoom = () => createRoom({ now: time, random, packs: [makeKidsPack(), makeWordsPack()], people: people.list(), tonight: people.tonight(), lastPlayed: people.last() })
+  const hub = createRoomHub({ now: () => time, random, autoTimer: false, people, report: (...given) => reports.push(...given) })
+  const begin = () => hub.setRoom(newRoom(), { address: 'https://games.example.test:8756/', code: 'none', qr: [] })
+  if (open) begin()
+  const state = () => hub.getRoom().getState()
+  return {
+    people, hub, reports, state, begin,
+    comes(name, { holder = 'a'.repeat(32), runs = true, ...given } = {}) {
+      const { pass } = hub.givePass(state().id, holder, 'https://house.example.test/', runs)
+      return hub.joinWithPass(hashToken(name), pass, given)
+    },
+    connect(name) {
+      const [req, res] = [new EventEmitter(), new EventEmitter()]
+      req.socket = res.socket = { setTimeout() {}, setNoDelay() {} }
+      req.setTimeout = () => {}
+      Object.assign(res, { writableLength: 0, writeHead() {}, flushHeaders() {}, write: () => true, end() { res.emit('close') }, destroy() { res.emit('close') } })
+      const { ok, connectionId } = hub.openPlayerStream(hashToken(name), req, res)
+      assert.equal(ok, true)
+      return connectionId
+    },
+  }
+}
+
+test('the phone that runs games is nobody’s in such a house, and remembers whose it is', () => {
+  const t = house()
+  const first = t.comes('mom')
+  assert.deepEqual([first.ok, first.reply.isHost, t.state().players.length, t.state().remotes.length], [true, true, 0, 1])
+  // The page kept whose phone it was.
+  const second = t.comes('dad', { holder: 'b'.repeat(32), person: 'h1' })
+  assert.deepEqual([second.ok, t.state().players.map(({ name }) => name)], [true, ['Yolanda']])
+  // Somebody else is them by now, or they're gone: then it's a remote, and not shut out.
+  t.connect('dad')
+  assert.equal(t.comes('other', { holder: 'c'.repeat(32), person: 'h1' }).ok, true)
+  assert.equal(t.state().players.length, 1)
+  assert.equal(t.comes('last', { holder: 'd'.repeat(32), person: 'h9' }).ok, true)
+  assert.equal(t.state().remotes.length, 3)
+  assert.deepEqual(Object.keys(t.hub.seatsOfHolders()).length, 4)
+})
+
+test('a phone that doesn’t run games is asked who it is only when somebody is in without one', () => {
+  const t = house()
+  const asks = (name, more) => t.comes(name, { holder: null, runs: false, ...more })
+  assert.equal(asks('guest').ok, true)
+  assert.equal(t.state().players[0].person, undefined)
+  t.hub.people.come('h2')
+  const { status, code, details } = asks('kid')
+  assert.deepEqual([status, code, details], [409, 'who-are-you', { noPhone: [{ person: 'h2', name: 'Xanthippe', avatar: DEFAULT_AVATARS[2] }] }])
+  assert.equal(asks('kid', { person: 'h2' }).ok, true)
+  assert.deepEqual([t.state().noPhone.length, t.state().players[1].name, t.state().players[1].little], [0, 'Xanthippe', true])
+  assert.equal(asks('kid').reply.rejoined, true, 'and never again')
+  t.hub.people.come('guest')
+  assert.equal(asks('other', { remote: true }).ok, true)
+  assert.equal(t.state().remotes.length, 1)
+})
+
+test('from a phone only the one that chooses and runs games changes the list; the others can’t', () => {
+  const t = house()
+  t.comes('mom')
+  t.comes('kid', { holder: null, runs: false, person: 'h2' })
+  const [mom, kid] = ['mom', 'kid'].map(name => t.connect(name))
+  const edit = (who, connection, ...given) => t.hub.editPeople(hashToken(who), connection, ...given)
+  assert.equal(edit('kid', kid, 'add', { name: 'Kidname' }).code, 'not-host')
+  t.hub.dispatch({ type: 'make-host', playerId: t.state().players[0].id, stage: t.state().stageNumber })
+  assert.equal(edit('kid', kid, 'add', { name: 'Kidname' }).code, 'not-host', 'lent, and still no list of the house')
+  const again = t.connect('mom')
+  t.hub.playerCommand(hashToken('mom'), again, { type: 'take-crown', stage: t.state().stageNumber })
+  if (t.state().hostId !== t.state().remotes[0].id) t.hub.dispatch({ type: 'run-games', tokenHash: hashToken('mom') })
+  assert.equal(edit('mom', mom, 'add', { name: 'Nobody' }).ok, false, 'an old page')
+  assert.equal(edit('mom', again, 'add', { name: 'Wilhelmina', little: false }).ok, true)
+  assert.ok(t.hub.people.state().people.some(({ name, in: isIn }) => name === 'Wilhelmina' && isIn), 'and is in at once')
+  assert.equal(edit('mom', again, 'change', { person: 'h2', name: 'Xan', avatar: DEFAULT_AVATARS[2], little: true }).ok, true)
+  assert.equal(t.state().players[0].name, 'Xan')
+  assert.equal(edit('mom', again, 'remove', { person: 'h2' }).ok, true)
+  assert.deepEqual([t.state().players.length, t.state().remotes.length], [0, 2], 'their phone is nobody’s')
+})
+
+test('with the games closed the family page says who’s in, and the next room has them', () => {
+  const t = house({ open: false })
+  assert.equal(t.hub.people.come('h1').ok, true)
+  assert.equal(t.hub.people.come('guest').ok, true)
+  assert.equal(t.hub.people.come('h11').code, 'unknown-person')
+  t.hub.people.go('h11')
+  t.begin()
+  assert.deepEqual(t.state().noPhone.map(({ person }) => person), ['h1', 'g0'])
+  t.hub.people.go('g0')
+  t.hub.dispatch({ type: 'close', reason: 'test' })
+  assert.deepEqual(t.hub.people.state().people.filter(one => one.in).map(({ person }) => person), ['h1'], 'the evening goes on')
+  t.begin()
+  assert.deepEqual(t.state().noPhone.map(({ person }) => person), ['h1'])
+})
+
+test('nothing that is reported or said no with has a name of the house', () => {
+  const t = house()
+  t.comes('mom')
+  t.hub.people.come('h0')
+  const answers = [
+    t.hub.people.come('h11'), t.hub.people.edit('add', { name: 'Zebedee' }), t.hub.people.edit('change', { person: 'h0', name: 'Yolanda' }),
+    t.hub.people.edit('remove', { person: 'h11' }), t.hub.people.edit('add', { name: 'Xanthippe!!' }),
+  ]
+  assert.ok(answers.every(({ ok }) => !ok))
+  // `state` is the whole room, for the server alone (sendRoomResult in http.mjs, and control-link.mjs, send the rest).
+  const said = JSON.stringify([answers.map(({ state, ...sent }) => sent), t.reports])
+  for (const name of NAMES) assert.ok(!said.includes(name), name)
+})
+
+// What leaves the house, whole: openHouse keeps every line for the program at the socket.
+test('a guest from off the island never gets a name of the house, not even while names are shown', async () => {
+  const t = await openHouse({ home: 3, far: 2, people: written, names: true })
+  const does = command => assert.equal(t.hub.dispatch(command).ok, true, command.type)
+  for (const person of ['h0', 'h1']) does({ type: 'operator-in', person })
+  does({ type: 'operator-guest' })
+  // One of them has a phone, which was a player's before.
+  assert.equal(t.phones[0].say({ type: 'be', person: 'h2' }).ok, true)
+  for (const game of ['fake', 'match', 'draw']) {
+    does({ type: 'operator-open', game })
+    await t.play(game)
+    does({ type: 'operator-out', person: 'h1' })
+    does({ type: 'operator-in', person: 'h1' })
+  }
+  does({ type: 'people', people: [{ ...written[0], name: 'Zebulon' }, ...written.slice(1)] })
+  const sent = t.lines.join('\n')
+  assert.ok(t.guests.every(({ got }) => got.length > 10))
+  for (const name of [...NAMES, 'Zebulon']) assert.ok(!sent.includes(name), name)
+  for (const field of ['"person":', '"people":[{"person"', '"before"', '"noPhone"', '"remote"']) assert.ok(!sent.includes(field), field)
+  assert.ok(t.state().players.some(({ name }) => name === 'Xanthippe'), 'who is there, at home')
+  assert.deepEqual(t.problems.filter(one => typeof one !== 'string'), [])
+})
