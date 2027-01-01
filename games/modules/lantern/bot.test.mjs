@@ -1,0 +1,72 @@
+// Aim from the warning, occasionally pick too late, and tire near the wave. These are tuning probes, not people.
+import { newCamera, PEOPLE } from '../../test-body.mjs'
+import { randomFor } from './course.mjs'
+import { LANE, MOVE, PACE } from './tuning.mjs'
+
+const { middle } = LANE
+const { open, jump, duck } = MOVE
+
+export const PROFILES = {
+  idle: { miss: [1, 1, 1], delay: 480, jitter: 0, greed: 0 },
+  clumsy: { miss: [0.14, 0.18, 0.23], delay: 630, jitter: 450, greed: 0.25 },
+  ordinary: { miss: [0.024, 0.045, 0.15], delay: 470, jitter: 165, greed: 0.24 },
+  good: { miss: [0.006, 0.02, 0.045], delay: 340, jitter: 125, greed: 0.52 },
+  exact: { miss: [0, 0, 0], delay: 320, jitter: 0, greed: 0 },
+}
+
+export function pilot(profile, seed) {
+  const random = randomFor(seed)
+  let latest = 0, target = middle
+  let plan = { row: null }
+  return (rows, clock) => {
+    const row = rows.find(row => row.at > clock - 120)
+    if (!row) return { side: (target - middle) * 0.65 }
+    if (row.id !== latest) {
+      latest = row.id
+      const speed = PACE[row.tier]
+      const stage = clock < 14_000 ? 0 : clock < 34_000 ? 1 : 2
+      const errors = profile.miss[stage]
+      const skip = random() < errors
+      const time = (random() * 2 - 1) * profile.jitter
+      const possible = [target, middle, 0, 2].filter(lane => Math.abs(lane - target) <= 1 && row.lanes[lane] === open)
+      const chooseReward = row.reward >= 0 && random() < profile.greed && Math.abs(row.reward - target) <= 1
+      const lane = skip ? target : chooseReward ? row.reward : possible[0] ?? target
+      const move = skip ? open : row.lanes[lane]
+      plan = { row, lane, move, time, readAt: row.at - speed.lead + profile.delay + Math.max(0, time) }
+    }
+    if (clock >= plan.readAt) target = plan.lane
+    const inTime = clock - row.at - plan.time
+    return {
+      side: (target - middle) * 0.65,
+      jump: Number(plan.move === jump && inTime >= -290 && inTime <= 20),
+      duck: Number(plan.move === duck && inTime >= -350 && inTime <= 120),
+    }
+  }
+}
+
+function steer({ state, frame, id, me }) {
+  if (state?.camera !== id) return null
+  if (!me.lantern) me.lantern = {
+    camera: newCamera({ count: state.people, age: 150 }),
+    pilots: Array.from({ length: state.people }, (_, i) => pilot(PROFILES[me.typeName] ?? PROFILES.ordinary, i + 23)),
+  }
+  const numbers = frame?.[0] === 2 ? frame[4] : null
+  const clock = (frame?.[1]?.[0] ?? 0) * 1000 / 30
+  const poses = me.lantern.pilots.map((play, i) => {
+    if (state.step === 'rest') return PEOPLE.up()
+    const rows = numbers?.[2]?.[i]?.[9] ?? []
+    const tier = state.options.pace
+    return play(rows.map(([id, at, a, b, c, reward]) => ({ id, at, lanes: [a, b, c], reward, tier })), clock - 150)
+  })
+  return { more: me.lantern.camera(...poses) }
+}
+
+export default {
+  steer,
+  choose({ view }) {
+    if (view.step === 'camera' && view.cameraId === null) return ['camera', { on: 'yes' }]
+    return null
+  },
+  press() {},
+  person: () => PEOPLE.stand,
+}

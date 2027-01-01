@@ -1,0 +1,40 @@
+// Milliseconds, except percent-of-torso pose thresholds and the speed curve in m/s.
+export const RUN_MS = 60_000
+export const STAGES = [0, 16_000, 34_000, 52_000]
+export const SPEED = [6, 7.5, 9, 10.5]
+
+export const TIERS = ['easy', 'standard', 'fast']
+export const PACE = {
+  easy: { lead: 3_000, late: 300, opening: [3_800, 6_800, 9_800, 13_500], gaps: [2_500, 2_200, 2_000], recovery: 1_650 },
+  standard: { lead: 2_550, late: 240, opening: [3_800, 6_450, 8_950, 11_450, 14_100], gaps: [1_800, 1_550, 1_600], recovery: 1_300 },
+  fast: { lead: 2_100, late: 200, opening: [3_500, 5_850, 8_000, 10_100, 12_100, 14_400], gaps: [1_450, 1_300, 1_350], recovery: 1_200 },
+}
+export const LAST_GATE_MS = 55_900
+export const SWITCH_AHEAD_MS = 3_100
+export const PIPS = 3
+export const HIT_IMMUNE_MS = 1_000
+export const MAX_AGE_MS = 250
+export const LOOK_GAP_MS = 195
+export const LOW_RATE_GAP_MS = 112
+export const LOW_RATE_LOOKS = 8
+export const SAMPLE_MS = 20
+export const JUMP_EARLY_MS = 560
+export const JUDGE_WAIT_MS = 520
+export const STEP_EARLY_MS = 220
+export const DUCK_EARLY_MS = 220
+export const DUCK_HOLD_MS = 135
+export const LANE_HOLD_MS = 85
+export const ARMS_HOLD_MS = 335
+export const ARMS_UP = 76
+export const ARMS_DOWN = 52
+export const CROUCH_DOWN = 60 // camera/moves.mjs already normalizes its crouch boundary here
+export const CROUCH_UP = 43
+export const SIDE_IN = 28
+export const SIDE_OUT = 18
+export const BRUSH_MS = 420
+export const ARM_ARCH_MS = 1_350
+export const SPARKS_PER_FLARE = 2
+export const POINTS = { clear: 100, lights: 30, spark: 40, brush: 20, flare: 50 }
+export const LANE = { left: 0, middle: 1, right: 2 }
+export const MOVE = { open: 0, block: 1, jump: 2, duck: 3 }
+export const OUTCOME = { coming: 0, clear: 1, hit: 2, unsure: 3, shield: 4 }

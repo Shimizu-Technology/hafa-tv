@@ -1,0 +1,58 @@
+{
+  "id": "lantern",
+  "title": "Lantern Run (Try-out)",
+  "goal": "Carry a lantern through the storm!",
+  "group": "everyone",
+  "order": 1,
+  "players": { "min": 1, "max": 8 },
+  "plays": { "most": 2, "how": "at-a-time" },
+  "alone": true,
+  "icon": "icon.svg",
+  "points": false,
+  "body": { "sit": false },
+  "thumb": "none",
+  "doing": {
+    "ready": "Carry a lantern through the storm!",
+    "camera": "Pick a camera",
+    "meet": "Step into your spot",
+    "meet-two": "Step into your spots",
+    "play": "Deliver the lantern",
+    "play-two": "Deliver both lanterns",
+    "rest": "Who runs next?"
+  },
+  "options": [
+    {
+      "key": "people",
+      "label": "Who plays",
+      "value": "one",
+      "values": [
+        { "value": "one", "label": "One at a time" },
+        { "value": "two", "label": "Two side by side" }
+      ]
+    },
+    {
+      "key": "pace",
+      "label": "Pace",
+      "value": "standard",
+      "values": [
+        { "value": "easy", "label": "Gentle" },
+        { "value": "standard", "label": "Regular" },
+        { "value": "fast", "label": "Fast" }
+      ]
+    },
+    {
+      "key": "course",
+      "label": "Course",
+      "value": "evening",
+      "values": [
+        { "value": "evening", "label": "Tonight's course" },
+        { "value": "fixed", "label": "Fixed course" }
+      ]
+    }
+  ],
+  "needs": [],
+  "kind": "live",
+  "phone": ["phone.js", "phone.css"],
+  "tv": ["screen.js", "screen.css"],
+  "server": ["course.mjs", "run.mjs", "tuning.mjs"]
+}
