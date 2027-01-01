@@ -11,6 +11,7 @@
   const FLASHES = 20
   let lantern, audio, cueSent
   let runAt, endAt, worstGap, identity, startup = null, roundTrip = Infinity
+  let runClock = 'sampled'
   let encoder = 'unknown', decoder = 'unknown', codec = 'unknown', graphics = 'unknown'
   let flashes = 0, clicks = 0, videoEncode = 'unknown', stopPart
   const ms = stamp => Math.min(60000, Math.max(0, Math.round(stamp)))
@@ -73,6 +74,8 @@
     const mse = mode === 'mse'
     const walking = settings.walk === 'on'
     const frameMs = 1000 / fps
+    const catching = settings.catch !== null && !!settings.catch
+    const prefill = settings.catch === 'prefill'
     const codecName = settings.codec === 'vp8' || settings.codec === 'vp9' ? settings.codec : 'h264'
     const pc = new RTCPeerConnection({ iceServers: [] })
     const control = pc.createDataChannel('stage', { ordered: false, maxRetransmits: 0 })
@@ -85,16 +88,19 @@
       encoder: 'unknown', decoder: 'unknown',
       e2e: [], ack: [], gaps: [], arrival: [], kbps: [], encode: [], line: [], buffer: [], decode: [], frameDecode: [],
       read: [], appendFrames10: [], head: [], jumpGap: [], steps: [],
+      clock: 'unknown', targetMs: null, fastDrops: null, prefillMs: null, gapRecovery: null,
+      pixels: 'unknown', pixelMs: null,
     }
     const streak = []
-    let nextPaint = 0, tick, sampleTimer, deadline, videoEncoder
+    let nextPaint = 0, tick, burstTimer, sampleTimer, deadline, videoEncoder
     const captures = []
     let id = 0, mediaId = 0, lastEncoded = 0, recovery = true, lastKey = 0, init, profile, byteCount = 0
     let opened, firstFrame, lastFrame, lastPresentedAt, lastSeen, offset, clockBest = Infinity
     const outbound = new Map()
     let dropBase, finished = false, finishAt, flashAt, lastFlash = -1
     let firstDraw, lastDraw
-    let step, walkIndex = 0
+    let step, walkIndex = 0, walkTarget = wire.walkTargets[0], hold = false
+    let frameCount, gapUntil, gapRestart
     let resolve
     const result = new Promise(done => { resolve = done })
     let completion
@@ -103,10 +109,11 @@
       if (finished) return completion
       finished = true
       cancelAnimationFrame(tick)
+      clearTimeout(burstTimer)
       clearTimeout(deadline)
       clearInterval(sampleTimer)
       completion = (async () => {
-        if (!immediate && walking && step && p.steps.length === walkIndex) {
+        if (!immediate && walking && step && !step.saved) {
           saveStep(performance.now(), status === 'stall' ? 'freeze' : 'budget')
         }
         if (!immediate && p.sent) await new Promise(done => setTimeout(done, 280))
@@ -133,6 +140,8 @@
             frameDecode: bounds(p.frameDecode), read: bounds(p.read), head: bounds(p.head),
             decoderFrames10: bounds((p.frameDecode.length ? p.frameDecode : p.decode).map(duration => duration * fps / 100)),
             appendFrames10: bounds(p.appendFrames10), jumpGap: bounds(p.jumpGap), steps: p.steps,
+            clock: p.clock, targetMs: p.targetMs, fastDrops: p.fastDrops, prefillMs: p.prefillMs,
+            gapRecovery: p.gapRecovery, pixels: p.pixels, pixelMs: p.pixelMs,
           })
           resolve(response)
         } else {
@@ -143,31 +152,60 @@
     }
     stopPart = finish
 
-    function steady(shown, gap) {
+    function steady(shown, gap, count) {
       if (p.steady !== null || shown < opened) return
       if (gap > 100) streak.length = 0
-      streak.push(shown)
-      while (streak.length > 1 && shown - streak[1] >= 1000) streak.shift()
-      const elapsed = shown - streak[0]
-      if (elapsed >= 1000 && (streak.length - 1) * 1000 >= Math.ceil(fps * 0.96) * elapsed) p.steady = ms(shown - opened)
+      streak.push([shown, count])
+      while (streak.length > 1 && shown - streak[1][0] >= 1000) streak.shift()
+      const elapsed = shown - streak[0][0]
+      if (elapsed >= 1000 && (count - streak[0][1]) * 1000 >= Math.ceil(fps * 0.96) * elapsed) p.steady = ms(shown - opened)
     }
 
     function newStep(at) {
-      step = { at, shown: 0, last: at, freezes: 0, end: [], head: [] }
-      if (walkIndex) wire.send(control, ['target', walkIndex])
+      step = { at, shown: 0, last: at, freezes: 0, end: [], head: [], pixels: 'unknown', pixelMs: null }
+      sendTarget()
     }
 
     function saveStep(at, outcome) {
-      const target = wire.walkTargets[walkIndex]
-      const span = Math.max(1, at - step.at)
-      const rate = Math.round(step.shown * 10000 / span)
-      const head = bounds(step.head)?.[0] ?? null
-      const freezes = step.freezes + Number(at - step.last > 100)
-      const tolerance = Math.max(35, 2 * frameMs, target * 0.08)
-      const status = outcome || (freezes ? 'freeze' : rate < fps * 9.6 ? 'slow' :
-        head === null || head > target + tolerance ? 'lag' : 'smooth')
-      p.steps.push([target, rate, bounds(step.end), freezes, head, status])
+      const span = step.reached === undefined ? 0 : at - step.reached
+      const rate = span < 250 ? null : Math.round(step.shown * 10000 / span)
+      const head = bounds(step.head.length ? step.head : step.lastHead === undefined ? [] : [step.lastHead])
+      const freezes = step.freezes + Number(span > 0 && at - step.last > 100)
+      const waits = step.waitBase === undefined ? 0 : step.waits - step.waitBase
+      const drops = step.dropBase === undefined ? null : step.drops - step.dropBase
+      const status = outcome || (freezes ? 'freeze' : waits ? 'waiting' : drops > 0 ? 'drops' :
+        rate < Math.ceil(fps * 0.96) * 10 ? 'slow' :
+        !head || head[0] > walkTarget + wire.targetSlop(walkTarget, fps) ? 'lag' : 'smooth')
+      step.saved = true
+      p.steps.push({
+        target: walkTarget, fps10: rate, e2e: bounds(step.end), freezes, head, status, hold,
+        waited: step.reached === undefined ? null : ms(step.reached - step.at), waits, drops, pixels: step.pixels, pixelMs: step.pixelMs,
+        ms: ms(span),
+      })
       return status
+    }
+
+    function sendTarget() {
+      if (walking && walkIndex) wire.send(control, ['target', walkIndex, walkTarget, hold])
+    }
+
+    function finishStep(at, outcome) {
+      const status = saveStep(at, outcome)
+      if (hold) return void finish(status === 'smooth' ? 'ok' : 'slow')
+      const best = p.steps.filter(item => item.status === 'smooth').at(-1)
+      if (status === 'smooth' && walkIndex + 1 < wire.walkTargets.length) {
+        walkIndex++
+        walkTarget = wire.walkTargets[walkIndex]
+      } else if (best) {
+        hold = true
+        walkIndex++
+        walkTarget = best.target
+      } else return void finish('slow')
+      newStep(at)
+    }
+
+    function inTarget(head, target) {
+      return Number.isFinite(head) && Math.abs(head - target) <= wire.targetSlop(target, fps)
     }
 
     function receive(event) {
@@ -200,6 +238,12 @@
         if (Number.isInteger(row[1]) && row[1] >= 0) p.jumps = Math.max(p.jumps, row[1])
         if (Number.isInteger(row[2]) && row[2] >= 20 && row[2] <= 1500) p.seekLimit = Math.max(p.seekLimit || 0, row[2])
         if (Number.isInteger(row[3]) && row[3] >= 0) p.rateChanges = Math.max(p.rateChanges || 0, row[3])
+        if (Number.isInteger(row[4]) && row[4] >= 0) p.fastDrops = Math.max(p.fastDrops || 0, row[4])
+        return
+      }
+      if (row[0] === 'quality' && walking && step && step.reached !== undefined && !step.saved) {
+        if (Number.isInteger(row[1])) step.waits = Math.max(step.waits, row[1])
+        if (Number.isInteger(row[2])) step.drops = Math.max(step.drops, row[2])
         return
       }
       if (row[0] !== 'frame' || !Number.isFinite(row[2]) ||
@@ -208,30 +252,59 @@
       const seen = offset === undefined ? now : row[2] + offset
       const gap = lastPresentedAt === undefined ? 0 : row[2] - lastPresentedAt
       const priorSeen = lastSeen
+      const count = Number.isInteger(row[13]) && row[13] > 0 ? row[13] : (frameCount || 0) + 1
+      const delta = frameCount === undefined ? 1 : Math.max(0, count - frameCount)
+      frameCount = count
+      p.clock = ['polled', 'presented'].includes(row[12]) ? row[12] : 'sampled'
+      if (runClock !== 'polled' && p.clock !== 'sampled') runClock = p.clock
       lastPresentedAt = row[2]
       lastSeen = seen
       lastFrame = now
       if (firstFrame === undefined) {
         firstFrame = now
-        finishAt = now + settings.seconds * 1000
+        if (!catching) finishAt = now + settings.seconds * 1000
         if (walking) newStep(now)
         p.startup = ms(now - opened)
         if (startup === null) startup = p.startup
       }
       if (gap > 0 && (!worstGap || gap > worstGap[0])) worstGap = [gap, priorSeen]
-      steady(seen, gap)
+      steady(seen, gap, count)
+      const desired = walking ? walkTarget : settings.behind
+      const atTarget = inTarget(row[9], desired)
+      if (p.targetMs === null && atTarget) {
+        p.targetMs = ms(now - firstFrame)
+        if (catching && !walking) finishAt = now + settings.seconds * 1000
+      }
+      if (gapRestart !== undefined && p.gapRecovery === null && stamp?.at >= gapRestart && atTarget) {
+        p.gapRecovery = ms(seen - gapRestart)
+      }
+      const pixels = ['yes', 'black', 'error'].includes(row[16]) ? row[16] : 'unknown'
+      const pixelStamp = stamps.get(row[17])
+      const pixelMs = pixels === 'yes' && pixelStamp && offset !== undefined && Number.isFinite(row[18])
+        ? ms(row[18] + offset - pixelStamp.at) : null
+      if (p.pixels === 'unknown' && pixels !== 'unknown') { p.pixels = pixels; p.pixelMs = pixelMs }
       if (Number.isFinite(row[10])) p.jumpGap.push(row[10])
-      if (walking && step && p.steps.length === walkIndex && row[11] === walkIndex && seen >= step.at) {
-        step.shown++
-        if (seen - step.last > 100) step.freezes++
-        step.last = seen
-        if (Number.isFinite(row[9])) step.head.push(row[9])
-        if (stamp && offset !== undefined) step.end.push(seen - stamp.at)
+      if (walking && step && !step.saved && row[11] === walkIndex && seen >= step.at) {
+        if (Number.isFinite(row[9])) step.lastHead = row[9]
+        if (step.pixels === 'unknown' && pixels !== 'unknown') { step.pixels = pixels; step.pixelMs = pixelMs }
+        if (step.reached === undefined && atTarget) {
+          step.reached = step.last = seen
+          step.waitBase = row[14]
+          if (Number.isInteger(row[15])) step.dropBase = row[15]
+        } else if (step.reached !== undefined) {
+          step.shown += delta
+          if (seen - step.last > 100) step.freezes++
+          step.last = seen
+          if (Number.isFinite(row[9])) step.head.push(row[9])
+          if (stamp && offset !== undefined) step.end.push(seen - stamp.at)
+        }
+        step.waits = Math.max(step.waits || 0, row[14] || 0)
+        step.drops = Math.max(step.drops || 0, row[15] || 0)
       }
       if (!p.sent || seen < p.firstSent || seen > p.lastSent + frameMs) return
       // The flash period has its own physical clock reference.
       if (flashAt !== undefined && seen >= flashAt) return
-      p.shown++
+      p.shown += delta
       p.width = row[5]
       p.decodedHeight = row[6]
       p.minWidth = Math.min(p.minWidth || p.width, p.width)
@@ -261,7 +334,7 @@
     async function sample() {
       const now = performance.now()
       wire.send(control, ['clock', now])
-      if (walking && walkIndex) wire.send(control, ['target', walkIndex])
+      sendTarget()
       if (mse && previousSample && p.sent && flashAt === undefined) {
         p.kbps.push(8 * byteCount / (now - previousSample))
       }
@@ -321,6 +394,7 @@
         const sent = media.send(data, mediaId + 1, sequence, fragment, picture.idr ? init : null, profile)
         if (sent) {
           mediaId++
+          if (prefill && mediaId === fps) p.prefillMs = ms(performance.now() - opened)
           byteCount += picture.data.length
           codec = 'h264'
         }
@@ -332,23 +406,36 @@
     function draw(at) {
       if (finished) return
       if (at >= phaseEnd) return void finish('timeout')
-      if (at + 0.8 < nextPaint) { tick = requestAnimationFrame(paint); return }
-      nextPaint = Math.max(at, nextPaint + frameMs)
+      const bursting = prefill && id < fps
+      if (!bursting && at + 0.8 < nextPaint) { tick = requestAnimationFrame(paint); return }
+      if (!bursting) nextPaint = Math.max(at, nextPaint + frameMs)
       const elapsed = at - opened
       if (flashAt === undefined) {
         if (elapsed > (mse || startup === null ? 8000 : 4300) && lastFrame === undefined) return void finish('no-picture')
-        if (lastFrame !== undefined && at - lastFrame > 1350) return void finish('stall')
-        if (walking && step && at - step.at >= WALK_MS) {
-          const status = saveStep(at)
-          if (status !== 'smooth' || walkIndex === wire.walkTargets.length - 1) return void finish(status === 'smooth' ? 'ok' : 'slow')
-          walkIndex++
-          newStep(at)
+        if (walking && step && !step.saved) {
+          if (!hold && phaseEnd - at <= 5500 && p.steps.some(item => item.status === 'smooth')) finishStep(at, 'budget')
+          else if (at - Math.max(lastFrame, step.at) > 1350) finishStep(at, 'freeze')
+          else if (step.reached === undefined && at - step.at >= 3000) finishStep(at, 'lag')
+          else if (step.reached !== undefined && at - step.reached >= (hold ? 4000 : WALK_MS)) finishStep(at)
+          if (finished) return
+        } else if (lastFrame !== undefined && at - lastFrame > 1350) return void finish('stall')
+        if (!walking && catching && firstFrame !== undefined && finishAt === undefined && at - firstFrame > 4400) {
+          return void finish('slow')
         }
         if (!walking && finishAt !== undefined && at >= finishAt) {
           if (probe || !lastPart || flashes || p.shown < 15 || phaseEnd - at < FLASHES * FLASH_PERIOD + 1200) return void finish(p.shown ? 'ok' : 'no-picture')
           flashAt = at
         }
       }
+      if (settings.gap && gapUntil === undefined && p.targetMs !== null && at - firstFrame >= p.targetMs + 600) {
+        gapUntil = at + settings.gap
+      }
+      if (gapUntil !== undefined && at < gapUntil) { tick = requestAnimationFrame(paint); return }
+      if (bursting && (videoEncoder.encodeQueueSize >= 3 || data.bufferedAmount > 128000)) {
+        burstTimer = setTimeout(() => paint(performance.now()), 4)
+        return
+      }
+      const sceneTime = prefill ? Math.max(elapsed, id * frameMs) : elapsed
       if (flashAt !== undefined) {
         const elapsedFlash = at - flashAt
         const flash = Math.floor(elapsedFlash / FLASH_PERIOD)
@@ -360,8 +447,8 @@
           g.fillRect(width * 0.38, height * 0.38, width * 0.24, height * 0.24)
           if (flash !== lastFlash) { lastFlash = flash; flashes++; click() }
         }
-      } else if (lantern) drawLantern(elapsed, at)
-      else pattern(elapsed)
+      } else if (lantern) drawLantern(sceneTime, at)
+      else pattern(sceneTime)
       const sequence = ++id
       firstDraw ??= at
       lastDraw = at
@@ -383,11 +470,15 @@
         }
       }
       else if (videoEncoder.encodeQueueSize < 3 && data.readyState === 'open') {
+        wire.band(g, width, sequence)
+        if (gapUntil !== undefined && gapRestart === undefined) gapRestart = at
         const frame = new VideoFrame(canvas, { timestamp: Math.round((sequence - 1) * 1000000 / fps) })
-        try { videoEncoder.encode(frame, { keyFrame: recovery || sequence - lastKey >= fps * (walking ? 0.5 : 1) }) }
+        const keyInterval = settings.catch === 'jump' ? 0.25 : walking ? 0.5 : 1
+        try { videoEncoder.encode(frame, { keyFrame: recovery || sequence - lastKey >= fps * keyInterval }) }
         finally { frame.close() }
       }
-      tick = requestAnimationFrame(paint)
+      if (prefill && id < fps) burstTimer = setTimeout(() => paint(performance.now()), 0)
+      else tick = requestAnimationFrame(paint)
     }
 
     function paint(at) {
@@ -492,7 +583,7 @@
       for (const [index, settings] of config.parts.entries()) {
         if (performance.now() > endAt - 700) { error = 'timeout'; break }
         const later = config.parts.length - index - 1
-        const phaseEnd = endAt - later * 4100
+        const phaseEnd = endAt - (config.builtIn && later ? 11500 + (later - 1) * 6800 : later * 4100)
         const result = await trial(settings, index, config.probe, phaseEnd, later === 0)
         if (!result) { error = 'stage'; break }
         if (later && result.next) config.parts[index + 1] = result.next
@@ -503,7 +594,7 @@
       error, encoder, decoder, graphics, codec, startup, videoEncode, flashes, clicks,
       worstGap: worstGap ? ms(worstGap[0]) : null, worstAt: worstGap ? ms(worstGap[1] - runAt) : null,
       stageCores: navigator.hardwareConcurrency || 0, tvCores: identity ? identity[1] : 0,
-      clock: identity && identity[2] ? 'presented' : 'sampled',
+      clock: runClock,
       clockRtt: Number.isFinite(roundTrip) ? ms(roundTrip) : null, lantern: !!lantern,
     }).catch(() => {})
   }
