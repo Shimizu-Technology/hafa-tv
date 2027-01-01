@@ -84,6 +84,8 @@ test('every game says what it is played with and by how many, and has a picture'
   assert.equal('\n' + games.map(game => line({ id: game.id, ...factsOf(game, MAX_SEATS) }) + '\n').join(''), FACTS)
   const all = createGames({ modules })
   assert.deepEqual([defaultSettings(all, { hasCamera: true }).chosen, defaultSettings(all).chosen], ['mix', 'match'], 'where the remote begins, with a camera in the house and without')
+  const played = { bubbles: [1, 3], sumo: [5, 1], match: [1, 2] }
+  assert.deepEqual([true, false].map(hasCamera => defaultSettings(all, { hasCamera, played }).chosen), ['bubbles', 'sumo'], 'and after that at the last game')
   for (const { manifest: { id, icon }, files } of modules) assert.ok(files.phone.has(`/games/${id}/${icon}`) && files.tv.has(`/games/${id}/${icon}`), id)
 })
 

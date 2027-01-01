@@ -168,11 +168,11 @@ const putIn = (page, name) => page.until(`(() => { const node = ${chip(name)}; i
 const START = `document.querySelector('.before-start')`
 const begin = page => page.until(`(() => { if (${START} && !${START}.disabled) ${START}.click(); return !${START} })()`)
 
-test('another evening: the two of last time are in and playing with one press, and nobody was put in before it', { timeout: 120_000 }, async t => {
+test('another evening: OK on the game of last time and OK on Start, and the two of last time play. Nobody was put in before that', { timeout: 120_000 }, async t => {
   const stateDir = mkdtempSync(join(tmpdir(), 'hafa-people-'))
   t.after(() => rmSync(stateDir, { recursive: true, force: true }))
   const people = NAMES.map(([name, little = false], n) => ({ person: `h${n}`, name, avatar: DEFAULT_AVATARS[n], colorSlot: n, little }))
-  writeFileSync(join(stateDir, 'people.json'), JSON.stringify({ v: 1, people, tonight: { at: 1, in: ['h1', 'h2'] }, last: ['h1', 'h2'] }))
+  writeFileSync(join(stateDir, 'people.json'), JSON.stringify({ v: 1, people, tonight: { at: 1, in: ['h1', 'h2'] }, last: ['h1', 'h2'], played: { bat: [5, 1], bubbles: [1, 2] } }))
   const room = await openRoom(t, { model: PAIR, config: { stateDir } })
   if (!room) return
   const { tv, state, press } = room
@@ -180,7 +180,8 @@ test('another evening: the two of last time are in and playing with one press, a
   await room.addCamera()
   await tv.until(`document.querySelectorAll('.tv-wall-tile').length >= 12`)
   await pause(GUARD)
-  await room.walkTo('bubbles')
+  assert.equal(await room.ring(), 'game:bubbles')
+  assert.ok(await tv.run(says('Again?')))
   await press('Enter')
   await room.at('before')
   await tv.until(startSays('Start with Lani and Tano'))

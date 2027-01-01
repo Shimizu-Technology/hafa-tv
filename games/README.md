@@ -54,7 +54,7 @@ More, apart from the state, so a control server from before them never meets a f
 | | |
 |---|---|
 | `POST /pass`: `room`, `holder`, `home`, `runs` | `{ pass }`: a way into this room for one phone, once and not for long (`passes.mjs`). `holder` is the control server's word for that phone, or `null` for a guest. `home` is where its way back goes. `runs`: it may run games, so it's the one that chooses |
-| `GET /shelf` | `{ games: [{ id, uses, count, plays, alone, picture }] }`: what the shelf says about each game, in the order of the shelf (`factsOf()` in `shelf.mjs`). `picture` is a mark of its `icon.svg` that changes when the picture does, `null` for the two older games. At most 16 KiB, enough for 64 games |
+| `GET /shelf` | `{ games: [{ id, uses, count, plays, alone, goal, picture, again? }] }`: what the shelf says about each game, in the order of the shelf (`factsOf()` in `shelf.mjs`). `again` is true for what this house plays. `picture` is a mark of its `icon.svg` that changes when the picture does, `null` for the two older games. At most 16 KiB, enough for 64 games |
 | `GET /picture/<game id>` | `{ svg }`: that `icon.svg`, at most 128 KiB. 400 for a game without one |
 | `GET /far` | How an evening with players far away stands, without its link: `phase`, `msLeft`, `names`, `hasLink`, `linkNo`, `noLinkMs`, `doorIsFull`, `knocks`, `guests`, `ended`. Only `{ phase: 'off' }` without `HAFA_GAMES_FAR` |
 | `POST /far/open`: `names`, `/far/close`, `/far/new-link`, `/far/names`: `show`, `/far/let-in`: `id`, `/far/remove`: `id` | The same, afterwards. 409 with `not-set-up`, `already`, `no-line`, `unknown`, `full` or `not-now`. Only the control server knows who may do it |
@@ -114,6 +114,9 @@ Who plays is a person and not a phone (`who.mjs`). The house keeps up to 12 of t
 - **In or out tonight** is one press on the TV, on the phone that chooses, or on the family's page. After four hours without a change nobody is in, and whoever played last is offered first. A guest is one press and has no name.
 - **A phone** is somebody's, or nobody's. Nobody's phone is a remote: it chooses, starts and can be the camera, and doesn't play. A phone asks whose it is when it comes in.
 - **The screen before a game** is the same on the TV (`screen/before.js`) and the phones (`public/who.js`): what it is, who plays and in which order, at most two choices, the camera, and Start. A game on the phones asks there for the phones that are missing, and Start leaves out whoever has none, and says so: "Start without Tano". A game with fewer places than there are people says there who watches. When a game is started from the family's page, the how-to is shown instead.
+- **Around a game the TV looks like the evening by the sea:** before it, the wall, the join screen and the results have `data-warm` on the stage (`dress()` in `screen/screen.js`). Their looks are in `screen/wall.css` and the sheets beside it, and never in a game's own.
+- **Tonight's medals** (`won` in `people.json`): who came first and how often this evening, under the results on the TV. None for playing alone or when everybody did the same. They go with the evening, never leave the house, and can be turned off in the list on the family's page.
+- **What this house plays** (`played` in `people.json`) is which games were started and how often, and nothing about who or when.
 - **The TV signs a place and never a name**: `In h3`, `Out h3`, `Guest`, `Open <game>`, `Close game`.
 
 | Control socket | |
@@ -122,6 +125,7 @@ Who plays is a person and not a phone (`who.mjs`). The house keeps up to 12 of t
 | `POST /people/in`, `/out` | `{ person }` |
 | `POST /people/guest` | `{}` |
 | `POST /people/add`, `/change`, `/remove` | `{ name, little }`, `{ person, … }`, `{ person }` |
+| `POST /people/medals` | `{ on }` |
 
 How a game uses them: "Who plays, and taking turns" in [modules/README.md](modules/README.md).
 
@@ -154,7 +158,7 @@ The TV holds one large picture at a time, with up to two seconds of images durin
 
 Three screens can choose a game, change its settings and start it. They follow the same rules, the last one wins, and every page is sent the result.
 
-All three show the same list: "Move: uses the camera", then "Phones: no camera", each by who it's for and then by `order`. On every card is how many really play, from `game.json` (`factsOf()` in `shelf.mjs`). One row of filters shows less of it: All, Camera, Phones, Just me, Little kids, Teens and adults. A filter is each screen's own, stays while the page is open, and isn't there without a game. On the TV, Up leads to them, OK shows those games, and Down goes to the first one. It also stays when somebody chooses a game it hides, and after a game: Play names the chosen one, and the ring stays where it was, or goes to the first game shown. A card always says how many play. Photos or words that are missing stand below that; for too few players the card is only grey.
+All three show the same list: "Again?", the up to four games this house plays, the last one first and then the most played (`againOf()`), then "Move: uses the camera" and "Phones: no camera", each by who it's for and then by `order`. No game is there twice. On every card is what one does (`goal`), and how many really play, both from `game.json` (`factsOf()` in `shelf.mjs`). One row of filters shows less of it: All, Camera, Phones, Kids. A filter is each screen's own, stays while the page is open, and isn't there without a game. On the TV, Up leads to them, OK shows those games, and Down goes to the first one. It also stays when somebody chooses a game it hides, and after a game: Play names the chosen one, and the ring stays where it was, or goes to the first game shown. A card always says how many play. Photos or words that are missing stand below that; for too few players the card is only grey.
 
 Until somebody chooses, a house with the camera's files has the first game of the shelf chosen, Party Mix. One without has Picture Match-Up.
 
