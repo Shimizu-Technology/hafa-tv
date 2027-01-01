@@ -141,11 +141,13 @@ export class Signs {
 
     // In the middle, over the far end of the road: one word at a time, the most urgent first.
     const arch = !out && !still && view.runnerData?.[9].some(row => row[7] && row[7] - time <= 1500 && row[7] - time > -240) && hud.charge >= 2 && !hud.armed
-    const counting = !out && (time < 0 || time < 420), hit = at - actor.verdictAt, brush = at - actor.brush, stage = frame.place, named = time - STARTS[stage]
+    const back = !out && still && frame.waitCount > 0 ? frame.waitCount : 0 // The camera has them again: three, two, one, and the run goes on.
+    if (back !== one.back) { one.back = back; mark('back') }
+    const counting = !out && (back || time < 420), hit = at - actor.verdictAt, brush = at - actor.brush, stage = frame.place, named = time - STARTS[stage]
     let tip = !out && !still && !counting && !arch ? hud.lesson : ''
     let word = null, age = 0
     if (out) word = null
-    else if (still) word = ['Hold your spot', 'plain']
+    else if (still) word = back ? null : [frame.waitCount < 0 ? 'Step back in' : 'Hold your spot', 'plain']
     else if (arch || counting) word = null
     else if (hit < 700 && actor.effect === 4) { word = ['Shield!', 'gold']; age = hit / 1000 }
     else if (hit < 700 && actor.effect === 2) { word = ['Ouch!', 'coral']; age = hit / 1000 }
@@ -167,9 +169,9 @@ export class Signs {
     } else one.word.hide()
     if (arch) { one.arms.paint('arms', (g, w) => { plate(g, 10, 12, w - 20, 186, 60); armsUp(g, 130, 122, 78); letters(g, 'Both hands up!', 250, 132, 78, { edge: 0.10, most: 600 }) }); one.arms.put(mid, people > 1 ? 330 : 250, { size: Math.min(1, (wide - 60) / 900) * (this.steady ? 1 : 1 + 0.03 * Math.sin(clock * 11)) }) } else one.arms.hide()
     if (counting) {
-      const left2 = Math.ceil(-time / 1000), text = time < 0 ? String(left2) : 'Go!', t = time < 0 ? 1 - (-time / 1000 % 1 || 1) : time / 1000
-      one.big.paint(text, (g, w) => letters(g, text, w / 2, 330, 330, { align: 'center', edge: 0.13, low: time < 0 ? '#ffc24b' : '#ff9a2e' }))
-      one.big.put(mid, 330, { size: k * (this.steady ? 1 : 0.7 + 0.3 * spring(t * 2)), alpha: time < 0 ? 1 - smooth(0.82, 1, t) : 1 - smooth(0.25, 0.42, t) })
+      const down = back || time < 0, text = down ? String(back || Math.ceil(-time / 1000)) : 'Go!', t = back ? Math.min(since('back'), 0.8) : time < 0 ? 1 - (-time / 1000 % 1 || 1) : time / 1000
+      one.big.paint(text, (g, w) => letters(g, text, w / 2, 330, 330, { align: 'center', edge: 0.13, low: down ? '#ffc24b' : '#ff9a2e' }))
+      one.big.put(mid, 330, { size: k * (this.steady ? 1 : 0.7 + 0.3 * spring(t * 2)), alpha: down ? 1 - smooth(0.82, 1, t) : 1 - smooth(0.25, 0.42, t) })
     } else one.big.hide()
     if (tip) { if (one.lesson.paint(tip, (g, w) => { g.font = `900 60px ${FONT}`; const long = Math.min(w - 10, g.measureText(tip).width + 100); plate(g, (w - long) / 2, 12, long, 96); letters(g, tip, w / 2, 82, 60, { align: 'center', edge: 0.08, low: '#fff3d2', most: w - 110 }) })) mark('tip'); one.lesson.put(mid, people > 1 ? 292 : 176, { size: Math.min(1, (wide - 40) / 1000) * this.jump(since('tip'), 0.1) }) } else { one.lesson.hide(); one.lesson.key = null }
     this.card(one, index, view, { frame, people, panel, clock, left, wide, sad, lead })
@@ -188,7 +190,7 @@ export class Signs {
     const line = result.delivered ? `Next: ${count(goal)}` : `${count(Math.max(1, next - result.distance))} m to the ${next === 445 ? 'storm' : 'tower'}`
     one.card.paint(JSON.stringify([result, best, line, people]), (g, w) => {
       plate(g, 8, 8, w - 16, 800, 54, 'rgba(37,22,58,.90)'); g.strokeStyle = index ? TEAL : GOLD; g.lineWidth = 7; g.beginPath(); g.roundRect(20, 20, w - 40, 776, 44); g.stroke()
-      letters(g, result.delivered ? 'Lantern delivered!' : 'Good run!', w / 2, 116, 78, { align: 'center', edge: 0.08, low: '#ffc24b', most: w - 110 })
+      letters(g, result.delivered ? 'Lantern delivered!' : result.left ? 'Run ended' : 'Good run!', w / 2, 116, 78, { align: 'center', edge: 0.08, low: '#ffc24b', most: w - 110 })
       letters(g, 'points', w / 2, 508, 50, { align: 'center', edge: 0.06, low: '#ffe7b8' })
       flame(g, 104, 590, 34); letters(g, `${result.streak} in a row`, 152, 610, 54, { edge: 0.06, low: '#fff3d2', most: 262 }); star(g, 478, 592, 34, true); letters(g, `${result.sparks || 0} ${result.sparks === 1 ? 'spark' : 'sparks'}`, 526, 610, 54, { edge: 0.06, low: '#fff3d2', most: 180 })
       g.fillStyle = 'rgba(255,243,210,.22)'; g.fillRect(90, 650, w - 180, 4)
