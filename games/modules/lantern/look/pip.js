@@ -241,7 +241,7 @@ export class Pip {
 
   step(now, dt, show) {
     const s = this.s, last = this.last
-    if (this.mood !== now.mood) { this.mood = now.mood; this.moodAt = 0 }
+    if (this.mood !== now.mood) { this.from = this.mood; this.mood = now.mood; this.moodAt = 0 }
     this.time += dt; this.moodAt += dt
     const vx = clamp((now.x - last.x) / dt, -14, 14), vy = clamp((now.hop - last.hop) / dt, -14, 14)
     last.ax = (vx - last.vx) / dt; last.vx = mix(last.vx, vx, 1 - Math.exp(-dt * 60)); last.vy = mix(last.vy, vy, 1 - Math.exp(-dt * 70))
@@ -256,6 +256,8 @@ export class Pip {
     const still = now.mood === 'ready' ? idling(this.time + this.which * 5.1) : null
     const dance = now.mood === 'delivered' ? dancing(this.moodAt) : null
     blend(pose, active || !still ? go : still, 1)
+    if (still && now.crouch > 0) blend(pose, CROUCH, now.crouch) // On your marks.
+    if (active && this.from === 'ready' && this.moodAt < 0.2) blend(pose, CROUCH, 1 - smooth(0, 0.2, this.moodAt))
     if (still && now.hello < 2.2) { // Greeted for two seconds, then it waits on.
       const on = smooth(0, 0.16, now.hello) * (1 - smooth(1.65, 2.2, now.hello)), beat = Math.sin(now.hello * 15)
       blend(pose, HELLO, on); pose.foreL[0] += 0.50 * beat * on; pose.head[2] += 0.05 * beat * on; pose.tail[1] += 0.7 * beat * on

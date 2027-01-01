@@ -107,6 +107,8 @@ export function create(host, options = {}) {
     if (first) { first = false; stats.loadMs = Math.round(performance.now() - began) }
   }
 
+  // How far along the pier its lanterns are lit: a few more with every count, and at "Go!" the light runs on ahead of Pip and is gone round the bend.
+  const kindled = t => t < 0 ? 5 + 3.5 * Math.max(0, t + 3) : 16 + 62 * t + 46 * t * t
   const isRunning = (frame, runner) => !frame.ended && !frame.title && runner.out === null
   function step(view, seat, frame, dt) {
     const runner = runners[seat], { pip, place } = runner, { pose } = view, here = view.distance; bits.who = seat + 1
@@ -135,8 +137,9 @@ export function create(host, options = {}) {
     // What was touched last. Until the camera's word Pip leans against it; then it breaks or flies aside, and Pip is thrown back or only stumbles.
     const touch = view.obstacles.reduce((last, one) => one.touch && (!last || one.touch.age < last.age) ? one.touch : last, null), settled = touch?.answered ? touch : null
     const hello = one => clock - (one.hello ?? -99), hops = one => frame.title && hello(one) < 0.42 ? 0.30 * Math.sin(Math.PI * hello(one) / 0.42) : 0
-    pip.update({ x: stands, deck: pose.deck, hop: pose.hop + hops(runner), hello: hello(runner), speed: mood === 'run' ? Math.max(4, runner.speed) : 0, tuck: clamp(pose.dip / 0.29), knock: settled ? settled.after : 9e3, hurt: settled?.answered === 2 ? settled.after : 9e3, brace: Boolean(touch && !touch.answered), still: options.steady, arms: arms && mood === 'run', mood, bright, facing: frame.title ? -0.30 : undefined, face: options.face ?? (ember > 0.3 ? 'wonder' : undefined) }, dt)
-    if (fresh && mood !== 'run') { pip.snapLook = true; pip.update({ x: stands, deck: pose.deck, hop: 0, speed: 0, tuck: 0, knock: 9e3, mood, bright, facing: frame.title ? -0.30 : undefined }, 1 / 60) }
+    const waits = mood === 'run' && frame.clock < 0, looks = { mood: waits ? 'ready' : mood, look: waits ? Math.PI : undefined, crouch: waits ? smooth(-0.75, -0.25, frame.clock / 1000) : 0 } // Until "Go!" Pip stands on the mark, looks up the pier, and crouches on "one".
+    pip.update({ x: stands, deck: pose.deck, hop: pose.hop + hops(runner), hello: hello(runner), speed: mood === 'run' && !waits ? Math.max(4, runner.speed) : 0, tuck: clamp(pose.dip / 0.29), knock: settled ? settled.after : 9e3, hurt: settled?.answered === 2 ? settled.after : 9e3, brace: Boolean(touch && !touch.answered), still: options.steady, arms: arms && mood === 'run', ...looks, bright, facing: frame.title ? -0.30 : undefined, face: options.face ?? (ember > 0.3 ? 'wonder' : undefined) }, dt)
+    if (fresh && (waits || mood !== 'run')) { pip.snapLook = true; pip.update({ x: stands, deck: pose.deck, hop: 0, speed: 0, tuck: 0, knock: 9e3, ...looks, bright, facing: frame.title ? -0.30 : undefined }, 1 / 60) }
     if (frame.title) { // Before the run both of them stand there, when two are playing.
       const two = (panel.people ?? 1) > 1, other = runners[1]
       if (two) { other.pip.blow = 0; other.pip.update({ x: pose.x + 1.55, deck: 0, hop: hops(other), hello: hello(other), still: options.steady, speed: 0, tuck: 0, knock: 9e3, mood, bright, facing: -0.42 }, dt) }
@@ -157,6 +160,12 @@ export function create(host, options = {}) {
     runner.beat = beat
     const wash = struck.wash, inSea = mood === 'run' && pose.hop < 0.1 && pose.x > struck.edge && wash > 0.2
     if (inSea && bits.random() < dt * 40) bits.add({ kind: KIND.spray, p: [runner.origin.x + pose.x + bits.random.between(-0.3, 0.3), runner.origin.y + 0.08, runner.origin.z + 0.1], v: [bits.random.between(-2, 2), bits.random.between(1.5, 3.6), bits.random.between(-3, 1)], fall: 9, life: 0.5, size: bits.random.between(0.07, 0.19), drag: 0.5, tint: [0.72, 0.90, 0.88] })
+    if (mood === 'run' && runner.before < 0 && frame.clock >= 0 && frame.clock < 200 && !options.steady) { // Off they go: the lantern goes up, and its light runs down the pier.
+      runner.flash = clock; runner.arms = clock + 0.42
+      bits.sparkle(runner.origin.x + pose.x, runner.origin.y + 1.8, runner.origin.z, 14, null, undefined, seat + 1)
+      for (const k of [0, 1]) bits.add({ kind: KIND.ring, rides: seat + 1, p: [runner.origin.x + pose.x, runner.origin.y + 0.10 + k * 0.05, runner.origin.z], life: 0.5 + k * 0.16, size: 0.6, grow: 5, tint: [1.6, 0.95, 0.36], drag: 0 })
+    }
+    runner.before = frame.clock
     const age = clock - (runner.flash ?? -9), halo = light.uWave.value[seat], on = age < 1.1
     runner.glow = on ? (1 - age / 1.1) ** 1.3 * 0.85 : 0
     if (on) halo.set(runner.origin.x + pose.x, runner.origin.y + 1, runner.origin.z, 0.4 + age * 26)
@@ -201,7 +210,7 @@ export function create(host, options = {}) {
     for (const mesh of chunks) if (mesh.material !== boards) mesh.material = mesh.userData.from < here - 3 && mesh.userData.from + 33 > here - 9 ? nearWood : wood // What comes near the eye dissolves; only the pieces around it pay for that.
     for (const mesh of chunks) if (mesh.userData.whole && mesh.userData.far < 150) mesh.userData.from < here + (people > 1 ? 22 : 45) ? mesh.layers.enable(1) : mesh.layers.disable(1) // In the wood only what is near is seen in the water.
     far.move(clock, here)
-    light.uKindle.value.x = here + (frame.ended ? 60 : 27); finish.show(seat, runner.out === null ? since : clock - runner.out, frame.delivered && runner.out === null, v.copy(pip.lampAt).add(at), plaza, frame.delivered ? since : null)
+    light.uKindle.value.x = frame.title ? 1e4 : here < 400 ? kindled(frame.clock / 1000) : here + (frame.ended ? 60 : 27); finish.show(seat, runner.out === null ? since : clock - runner.out, frame.delivered && runner.out === null, v.copy(pip.lampAt).add(at), plaza, frame.delivered ? since : null)
     spots.show(frame.title ? 1 + Number(runners[1].waits) : 0, flag, at, here, clock, view.pose.x, runners.map(one => clock - (one.hello ?? -99)))
     const obstacles = sad > 0 ? view.obstacles.map(one => one.z < 0.3 && one.z > -4.5 && !one.touch ? { ...one, y: one.y - 5 * sad } : one) : view.obstacles
     things.stays = runner.out !== null && runner.out !== undefined
@@ -251,17 +260,18 @@ export function create(host, options = {}) {
     for (const one of hide) one.visible = false
   }
 
+  // Somebody has stepped into the ring of this seat: Pip hops and waves, and the ring lights up. It happens when `present` of view(), one true or false for each seat, turns to true while they look for their places.
+  function greet(seat = 0) { const runner = runners[seat]; if (!runner || options.steady) return; runner.hello = clock; const o = runner.origin ?? origin; bits.who = 0; bits.sparkle(o.x + (runner.pip.last?.x ?? 0), o.y + 0.5, o.z + 0.2, 16, null, seat ? [0.6, 1.9, 1.6] : [2.2, 1.5, 0.6]) }
+
   const api = {
     isReady: () => valid,
     // While the players look for their places the title stands there with another word.
     view(next) {
       finding = next.step === 'meet' || next.step === 'camera'; panel = next
-      if (finding || next.step === 'ready') { (next.present ?? []).forEach((here, seat) => { if (here && !there[seat]) api.greet(seat); there[seat] = here }) } else there.fill(false)
+      if (finding || next.step === 'ready') { (next.present ?? []).forEach((here, seat) => { if (here && !there[seat]) greet(seat); there[seat] = here }) } else there.fill(false)
       if (next.step !== 'rest') flag = next.bestDistance > 0 ? next.bestDistance : null // A new best only moves the flag for the next run.
       play.view(finding ? { ...next, step: 'ready' } : next); mount.hidden = !valid || !(finding || ['ready', 'play', 'rest'].includes(next.step))
     },
-    // Somebody has stepped into the ring of this seat (0 or 1): Pip hops and waves, and the ring lights up. The same happens when `present` of view() turns from false to true for a seat.
-    greet(seat = 0) { const runner = runners[seat]; if (!runner || options.steady) return; runner.hello = clock; const o = runner.origin ?? origin; bits.who = 0; bits.sparkle(o.x + (runner.pip.last?.x ?? 0), o.y + 0.5, o.z + 0.2, 16, null, seat ? [0.6, 1.9, 1.6] : [2.2, 1.5, 0.6]) },
     intent: (codes, at, ages) => play.intent(codes, at, ages),
     draw,
     metrics: () => ({ ...play.metrics(), tier: 3, batch: [stats.calls, stats.triangles], look: { ...stats, memory: { ...gl.info.memory }, programs: gl.info.programs?.length } }),
@@ -274,7 +284,7 @@ export function create(host, options = {}) {
       for (const one of [wood, nearWood, boards, grain, body, ...runners.map(one => one.pip.mesh.material)]) one.dispose()
       sun.dispose(); picture.close(); mount.remove(); void panel
     },
-    stage: { scene, camera, picture, canvas, runners, sea, far, sun, sky, things, wave, weather, chunks, skip: false },
+    stage: { scene, camera, picture, canvas, runners, sea, far, sun, sky, things, wave, weather, chunks, skip: false, greet },
   }
   return api
 }
