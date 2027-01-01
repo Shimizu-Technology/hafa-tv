@@ -27,7 +27,8 @@ export function pilot(profile, seed) {
       const stage = clock < 14_000 ? 0 : clock < 34_000 ? 1 : 2
       const errors = profile.miss[stage]
       const skip = random() < errors
-      const time = (random() * 2 - 1) * profile.jitter
+      const tired = stage === 2 ? Math.min(1, (clock - 34_000) / 20_000) : 0
+      const time = (random() * 2 - 1) * profile.jitter + tired * profile.delay * 0.2
       const possible = [target, middle, 0, 2].filter(lane => Math.abs(lane - target) <= 1 && row.lanes[lane] === open)
       const chooseReward = row.reward >= 0 && random() < profile.greed && Math.abs(row.reward - target) <= 1
       const lane = skip ? target : chooseReward ? row.reward : possible[0] ?? target

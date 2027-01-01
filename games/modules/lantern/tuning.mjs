@@ -1,5 +1,11 @@
 // Milliseconds, except percent-of-torso pose thresholds and the speed curve in m/s.
 export const RUN_MS = 60_000
+export const RETRY = { cameraMs: 650, thumbMs: 650, countdownMs: 1_500, holdMs: 700, neutral: true }
+export const SWIPE_DISTANCE = 24
+export const THUMB_DUCK_MS = 425
+export const THUMB_FLARE_MS = 510
+export const INTENT_REPEAT_MS = 120
+export const THUMB_THRESHOLD = 42
 export const STAGES = [0, 16_000, 34_000, 52_000]
 export const SPEED = [6, 7.5, 9, 10.5]
 
@@ -15,6 +21,11 @@ export const PIPS = 3
 export const HIT_IMMUNE_MS = 1_000
 export const MAX_AGE_MS = 250
 export const LOOK_GAP_MS = 195
+export const LOOK_MEMORY_MS = 1_400
+export const LOST_MS = 1_200
+export const FRAME_TAIL_MS = 840
+export const JUDGE_TAIL_MS = 1_100
+export const EARLIEST_CLEAR_MS = 100
 export const LOW_RATE_GAP_MS = 112
 export const LOW_RATE_LOOKS = 8
 export const SAMPLE_MS = 20
@@ -33,6 +44,9 @@ export const SIDE_IN = 28
 export const SIDE_OUT = 18
 export const BRUSH_MS = 420
 export const ARM_ARCH_MS = 1_350
+export const ARCH_OFFSET_MS = 600
+export const ARCH_EARLY_MS = 180
+export const ARCH_LATE_MS = 260
 export const SPARKS_PER_FLARE = 2
 export const POINTS = { clear: 100, lights: 30, spark: 40, brush: 20, flare: 50 }
 export const LANE = { left: 0, middle: 1, right: 2 }

@@ -1,0 +1,31 @@
+.game-lantern .body-pad {
+  display: grid;
+  grid-template-rows: 1fr auto;
+  place-items: center;
+  gap: 12px;
+  padding: 16px;
+  touch-action: none;
+}
+
+.game-lantern .lantern-swipe {
+  color: white;
+  text-align: center;
+}
+
+@media (pointer: coarse) {
+  .game-lantern .lantern-swipe {
+    visibility: hidden;
+  }
+}
+
+.game-lantern .lantern-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+}
+
+.game-lantern .lantern-actions button {
+  min-width: 44px;
+  min-height: 44px;
+}

@@ -215,7 +215,7 @@
     const whole = value => Math.round(Math.max(-1, Math.min(1, value)) * 100)
 
     return {
-      steer: (toX, toY) => change(whole(toX), whole(toY), false),
+      steer: (toX, toY, atOnce = false) => change(whole(toX), whole(toY), atOnce),
       lift: () => change(null, null, true),
       press(on, again = false) {
         if (down === on && !(on && again)) return

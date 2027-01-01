@@ -1,4 +1,4 @@
-import { ARM_ARCH_MS, LAST_GATE_MS, LANE, MOVE, PACE, RUN_MS, SPEED, STAGES, TIERS } from './tuning.mjs'
+import { ARCH_OFFSET_MS, ARM_ARCH_MS, LAST_GATE_MS, LANE, MOVE, PACE, RUN_MS, SPEED, STAGES, TIERS } from './tuning.mjs'
 
 const { open, block, jump, duck } = MOVE
 const { left, middle, right } = LANE
@@ -37,7 +37,9 @@ const PIECES = [
   [crate, boom, tempting],
 ]
 const WAVE = [shelter, boom, rail, channel, crate, boom]
+const FAST_WAVE = [channel, boom, rail, crate, boom, channel, rail, crate]
 const FINISH = [channel, tempting, boom]
+const FAST_FINISH = [channel, crate, channel, rail]
 
 function reflect(row) {
   return { ...row, lanes: [...row.lanes].reverse(), reward: FLIP[row.reward] ?? -1 }
@@ -81,7 +83,8 @@ export function course(seed, tier, chapter, fixed = false) {
   const pick = randomFor((fixed ? FIXED : seed) + (chapter + 1) * 237_101)
   const times = timesOf(tier, chapter)
   const rows = []
-  const pool = chapter === 0 ? OPENING : chapter === 2 ? [...WAVE] : chapter === 3 ? FINISH : null
+  const fast = tier === 'fast'
+  const pool = [OPENING, null, fast ? FAST_WAVE : WAVE, fast ? FAST_FINISH : FINISH][chapter]
   let piece = [], mirror = false
   for (const [index, at] of times.entries()) {
     if (index >= 3 && index % 3 === 0 && chapter === 1) mirror = pick() < 0.5
@@ -89,7 +92,7 @@ export function course(seed, tier, chapter, fixed = false) {
     const template = pool ? pool[index % pool.length] : piece.shift()
     const changeSide = chapter === 1 ? mirror : chapter > 0 && index >= 3 && pick() < 0.5
     const row = changeSide ? reflect(template) : template
-    const archAt = (row.arch || chapter >= 1 && index === 2) && index > 1 && times[index + 1] - at >= ARM_ARCH_MS ? at + 600 : 0
+    const archAt = (row.arch || chapter >= 1 && index === 2) && index > 1 && times[index + 1] - at >= ARM_ARCH_MS ? at + ARCH_OFFSET_MS : 0
     rows.push({ ...row, archAt, id: chapter * 100 + index + 1, at })
   }
   return rows

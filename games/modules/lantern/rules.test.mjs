@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { STEP_MS } from '../../live/world.mjs'
+import { openRound, STEP_MS } from '../../live/world.mjs'
 import { startTable } from '../../table.mjs'
 import { newCamera, openCamera, playBodyRound, PEOPLE } from '../../test-body.mjs'
 import { loadModule, MODULES_DIR } from '../../modules.mjs'
@@ -130,4 +130,24 @@ test('at low capture rate other valid motions still judge, with visible slow mod
   const { round, results: [one] } = race({ profile: 'exact', every: 5 })
   assert.equal(show(round)[2][0][8], 1)
   assert.ok(one.cleared >= 14, one.cleared)
+})
+
+test('camera intent is seat-scoped, uses fresh evidence, and leaves the judgement frame alone', async () => {
+  const table = await startTable({ folder, players: 2, options: { people: 'two' } })
+  openCamera(table)
+  const pose = newCamera({ count: 2, age: 125 })
+  playBodyRound(table, { a: PEOPLE.stand, b: PEOPLE.stand, camera: pose })
+  const { stageNumber } = table.room.getState()
+  const clock = openRound(table.room.getState(), 0)
+  const seen = { button: 0, more: pose({}, {}), moreMs: 0 }
+  for (let i = 0; i < 92; i++) clock.step({ p1: seen })
+  const base = clock.frame(0)
+  const ask = { ...seen, x: 1, y: 4 }
+  assert.equal(clock.intent('p2', ask, 5_000), null)
+  assert.deepEqual(JSON.parse(clock.intent('p1', ask, 5_000)), { r: stageNumber, t: 92, i: [1, 4] })
+  assert.equal(clock.intent('p1', ask, 5_010), null)
+  assert.deepEqual(JSON.parse(clock.intent('p1', { ...ask, more: pose({}, null) }, 5_200)).i, [1, 0])
+  assert.deepEqual(clock.frame(0), base)
+  const late = newCamera({ count: 2, age: 500 })
+  assert.equal(clock.intent('p1', { ...ask, more: late({}, {}) }, 6_000), null)
 })

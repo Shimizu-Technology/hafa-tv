@@ -1,6 +1,7 @@
-import { bodyGame } from '../../body/body.mjs'
+import { INTENT } from '../../camera/intent.mjs'
+import { bodyGame, readMore, STOPS } from '../../body/body.mjs'
 import { begin, isDone, play, result, show } from './run.mjs'
-import { RUN_MS } from './tuning.mjs'
+import { INTENT_REPEAT_MS, MAX_AGE_MS, RETRY, RUN_MS, SWIPE_DISTANCE, THUMB_DUCK_MS, THUMB_FLARE_MS, THUMB_THRESHOLD } from './tuning.mjs'
 
 // All play modes use the same participant slots. The camera device owns neither one.
 export function participants(options) {
@@ -8,7 +9,19 @@ export function participants(options) {
 }
 
 const game = bodyGame({
-  sit: false, seconds: RUN_MS / 1000, unit: ['point', 'points'], begin, play, show, isDone, result,
+  sit: false, seconds: RUN_MS / 1000, unit: ['point', 'points'], thumb: true, retry: RETRY, begin,
+  play(round, places, time) {
+    const input = round.thumb
+    if (input) {
+      const [place] = places
+      Object.assign(place, {
+        thumb: true, jumped: place.jumped && input.y >= -THUMB_THRESHOLD / 100,
+        left: input.y <= -THUMB_THRESHOLD / 100 ? 100 : 0, right: input.y <= -THUMB_THRESHOLD / 100 ? 100 : 0,
+      })
+    }
+    play(round, places, time)
+  },
+  show, isDone, result,
   lastRound: () => false,
   line(results) {
     const { runners } = results.at(-1)
@@ -17,7 +30,47 @@ const game = bodyGame({
   tv(state) { return { pace: state.options.pace, fixed: state.options.course === 'fixed' } },
 })
 
-export const { body, actions, deadline, act, seat, skip, tv, phone, finished, world, step, scene, frame, over } = game
+export const { body, actions, deadline, act, seat, skip, tv, finished, world, scene, frame, over } = game
+
+export function phone(state, context) {
+  const view = game.phone(state, context)
+  if (view.body.role === 'camera') view.body.intent = true
+  if (view.body.role === 'thumb') view.controls = { distance: SWIPE_DISTANCE, duck: THUMB_DUCK_MS, flare: THUMB_FLARE_MS }
+  return view
+}
+
+export function step(world, inputs, random, state) {
+  if (world.kind === 'play' && world.crowd.by === 'thumb') world.round.thumb = inputs[world.who] ?? null
+  return game.step(world, inputs, random, state)
+}
+
+// A preview changes no lane, pose, health, or score. Never preview a benched or unseen body.
+export function intent(world, id, input, now) {
+  if (world.kind !== 'play' || world.who !== id || world.clock < 0 || world.end !== null) return null
+  if (world.crowd.by === 'thumb') {
+    const last = world.lastThumb ?? { x: 0, y: 0, button: 0 }
+    const x = input.x ?? 0, y = input.y ?? 0
+    const pressed = input.button > last.button
+    world.lastThumb = { x, y, button: input.button }
+    const code = y < -THUMB_THRESHOLD && last.y >= -THUMB_THRESHOLD ? INTENT.arms
+      : pressed && y >= -THUMB_THRESHOLD ? INTENT.jump
+      : y > THUMB_THRESHOLD && last.y <= THUMB_THRESHOLD ? INTENT.duck
+      : x !== last.x ? (x < last.x ? INTENT.left : INTENT.right) : INTENT.none
+    return world.round.runners[0].endedAt === null ? [code, 0] : null
+  }
+  const more = readMore(input.more)
+  if (!more || more.age > MAX_AGE_MS) return null
+  world.previews ??= [{ at: -Infinity, code: 0 }, { at: -Infinity, code: 0 }]
+  return [input.x, input.y].map((code, i) => {
+    const runner = world.round.runners[i]
+    if (!runner || runner.endedAt !== null || STOPS.includes(more.both[i].sign) ||
+        !Number.isInteger(code) || code < INTENT.left || code > INTENT.arms) return INTENT.none
+    const last = world.previews[i]
+    if (last.code === code && now - last.at < INTENT_REPEAT_MS) return INTENT.none
+    Object.assign(last, { at: now, code })
+    return code
+  })
+}
 
 export function start(context) {
   const opening = game.start(context)

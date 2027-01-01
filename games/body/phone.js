@@ -23,6 +23,7 @@ export function bodyPhone({ hello, cheer, thumb: pad = null }) {
   let asked // Each time it's asked, so that a late answer is only for the last time.
   let waiting
   let another // They want another phone or iPad to be the camera, and read how it gets in.
+  let leavePad = null
   let closing // Telling the TV that the camera is off.
 
   const nameOf = id => {
@@ -181,7 +182,8 @@ export function bodyPhone({ hello, cheer, thumb: pad = null }) {
     if (press) press.type = 'button'
     root.replaceChildren(ctx.el('p', 'body-words', words), surface, ...(press ? [press] : []))
     parts = { buttons: [] }
-    ctx.input.pad(surface, press ? { button: press } : {})
+    if (pad?.mount) leavePad = pad.mount(surface, ctx, view)
+    else ctx.input.pad(surface, press ? { button: press } : {})
   }
 
   // -------------------------------------------------------------- the shell's part
@@ -211,6 +213,8 @@ export function bodyPhone({ hello, cheer, thumb: pad = null }) {
   }
 
   function build() {
+    leavePad?.()
+    leavePad = null
     const isPad = view.step === 'play' && view.body.role === 'thumb'
     root.classList.toggle('is-pad', isPad)
     if (isPad) thumbPad()
@@ -246,6 +250,8 @@ export function bodyPhone({ hello, cheer, thumb: pad = null }) {
       refresh()
     },
     unmount() {
+      leavePad?.()
+      leavePad = null
       clearTimeout(waiting)
       view = parts = asked = null
     },

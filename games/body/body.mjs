@@ -73,7 +73,7 @@ const clean = value => JSON.parse(JSON.stringify(value))
 //   result(round)                                        -> { score, each: [a, b], ... } plain data for `line` and the TV
 //   line(results)                                        -> one friendly, true line about the last one of them
 //   tv(state)                                            optional: more for the TV's view, such as an option
-export function bodyGame({ sit, seconds, unit, thumb = false, begin, play, show, isDone = () => false, lastRound = state => state.round >= ROUNDS, settling = () => false, continuous = false, result, line, tv: own = () => ({}) }) {
+export function bodyGame({ sit, seconds, unit, thumb = false, begin, play, show, isDone = () => false, lastRound = state => state.round >= ROUNDS, settling = () => false, continuous = false, result, line, retry = null, tv: own = () => ({}) }) {
   if (typeof sit !== 'boolean' || !(seconds >= 30 && seconds <= MOST_SECONDS)) throw new TypeError(`a body game needs sit and 30 to ${MOST_SECONDS} seconds`)
   const PLAY_STEPS = seconds * 30
 
@@ -128,7 +128,7 @@ export function bodyGame({ sit, seconds, unit, thumb = false, begin, play, show,
     ...state, step: 'play', round: state.round + 1, slots: slotsNow(state, seats), shown: false, dueAt: null,
     ...(continuous ? { continued: state.step === 'play' } : {}),
   })
-  const toRest = (state, now, breathMs = state.camera ? CAMERA_BREATH_MS : THUMB_BREATH_MS) => ({ ...state, step: 'rest', breathAt: now + breathMs, breathMs, dueAt: null })
+  const toRest = (state, now, breathMs = (state.camera ? retry?.cameraMs : retry?.thumbMs) ?? (state.camera ? CAMERA_BREATH_MS : THUMB_BREATH_MS)) => ({ ...state, step: 'rest', breathAt: now + breathMs, breathMs, dueAt: null })
   // After the last round nobody needs a camera any more, so the rest just goes on without one.
   const withoutCamera = (state, now) => toRest({ ...state, camera: null, on: false }, now, Math.max(1_000, state.breathAt - now))
   // In a rest its phone went to sleep or lost the Wi-Fi. It may come back, and nobody has to wait for it.
@@ -269,7 +269,7 @@ export function bodyGame({ sit, seconds, unit, thumb = false, begin, play, show,
       lost: isLost(state, { seats, house }),
       house: house && { rev: house.rev, name: house.name, doing: house.doing, ...(house.isNew ? { isNew: true } : {}) },
       unit,
-      pill: ['play', 'rest'].includes(state.step) ? `Round ${state.round} of ${ROUNDS}` : '',
+      pill: ['play', 'rest'].includes(state.step) ? (retry ? `Run ${state.round}` : `Round ${state.round} of ${ROUNDS}`) : '',
     }
   }
   const peopleOf = state => (state.thumb === null ? state.people : 1)
@@ -309,7 +309,7 @@ export function bodyGame({ sit, seconds, unit, thumb = false, begin, play, show,
     const step = isChoosing ? 'camera' : state.step
     return {
       step,
-      body: { step, role, people: peopleOf(state), sit },
+      body: { step, role, people: peopleOf(state), sit, ...(retry ? { retry } : {}) },
       ...common(state, seats, house),
       thumb,
       camera: state.camera !== null && state.on,
@@ -327,11 +327,12 @@ export function bodyGame({ sit, seconds, unit, thumb = false, begin, play, show,
     const count = peopleOf(state)
     const base = { kind: state.step, who, step: 0, crowd: newCrowd({ by, count, sit, middles: state.middles }), end: null }
     if (state.step === 'meet') return { ...base, part: 0, inPart: 0, first: 0, asked: Array(count).fill(0), middles: null }
-    if (state.step === 'rest') return { ...base, hold: 0, breath: steps(state.breathMs), last: isLast(state) }
+    if (state.step === 'rest') return { ...base, hold: 0, breath: steps(state.breathMs), last: isLast(state), neutral: Array(count).fill(!retry?.neutral) }
     const little = by === 'thumb' ? state.little : seats.some(player => player.little)
+    const countIn = retry && state.round > 1 ? steps(retry.countdownMs) : COUNT_STEPS
     return {
-      ...base,
-      clock: continuous && state.continued ? 0 : -COUNT_STEPS, // Stands still while nobody's there.
+      ...base, countIn,
+      clock: continuous && state.continued ? 0 : -countIn, // Stands still while nobody's there.
       waited: 0,
       still: false,
       away: 0,
@@ -390,7 +391,7 @@ export function bodyGame({ sit, seconds, unit, thumb = false, begin, play, show,
       return
     }
     if (crowd.out === 0) world.away = 0
-    if (world.clock === -COUNT_STEPS && world.waited < MIDDLE_MOST && crowd.people.some(person => person.sign === MIDDLE)) { world.waited += 1; return }
+    if (world.clock === -world.countIn && world.waited < MIDDLE_MOST && crowd.people.some(person => person.sign === MIDDLE)) { world.waited += 1; return }
     world.clock += 1
     if (world.clock === 0) world.wentAt = world.step * STEP_MS
     if (world.clock <= 0) return
@@ -402,9 +403,15 @@ export function bodyGame({ sit, seconds, unit, thumb = false, begin, play, show,
   function restStep(world) {
     const { crowd } = world
     if (crowd.by === 'camera' && crowd.quietMs >= (world.last ? SILENT_MS : GONE_MS)) { world.end = 'gone'; return }
-    const up = crowd.people.some(({ here, left, right }) => here && left >= ARMS_UP && right >= ARMS_UP)
-    world.hold = up && !world.last && world.step > world.breath ? world.hold + 1 : 0
-    if (world.hold >= ARMS_STEPS) world.end = 'again'
+    const up = crowd.people.some((person, i) => {
+      if (!(retry ? canPlay(person) : person.here)) return false
+      const { left, right } = person
+      if (left < 60 && right < 60) world.neutral[i] = true
+      return world.neutral[i] && left >= ARMS_UP && right >= ARMS_UP
+    })
+    const ready = retry ? world.step + steps(retry.holdMs) > world.breath : world.step > world.breath
+    world.hold = up && !world.last && ready ? world.hold + 1 : 0
+    if (world.hold >= (retry ? steps(retry.holdMs) : ARMS_STEPS)) world.end = 'again'
     else if (world.step >= (world.last ? world.breath : REST_MOST)) world.end = 'enough'
   }
 

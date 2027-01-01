@@ -1,7 +1,9 @@
+import { STEP_MS } from '../../live/world.mjs'
 import { course, distanceAt, stageOf } from './course.mjs'
 import {
-  ARMS_DOWN, ARMS_HOLD_MS, ARMS_UP, BRUSH_MS, CROUCH_DOWN, CROUCH_UP, DUCK_EARLY_MS, DUCK_HOLD_MS, HIT_IMMUNE_MS,
-  JUDGE_WAIT_MS, JUMP_EARLY_MS, LANE, LANE_HOLD_MS, LOOK_GAP_MS, LOW_RATE_GAP_MS, LOW_RATE_LOOKS, MAX_AGE_MS,
+  ARCH_EARLY_MS, ARCH_LATE_MS, ARMS_DOWN, ARMS_HOLD_MS, ARMS_UP, BRUSH_MS, CROUCH_DOWN, CROUCH_UP, DUCK_EARLY_MS, DUCK_HOLD_MS, HIT_IMMUNE_MS,
+  EARLIEST_CLEAR_MS, FRAME_TAIL_MS, JUDGE_TAIL_MS, JUDGE_WAIT_MS, JUMP_EARLY_MS, LANE, LANE_HOLD_MS, LOOK_GAP_MS,
+  LOOK_MEMORY_MS, LOST_MS, LOW_RATE_GAP_MS, LOW_RATE_LOOKS, MAX_AGE_MS,
   MOVE, OUTCOME, PACE, PIPS, POINTS, RUN_MS, SAMPLE_MS, SIDE_IN, SIDE_OUT, SPARKS_PER_FLARE, STAGES, STEP_EARLY_MS,
   SWITCH_AHEAD_MS, TIERS,
 } from './tuning.mjs'
@@ -16,7 +18,7 @@ function newRunner(tier) {
     lane: middle, candidate: middle, candidateAt: -Infinity, changedAt: -Infinity,
     tucked: false, downAt: -Infinity, armsAt: Infinity, armsUsed: false,
     seenAt: -Infinity, here: false, looks: [], jumps: [], slow: false, gaps: [],
-    nextStage: 0, rows: [], profile: [], lastHit: -Infinity,
+    nextStage: 0, ramps: 0, rows: [], profile: [], lastHit: -Infinity,
     cleared: 0, judged: 0, uncertain: 0, byMove: Array.from({ length: 4 }, () => [0, 0, 0]),
     missesMs: [], recent: [], distance: 0, interrupted: false, endedAt: null,
   }
@@ -39,7 +41,7 @@ function placeLane(side, lane) {
 }
 
 function look(runner, place, at) {
-  runner.here = Boolean(place?.here && at - place.seenAt <= MAX_AGE_MS + 34)
+  runner.here = Boolean(place?.here && at - place.seenAt <= MAX_AGE_MS + STEP_MS)
   if (!runner.here) return
   const seenAt = Math.min(place.seenAt, at)
   if (seenAt < runner.seenAt + SAMPLE_MS) return
@@ -68,30 +70,40 @@ function look(runner, place, at) {
   const armLift = !runner.armsUsed && seenAt - runner.armsAt >= ARMS_HOLD_MS
   // A slow camera may miss a whole hop. The same two held hands can clear a rail in Gentle or after a low rate is detected.
   if (place.jumped) runner.jumps.push(seenAt)
-  if (armLift && (runner.slow || runner.tier === 'easy')) {
-    const arch = runner.rows.some(row => row.archAt && Math.abs(row.archAt - seenAt) <= 500)
+  if (armLift && !place.thumb && (runner.slow || runner.tier === 'easy')) {
+    const arch = runner.sparks >= SPARKS_PER_FLARE && runner.rows.some(row => row.archAt &&
+      seenAt >= row.archAt - ARCH_EARLY_MS - ARMS_HOLD_MS && seenAt <= row.archAt + ARCH_LATE_MS)
     if (!arch) { runner.jumps.push(seenAt); runner.armsUsed = true }
   }
 
   runner.looks.push({ at: seenAt, lane: runner.lane, tucked, downAt: runner.downAt, changedAt: runner.changedAt })
-  runner.looks = runner.looks.filter(sample => sample.at >= at - 1_400)
-  runner.jumps = runner.jumps.filter(time => time >= at - 1_400)
+  runner.looks = runner.looks.filter(sample => sample.at >= at - LOOK_MEMORY_MS)
+  runner.jumps = runner.jumps.filter(time => time >= at - LOOK_MEMORY_MS)
 }
 
 function appendStage(round, runner) {
   if (runner.nextStage >= STAGES.length) return
   if (runner.nextStage > 0 && runner.slow && !round.fixed) runner.tier = 'easy'
-  if (!round.fixed && runner.nextStage > 0 && !runner.slow && runner.recent.length >= 4) {
+  if (!round.fixed && runner.nextStage > 0 && !runner.slow && runner.ramps < 2 && runner.recent.length >= 4) {
     const index = TIERS.indexOf(runner.tier)
     const last = runner.recent.slice(-4)
     const next = last.every(value => value > 0) && last.includes(2) ? index + 1
       : last.filter(value => value > 0).length <= 2 ? index - 1 : index
-    if (runner.tier !== 'easy' || next <= index) runner.tier = TIERS[Math.max(0, Math.min(next, TIERS.length - 1))]
+    const tier = TIERS[Math.max(0, Math.min(next, TIERS.length - 1))]
+    if (runner.tier !== 'easy' && tier !== runner.tier) {
+      runner.tier = tier
+      runner.ramps++
+    }
   }
   const stage = runner.nextStage++
   const tier = runner.tier
   runner.profile.push(tier)
-  runner.rows.push(...course(round.seed, tier, stage, round.fixed).map(row => ({ ...row, tier, status: coming, usedFlare: false })))
+  const previous = runner.rows.at(-1)
+  const rows = course(round.seed, tier, stage, round.fixed)
+  const delay = previous ? Math.max(0, previous.at + PACE[tier].recovery - rows[0].at) : 0
+  runner.rows.push(...rows.map((row, i) => ({
+    ...row, at: row.at + (i === 0 ? delay : 0), tier, status: coming, usedFlare: false,
+  })))
 }
 
 function near(row, sample) {
@@ -174,7 +186,7 @@ function missed(runner, row, at) {
 
 function judge(runner, row, at) {
   if (row.archAt && !row.usedFlare && !runner.armed && runner.sparks >= SPARKS_PER_FLARE &&
-      runner.here && !runner.armsUsed && runner.seenAt >= row.archAt - 180 && runner.seenAt <= row.archAt + 260 &&
+      runner.here && !runner.armsUsed && runner.seenAt >= row.archAt - ARCH_EARLY_MS && runner.seenAt <= row.archAt + ARCH_LATE_MS &&
       runner.seenAt - runner.armsAt >= ARMS_HOLD_MS) {
     row.usedFlare = runner.armed = runner.armsUsed = true
     runner.sparks = 0
@@ -183,7 +195,7 @@ function judge(runner, row, at) {
   if (row.status !== coming || at < row.at) return
   const late = PACE[row.tier].late
   // Leave enough time to distinguish a deliberate duck from a jump wind-up.
-  const looksReady = runner.seenAt >= row.at + Math.min(late, 100)
+  const looksReady = runner.seenAt >= row.at + Math.min(late, EARLIEST_CLEAR_MS)
   const move = looksReady ? clearWith(runner, row) : null
   if (move?.move === duck && runner.seenAt < row.at + late && at < row.at + JUDGE_WAIT_MS) return
   if (move) { scoreClear(runner, row, move); return }
@@ -206,10 +218,10 @@ export function play(round, places, { at }) {
     look(runner, place, at)
     if (runner.nextStage < STAGES.length && at >= STAGES[runner.nextStage] - SWITCH_AHEAD_MS) appendStage(round, runner)
     for (const row of runner.rows) {
-      if (row.at > at + ARMS_HOLD_MS || row.at < at - 1_100) continue
+      if (row.at > at + ARMS_HOLD_MS || row.at < at - JUDGE_TAIL_MS) continue
       judge(runner, row, at)
     }
-    if (at - Math.max(0, runner.seenAt) <= 1_200) runner.distance += travelled
+    if (at - Math.max(0, runner.seenAt) <= LOST_MS) runner.distance += travelled
     else runner.interrupted = true
   })
 }
@@ -224,7 +236,7 @@ export function show(round) {
   return [stageOf(round.at), Math.round(distanceAt(round.at) * 100), round.runners.map(runner => [
     runner.health, runner.score, runner.streak, runner.lane, Number(runner.tucked), runner.sparks, Number(runner.armed),
     Number(runner.endedAt !== null), Number(runner.slow),
-    runner.rows.filter(row => row.at >= round.at - 840 && row.at <= round.at + PACE[row.tier].lead)
+    runner.rows.filter(row => row.at >= round.at - FRAME_TAIL_MS && row.at <= round.at + PACE[row.tier].lead)
       .map(row => [row.id, row.at, ...row.lanes, row.reward, Number(row.spark), row.archAt, row.status]),
   ])]
 }
