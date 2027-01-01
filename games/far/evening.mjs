@@ -94,6 +94,7 @@ export function createEvening({
   let nextGuest = 1
   let timer = null
   let lastScreen = null
+  let wasPaused = false
   let waves = [] // When the newest ones went up on the TV.
   let onTv = null // What the TV page that's there now was last told about the guests, as JSON.
   let phonesWave = null // What the phones at home were told while they have their button.
@@ -184,7 +185,10 @@ export function createEvening({
     const now = signature(screen)
     if (now !== lastScreen) say({ all: { screen } })
     lastScreen = now
-    for (const guest of watching) showPhone(guest, state, time)
+    // Their page put the picture away meanwhile.
+    const goesOn = wasPaused && !state.pause
+    wasPaused = Boolean(state.pause)
+    for (const guest of watching) goesOn ? showAll(guest) : showPhone(guest, state, time)
   }
 
   // The TV opened the games again. It's told before anybody can start one.
