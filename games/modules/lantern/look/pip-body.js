@@ -186,7 +186,7 @@ function cloths() {
   const points = []
   for (let i = 0; i <= 28; i++) {
     const t = i / 28 * Math.PI * 2, y = 0.865 + 0.165 * Math.cos(t), a = Math.sin(t)
-    const wide = coatWide(y, 0) + 0.010, side = -Math.cos(t) * 0.72
+    const wide = coatWide(y, 0) + 0.021, side = -Math.cos(t) * 0.72
     points.push([side * wide, y, a * Math.sqrt(Math.max(0, 1 - side * side)) * wide * 0.93])
   }
   const strap = rod(points, (_, a) => 0.0085 + 0.013 * Math.abs(Math.cos(a)), 6, 56)

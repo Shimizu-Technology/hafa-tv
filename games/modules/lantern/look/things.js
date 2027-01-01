@@ -6,11 +6,13 @@ import { PAINT as C } from './pier.js'
 import { light, paint } from './light.js'
 
 const TAU = Math.PI * 2, W = 1.72
+// Things in the way carry a little light of their own, so that they stay coral in the shade.
+class Hazard extends Mold { add(piece, color, more = {}) { return super.add(piece, color, { glow: 0.34, ...more }) } }
 const WARN = rgb('#ee4b3e'), PALE = rgb('#fff1d6'), DARK = rgb('#4a2836')
 
 // A banded log on two trestles, 0.58 m high. Three of them side by side are one long bar.
 function rail(seed) {
-  const m = new Mold(), random = randomFrom(seed), half = W / 2 - 0.02
+  const m = new Hazard(), random = randomFrom(seed), half = W / 2 - 0.02
   const bands = (p, n, u, v) => (Math.floor((p[0] + half) / (W / 5)) % 2 ? PALE : WARN).map(one => one * mix(0.80, 1.08, clamp(n[1] * 0.5 + 0.5)))
   m.push(0, 0.455, 0, 0, 0, random.between(-0.012, 0.012))
   for (let i = 0; i < 5; i++) { const a = -half + i * half * 2 / 5, b = a + half * 2 / 5, tone = i % 2 ? PALE : WARN; m.add(rod([[a, 0, 0], [b, 0, 0]], (t, k) => 0.118 + 0.006 * Math.sin(k * 3 + i), 14, 2), (p, n) => tone.map(one => one * mix(0.72, 1.12, clamp(n[1] * 0.5 + 0.5)))) }
@@ -25,7 +27,7 @@ function rail(seed) {
 
 // A heavy beam on ropes with a valance of cloth points: 1.36 m of air below it.
 function boom(seed) {
-  const m = new Mold(), half = W / 2 - 0.02, random = randomFrom(seed)
+  const m = new Hazard(), half = W / 2 - 0.02, random = randomFrom(seed)
   for (let i = 0; i < 5; i++) { const wide = half * 2 / 5, tone = i % 2 ? PALE : WARN; m.add(box(wide, 0.36, 0.30, { bevel: 0.035 }), (p, n) => tone.map(one => one * mix(0.66, 1.10, clamp(n[1] * 0.5 + 0.5 + p[1] * 0.6))), { at: [-half + (i + 0.5) * wide, 1.80, 0] }) }
   for (const y of [1.62, 1.985]) m.add(box(half * 2 + 0.02, 0.055, 0.34, { bevel: 0.02 }), DARK.map(one => one * 1.5), { at: [0, y, 0], grain: 3 })
   const points = 4, w = half * 2 / points
@@ -43,7 +45,7 @@ function boom(seed) {
 
 // Fish crates, a barrel and a net piled 2.1 m high, never twice the same way. Nobody would try to jump it.
 function pile(seed) {
-  const m = new Mold(), random = randomFrom(seed)
+  const m = new Hazard(), random = randomFrom(seed)
   const crate = (w, h, l, x, y, z, turn, tone) => {
     m.push(x, y, z, turn)
     for (const s of [-1, 1]) {
@@ -88,7 +90,7 @@ function mastPost() {
 }
 
 function barrel() {
-  const m = new Mold()
+  const m = new Hazard()
   m.push(0, 0, 0, 0, 0, Math.PI / 2); m.push(0, -0.62, 0)
   m.add(turned([[0, 0.02], [0.50, 0], [0.56, 0.02], [0.66, 0.30], [0.70, 0.62], [0.66, 0.94], [0.56, 1.22], [0.50, 1.24], [0, 1.22]], 20), (p, n, u) => shade(WARN, C.honey2, 0.15).map(one => one * (0.80 + 0.22 * Math.abs(Math.sin(u * 38)))))
   for (const y of [0.17, 0.42, 0.82, 1.07]) m.add(turned([[0.60, y - 0.05], [0.69 - Math.abs(y - 0.62) * 0.16, y - 0.04], [0.70 - Math.abs(y - 0.62) * 0.16, y + 0.04], [0.60, y + 0.05]], 20), PALE)

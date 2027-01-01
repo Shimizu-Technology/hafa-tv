@@ -36,7 +36,7 @@ function photoSet(width, height) {
   const sun = new DirectionalLight('#ffffff', 1)
   sun.castShadow = true; sun.shadow.mapSize.set(2048, 2048); sun.shadow.radius = 2.2; sun.shadow.bias = -0.0006; sun.shadow.normalBias = 0.018
   Object.assign(sun.shadow.camera, { left: -2.4, right: 2.4, top: 2.6, bottom: -2.4, near: 1, far: 16 })
-  const floor = new Mesh(new PlaneGeometry(60, 60).rotateX(-Math.PI / 2), paint({ colors: false, color: '#b98a68', feet: true, rim: 0, key: 'floor' }))
+  const floor = new Mesh(new PlaneGeometry(60, 60).rotateX(-Math.PI / 2), paint({ colors: false, color: '#8f86b8', feet: true, rim: 0, key: 'floor' }))
   floor.receiveShadow = true
   const back = new Mesh(new PlaneGeometry(2, 2), new ShaderMaterial({ depthTest: false, depthWrite: false, uniforms: light,
     vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4( position.xy, 1.0, 1.0 ); }',
@@ -49,11 +49,13 @@ function photoSet(width, height) {
 // cells: [{ act, at, from: [turn in degrees, height, distance], look: height, which, face, turned }]
 window.pose = async ({ width, height, columns, cells, grey = 0 }) => {
   const { canvas, picture, scene, camera, sun } = photoSet(width, height), gl = picture.renderer
-  const rows = Math.ceil(cells.length / columns), w = Math.floor(width / columns), h = Math.floor(height / rows)
+  const rows = Math.ceil(cells.length / (columns ?? 1)), even = [Math.floor(width / (columns ?? 1)), Math.floor(height / rows)]
   gl.setRenderTarget(picture.main); gl.setScissorTest(false); gl.setClearColor(new Color('#2a1f3d'), 1); gl.clear()
   const pips = [new Pip(0, getBody()), new Pip(1, getBody())]
   light.uSunDir.value.set(0.62, 0.56, 0.55).normalize() // In the studio the key light comes over the shoulder.
   cells.forEach((cell, i) => {
+    // A cell has its own place [left, top, width, height], or the next one in an even table.
+    const [left, top, w, h] = cell.box ?? [(i % columns) * even[0], Math.floor(i / columns) * even[1], ...even], bottom = height - top - h
     const pip = pips[cell.which ?? 0], act = ACTS[cell.act], start = cell.warm ?? 1.2
     pip.reset(); pip.phase = cell.phase ?? 0.1
     for (let t = -start; t < cell.at; t += 1 / 60) pip.update({ ...act(t), face: cell.face, look: cell.look ?? (act(1).mood === 'run' ? Math.PI : 0) }, 1 / 60)
@@ -69,8 +71,7 @@ window.pose = async ({ width, height, columns, cells, grey = 0 }) => {
     pip.feet.forEach((foot, k) => light.uFeet.value[k].set(foot.x, 0, foot.z, 0.17).setW(0.16 + foot.y * 0.3))
     light.uFeet.value[2].set(pip.waist.x, pip.waist.y - 0.5, pip.waist.z, 0.40)
     gl.shadowMap.needsUpdate = true
-    const y = rows - 1 - Math.floor(i / columns)
-    picture.main.viewport.set((i % columns) * w, y * h, w, h); picture.main.scissor.set((i % columns) * w, y * h, w, h); picture.main.scissorTest = true
+    picture.main.viewport.set(left, bottom, w, h); picture.main.scissor.set(left, bottom, w, h); picture.main.scissorTest = true
     gl.setRenderTarget(picture.main); gl.render(scene, camera)
     scene.remove(pip.group)
   })

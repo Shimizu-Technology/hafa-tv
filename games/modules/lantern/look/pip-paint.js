@@ -4,7 +4,7 @@ import { Color, Vector4 } from './three.js'
 import { paint } from './light.js'
 
 export const SUITS = [
-  { coat: '#f09a12', trim: '#fff0cf', scarf: '#e2403c', scarfTip: '#ffe3b0', fur: '#b9633a', dark: '#4b2833', cream: '#ffe9cd', boot: '#3b3a78', bag: '#3f4088', mark: '#ffd271' },
+  { coat: '#f09a12', trim: '#fff0cf', scarf: '#e2403c', scarfTip: '#ffe3b0', fur: '#cf7038', dark: '#4b2833', cream: '#ffe9cd', boot: '#3b3a78', bag: '#3f4088', mark: '#ffd271' },
   { coat: '#12a5a0', trim: '#fff0d4', scarf: '#ffc244', scarfTip: '#fff3d6', fur: '#8c6a72', dark: '#3a2a48', cream: '#fbe9dc', boot: '#a83e4b', bag: '#a8434c', mark: '#ffe2a4' },
 ]
 
@@ -122,7 +122,7 @@ const BODY = /* glsl */`
       glowing += vec3( 0.85, 0.22, 0.10 ) * 0.30 * gSun.r * smoothstep( 0.1, -0.6, inner );
     } else if ( part == 2 ) {
       float side = abs( r.x ), along = ( side - 0.15 ) * 0.744 + ( 0.975 - r.y ) * 0.668;
-      bool arm = side > 0.24 && r.y > 0.62 + 0.0 * side;
+      bool arm = side > 0.24 && r.y > 0.62 && ( side - 0.15 ) * 0.668 - ( 0.975 - r.y ) * 0.744 > -0.108; // Not the skirt of the coat below it.
       c = uCoat * mix( 0.90, 1.07, smoothstep( 0.55, 1.0, r.y ) ) * mix( 0.95, 1.05, grain );
       float hem = r.y - 0.583;
       float band = arm ? soft( 0.272 - along ) : soft( hem );
@@ -208,7 +208,7 @@ export function pipPaint(which) {
   const face = FACES.calm
   Object.assign(uniforms, { uSecond: { value: which }, uHurt: { value: 0 }, uEyes: { value: new Vector4(...face.eyes) }, uSee: { value: new Vector4(...face.see) },
     uMouth: { value: new Vector4(...face.mouth) }, uMore: { value: new Vector4(...face.more) } })
-  return paint({ colors: false, gloss: 0, shine: 26, rim: 1.15, uniforms, key: 'pip',
+  return paint({ colors: false, gloss: 0, shine: 26, rim: 2.3, uniforms, key: 'pip',
     vertexHead: 'attribute float aPart; varying vec3 vRest, vModel; varying float vPart;', vertexBody: 'vRest = position; vModel = normal; vPart = aPart;',
     head: HEAD, body: BODY.replace('lowly = smoothstep( 0.0, 1.0, 1.0 );', '') })
 }

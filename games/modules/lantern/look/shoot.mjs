@@ -1,8 +1,10 @@
 // The studio from the command line:
 //   node shoot.mjs at 3000,5600 prefix      the pier at these milliseconds
+//   node shoot.mjs sheet out.png           the character sheet
 //   node shoot.mjs try cells.json out.png   any poses, while working on them
 import { readFileSync } from 'node:fs'
 import { openStudio, save } from './studio.mjs'
+import { SHEET } from './sheet.mjs'
 
 async function run({ page }, [job, ...rest]) {
   if (job === 'try') {
@@ -10,6 +12,7 @@ async function run({ page }, [job, ...rest]) {
     save(rest[1], await page.run(`pose(${readFileSync(rest[0], 'utf8')})`))
     console.log(`${rest[1]} in ${Date.now() - started} ms`)
   }
+  if (job === 'sheet') save(rest[0], await page.run(`pose(${JSON.stringify(SHEET)})`))
   if (job === 'at') {
     const options = JSON.parse(rest[2] ?? '{}')
     if (!await page.run(`open2(${JSON.stringify(options)})`)) throw new Error('no WebGL 2')

@@ -56,11 +56,11 @@ export function woodGrain() {
 // One lantern of paper or glass, hanging from (0, 0, 0). Returns where its light is.
 function hangLantern(m, kind, tone, size, sway) {
   const o = { sway }, s = size
-  const glowing = tone.map(one => one * 2.1 + 0.25)
+  const glowing = tone.map(one => one * 2.5 + 0.22)
   if (kind === 'round') {
     m.add(rod([[0, 0, 0], [0, -0.10 * s, 0]], 0.008 * s, 5, 1), C.dark, o)
     m.add(turned([[0.05 * s, -0.10 * s], [0.06 * s, -0.125 * s]], 10), C.dark, o)
-    m.add(turned([[0.055, -0.37], [0.13, -0.345], [0.178, -0.285], [0.19, -0.235], [0.178, -0.185], [0.13, -0.135], [0.055, -0.115]].map(([r, y]) => [r * s, y * s]), 14), (p, n, u) => {
+    m.add(turned(Array.from({ length: 13 }, (_, i) => { const a = (i / 12 - 0.5) * 2.62; return [(0.01 + 0.182 * Math.cos(a) ** 0.85) * s, (-0.242 + 0.132 * Math.sin(a) / Math.sin(1.31)) * s] }), 22), (p, n, u) => {
       const rib = 0.82 + 0.18 * Math.abs(Math.sin(p[1] / s * 62)), core = 0.72 + 0.5 * (1 - Math.abs(p[1] / s + 0.24) * 6)
       return glowing.map((one, i) => one * rib * core * [1, 0.95, 0.85][i])
     }, { ...o, glow: 0.8 })
@@ -313,7 +313,7 @@ export class Pier {
       // Who sells here. Some stalls are left alone for a moment.
       if (random() < 0.86) for (let i = 0, n = long > 4.3 && random() < 0.5 ? 2 : 1; i < n; i++) {
         const z = n === 2 ? (i - 0.5) * long * 0.45 : random.between(-0.5, 0.5)
-        folk(m, FOLK[this.folks = ((this.folks ?? 0) + 1 + Math.floor(random() * 2)) % FOLK.length], { apron: random.pick([C.coral, C.teal, C.gold, C.indigo, C.rose, C.cream]), hat: random() < 0.5, size: random.between(0.98, 1.16), wave: random() < 0.75, turn: random.between(-0.5, 0.5) }, m.push(1.36, 0, z))
+        folk(m, FOLK[this.folks = ((this.folks ?? 0) + 1 + Math.floor(random() * 2)) % FOLK.length], { apron: random.pick([C.coral, C.teal, C.gold, C.indigo, C.rose, C.cream]), hat: random() < 0.5, size: random.between(1.22, 1.38), wave: random() < 0.75, turn: random.between(-0.5, 0.5) }, m.push(1.40, 0, z))
         m.pop()
       }
       this.goods(m, goods, L - 0.30, hi + 0.05, deep, front, random)

@@ -54,7 +54,7 @@ function running(phase, speed) {
     footL: foot(phase, duty), footR: foot(phase + 0.5, duty),
     armL: [0.50, -0.72, -0.12 - 0.72 * late], foreL: [late < 0 ? 0.02 : 0.30, 0.20 - 0.50 * late, 0.72 - 0.25 * late],
     armR: [0.78, -0.55, 0.02 + 0.30 * late], foreR: [0.58, 0.10 + 0.14 * late, 0.72],
-    ears: [-0.62 - 0.22 * fast, 0.10, -0.62 - 0.22 * fast, 0.10], tail: [1.15 + 0.16 * bob, 0.55 * late],
+    ears: [-0.62 - 0.22 * fast, 0.10, -0.62 - 0.22 * fast, 0.10], tail: [0.42 + 0.14 * bob, 1.9 + 0.40 * late],
   })
 }
 
@@ -357,14 +357,14 @@ export class Pip {
     const goals = [world('tail0')]
     let heading = still ? 0.10 : 0.12, turnBy = 0
     for (let i = 1; i < 6; i++) {
-      heading += (still ? 0.28 : 0.10) + lift * 0.30; turnBy += wag * (0.10 + 0.07 * i) + (still ? 0 : 0.10 * Math.sin(t * 9 - i * 0.9))
+      heading += (still ? 0.28 : 0.10) + lift * 0.30; turnBy += wag * (0.10 + 0.07 * i) * (Math.abs(turnBy) < 1.35 ? 1 : 0.15) + (still ? 0 : 0.10 * Math.sin(t * 9 - i * 0.9))
       v1.set(Math.sin(turnBy), Math.sin(heading) * Math.cos(turnBy), -Math.cos(heading) * Math.cos(turnBy)).applyQuaternion(q)
       if (low > 0.3) v1.y = Math.max(v1.y, 0.02)
       goals.push(goals[i - 1].clone().addScaledVector(v1.normalize(), 0.135))
     }
     this.tail.move(goals[0], v1, dt, { pull: 2.5, drag: 5, wind: (i, axis) => axis === 2 ? wind * 0.20 : 0, stiff: 17, goals })
     this.pointBones('tail', this.tail)
-    b.tail0.scale.setScalar(1.28)
+    b.tail0.scale.setScalar(1.0)
 
     // The lantern hangs from the closed paw.
     const hand = b.handR.localToWorld(new Vector3(-0.052, -0.062, 0.020)), s = this.swing
