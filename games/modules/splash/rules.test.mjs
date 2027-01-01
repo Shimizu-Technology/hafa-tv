@@ -4,6 +4,7 @@ import { playLiveGame, playLiveRound } from '../../live/play.mjs'
 import { MAX_FRAME_BYTES, MAX_FRAME_GAP_STEPS, MAX_SCENE_BYTES } from '../../live/world.mjs'
 import { REACT_STEPS, firstStrength, nextStrength } from '../../rivals.mjs'
 import { makePerson } from '../../try/bots.mjs'
+import { WAIT_MS } from '../../standstill.mjs'
 import { mulberry32 } from '../../test-helpers.mjs'
 import { startTable } from '../../table.mjs'
 import bot from './bot.test.mjs'
@@ -563,7 +564,8 @@ test('everybody is gone: the ending so far, once a round has been counted', asyn
     }
     for (let i = 0; i < skipped; i++) assert.ok(t.skip().ok)
     t.players().forEach(t.lock)
-    for (let i = 0; i < 10 && t.room.getState().status === 'playing'; i++) t.wait(10_000)
+    t.wait(10_000)
+    t.wait(WAIT_MS)
     assert.equal(t.room.getState().lastResult.endReason, 'too-few-players')
     return t.view().moment
   }

@@ -80,7 +80,11 @@
 //   - It holds what each game last asked to `keep` until the room ends. That is in no view, answer or log either, and
 //     never goes on into the next room: there the same id is somebody else.
 //   - Skip ends the round without points and always starts a new stage.
-//   - Fewer players than the game needs: over at once when they left, after 30 s when they're only away.
+//   - Fewer players than the game needs: over at once when they left. When they're only away it stands still, and after
+//     a few minutes it's over the same way (standstill.mjs). In front of the camera nobody needs a phone, so there a
+//     phone that's away is nobody who's missing.
+//   - A game can stand still: because somebody asked, or because too few phones are here. Your rules never hear of
+//     it: their `now` stands still too (games/standstill.mjs).
 //   - What a game must do itself, because only it knows its rounds: keep latecomers out until the next one,
 //     stop waiting for whoever left, and read `little` when a round starts. games/rounds.mjs has the helpers.
 //   - A view is at most 6 KiB and names nothing `players`, `you`, `timeLeftMs`, `stageNumber` or `photo`: the
@@ -94,6 +98,7 @@ import { HOUSE } from './house-camera.mjs'
 import { cleanText } from './packs.mjs'
 import { computeStandings } from './scoring.mjs'
 import { endGameToResults, newStage } from './stages.mjs'
+import { howMany } from './standstill.mjs'
 
 export const MAX_VIEW_BYTES = 6 * 1024
 export const MAX_REPLY_BYTES = 512
@@ -103,7 +108,6 @@ const MAX_TITLE_LETTERS = 24
 export const MAX_USED = 300
 export const USED_MS = 12 * 60 * 60_000
 const MAX_USED_LETTERS = 40
-export const SHORT_OF_PLAYERS_MS = 30_000
 export const REFUSALS = Object.freeze(['not-now', 'not-you', 'already', 'bad-choice', 'unknown'])
 export const RULE_FUNCTIONS = Object.freeze([
   'start', 'deadline', 'advance', 'act', 'seat', 'skip', 'tv', 'phone', 'finished',
@@ -210,7 +214,7 @@ export function moduleGame({ manifest, rules, data = {}, year = yearNow }) {
   })
   const seatsOf = state => Object.freeze(state.players.map(player => seatOf(player, state.hostId)))
   const photosFor = state => (withPhotos ? { photos: state.photos, year: year() } : {})
-  const present = state => state.players.filter(player => !player.away).length
+  const inFront = { inFront: hasCamera }
 
   function panel(view, who) {
     if (!isObject(view)) throw new TypeError(`${id}: ${who} must return an object`)
@@ -340,9 +344,9 @@ export function moduleGame({ manifest, rules, data = {}, year = yearNow }) {
   function seat(state, player, change, now, random, events) {
     if (change === 'back' && !player.away) return state
     const gone = change === 'left' || change === 'removed'
-    if (gone && state.players.length < min) return tooFew(state, events)
+    if (gone && howMany(inFront, state, () => true) < min) return tooFew(state, events)
     const current = state.players.find(other => other.id === player.id) ?? player
-    const next = apply(state, rules.seat(state.game.state, {
+    return apply(state, rules.seat(state.game.state, {
       seats: seatsOf(state),
       player: seatOf(current, state.hostId),
       change,
@@ -350,9 +354,6 @@ export function moduleGame({ manifest, rules, data = {}, year = yearNow }) {
       random,
       ...houseFor(state),
     }), now, events)
-    if (next.status !== 'playing') return next
-    const shortSince = present(next) < min ? next.game.shortSince ?? now : null
-    return { ...next, game: { ...next.game, shortSince } }
   }
 
   return Object.freeze({
@@ -361,6 +362,7 @@ export function moduleGame({ manifest, rules, data = {}, year = yearNow }) {
     goal: manifest.goal,
     group: manifest.group,
     body: manifest.body ?? null, // Somebody plays it in front of a camera.
+    inFront: hasCamera, // So nobody needs a phone in the hand: standstill.mjs.
     camera: manifest.camera ?? false, // So it is here too, by the game's own page.
     plays: manifest.plays ?? null,
     alone: manifest.alone ?? false,
@@ -387,7 +389,7 @@ export function moduleGame({ manifest, rules, data = {}, year = yearNow }) {
 
     // `readMs` is how long a first screen (`step: 'ready'`) stays at the least.
     start(state, options, now, random, events, readMs = 0) {
-      const game = { kind: id, stage: 'playing', state: null, lastActs: {}, shortSince: null, hold: null }
+      const game = { kind: id, stage: 'playing', state: null, lastActs: {}, hold: null }
       const result = rules.start({
         seats: seatsOf(state), options, data, used: usedBefore(state, now), kept: state.kept[id] ?? null, now, random, ...photosFor(state),
         ...houseFor(state), ...(hasCamera ? { first: readMs > 0 } : {}),
@@ -400,12 +402,7 @@ export function moduleGame({ manifest, rules, data = {}, year = yearNow }) {
     // Still on the first screen, which OK goes past.
     isReadyScreen: ({ hold }) => hold !== null,
 
-    deadline(game) {
-      const due = withHold(game)
-      const { shortSince } = game
-      if (shortSince === null) return due
-      return Math.min(due ?? Infinity, shortSince + SHORT_OF_PLAYERS_MS)
-    },
+    deadline: withHold,
 
     advance(state, now, random, events, wentAway) {
       let next = state
@@ -413,13 +410,13 @@ export function moduleGame({ manifest, rules, data = {}, year = yearNow }) {
         if (next.status === 'playing') next = seat(next, player, 'away', now, random, events)
       }
       if (wentAway.length > 0) return next
-      if (state.game.shortSince !== null && now >= state.game.shortSince + SHORT_OF_PLAYERS_MS) {
-        return tooFew(state, events)
-      }
       const due = withHold(state.game)
       if (due === null || now < due) return state
       return apply(state, rules.advance(state.game.state, { seats: seatsOf(state), now, random, ...photosFor(state), ...houseFor(state) }), now, events)
     },
+
+    // Too few phones have been here for so long that it ends with what there is.
+    tooFew,
 
     // The list of family photos changed.
     photos: (state, now, random, events) => (withPhotos

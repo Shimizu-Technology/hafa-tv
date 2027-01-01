@@ -13,6 +13,7 @@ import { MAX_NOTE_LETTERS, MAX_VIEW_BYTES } from '../../module-game.mjs'
 import { loadModule } from '../../modules.mjs'
 import { DEFAULT_AVATARS } from '../../packs.mjs'
 import { createRoom } from '../../room.mjs'
+import { WAIT_MS } from '../../standstill.mjs'
 import { mulberry32 } from '../../test-helpers.mjs'
 import bot from './bot.test.mjs'
 import phonePanel from './phone.js'
@@ -406,10 +407,12 @@ test('away players are excluded from next round when others are present, but a s
   solo.waitForDeadline() // slide -> show
   assert.equal(solo.tv().step, 'show')
   solo.lock('p1')
-  solo.waitForDeadline() // 10 s AWAY_MS fires first -> p1 becomes away during reveal
-  solo.waitForDeadline() // 0.5 s later SHOW_MS (10.5 s) fires -> photo 2 starts while p1 is away
+  solo.waitForDeadline() // 10 s AWAY_MS fires first -> p1 becomes away during reveal, and the game stands still
+  solo.wait(60_000)
+  assert.equal(solo.tv().step, 'show')
+  solo.unlock('p1')
+  solo.waitForDeadline() // What was left of SHOW_MS -> photo 2, and p1 is NOT shut out!
   assert.equal(solo.tv().step, 'guess')
-  solo.unlock('p1') // p1 unlocks right as photo 2 starts -> NOT shut out!
   assert.notEqual(solo.phone('p1'), null, 'Solo player returning after reveal must not see You are in next')
   assert.equal(solo.act('p1', 'guess', { year: solo.state().deck[1].year }).ok, true)
 })
@@ -644,7 +647,7 @@ test('evening memory (used) avoids repeating photos in the next game and finishe
   // Sample pool has 12 photos: second 6-photo game should draw all 6 unseen photos!
   assert.equal(secondIds.some(id => firstIds.includes(id)), false, `Second game repeated evening photos: ${secondIds}`)
 
-  // Early end (e.g. everyone away for 30 s) calls finished(state, { seats, early: true }) and gets a moment
+  // Early end (e.g. everyone away for WAIT_MS) calls finished(state, { seats, early: true }) and gets a moment
   const t = await startYear({ players: 1, seed: 30, options: { photos: 'four' } })
   t.act('p1', 'guess', { year: t.state().deck[0].year })
   assert.equal(t.tv().step, 'slide')
@@ -653,7 +656,7 @@ test('evening memory (used) avoids repeating photos in the next game and finishe
   t.waitForDeadline() // show -> photo 2
   t.lock('p1')
   t.wait(11_000) // away
-  t.wait(31_000) // SHORT_OF_PLAYERS_MS (30 s) -> early end to results
+  t.wait(WAIT_MS) // -> early end to results
   assert.equal(t.view().stage, 'results')
   assert.equal(t.view().endReason, 'too-few-players')
   assert.ok(t.view().moment && t.view().moment.text.length > 0 && [...t.view().moment.text].length <= MAX_NOTE_LETTERS)

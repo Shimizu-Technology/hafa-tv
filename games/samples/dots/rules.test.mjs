@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { playLiveGame, playLiveRound } from '../../live/play.mjs'
+import { WAIT_MS } from '../../standstill.mjs'
 import { mulberry32 } from '../../test-helpers.mjs'
 import { startTable } from '../../table.mjs'
 import { COLUMNS, ROWS, note } from './rules.mjs'
@@ -61,7 +62,7 @@ test('too few players left: the ending so far, once a round has really been play
     assert.deepEqual([t.tv().step, t.tv().pill], ['ready', 'Round 2 of 5'])
     for (const id of t.players()) t.lock(id)
     t.wait(10_000) // Now they're away.
-    t.wait(30_000)
+    t.wait(WAIT_MS)
     assert.equal(t.room.getState().lastResult.endReason, 'too-few-players')
     assert.equal(t.room.getState().lastResult.moment?.text, played ? 'Painted the most floor' : undefined)
   }

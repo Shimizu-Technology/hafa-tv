@@ -198,19 +198,27 @@ test('the line is cut in the middle of a round: the TV goes on without starting 
 })
 
 test('the TV names who is being waited for, and says when there is an extra round', async () => {
-  const table = await startTable({ folder: new URL('.', import.meta.url), players: 2 })
+  const sit = async players => {
+    const table = await startTable({ folder: new URL('.', import.meta.url), players })
+    table.waitForDeadline()
+    const last = list => table.room.dispatch({ type: 'world', stage: table.room.getState().stageNumber, outcome: { last: list, stayed: true, bumps: Array(players).fill(0) } }, table.room.getState().lastNow)
+    last([0])
+    return { table, last }
+  }
   const { panel, says } = await openTV()
+  // One is here, and the seven who went dark have every colour a computer could take.
+  const full = await sit(8)
+  for (const id of full.table.players().slice(1)) full.table.lock(id)
+  full.table.wait(11_000)
+  while (full.table.tv().step !== 'wait') full.table.tv().step === 'play' ? full.last([0]) : full.table.waitForDeadline()
+  panel.update(view(full.table))
+  assert.ok(says('Waiting for') && says('Name 2'))
+
+  const { table, last } = await sit(2)
   table.waitForDeadline()
-  const last = players => table.room.dispatch({ type: 'world', stage: table.room.getState().stageNumber, outcome: { last: players, stayed: true, bumps: [0, 0] } }, table.room.getState().lastNow)
   last([0])
-  for (const id of ['p1', 'p2']) table.lock(id)
-  table.wait(11_000)
-  while (table.tv().step !== 'wait') table.tv().step === 'play' ? last([0]) : table.waitForDeadline()
-  panel.update(view(table))
-  assert.ok(says('Waiting for') && says('Name 1'))
-  table.unlock('p1')
-  table.unlock('p2')
-  table.skip() // p1 was back first, and that round began without p2.
+  table.waitForDeadline()
+  table.skip()
   for (const players of [[1], [1]]) {
     panel.update(view(table))
     assert.ok(!says('Waiting for'))

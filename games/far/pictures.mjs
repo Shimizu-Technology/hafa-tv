@@ -1,5 +1,5 @@
 // What somebody far away gets to see, made from what the TV and a phone at home get, by the list in list.mjs and by
-// nothing else. A game that isn't on it shows only who's there.
+// nothing else. A game that isn't on it shows only who's there, and so does one that stands still.
 
 import { isHowTo } from '../how-to.mjs'
 import { CLEAR, DRAW, HOW_TO, PHONE, PHONE_RESULTS, RESULTS, SCREEN, entryOf } from './list.mjs'
@@ -28,9 +28,9 @@ function pass(state, view, around, results, side, who) {
   const game = gameOf(state)
   if (game === null) return copy(around, view, who)
   const entry = entryOf(game)
-  if (entry !== null) return copy(shapeFor(state, around, results, entry[side]), view, who)
+  if (entry !== null && !state.pause) return copy(shapeFor(state, around, results, entry[side]), view, who)
   const { you, players, seatsMax, stageNumber } = around
-  return { ...copy({ ...(you ? { you } : { players, seatsMax }), stageNumber }, view, who), status: 'home' }
+  return { ...copy({ ...(you ? { you } : { players, seatsMax }), stageNumber }, view, who), status: entry === null ? 'home' : 'paused' }
 }
 
 export const screenFrom = (state, tvView, who) => pass(state, tvView, SCREEN, RESULTS, 'tv', who)
@@ -46,7 +46,7 @@ const onList = state => state.status === 'playing' && entryOf(gameOf(state)) !==
 export const lineFrom = (state, event) => (onList(state) ? copy(DRAW, event) : null)
 export const clearFrom = (state, event) => (onList(state) ? copy(CLEAR, event) : null)
 
-export const isShown = state => onList(state) && !isHowTo(state)
+export const isShown = state => onList(state) && !isHowTo(state) && !state.pause
 
 // A picture of a live round, as JSON. A frame is a list of numbers, or it doesn't leave.
 export function pictureFrom(state, event, json) {

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { WAIT_MS } from '../../standstill.mjs'
 import { startTable } from '../../table.mjs'
 import { mulberry32 } from '../../test-helpers.mjs'
 import * as rules from './rules.mjs'
@@ -452,7 +453,9 @@ test('fewer than three players end the game kindly', async () => {
   assert.deepEqual([t.view().stage, t.view().endMessage], ['results', 'Fake Answer needs 3 players.'])
   const u = await table()
   u.lock('p2')
-  for (let i = 0; i < 20 && u.game(); i++) u.wait(5_000)
+  u.wait(10_000 + WAIT_MS - 1)
+  assert.equal(u.view().stage, 'playing')
+  u.wait(1)
   assert.equal(u.view().stage, 'results')
 })
 

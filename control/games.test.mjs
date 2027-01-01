@@ -813,6 +813,49 @@ test('with a game server from before the passes everything else works, and it is
   assert.equal((await f.post('/api/games/choose', { game: 'draw' }, owner.browser)).data.chosen, 'draw')
 })
 
+test('a page may change the game, pause it and stop it, and hears whether the game server can do that', async t => {
+  const config = gamesConfiguration()
+  const owner = actor()
+  await seed(config, { owner })
+  const srv = await createFakeGameServer(config.gamesDir, { remote: true, moveMs: Infinity })
+  t.after(() => srv.close())
+  const room = srv.games.openRoom([player(1), player(2)]).id
+  const control = await startControl(config, { gamesOptions: { pollMs: 1 } })
+  t.after(() => control.close())
+  const f = client(control)
+  const look = async () => (await f.http('/api/games', { cookie: owner.browser })).data
+  const post = (command, body) => f.post('/api/games/' + command, body, owner.browser)
+  assert.deepEqual((await look()).now, { camera: false, asleep: false, paused: null, rest: false })
+  const { data: first } = await post('play', { game: 'match', room, stage: 1 })
+  assert.deepEqual([first.room.status, first.room.game], ['playing', 'match'])
+  assert.equal((await post('pause', { game: 'match', room })).status, 200)
+  assert.equal((await look()).now.paused, 'asked')
+  assert.equal((await post('go-on', { game: 'match', room })).status, 200)
+  assert.equal((await look()).now.paused, null)
+  // What's said is what is, and not what somebody asked for.
+  srv.games.goesOnAs = 'away'
+  assert.equal((await post('pause', { game: 'match', room })).status, 200)
+  assert.equal((await post('go-on', { game: 'match', room })).status, 200)
+  assert.equal((await look()).now.paused, 'away')
+  assert.deepEqual([(await post('go-on', { game: 'match', room })).status, (await look()).now.paused], [409, 'away'])
+  assert.equal((await post('play', { game: 'draw', room, stage: first.room.stage })).data.room.game, 'draw')
+  assert.equal((await post('stop', { game: 'draw', room, stage: 9 })).data.room.status, 'lobby')
+  assert.equal((await post('play', { game: 'draw', room })).status, 400)
+})
+
+test('a game server from before that is asked about it only now and then, and the page hears that it cannot', async t => {
+  const config = gamesConfiguration()
+  const owner = actor()
+  await seed(config, { owner })
+  const srv = await createFakeGameServer(config.gamesDir)
+  t.after(() => srv.close())
+  srv.games.openRoom([player(1)])
+  const control = await startControl(config, { gamesOptions: { pollMs: 1 } })
+  t.after(() => control.close())
+  const { data } = await client(control).http('/api/games', { cookie: owner.browser })
+  assert.deepEqual([data.available, data.now], [true, null])
+})
+
 test('what each game is played with, by how many and its picture come from the game server, and are asked for apart from the state', async t => {
   const drawing = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"><path d="M0 0"/></svg>'
   const icons = readGameIcons()

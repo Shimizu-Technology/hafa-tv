@@ -3,7 +3,8 @@ import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { MAX_NOTE_LETTERS, MAX_REPLY_BYTES, MAX_VIEW_BYTES, SHORT_OF_PLAYERS_MS } from '../../module-game.mjs'
+import { MAX_NOTE_LETTERS, MAX_REPLY_BYTES, MAX_VIEW_BYTES } from '../../module-game.mjs'
+import { WAIT_MS } from '../../standstill.mjs'
 import { loadModules } from '../../modules.mjs'
 import { DEFAULT_AVATARS } from '../../packs.mjs'
 import { AWAY_MS, createRoom } from '../../room.mjs'
@@ -576,7 +577,7 @@ test('latecomer joins during intro -> plays Q1; joins mid-Q1 -> waits for Q2; jo
   assert.ok(t.tv().moment.ids.includes('p6'))
 })
 
-test('everyone disconnecting does not end round early, and 30 s short-of-players ends kindly', () => {
+test('everyone disconnecting does not end round early: the vote waits for them, and after a few minutes it ends kindly', () => {
   const t = playing({ players: 3, questions: 'q5' })
   t.advanceToVote()
   t.vote(1, 0)
@@ -585,12 +586,9 @@ test('everyone disconnecting does not end round early, and 30 s short-of-players
   t.run({ type: 'disconnect', tokenHash: 't3' })
   t.wait(AWAY_MS)
   assert.equal(t.tv().panel.phase, 'vote')
-  t.wait(rules.VOTE_MS - AWAY_MS)
-  assert.equal(t.tv().panel.phase, 'tally')
-  t.wait(rules.TALLY_MS + rules.SHOW_MS)
-  assert.equal(t.tv().panel.phase, 'prompt')
-  assert.equal(t.tv().panel.candidates.length, 3)
-  t.wait(SHORT_OF_PLAYERS_MS)
+  t.wait(WAIT_MS - 1)
+  assert.equal(t.tv().panel.phase, 'vote')
+  t.wait(1)
   assert.equal(t.tv().stage, 'results')
   assert.equal(t.tv().endReason, 'too-few-players')
 })

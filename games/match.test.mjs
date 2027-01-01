@@ -236,7 +236,7 @@ test('Picture Match-Up word pack: speed scoring, 1 ms before/after 750 ms grace 
   assert.equal(scoreWordAnswer(-10_000, 20_000, 20_000), 15) // > fullDurationMs clamped to full
 })
 
-test('Picture Match-Up: 3 idle questions in a row go to results; nobody connected lets clock run out; ties share place', () => {
+test('Picture Match-Up: 3 idle questions in a row go to results; one phone that only lies there lets the clock run out; ties share place', () => {
   const { room } = setupMatchRoom(33)
   const code = room.getState().code
   room.dispatch({ type: 'join', code, tokenHash: 'tok-1', avatar: 'avatar-01' }, 0)
@@ -267,7 +267,6 @@ test('Picture Match-Up: 3 idle questions in a row go to results; nobody connecte
   // Disconnect everyone before Q2 -> nobody connected, so clock runs out (not early end)
   room.dispatch({ type: 'disconnect', tokenHash: 'tok-1' }, now + 10)
   room.dispatch({ type: 'disconnect', tokenHash: 'tok-2' }, now + 10)
-  room.dispatch({ type: 'disconnect', tokenHash: 'tok-3' }, now + 10)
 
   // Q2, Q3, Q4 all expire with zero taps -> 3 consecutive idle questions -> results!
   now += MATCH_REVEAL_MS
@@ -276,7 +275,7 @@ test('Picture Match-Up: 3 idle questions in a row go to results; nobody connecte
   // Wait through Q2 (get-ready + 30.75s question + 4s reveal)
   now += MATCH_GET_READY_MS + MATCH_QUESTION_KIDS_MS + ANSWER_GRACE_MS - 1
   room.tick(now)
-  // Still in question right before deadline even though everyone is away!
+  // Still in question right before the deadline: one phone is here, and nobody taps.
   assert.equal(room.getState().game.stage, 'question')
 
   // Jump past Q2, Q3, Q4 (each full cycle ~37.75s; 3 cycles = ~114s)

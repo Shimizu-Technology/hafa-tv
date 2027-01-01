@@ -272,6 +272,7 @@ function waiting() {
 const WHY = {
   full: ['Every seat is taken', 'You get the next free one.'],
   home: ['They’re playing a living room game', 'That one only works at home. You’re in the next one.'],
+  paused: ['Paused', 'The game goes on soon. Stay here.'],
   over: ['The games are taking a break', 'Stay here. You’re in when they start again.'],
 }
 
@@ -289,9 +290,9 @@ function lobby() {
   card(title, note, family, waveRow())
   return {
     update() {
-      const isHome = me.status === 'home'
-      title.textContent = isHome ? WHY.home[0] : `Hafa adai, ${nameOf(me.you)}!`
-      note.textContent = isHome ? WHY.home[1]
+      const why = WHY[me.status]
+      title.textContent = why ? why[0] : `Hafa adai, ${nameOf(me.you)}!`
+      note.textContent = why ? why[1]
         : me.you.avatar !== guest.avatar ? `Your animal was taken, so you’re the ${App.avatarLabel(me.you.avatar)}. A game starts soon.`
         : 'You’re in! A game starts soon.'
       head.set({ you: me.you, canWave: false })

@@ -312,7 +312,8 @@ test('a slow TV never shows a game with a look of its own in the page\u2019s loo
     await tv.until(`document.getElementById('stage')?.dataset.screen`, 'the page', 30_000)
     start('bowling')
     await tv.until(`document.querySelector('.game-bowling canvas')`, 'the game', 30_000)
-    await tv.until(`seen.at(-1).startsWith('game') && new Promise(resolve => setTimeout(() => resolve(true), 500))`, 'a picture of it', 30_000)
+    // A very slow one gets there when the game already asks for its camera, on cards over the same picture.
+    await tv.until(`/^(game|cards)/.test(seen.at(-1)) && new Promise(resolve => setTimeout(() => resolve(true), 500))`, 'a picture of it', 30_000)
     await shot(tv, `tv-look-slow-${rate}`)
     staysDressed(await tv.run('seen'), `${rate} times slower`)
     assert.equal(server.hub.dispatch({ type: 'operator-stop', game: 'bowling', stage: room().stageNumber }).code, undefined)

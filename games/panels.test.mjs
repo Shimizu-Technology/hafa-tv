@@ -55,7 +55,11 @@ async function openRoom(t, moduleDirs, more = {}) {
   const press = async text => { await phone.until(`(() => { ${PRESS}; return press(${JSON.stringify(text)}) })()`, `a button "${text}"`) }
   const room = () => server.getRoom().getState()
   const act = (bot, action, fields) => server.botDispatch(bot, { type: 'act', stage: room().stageNumber, action, fields })
-  return { server, phone, tv, bots, press, room, act }
+  // After a long skip ahead the server hasn't heard the phone for too long, and the game waits for it to come back.
+  const phoneIsHere = async () => {
+    while (!room().players[0].connected) await new Promise(resolve => setTimeout(resolve, 20))
+  }
+  return { server, phone, tv, bots, press, room, act, phoneIsHere }
 }
 
 test('Secret Clue in real pages: start, type, ask, vote, results', { timeout: 90_000 }, async t => {
@@ -254,9 +258,10 @@ test("a note in the results comes with the player's points, on the phone and on 
   const root = copySample(t, {
     'rules.mjs': source => source.replace("? { moment:", `? { standings: state.players.map((id, i) => ({ id, place: i + 1, note: '${note}' })), moment:`),
   })
-  const table = await openRoom(t, [root])
+  // With this seed a made-up player knows the word, so somebody can be right and get points.
+  const table = await openRoom(t, [root], { random: mulberry32(6) })
   if (!table) return
-  const { server, phone, tv, bots, press, room, act } = table
+  const { server, phone, tv, bots, press, room, act, phoneIsHere } = table
   await press('Secret Clue')
   await press('Play Secret Clue')
   await phone.until(`document.querySelector('.secret-form input')`)
@@ -264,6 +269,7 @@ test("a note in the results comes with the player's points, on the phone and on 
     if (room().game.state.step === 'write') for (const bot of bots) act(bot, 'write', { text: 'a clue' })
     if (room().game.state.step === 'vote') for (const bot of bots) for (const entry of [0, 1, 2]) act(bot, 'vote', { entry })
     server.advanceTime(3_000)
+    await phoneIsHere()
   }
   const scores = room().lastResult.standings.map(({ score }) => String(score))
   const notes = room().lastResult.standings.filter(entry => entry.note).map(entry => entry.note)
@@ -287,7 +293,7 @@ test('a game without points shows notes instead of points and places, on the pho
   })
   const table = await openRoom(t, [root])
   if (!table) return
-  const { server, phone, tv, bots, press, room, act } = table
+  const { server, phone, tv, bots, press, room, act, phoneIsHere } = table
   await press('Secret Clue')
   await press('Play Secret Clue')
   await phone.until(`document.querySelector('.secret-form input')`)
@@ -297,6 +303,7 @@ test('a game without points shows notes instead of points and places, on the pho
     if (room().game.state.step === 'write') for (const bot of bots) act(bot, 'write', { text: 'a clue' })
     if (room().game.state.step === 'vote') for (const bot of bots) for (const entry of [0, 1, 2]) act(bot, 'vote', { entry })
     server.advanceTime(3_000)
+    await phoneIsHere()
   }
   assert.equal(room().lastResult.endReason, 'completed')
   await tv.until(`document.querySelector('.standing-note')`)

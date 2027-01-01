@@ -373,6 +373,11 @@ a.btn {
   overflow-wrap: break-word;
 }
 
+/* The game stands still. "…" stays above it. */
+.dialog-backdrop.cover {
+  z-index: 5;
+}
+
 .menu-body {
   margin: 0;
   color: var(--ink-muted);
@@ -388,6 +393,35 @@ a.btn {
   color: #ffffff;
   text-align: left;
   text-decoration: none;
+}
+
+/* The games to change to: a picture, the name, and how many play. */
+.games-card .menu-item {
+  display: grid;
+  grid-template-columns: 40px minmax(0, 1fr);
+  column-gap: 12px;
+  align-items: center;
+}
+
+.games-card .menu-item > :first-child {
+  grid-row: span 2;
+  width: 40px;
+  height: 40px;
+}
+
+/* The way back stays in view under the list. */
+.games-card > :last-child {
+  position: sticky;
+  bottom: 0;
+  flex: none;
+  box-shadow: 0 12px 0 12px #102637;
+}
+
+.menu-item-art {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: 10px;
 }
 
 .menu-item:disabled {
@@ -2723,11 +2757,12 @@ html:has(.start-dock) {
 }
 
 .results-dock-row .kids-hero-btn {
-  flex: 3 1 8rem;
+  flex: 3 1 18rem; /* On a phone held upright it has its own row. */
   width: auto;
 }
 
-.results-another-btn {
+.results-another-btn,
+.results-photos-btn {
   flex: 1 0 min-content;
   padding: 8px 12px;
   background: var(--surface-strong);

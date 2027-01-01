@@ -6,7 +6,8 @@ import {
   HOST_HANDOVER_MS,
   MAX_SEATS,
   ROOM_FULL_MESSAGE,
-  ROOM_IDLE_MS,
+  LEAVING_MS,
+  NOBODY_MS,
   createRoom,
 } from './room.mjs'
 import { MATCH_GET_READY_MS, MATCH_REVEAL_MS } from './match.mjs'
@@ -305,33 +306,35 @@ test('removing a player frees their seat and refuses their cookie until room clo
   assert.equal(room.dispatch({ type: 'join', code, tokenHash: 't3', avatar: 'avatar-03' }, 90).ok, true)
 })
 
-test('15-minute idle timeout closes room; remote keys and player taps reset it; connect/disconnect do not; close first cause wins', () => {
+test('an evening nobody is at ends; remote keys and player taps start the time anew; connect/disconnect do not; close first cause wins', () => {
   const room = makeRoom(5)
   const code = room.getState().code
   room.dispatch({ type: 'join', code, tokenHash: 't1', avatar: 'avatar-01' }, 0)
 
-  // Connect/disconnect do NOT reset idle timer
+  // A line that blinks does NOT start it anew
   room.dispatch({ type: 'disconnect', tokenHash: 't1' }, 5 * 60_000)
-  room.dispatch({ type: 'connect', tokenHash: 't1' }, 10 * 60_000)
+  room.dispatch({ type: 'connect', tokenHash: 't1' }, 5 * 60_000 + 5_000)
   assert.equal(room.getState().lastActivityAt, 0)
 
-  // Remote key resets idle timer at 14 minutes
-  room.dispatch({ type: 'remote-key', key: 'move' }, 14 * 60_000)
-  assert.equal(room.getState().lastActivityAt, 14 * 60_000)
+  // A key on the remote does, at 8 minutes
+  room.dispatch({ type: 'remote-key', key: 'move' }, 8 * 60_000)
+  assert.equal(room.getState().lastActivityAt, 8 * 60_000)
 
-  // Still open 1 ms before 15 minutes from remote key
-  room.tick(14 * 60_000 + ROOM_IDLE_MS - 1)
+  // In the last minute the TV says so, and up to the last moment it's still open.
+  room.tick(8 * 60_000 + NOBODY_MS - LEAVING_MS)
+  assert.equal(room.view({ role: 'tv' }).leaving, true)
+  room.tick(8 * 60_000 + NOBODY_MS - 1)
   assert.equal(room.getState().status, 'lobby')
 
-  // Closes exactly at 15 idle minutes, drops all data, emits `over`
-  const closed = room.tick(14 * 60_000 + ROOM_IDLE_MS)
+  // Then it closes, drops all data, emits `over`
+  const closed = room.tick(8 * 60_000 + NOBODY_MS)
   assert.equal(room.getState().status, 'closed')
   assert.equal(room.getState().closeReason, 'idle-timeout')
   assert.equal(room.getState().players.length, 0)
   assert.ok(closed.events.some(e => e.type === 'over' && e.reason === 'idle-timeout'))
 
   // Second close does nothing; first cause wins!
-  const secondClose = room.dispatch({ type: 'close', reason: 'tv-gone' }, 14 * 60_000 + ROOM_IDLE_MS + 100)
+  const secondClose = room.dispatch({ type: 'close', reason: 'tv-gone' }, 8 * 60_000 + NOBODY_MS + 100)
   assert.equal(secondClose.ok, true)
   assert.equal(secondClose.reply.alreadyClosed, true)
   assert.equal(room.getState().closeReason, 'idle-timeout')

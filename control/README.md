@@ -472,6 +472,8 @@ the game server and the control server together.
 | `POST /api/games/skip` | `{ room, stage }` |
 | `POST /api/games/remove` | `{ room, playerId }` |
 | `POST /api/games/end` | `{ room }` |
+| `POST /api/games/play`, `/api/games/stop` | `{ game, room, stage }` |
+| `POST /api/games/pause`, `/api/games/go-on` | `{ game, room }` |
 | `GET /api/games/room` | |
 | `GET /api/games/camera` | |
 | `POST /api/games/camera/code`, `/api/games/camera/remove` | `{ of }`: its `rev`, or `null` |

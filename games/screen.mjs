@@ -5,7 +5,7 @@
 // `Start game`, and fixed `Set <key> <value>` signals) to prove the page is
 // the TV, creates the room only at `matched`, issues a 128-bit `/stream/<key>`
 // key bound to the active session, and sends `finish` only for signed End game,
-// control socket End, or the 15-minute room idle timeout.
+// control socket End, or when nobody has been there for a while (room.mjs).
 
 import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { readFileSync } from 'node:fs'
@@ -55,9 +55,12 @@ export function buildScreenSignals(games) {
     commands.set(`Choose ${game}`, { type: 'choose', game })
     commands.set(`Start ${game}`, { type: 'operator-start', game })
     commands.set(`Continue ${game}`, { type: 'operator-continue', game })
+    commands.set(`Pause ${game}`, { type: 'operator-pause', game, choosing: true }) // To look at the games.
+    commands.set(`Go on ${game}`, { type: 'operator-go-on', game })
     for (let mark = 0; mark < STAGE_MARKS; mark++) {
       commands.set(`Skip ${game} ${mark}`, { type: 'operator-skip', game, mark })
       commands.set(`Stop ${game} ${mark}`, { type: 'operator-stop', game, mark })
+      commands.set(`Play ${game} ${mark}`, { type: 'operator-play', game, mark }) // The mark is of the game that's on.
     }
     for (const { key, values } of options) {
       for (const { value } of values) commands.set(`Set ${game} ${key} ${value}`, { type: 'set-up', game, key, value })
