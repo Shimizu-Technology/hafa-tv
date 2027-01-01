@@ -18,7 +18,7 @@ The 63.2-second 720p60 film (12.67 MB) shows Round 5's Fixed Regular course befo
 
 ## Replay and pace after the scoring fixes
 
-The 60 fps replay drives 36 bots at each of three paces through the production world model. It checks vertical and lateral speed, obstacle attachment to the road, solid overlap, contact timing, visible rewards, streak resets, obstacle motion and near-lens obstruction. It estimates obstruction from the projected area of the closest obstacles, reduced by their dissolve. All nine checks passed across 371,704 rendered frames. The latest booking in the whole film was 266 ms after contact.
+The 60 fps replay drives 36 bots at each of three paces through the production world model. It checks vertical and lateral speed, obstacle attachment to the road, solid overlap, contact timing, visible rewards, streak resets, obstacle motion and near-lens obstruction. It estimates obstruction from the projected area of the closest obstacles, reduced by their dissolve. All nine checks passed across 369,274 rendered frames. The latest booking in the whole film was 266 ms after contact.
 
 Gentle travels from 9 to 13 m/s. Regular keeps its 11 to 19 m/s ramp. Fast travels from 12 to 22 m/s. The last Regular phrase has nine beats about 1.35 s apart. Fast adds a duck-to-jump sequence on the raised route of the second fork. The lower route relies on lane choices.
 

@@ -334,7 +334,8 @@ export function bodyGame({ sit, seated = () => true, seconds, unit, thumb = fals
     const little = by === 'thumb' ? state.little : seats.some(player => player.little)
     const countIn = retry && state.round > 1 ? steps(retry.countdownMs) : COUNT_STEPS
     return {
-      ...base, countIn,
+      ...base, countIn, waitSteps: 0,
+      ...(waitForBody ? { hardStepLimit: steps(300_000) } : {}),
       clock: continuous && state.continued ? 0 : -countIn, // Stands still while nobody's there.
       waited: 0,
       still: false,
@@ -381,15 +382,18 @@ export function bodyGame({ sit, seated = () => true, seconds, unit, thumb = fals
 
   function playStep(world, random) {
     const { crowd } = world
-    if (world.step >= PLAY_MOST) { world.end = 'time'; return }
+    if (world.step - world.waitSteps >= PLAY_MOST || world.step >= world.hardStepLimit) {
+      world.end = 'time'
+      return
+    }
     if (world.wentAt !== null) world.begun ||= crowd.people.some(person => canPlay(person) && world.step * STEP_MS - person.late >= world.wentAt)
     const at = (world.clock + 1) * STEP_MS
     let places
-    if (waitForBody && world.clock >= 0) {
+    if (waitForBody) {
       places = crowd.people.map(person => placeOf(crowd, person, at))
       world.waitCount = waitForBody(world.round, places, at, world.step * STEP_MS)
       world.still = world.waitCount !== 0
-      if (world.still) return
+      if (world.still) { world.waitSteps += 1; return }
     } else {
       if (crowd.out > 0) world.away += 1
       if (world.still) {

@@ -347,6 +347,7 @@
     }
 
     function countAt(play, waitCount) {
+      if (waitCount < 0) return
       var next = waitCount > 0 ? waitCount : play < 0 ? Math.ceil(-play / 1000) : 0
       if (next !== countdown && (next > 0 || countdown > 0)) emit(next > 0 ? 'ready' : 'go')
       countdown = next

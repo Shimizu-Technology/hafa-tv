@@ -244,6 +244,60 @@ test('a solo loss pauses after 1.5 seconds and resumes after three fresh seconds
   assert.ok(outcome.runners[0].delivered)
 })
 
+test('solo waits use a separate five-minute wall limit', async () => {
+  for (const returns of [true, false]) {
+    const pace = 'easy'
+    const table = await startTable({ folder, options: { people: 'one', course: 'fixed', pace } })
+    openCamera(table)
+    const camera = newCamera({ age: 120 })
+    playBodyRound(table, { a: PEOPLE.stand, camera })
+    const a = runnerCamera(0, pace)
+    let ticks = 0
+    const { why, result: outcome } = playBodyRound(table, {
+      camera,
+      a(now) {
+        const t = now.ms
+        const away = returns ? t >= 6_000 && t < 66_000 || t >= 73_000 && t < 133_000 : t >= 13_000
+        return away ? null : a(now)
+      },
+      onStep(_, tick) { ticks = tick },
+    })
+    if (returns) {
+      assert.ok(ticks * STEP_MS > 145_000 && ticks * STEP_MS < 300_000)
+      assert.equal(why, 'done')
+      assert.ok(outcome.runners[0].delivered)
+    } else {
+      assert.equal(ticks * STEP_MS, 300_000)
+      assert.equal(why, 'time')
+      assert.ok(!outcome.runners[0].delivered)
+    }
+  }
+})
+
+test('a missing gate look waits for both sides and grants qualification only with evidence', () => {
+  for (const awayFor of [0, 500]) {
+    const round = begin({ people: 1, options: { pace: 'standard' } })
+    const [runner] = round.runners
+    const row = { id: 1, at: 4_000, cm: Math.round(distanceAt(4_000) * 100), tier: 'standard',
+      lanes: [MOVE.block, MOVE.open, MOVE.block], reward: -1, status: OUTCOME.coming }
+    runner.rows = [row]
+    runner.nextStage = STAGES.length
+    let contact = null
+    for (let tick = 96; tick <= 134; tick++) {
+      const at = tick * STEP_MS
+      if (contact === null && row.cm / 100 - distanceAt(at) <= world.HafaLanternWorld.motion.contactZ) contact = at
+      const away = (awayFor && at > 3_700 && (contact === null || at <= contact + awayFor)) || at === contact
+      const pose = { here: true, seenAt: at - 120, side: 0, crouch: 0, left: 0, right: 0 }
+      play(round, away ? [null] : [pose], { at })
+      if (at === contact) assert.equal(row.status, OUTCOME.coming, 'a missing look starts the evidence window')
+    }
+    assert.equal(row.status, awayFor ? OUTCOME.unsure : OUTCOME.clear)
+    assert.equal(Boolean(row.passed), awayFor === 0)
+    assert.equal(runner.health, 3)
+    assert.equal(runner.score, 0)
+  }
+})
+
 test('the last picture can be missing or stale without taking away a delivery', () => {
   for (const people of [1, 2]) {
     const round = begin({ people, options: { pace: 'easy' } })
@@ -253,6 +307,7 @@ test('the last picture can be missing or stale without taking away a delivery', 
       runner.rows = []
       runner.nextStage = STAGES.length
       runner.score = 345
+      runner.gestured = true
     }
     const last = { ...place, seenAt: RUN_MS - 300 }
     play(round, [last, null], { at: RUN_MS })
@@ -380,6 +435,13 @@ test('the actual camera capture path judges alternate lanes, combined moves and 
     { name: 'water on the outside', at: 36_800, lanes: [0, 0, 1], wave: 1, from: LANE.right,
       side: stepFrom(0.75, 0), starts: [-300, -200, -150, -100] },
     { name: 'water in the middle', at: 39_300, lanes: [0, 1, 1], wave: 2, side: stepFrom(0, -0.75), starts: [-300, -250, -200, -150, -100] },
+    { name: 'small step', lanes: [0, 1, 0], side: stepFrom(0, 0.30), starts: [-350, -300, -250, -200] },
+    { name: 'small step across centre', lanes: [0, 1, 0], side: stepFrom(0.24, -0.25), starts: [-350, -300, -250, -200, -150, -100] },
+    { name: 'duck where the right lane was held', lanes: [3, 3, 3], from: LANE.right, side: () => 0.22,
+      bend: pulse(0.95, 200), starts: [-250, -200, -150] },
+    { name: 'duck where the middle lane was held', lanes: [3, 3, 3], side: () => 0.30,
+      bend: pulse(0.95, 200), starts: [-250, -200, -150] },
+    { name: 'one wild look', lanes: [0, 1, 0], side: (at, start) => at >= start && at < start + 31 ? 0.75 : 0.20, reject: true },
     { name: 'too little evidence', lanes: [0, 1, 0], side: () => 0.23, noise: 0.085, reject: true },
     { name: 'step without duck', lanes: [0, 3, 1], from: LANE.right, side: stepFrom(0.75, 0), reject: true },
     { name: 'step without jump', lanes: [2, 1, 3], side: stepFrom(0, -0.75), reject: true },

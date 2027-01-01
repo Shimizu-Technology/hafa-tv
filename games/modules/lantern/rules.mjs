@@ -1,5 +1,5 @@
 import { INTENT } from '../../camera/intent.mjs'
-import { bodyGame, canPlay, readMore, STOPS } from '../../body/body.mjs'
+import { bodyGame, readMore, STOPS } from '../../body/body.mjs'
 import { distanceAt } from './course.mjs'
 import { begin, cueMotion, isDone, play, result, show, waitForRunner } from './run.mjs'
 import { INTENT_REPEAT_MS, LATE_STEP_MS, MAX_AGE_MS, RETRY, RUN_MS, SWIPE_DISTANCE, THUMB_DUCK_MS, THUMB_FLARE_MS, THUMB_THRESHOLD } from './tuning.mjs'
@@ -65,10 +65,6 @@ export function frame(world) {
   if (world.kind !== 'play') return numbers
 
   const lantern = numbers[4]
-  if (!world.round.started) {
-    const seen = world.crowd.people.filter(canPlay)
-    if (seen.length === 1) lantern[2] = lantern[2].filter(runner => world.crowd.people[runner[20]] === seen[0])
-  }
   // Two courses use the frame budget. A solo frame has room for the camera outline.
   if (lantern[2].length === 2) numbers[3] = []
   return numbers

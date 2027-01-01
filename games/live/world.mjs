@@ -16,6 +16,7 @@ export const FRAMES_PER_SECOND = STEPS_PER_SECOND
 const FAR_FRAMES_PER_SECOND = 20 // Keep the relay's outgoing picture budget.
 export const MAX_CATCH_UP_STEPS = 3
 export const MAX_ROUND_STEPS = 150 * STEPS_PER_SECOND
+const MAX_WAITING_ROUND_STEPS = 300 * STEPS_PER_SECOND
 export const HANDS_OFF_MS = 500
 export const MAX_STEP_MS = 500 // Of the processor, not of the clock: a server that stood still isn't the game's fault.
 export const MAX_HEAVY_STEPS = 3 // In a row, each over that, and the game ends.
@@ -62,6 +63,7 @@ export function openRound(roomState, seed) {
   let world = live.world(roomState, random)
   if (world === null) return null
   let tick = 0
+  const limit = Math.min(world.hardStepLimit ?? MAX_ROUND_STEPS, MAX_WAITING_ROUND_STEPS)
 
   const wrap = parts => `{"r":${roomState.stageNumber},"t":${tick},${parts}}`
 
@@ -97,7 +99,7 @@ export function openRound(roomState, seed) {
       world = live.step(world, inputs, random, room.game?.state)
       tick += 1
       const outcome = live.over(world)
-      if (outcome === null && tick >= MAX_ROUND_STEPS) throw new Error(`a live round ran for ${tick} steps without ending`)
+      if (outcome === null && tick >= limit) throw new Error(`a live round ran for ${tick} steps without ending`)
       return outcome
     },
     frame,
