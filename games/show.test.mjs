@@ -12,7 +12,9 @@ import { MODULES_DIR, loadModules } from './modules.mjs'
 import { configFromEnv, startGames } from './server.mjs'
 import { createShow, showLine, tvSaid } from './show.mjs'
 import { CHROME, launchStageChrome, sweepStageProfiles } from './stage-chrome.mjs'
+import { openCamera, playBodyRound, PEOPLE } from './test-body.mjs'
 import { playShow } from './test-show.mjs'
+import { startTable } from './table.mjs'
 
 const { modules } = await loadModules([MODULES_DIR])
 const tvView = (stageNumber, step) => ({ code: 'ABCD', players: [{ name: 'Made Up' }], stageNumber, panel: { step } })
@@ -129,6 +131,34 @@ test('the page gets the view without names and then every picture in order, and 
   const asked = host => new Promise((resolve, reject) => request(url, { headers: { Host: host } }, res => { res.resume(); resolve(res.statusCode) }).on('error', reject).end())
   assert.equal(await asked(`127.0.0.1:${port}`), 200)
   assert.equal(await asked(`games.example.test:${port}`), 404)
+})
+
+// The painter builds its world for one pace, and that takes more than a second. So it hears the pace in its very first view, while the
+// title stands there, and never another one: whoever changes it gets it with the next game, on a new page.
+test('the painter is told the pace in its first view and it never changes, also when the family picks another one between two runs', async t => {
+  const { chromes, show } = setUp(t)
+  const table = await startTable({ folder: new URL('./modules/lantern/', import.meta.url), players: 1, options: { pace: 'easy' } })
+  const publish = () => show.published(table.room.getState(), table.view())
+  const tell = command => assert.equal(table.room.dispatch(command, table.room.getState().lastNow).ok, true)
+  for (const [n, pace, after] of [[0, 'easy', 'fast'], [1, 'fast', 'standard']]) {
+    publish()
+    await until(() => chromes[n]?.url, 'the page')
+    const views = await listen(t, chromes[n].url + 'feed')
+    await until(() => views.length, 'its first view')
+    openCamera(table)
+    for (const step of ['meet', 'play', 'rest']) {
+      assert.equal(table.state().step, step)
+      if (step === 'rest') tell({ type: 'set-up', game: 'lantern', key: 'pace', value: after })
+      publish()
+      await until(() => views.at(-1).data.step === step, step)
+      if (step !== 'rest') playBodyRound(table, { a: PEOPLE.stand })
+    }
+    assert.equal(views[0].data.step, 'ready')
+    assert.deepEqual(new Set(views.map(({ data }) => data.pace)), new Set([pace]))
+    tell({ type: 'stop-game', tokenHash: 'token-p1', game: 'lantern', stage: table.room.getState().stageNumber })
+    publish()
+    table.again()
+  }
 })
 
 test('what the page says is a line of whole numbers or nothing, and a painter that breaks is closed until the game is opened again', async t => {

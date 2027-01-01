@@ -71,6 +71,15 @@ test('at every pace the four places come when the course says so, and the run en
   const ready = pace => page.run(`(() => { const one = show2(); one.view({ step: 'ready', people: 1, pace: '${pace}' }); one.draw({ at: 70000, ms: 0, mix: 0 }); const { look } = one.metrics(); return [look.memory.geometries, look.memory.textures, look.programs].join() })()`)
   const before = await ready('easy'); await ready('fast')
   assert.equal(await ready('easy'), before)
+  // That takes a second and more. So it all happens in the first view that has the pace, and nothing is built again until the run is over.
+  for (const pace of ['fast', 'easy']) {
+    assert.deepEqual(await page.run(`(() => {
+      const one = show2(), old = one.stage.chunks
+      one.view({ step: 'ready', people: 1, pace: '${pace}' })
+      const built = one.stage.chunks
+      return [built !== old, ...['meet', 'play', 'rest'].map(step => { one.view({ step, people: 1, pace: '${pace}', stageNumber: 2 }); return one.stage.chunks === built })]
+    })()`), [true, true, true, true], pace)
+  }
   assert.deepEqual(said, [])
 })
 
