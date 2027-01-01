@@ -9,17 +9,18 @@ All are 1080p at 60 pictures a second and real speed, with the game's own sound.
 | File | What it shows |
 | --- | --- |
 | `whole.mp4` | The whole run in one piece, 68 s. Fixed Regular, the same bot and the same run as [`../p30.1/lantern-run.mp4`](../p30.1/lantern-run.mp4): 7,020 points |
+| `start.mp4` | The start, from three seconds before "Go!" to two seconds after it: the count, the crouch and the jump-off |
 | `pier.mp4` | Market Pier, seconds 0 to 15 of that run |
 | `mangrove.mp4` | Mangrove Cut, seconds 17 to 27. 4.4 s into the film Pip runs into a stack. The game's word comes 4.7 s in, and the stack bursts |
 | `storm.mp4` | Storm Wall, seconds 34.5 to 49.5. Nobody raises the light, and this runner stays on the right, so the water costs a lantern |
 | `finish.mp4` | The Lantern Tower and the delivery, seconds 57 to 68. It starts with the hit that the shield takes |
 | `lost.mp4` | The other ending: a clumsy bot loses its last lantern 34 m before the tower |
-| `two.mp4` | Two runners at the wave. The first one raises the light and drives the water back. The second one stays on the right and loses a lantern |
+| `two.mp4` | Two runners at the wave. Nobody raises the light. The first one stays dry on the left, and the second one stays on the right and loses a lantern |
 | `spots.mp4` | 12 seconds of "Step into your spot" for two. Both wait, look round, and wave when somebody steps into their ring |
 
 `whole.mp4` is AV1, because H.264 under 15 MB turned the wood to blocks. Fast moments are still softer there than in the other films, so look at the hits in those. It plays in Chrome. QuickTime on an M1 may not open it. The other films are H.264.
 
-The films were made at `0190231`, `spots.mp4` at `523b924`. Later commits change a line on the result card for two, and where the high roads end: 1.8 m earlier in the wood and 24 m earlier before the tower, where the course has them.
+`start.mp4`, `lost.mp4` and `finish.mp4` were made at `96cc092`, `spots.mp4` at `523b924`, the others at `0190231`. So `whole.mp4`, `storm.mp4` and `two.mp4` still show the harder bend of the water on the lens, and `whole.mp4` still shows for a moment the hole in the wall that is described below. In these the high roads also end a little later: 1.8 m in the wood and 24 m before the tower.
 
 ## Strips
 
@@ -45,6 +46,7 @@ Pictures taken from the films in order, for the places the review named. "Every 
 | `storm-1.jpg` to `-3.jpg` | Storm Wall: the wave comes, stands over the lanes, and has gone |
 | `finish-1.jpg` to `-3.jpg` | The climb, the delivery and the dance, without words |
 | `card-one.jpg`, `card-two.jpg`, `card-lost.jpg` | The result for one, for two, and for a lantern that went out |
+| `card-so-close.jpg` | The card of an easy runner who arrived with every lantern, but moved too little |
 | `finish-easy.jpg` | The end of an easy run, at the lit tower |
 | `left-alone.jpg` | One of two walks out of view: the sign, then the other one alone in the whole picture, and a card for each |
 | `far-30m.jpg` | Rail, beam, stack and barrel 30 m ahead in every lane and all four places, in colour and in grey |
@@ -56,10 +58,18 @@ Pictures taken from the films in order, for the places the review named. "Every 
 - **Hits.** What Pip touches is pushed along in front until the game has its answer, about a quarter of a second later. Then it bursts there, into boards, staves, hoops and fish, or it is tossed aside when it was only a touch. That also goes for the last lantern. Over 108 runs by bots with 369,242 pictures and 425 hits, nothing whole was run through, and nothing broke behind Pip.
 - **30 m.** Far away, pale stripes get brighter and dark wood darker. The name of a place stands at the side and waits until nothing else has to be read.
 - **Water.** Foam, water on the stones and drops on the lens run in streaks with torn edges. The cells, dots and rings are gone.
-- **Cards.** Medals are medals on ribbons, in bronze, silver and gold. The lost card says "So close! Once more?" in the first place and "What a run!" further on. The cards for one leave the tower and the boots free. With two, the card covers a little of the tower's side.
+- **Cards.** Medals are medals on ribbons, in bronze, silver and gold. The lost card says "So close! Once more?" in the first place and "What a run!" further on. The cards for one leave the tower and the boots free. With two, it stands beside the tower.
 - **People.** The pier has bears, rabbits, cats, otters and tanukis, in the same soft shapes as Pip.
 - **The first and last seconds.** Pip looks round and waits, crouches on the count and jumps off at "Go!", and the lamps light up along the pier ahead. At the end the tower lights up, and the bay answers with lanterns and fireworks.
 - **Hints.** A hint no longer flashes up for two pictures before "Close!", and "Step back in" waits until somebody has been out of view for 0.4 s. Before, every gap in the camera's sight showed it.
+
+## After judge 5
+
+- **The hole in the town wall is gone.** One could see the sea through the wall beside Pip for half a second. What came near the eye used to dissolve, and a lamp on the rail and the wall far behind it were one piece. Now only what hangs over the way dissolves: arches, lanterns on strings, flags. Walls, houses, rails and posts are always solid.
+- **The last eye stays on the way.** The new test found two more places: where the way steps down out of the mangroves, and beside the high road, the eye that comes to a lost lantern dipped into the boards. It now stays above them and looks round the high road. `eye.test.mjs` walks both last eyes along the whole course, at all three paces, in every lane, for one and for two: nothing beside the way comes nearer than half a metre.
+- **Water on the lens** bends the picture half as much, its streaks are soft above and below, and the straight cuts between them are gone. Lampposts stay whole (`storm-2.jpg`).
+- **Cards.** The silver medal hangs clear of the headline. With two, the card stands clear of the tower's foot.
+- **"So close!"** An easy runner who arrives with every lantern but moved too little used to read "1 m to the tower". Now the card says "Step, jump and duck to light the tower". The grey card and the phone say the same. Points are as before.
 
 ## Every pace has its four places
 
