@@ -10,7 +10,7 @@ export function participants(options) {
 }
 
 const game = bodyGame({
-  sit: false, seconds: RUN_MS / 1000, unit: ['point', 'points'], thumb: true, retry: RETRY, begin,
+  sit: true, seated: state => state.options.pace === 'easy', seconds: RUN_MS / 1000, unit: ['point', 'points'], thumb: true, retry: RETRY, begin,
   play(round, places, time) {
     const input = round.thumb
     if (input) {
@@ -30,7 +30,7 @@ const game = bodyGame({
   },
   tv(state) {
     const distances = state.results.flatMap(round => round.runners.filter(one => !one.interrupted).map(one => one.distance))
-    return { pace: state.options.pace, fixed: state.options.course === 'fixed', bestDistance: Math.max(0, ...distances), courseLength: Math.round(distanceAt(RUN_MS)) }
+    return { pace: state.options.pace, fixed: state.options.course === 'fixed', bestDistance: Math.max(0, ...distances), eveningBest: Math.max(0, ...state.results.flatMap(round => round.runners.map(runner => runner.score))), courseLength: Math.round(distanceAt(RUN_MS)) }
   },
 })
 

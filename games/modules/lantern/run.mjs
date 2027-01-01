@@ -1,7 +1,7 @@
 import { STEP_MS } from '../../live/world.mjs'
 import { course, distanceAt, stageOf } from './course.mjs'
 import {
-  ARCH_EARLY_MS, ARCH_LATE_MS, ARMS_DOWN, ARMS_HOLD_MS, ARMS_UP, BRUSH_MS, CROUCH_DOWN, CROUCH_UP, DUCK_EARLY_MS, DUCK_HOLD_MS, HIT_IMMUNE_MS,
+  BREATHS, ARCH_EARLY_MS, ARCH_LATE_MS, ARMS_DOWN, ARMS_HOLD_MS, ARMS_UP, BRUSH_MS, CROUCH_DOWN, CROUCH_UP, DUCK_EARLY_MS, DUCK_HOLD_MS, MERCY_MS,
   EARLIEST_CLEAR_MS, FAST_STORM_AT, FAST_STORM_JUMP_EARLY_MS, FRAME_TAIL_MS, JUDGE_TAIL_MS, JUDGE_WAIT_MS, JUMP_EARLY_MS, LANE, LANE_HOLD_MS, LOOK_GAP_MS,
   LOOK_MEMORY_MS, LOST_MS, LOW_RATE_GAP_MS, LOW_RATE_LOOKS, MAX_AGE_MS,
   MOVE, OUTCOME, PACE, PIPS, POINTS, REGULAR_STORM_JUMP_EARLY_MS, RUN_MS, SAMPLE_MS, SIDE_IN, SIDE_OUT, SPARKS_PER_FLARE, STAGES, STEP_EARLY_MS,
@@ -10,7 +10,7 @@ import {
 
 const { left, middle, right } = LANE
 const { open, block, jump, duck } = MOVE
-const { coming, clear, hit, unsure, shield } = OUTCOME
+const { coming, clear, hit, unsure, shield, mercy } = OUTCOME
 
 function newRunner(tier) {
   return {
@@ -18,7 +18,7 @@ function newRunner(tier) {
     lane: middle, route: 0, joinAt: 0, candidate: middle, candidateAt: -Infinity, changedAt: -Infinity,
     tucked: false, downAt: -Infinity, armsAt: Infinity, armsUsed: false,
     seenAt: -Infinity, here: false, looks: [], jumps: [], jumpCount: 0, slow: false, gaps: [],
-    nextStage: 0, ramps: 0, rows: [], boardwalk: [], profile: [], lastHit: -Infinity,
+    nextStage: 0, ramps: 0, rows: [], boardwalk: [], profile: [], lastHit: -Infinity, surge: 0, surgeAt: 0, collected: 0, breathMask: 0,
     cleared: 0, judged: 0, uncertain: 0, byMove: Array.from({ length: 4 }, () => [0, 0, 0]),
     missesMs: [], recent: [], distance: 0, interrupted: false, endedAt: null,
   }
@@ -63,7 +63,8 @@ function look(runner, place, at) {
     Object.assign(runner, { lane: next, changedAt: runner.candidateAt })
   }
 
-  const tucked = place.crouch >= (runner.tucked ? CROUCH_UP : CROUCH_DOWN)
+  const gentle = runner.tier === 'easy'
+  const tucked = place.crouch >= (gentle ? runner.tucked ? 34 : 47 : runner.tucked ? CROUCH_UP : CROUCH_DOWN)
   if (tucked && !runner.tucked) runner.downAt = seenAt
   runner.tucked = tucked
 
@@ -156,6 +157,7 @@ function clearWith(runner, row) {
 function scoreClear(runner, row, { sample, move }) {
   row.status = clear
   runner.streak++
+  runner.lastClear = row.at
   runner.bestStreak = Math.max(runner.streak, runner.bestStreak)
   const multiplier = runner.streak >= 6 ? 3 : runner.streak >= 3 ? 2 : 1
   const reward = row.reward === sample.lane
@@ -164,7 +166,7 @@ function scoreClear(runner, row, { sample, move }) {
   runner.score += POINTS.clear * multiplier + (brush ? POINTS.brush : 0)
   if (reward) {
     runner.score += row.spark ? POINTS.spark : POINTS.lights
-    if (row.spark) runner.sparks = Math.min(SPARKS_PER_FLARE, runner.sparks + 1)
+    if (row.spark) { runner.sparks = Math.min(SPARKS_PER_FLARE, runner.sparks + 1); runner.collected++ }
   }
   runner.cleared++
   runner.judged++
@@ -183,13 +185,13 @@ function missed(runner, row, at) {
   runner.judged++
   runner.streak = 0
   runner.recent.push(0)
-  if (runner.armed || row.at - runner.lastHit < HIT_IMMUNE_MS) {
+  if (runner.armed) {
     runner.armed = false
     row.status = shield
     return
   }
   row.status = hit
-  runner.lastHit = row.at
+  runner.lastHit = at
   runner.health--
   if (runner.health === 0) runner.endedAt = at
 }
@@ -201,8 +203,28 @@ function judge(runner, row, at) {
     row.usedFlare = runner.armed = runner.armsUsed = true
     runner.sparks = 0
     runner.score += POINTS.flare
+    runner.surge = 1; runner.surgeAt = Math.round(at)
   }
   if (row.status !== coming || at < row.at) return
+  if (row.at < runner.lastHit + MERCY_MS[row.tier]) {
+    row.status = mercy
+    return
+  }
+  if (row.wave) {
+    if (at < row.at + PACE[row.tier].late) return
+    const contact = runner.looks.findLast(one => one.at <= row.at)
+    if (!contact || row.at - contact.at > LOOK_GAP_MS || runner.surge === 1) {
+      row.status = runner.surge === 1 ? clear : unsure
+      return
+    }
+    if (runner.surge === 0) { runner.surge = 2; runner.surgeAt = Math.round(at) }
+    if (contact.lane >= 3 - row.wave) missed(runner, row, at)
+    else {
+      row.status = clear
+      if (row.wave === 1) runner.streak = 0
+    }
+    return
+  }
   if (row.high > 0 && runner.joinAt < row.at) {
     const contact = runner.looks.findLast(sample => sample.at <= row.at)
     if (contact && runner.seenAt >= row.at) {
@@ -239,6 +261,16 @@ export function play(round, places, { at }) {
       if (row.at > at + ARMS_HOLD_MS || row.at < at - JUDGE_TAIL_MS) continue
       judge(runner, row, at)
     }
+    for (const [i, [from, to]] of BREATHS.entries()) {
+      const midpoint = (from + to) / 2
+      if (!(runner.breathMask & (1 << i)) && runner.here && Math.abs(runner.seenAt - midpoint) <= 290 &&
+          runner.lane === (i % 2 === 0 ? right : left)) {
+        runner.breathMask |= 1 << i
+        runner.score += POINTS.lights
+        runner.lastClear = Math.round(at)
+      }
+    }
+    if (runner.streak && at - runner.lastClear > 3600) runner.streak = 0
     if (at - Math.max(0, runner.seenAt) <= LOST_MS) runner.distance += travelled
     else runner.interrupted = true
   })
@@ -256,8 +288,8 @@ export function show(round) {
     Number(runner.endedAt !== null), Number(runner.slow),
     runner.rows.filter(row => row.at >= round.at - FRAME_TAIL_MS && row.at <= round.at + SHOW_AHEAD_MS).slice(0, 5)
       .map(row => [row.id, row.at, ...row.lanes, row.reward, Number(row.spark), row.archAt, row.status,
-        row.effect ?? 0, row.cm, row.phrase || 0, row.high || 0, row.roller || 0]),
-    runner.jumpCount, runner.route, runner.boardwalk,
+        row.effect ?? 0, row.cm, row.phrase || 0, row.high || 0, row.roller || 0, row.wave || 0]),
+    runner.jumpCount, runner.route, runner.boardwalk, [runner.surge, runner.surgeAt], Math.round(runner.lastClear || 0), runner.breathMask,
   ])]
 }
 
@@ -268,7 +300,7 @@ export function result(round) {
     const delivered = runner.endedAt === null && round.at >= RUN_MS
     return {
       score: runner.score, distance: Math.round(runner.distance), health: runner.health, streak: runner.bestStreak,
-      delivered, medal: delivered ? runner.health === PIPS && runner.cleared / gates >= 0.8 && runner.recent.every(n => n > 0) ? 3 : 2 : endedAt >= STAGES[2] ? 1 : 0,
+      sparks: runner.collected, delivered, medal: delivered ? runner.health === PIPS && runner.cleared / gates >= 0.8 && runner.recent.every(n => n > 0) ? 3 : 2 : endedAt >= STAGES[2] ? 1 : 0,
       cleared: runner.cleared, judged: runner.judged, unsure: runner.uncertain, interrupted: runner.interrupted,
       endedAt: Math.round(endedAt), byMove: runner.byMove, late: runner.missesMs, profile: runner.profile,
     }

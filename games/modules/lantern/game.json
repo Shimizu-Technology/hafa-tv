@@ -9,7 +9,7 @@
   "alone": true,
   "icon": "icon.svg",
   "points": false,
-  "body": { "sit": false },
+  "body": { "sit": true },
   "thumb": "steer",
   "doing": {
     "ready": "Carry a lantern through the storm!",

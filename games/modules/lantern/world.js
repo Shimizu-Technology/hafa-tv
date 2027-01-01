@@ -19,16 +19,17 @@
  *   joints {hip,shoulder,torso,leftKnee,rightKnee,leftArm,rightArm}: radians,
  *   positive pitch forward. phase is run, jump, duck, hit, finish or ready.
  *   obstacles[] {id,lane,kind,x,y,z,heading,contactMs,state,outcome,pickup}.
+ *   pickups[] adds standalone lights in the phrase breaks, with the same shape.
  *   kind is open, wall, rail, boom or barrel, state approaching, waiting or
- *   resolved. outcome 0 pending, 1 clear, 2 hit, 3 unsure, 4 shield.
+ *   resolved. outcome 0 pending, 1 clear, 2 hit, 3 unsure, 4 shield, 5 mercy.
  *   pickup is null or {kind,x,y,z,collected}, kind light or spark.
  *   wave {rise,reach,pushback,wetLanes,phase} uses 0–1 strength, reach and
- *   pushback in metres, and wet lane indices 0 left, 1 centre, 2 right.
+ *   pushback in metres, phase (calm/rising/surge/repelled), flash and depth (0–1), and wet lane indices 0 left, 1 centre, 2 right.
  *   hud {pips,score,streak,charge,armed,lesson,result}. Results use the live
  *   result object. Grey-only drawing aids are also exposed on each view.
  *   events[] {kind,at,clock,runner,rowId,lane} reports changes once per draw;
  *   runner -1 is room-wide. rowId and lane are null when inapplicable.
- *   sound(name) is optional and receives the corresponding synthesizer cue.
+ *   sound(name, level) is optional and receives the corresponding synthesizer cue.
  *
  * Frame values describe this draw. Consumers should copy any value they retain.
  * This module has no canvas, visual assets or WebGL dependency.
@@ -75,14 +76,22 @@
   function create(options) {
     options = options || {}
     var motion = !options.steady
+    var breaths = [[13350,16400],[30500,33500],[45400,48500]]
+    var jumpSpan = 465
+    function jumpLift(ms) {
+      if (ms <= 35 || ms >= jumpSpan) return 0
+      if (ms < 216) return 1.20 * (1 - Math.pow(1 - (ms - 35) / 181, 2.7))
+      if (ms < 292) return 1.20 + 0.04 * Math.sin(Math.PI * (ms - 216) / 76)
+      return 1.20 * (1 - Math.pow((ms - 292) / 173, 1.8))
+    }
     var events = [], runnerIndex = -1
     function event(kind, rowId, lane) {
       events.push({ kind: kind, at: at, clock: clock, runner: runnerIndex,
         rowId: rowId === undefined ? null : rowId, lane: lane === undefined ? null : lane })
     }
-    function emit(name) { if (options.sound) options.sound(name) }
+    function emit(name, level) { if (options.sound) options.sound(name, level) }
     var pulse = { reset: function () {}, tick: function (ms, stage, streak) {
-      if (options.beat) options.beat(ms, stage, streak)
+      if (options.beat) options.beat(ms, stage, streak, breaths.some(function (range) { return ms > range[0] && ms < range[1] }))
     } }
     var actors = [makeActor(), makeActor()]
     var at = 0, last = null, clock = 0, metres = 0, stage = 0
@@ -114,8 +123,8 @@
         actor.pose = { code: code, until: now + (code === 5 ? 380 : 230), at: now }
         actor.pending = { at: now, age: ages && ages[i] || 0 }
         actor.lastCue = now
-        if (code < 3) emit('step')
-        else if (code === 3) emit('rise')
+        if (code < 3) { actor.stepFrom = actor.x; actor.stepAt = now; emit('step') }
+        else if (code === 3 && now - actor.lastJump > 510) { actor.lastJump = now; emit('rise') }
         else if (code === 4) emit('duck')
       })
     }
@@ -147,21 +156,28 @@
     function animate(actor, runner, dt, time) {
       if (!runner) return
       var nextLane = runner[3]
+      if (nextLane !== actor.lane) {
+        actor.stepFrom = actor.x
+        if (!actor.pose || actor.pose.code >= 3 || at - actor.pose.at > 175) actor.stepAt = at
+      }
       actor.lane = nextLane
       actor.route = runner[11] || 0
       var nudge = 0
       var age = actor.pose ? at - actor.pose.at : 0
       var cueActive = actor.pose && at < actor.pose.until && actor.pips > 0
       if (cueActive && actor.pose.code < 3 && actor.route <= 0) nudge = Math.sin(Math.PI * clamp(age / 230, 0, 1)) * (actor.pose.code === 1 ? -0.32 : 0.32)
-      var goal = laneOf(nextLane) + nudge
+      var hinted = nudge && actor.pose && nextLane === (actor.lastLane === undefined ? nextLane : actor.lastLane)
+      var preview = clamp(laneOf(nextLane) + nudge * 2.1, -LANE_WIDTH, LANE_WIDTH)
+      var goal = hinted ? preview : laneOf(nextLane)
+      if (!cueActive) actor.lastLane = nextLane
       actor.aim = mix(actor.aim, goal, 1 - Math.exp(-dt / (motion ? 76 : 60)))
-      actor.x = mix(actor.x, goal, 1 - Math.exp(-dt / 53))
+      actor.x = actor.stepAt === undefined ? goal : mix(actor.stepFrom, goal, ease((at - actor.stepAt) / 160))
       actor.lean = mix(actor.lean, clamp((goal - actor.x) * -0.78, -0.46, 0.46), 1 - Math.exp(-dt / 44))
       actor.tuck = mix(actor.tuck, runner[4] || cueActive && actor.pose.code === 4 ? 1 : 0, 1 - Math.exp(-dt / 35))
       var count = runner[10] || 0
       if (count !== actor.jump) {
         actor.jump = count
-        if (count > 0) actor.lastJump = at - (cueActive && actor.pose.code === 3 ? Math.min(age, 110) : 0)
+        if (count > 0 && at - actor.lastJump > jumpSpan + 70) { actor.lastJump = at - 35; emit('rise') }
       }
       if (actor.pending) {
         cueCounts += 1
@@ -175,8 +191,8 @@
         emit('musicDip')
         emit(runner[0] ? 'hit' : 'out')
       }
-      if (actor.landed !== count && count > 0 && at - actor.lastJump >= 425) {
-        actor.landed = count
+      if (actor.landed !== actor.lastJump && actor.lastJump >= 0 && at - actor.lastJump >= jumpSpan) {
+        actor.landed = actor.lastJump
         if (actor.pips > 0) { event('landed'); emit('land') }
       }
       actor.pips = runner[0]; actor.score = runner[1]; actor.charge = runner[5]; actor.armed = runner[6]
@@ -194,6 +210,13 @@
       if (actor.armed && !actor.wasArmed) { actor.shield = at; event('flare'); emit('flare') }
       actor.wasArmed = actor.armed
       actor.ended = runner[7]
+      var surge = runner[13] || []
+      if (surge[0] === 2 && (!actor.surge || actor.surge[0] !== 2)) emit('wash')
+      if (time >= 36100 && !actor.surgeStarted) { actor.surgeStarted = true; if (runnerIndex === 0) emit('surge') }
+      actor.surge = surge
+      actor.streakAtMs = runner[14]
+      if (runner[15] && runner[15] !== actor.breathMask) { emit('clear'); event('light') }
+      actor.breathMask = runner[15] || 0
       var rows = runner[9]
       for (var i = 0; i < rows.length; i++) {
         var row = rows[i], until = row[1] - time
@@ -217,7 +240,7 @@
           }
         }
       }
-      var foot = Math.floor(time / (stage > 1 ? 195 : 245))
+      var foot = Math.floor(metres / (stage > 1 ? 3.15 : 2.55))
       if (time >= 0 && foot !== actor.foot && !actor.ended && actor === actors[0] && at - actor.lastJump > 490 && at - actor.lastCue > 170) emit('step')
       actor.foot = foot
     }
@@ -255,24 +278,26 @@
 
     function poseOf(actor, time, title) {
       var since = at - actor.lastJump, knock = at - actor.impact
-      var hit = knock < 440, front = title || ended || hit || at - actor.brush < 250
-      var jumping = since >= 0 && since < 430
-      var hop = jumping ? Math.sin(Math.PI * since / 430) * 1.24 : 0
-      if (actor.pose && actor.pose.code === 3 && at - actor.pose.at < 170) hop = Math.max(hop, ease((at - actor.pose.at) / 140) * 0.24)
-      var landing = since > 410 && since < 555 ? Math.sin(Math.PI * (since - 410) / 145) * 0.19 : 0
-      var pushed = hit && motion ? -0.34 * Math.sin(Math.PI * knock / 440) : 0
-      var stride = Math.sin(time / (stage > 1 ? 66 : 86))
-      var energy = actor.ended || ended || title ? 0.03 : Math.max(0.12, 1 - actor.tuck * 0.86)
-      var compress = hit && knock < 72 ? 0.21 : landing
-      var short = 1 - actor.tuck * 0.39 - compress
+      var hit = knock < 455, front = title || ended || at - actor.brush < 250
+      var jumping = since >= 0 && since < jumpSpan
+      var hop = jumpLift(since)
+      var effectiveTuck = Math.max(actor.tuck, actor.beamTuck || 0)
+      if (actor.railLift) hop = Math.max(hop, actor.railLift)
+      jumping = jumping || hop > 0.08
+      var landing = since > jumpSpan && since < jumpSpan + 132 ? Math.sin(Math.PI * (since - jumpSpan) / 132) * 0.24 : 0
+      var pushed = hit && motion ? -0.55 * Math.sin(Math.PI * knock / 455) : 0
+      var stride = Math.sin((actor.visualDistance || 0) * (stage > 1 ? 1.0 : 1.22))
+      var energy = actor.ended || ended || title ? 0.03 : Math.max(0.12, 1 - effectiveTuck * 0.92)
+      var compress = hit && knock < 72 ? 0.21 : jumping && since < 35 ? 0.19 * ease(since / 35) : landing
+      var short = 1 - effectiveTuck * 0.52 - compress
       var x = actor.x, z = pushed
       var y = hop + actor.deck
       var roll = motion ? actor.lean + (hit ? 0.21 * Math.sin(knock / 80) * (1 - knock / 440) : 0) : 0
-      var coast = stride * energy, dip = actor.tuck * 0.29
+      var coast = stride * energy, dip = effectiveTuck * 0.39
 
-      return { x: x, y: y, z: z, roll: roll, pitch: dip, short: short, hop: hop, deck: actor.deck,
+      return { x: x, y: y, z: z, roll: roll, pitch: hit ? -0.28 : 0.17 + dip + (jumping ? 0.21 : 0), short: short, hop: hop, deck: actor.deck,
         front: front, hit: hit, knock: knock, jumping: jumping, coast: coast, dip: dip,
-        phase: title ? 'ready' : ended ? 'finish' : hit ? 'hit' : jumping ? 'jump' : actor.tuck > 0.55 ? 'duck' : 'run',
+        phase: title ? 'ready' : ended ? 'finish' : hit ? 'hit' : jumping ? 'jump' : effectiveTuck > 0.55 ? 'duck' : 'run',
         phaseMs: hit ? knock : jumping ? since : at - (actor.pose ? actor.pose.at : 0),
         joints: { hip: roll, shoulder: coast * 0.22, torso: dip,
           leftKnee: Math.max(0,-coast) * 0.65, rightKnee: Math.max(0,coast) * 0.65,
@@ -288,8 +313,11 @@
         var resolvedAt = actor.applied[row[0]], since = resolvedAt === undefined ? 0 : at - resolvedAt
         var release = row[8] === HIT ? Math.max(0, since - 72) : since
         var held = row[8] && age > 0 && since < 310
-        var z = pending ? Math.max(0.58, spot - distance)
-          : held ? Math.max(spot - distance, 0.58 - ease(release / 260) * 3.0) : spot - distance
+        var touchesRunner = row[2 + actor.lane] === BLOCK && row[8] !== CLEAR
+        var limit = touchesRunner ? 1.06 : 0.61
+        var z = touchesRunner && (!row[8] || row[8] === HIT) ? Math.max(limit, spot - distance)
+          : pending ? Math.max(limit, spot - distance)
+          : held ? Math.max(spot - distance, limit - ease(release / 260) * 3.0) : spot - distance
         if (z < -1.6 || z > RANGE || row[8] && since > 450) continue
         var offset = roadAt(distance + z) - center
         var pitch = Math.atan2(roadAt(distance + z + 3) - roadAt(distance + z), 3)
@@ -299,13 +327,16 @@
         for (var lane = 0; lane < 3; lane++) {
           var move = row[lane + 2], x = offset + laneOf(lane)
           var y = floor + (boards && lane + 1 === boards[2] ? raised(distance + z, boards) : 0)
+          if (row[14]) continue
           var kind = move === BLOCK ? row[13] ? 'barrel' : 'wall' : move === RAIL ? 'rail' : move === BOOM ? 'boom' : 'open'
           var sweep = ease((age + 2410) / 1250)
           items.push({ id: row[0], lane: lane, kind: kind, move: move, x: x, y: y, z: z, offset: offset,
             heading: pitch, contactMs: row[1], outcome: row[8], pending: pending, ageMs: age,
-            state: row[8] ? 'resolved' : pending ? 'waiting' : 'approaching', vanishing: vanishing, signal: signal,
+            state: row[8] ? 'resolved' : pending ? 'waiting' : 'approaching', breakAmount: row[8] === HIT ? ease(release / 310) : row[8] === 5 ? 1 : 0, vanishing: vanishing, signal: signal,
             phraseBeat: row[11], roller: row[13], barrelX: row[13] ? offset + mix(laneOf(row[13] - 1), laneOf(lane), sweep) : x,
-            barrelRoll: sweep * 4, pickup: lane === row[5] && !row[8] ? { kind: row[6] ? 'spark' : 'light', x: x, y: y, z: z, collected: false } : null })
+            barrelRoll: sweep * 4, pickup: lane === row[5] && (!row[8] || row[9] === 2 && since < 330)
+              ? { kind: row[6] ? 'spark' : 'light', x: x, y: y + (move === RAIL ? 1.17 : move === BOOM ? 0.34 : 0.48), z: z,
+                  collected: row[9] === 2, flight: ease(since / 330) } : null })
         }
       }
       return items
@@ -320,9 +351,15 @@
       }
     }
 
-    function waveAt(time) {
-      var rise = ease((time - 34100) / 2250) * (1 - ease((time - 44200) / 2050))
-      return { rise: rise, reach: 0, pushback: 0, wetLanes: [], phase: rise ? 'rising' : 'calm' }
+    function waveAt(time, actor) {
+      var surge = actor.surge || []
+      var rise = ease((time - 33200) / 2950) * (1 - ease((time - 42600) / 900))
+      var pushback = surge[0] === 1 ? 5.4 * ease((time - surge[1]) / 360) : 0
+      var lanes = pushback ? [] : time >= 38500 && time < 41400 ? [2,1] : time >= 36400 && time < 38500 ? [2] : []
+      var flash = surge[0] === 1 ? ease(1 - (time - surge[1]) / 950) : 0
+      return { rise: rise * (1 - pushback / 6), reach: rise * (lanes.length === 2 ? 3.5 : 1.8),
+        pushback: pushback, wetLanes: lanes, flash: flash, depth: rise,
+        phase: pushback ? 'repelled' : lanes.length ? 'surge' : rise ? 'rising' : 'calm' }
     }
 
     function draw(picture) {
@@ -365,38 +402,77 @@
         var actor = actors[index], data = runnerData[index]
         var animTime = title ? at - titleAt : ended ? 0 : clock
         var tight = at - actor.impact, stopped = tight >= 0 && tight < 72
-        var recover = tight < 72 ? 0 : ease((tight - 72) / 180)
+        var recover = tight < 72 ? 0 : ease((tight - 72) / 420)
         var slowed = actor.hitDistance === undefined ? metres : mix(actor.hitDistance, metres, recover)
         var distance = ended || title ? metres : slowed
         actor.visualDistance = distance
+        var flareAge = at - actor.shield
+        if (!title && !ended && actor.surge && actor.surge[0] === 1 && flareAge < 110) {
+          distance = Math.max(actor.flareDistance || 0, distance - flareAge * 0.009)
+          actor.flareDistance = distance
+        }
         visualClock = clock - (tight < 252 ? (1 - recover) * Math.max(0, tight) : 0)
-        var shake = motion && tight < 280 ? Math.sin(tight / 21) * (1 - tight / 280) * 0.073 : 0
+        var shake = motion && tight < 280 ? Math.sin(tight / 21) * (1 - tight / 280) * 0.18 : 0
         var drift = motion && !title ? actor.aim * 0.36 : 0
         var landing = at - actor.lastJump
-        var load = landing > 410 && landing < 560 ? Math.sin(Math.PI * (landing - 410) / 150) * 0.19 : 0
+        var load = landing > jumpSpan && landing < jumpSpan + 165 ? Math.sin(Math.PI * (landing - jumpSpan) / 165) * 0.33 : 0
         var brush = motion ? Math.max(0, 1 - (at - actor.brush) / 230) : 0
         var speed = ease(Math.max(0, clock) / 60000)
         var bend = roadAt(distance + 14) - roadAt(distance)
         var gradeAhead = grade(distance + 11) - grade(distance)
         var height = title ? 2.20 : persons === 2 ? 2.35 : 1.91
+        var launch = motion && clock >= 0 && clock < 440 ? Math.sin(Math.PI * clock / 440) : 0
         var camera = {
           x: (title ? 0.53 : drift + bend * 0.15) + shake + brush * actor.lean * 0.24,
-          y: height + (motion ? actor.deck * 0.59 - actor.tuck * 0.41 - load : 0) + shake * 0.40,
+          y: height + (motion ? actor.deck * 0.59 - Math.max(actor.tuck, actor.beamTuck || 0) * 0.57 - load : 0) + shake * 0.40,
           z: title ? -3.9 : persons === 2 ? -6.3 : -3.86 + brush * 0.29,
           yaw: title ? -0.095 : drift * 0.107 + bend * 0.048,
           pitch: title ? 0.20 : 0.15 - gradeAhead * 0.044 + (motion ? actor.tuck * 0.057 : 0),
-          fov: (persons === 2 ? 0.92 : 1.09) + (motion && !title ? 0.24 * speed : 0)
+          fov: (persons === 2 ? 0.92 : 1.09) + (motion && !title ? 0.28 * speed + actor.light * 0.08 + launch * 0.095 - (tight < 150 ? 0.075 : 0) : 0)
         }
 
-        camera.roll = 0
+        camera.roll = motion ? actor.lean * 0.12 + shake * 0.20 : 0
+        if (stopped && actor.lastCamera) camera = actor.lastCamera
+        actor.lastCamera = camera
+        if (ended && delivered) {
+          var orbit = ease((at - endAt) / 1250) * 0.79
+          camera.x = actor.x + Math.sin(orbit) * 3.2
+          camera.z = -Math.cos(orbit) * 3.2
+          camera.y = 1.85 + orbit * 0.84
+          camera.yaw = -orbit * 0.56
+          camera.pitch = 0.13 - orbit * 0.26
+        }
         var boards = data && data[12]
         var dim = tight < 420 ? ease(1 - tight / 420) * 0.43 : 0
+        var obstacles = data ? placeObstacles(data[9], distance, visualClock, boards, actor) : []
+        actor.beamTuck = 0; actor.railLift = 0
+        for (var j = 0; j < obstacles.length; j++) {
+          var gate = obstacles[j]
+          if (gate.lane !== actor.lane || gate.z > 2.15 || gate.z < -1.62) continue
+          if (gate.kind === 'boom' && (actor.tuck > 0.30 || gate.outcome === CLEAR || gate.outcome === 5)) {
+            actor.beamTuck = Math.max(actor.beamTuck, ease((2.15 - gate.z) / 0.84))
+          }
+          if (gate.kind === 'rail' && (gate.outcome === CLEAR || gate.outcome === 5)) {
+            actor.railLift = Math.max(actor.railLift, 0.77 * ease((2.05 - gate.z) / 0.89) * ease((gate.z + 1.78) / 0.78))
+          }
+        }
         animTime = stopped ? visualClock : animTime
+        var pose = stopped && actor.lastPose ? actor.lastPose : poseOf(actor, animTime, title)
+        var road = sampleRoad(distance, boards)
+        var pickups = []
+        for (var light = 0; light < breaths.length; light++) {
+          var range = breaths[light], when = (range[0] + range[1]) / 2
+          var pz = (when - visualClock) * (0.011 + Math.max(0, visualClock) * 0.000000132)
+          if (pz < -1.5 || pz > 65 || actor.breathMask & (1 << light)) continue
+          var trail = road(pz)
+          pickups.push({ kind: 'light', x: trail.x + laneOf(light % 2 ? 0 : 2), y: trail.y + 0.12, z: pz, collected: false })
+        }
+        actor.lastPose = pose
         views.push({ camera: camera, distance: distance, visualClock: visualClock, animTime: animTime,
-          stopped: stopped, lightMood: actor.light, dim: dim, speed: speed, road: { sample: sampleRoad(distance, boards) },
-          pose: poseOf(actor, animTime, title), obstacles: data ? placeObstacles(data[9], distance, visualClock, boards, actor) : [],
-          wave: waveAt(visualClock), hud: { pips: actor.pips, score: actor.score, streak: actor.streak,
-            charge: actor.charge, armed: actor.armed, lesson: title ? '' : lesson(data, index, clock),
+          stopped: stopped, lightMood: actor.light, dim: dim, speed: speed, road: { sample: road },
+          pose: pose, obstacles: obstacles, pickups: pickups,
+          wave: waveAt(visualClock, actor), hud: { pips: actor.pips, score: actor.score, streak: actor.streak,
+            charge: actor.charge, armed: actor.armed, streakRemainingMs: Math.max(0, 3600 - (clock - (actor.streakAtMs || 0))), lesson: title ? '' : lesson(data, index, clock),
             result: view.result && view.result.runners && view.result.runners[index] },
           actor: actor, runnerData: data, boards: boards })
       }
