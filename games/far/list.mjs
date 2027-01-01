@@ -71,6 +71,8 @@ export const STAYS = Object.freeze([
   'tv.phone', 'phone.leaving', // Whether anybody at home is still there.
   'tv.doing', // A line on the TV. A page for guests from far away may want it one day.
   'tv.house', 'phone.house', // The camera is the house's own. Nobody far away hears of it.
+  // Who lives in the house, which of its phones is whose, and the screen before a game. It's theirs alone.
+  'tv.people', 'tv.before', 'tv.players[].person', 'tv.players[].phone', 'phone.people', 'phone.before', 'phone.you.person', 'phone.you.remote',
   'phone.viewer', 'phone.setup', 'phone.packs', 'phone.packId', 'phone.you.little', 'phone.little', 'phone.takenAvatars',
   'phone.players', 'phone.canStartMatch', 'phone.canStartDraw', 'phone.waitingForHost', 'phone.message', 'phone.canSkip',
   'phone.standings', 'phone.moment', 'phone.againstComputer', 'phone.endReason', 'phone.endMessage', 'phone.packKind', // The TV's has them.

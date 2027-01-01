@@ -16,27 +16,26 @@
   const full = (type, flags, ...parts) => box(type, u32(flags), ...parts)
   const matrix = concat(u32(65536), zero(12), u32(65536), zero(12), u32(1073741824))
   const timescale = 90000
-  const frameTicks = timescale / 60
-
-  function init(width, height, avcc) {
+  function init(width, height, avcc, fps = 60, duration = 'live') {
+    const ticks = duration === 'long' ? timescale * 120 : 0
     const ftyp = box('ftyp', text('iso6'), u32(1), text('iso6isomavc1mp41'))
-    const mvhd = full('mvhd', 0, zero(8), u32(timescale), zero(4), u32(65536), u16(256), zero(10), matrix, zero(24), u32(2))
-    const tkhd = full('tkhd', 7, zero(8), u32(1), zero(24), matrix, u32(width * 65536), u32(height * 65536))
-    const mdhd = full('mdhd', 0, zero(8), u32(timescale), zero(4), u16(0x55c4), zero(2))
+    const mvhd = full('mvhd', 0, zero(8), u32(timescale), u32(ticks), u32(65536), u16(256), zero(10), matrix, zero(24), u32(2))
+    const tkhd = full('tkhd', 7, zero(8), u32(1), zero(4), u32(ticks), zero(16), matrix, u32(width * 65536), u32(height * 65536))
+    const mdhd = full('mdhd', 0, zero(8), u32(timescale), u32(ticks), u16(0x55c4), zero(2))
     const hdlr = full('hdlr', 0, zero(4), text('vide'), zero(13))
     const avc1 = box('avc1', zero(6), u16(1), zero(16), u16(width), u16(height),
       u32(0x480000), u32(0x480000), zero(4), u16(1), zero(32), u16(24), u16(65535), box('avcC', avcc))
     const stbl = box('stbl', full('stsd', 0, u32(1), avc1), full('stts', 0, zero(4)),
       full('stsc', 0, zero(4)), full('stsz', 0, zero(8)), full('stco', 0, zero(4)))
     const minf = box('minf', full('vmhd', 1, zero(8)), box('dinf', full('dref', 0, u32(1), full('url ', 1))), stbl)
-    const mvex = box('mvex', full('mehd', 0, zero(4)), full('trex', 0, u32(1), u32(1), u32(frameTicks), zero(8)))
+    const mvex = box('mvex', full('mehd', 0, u32(ticks)), full('trex', 0, u32(1), u32(1), u32(timescale / fps), zero(8)))
     return concat(ftyp, box('moov', mvhd, box('trak', tkhd, box('mdia', mdhd, hdlr, minf)), mvex))
   }
 
-  function fragment(id, sample, key) {
+  function fragment(id, sample, key, fps = 60) {
     const mfhd = full('mfhd', 0, u32(id))
     const tfhd = full('tfhd', 0x020000, u32(1))
-    const tfdt = full('tfdt', 0, u32((id - 1) * frameTicks))
+    const tfdt = full('tfdt', 0, u32((id - 1) * timescale / fps))
     // 8 for moof, 8 for traf, 28 for trun, and 8 for the mdat header.
     const offset = 52 + mfhd.length + tfhd.length + tfdt.length
     const trun = full('trun', 0x000601, u32(1), u32(offset), u32(sample.length), u32(key ? 0x02000000 : 0x01010000))
@@ -98,10 +97,31 @@
 
   function lowDelaySps(nal) {
     const raw = unescape(nal)
-    if ((nal[0] & 31) !== 7 || raw[0] !== 66) throw new Error('expected AVC baseline SPS')
+    if ((nal[0] & 31) !== 7 || (raw[0] !== 66 && raw[0] !== 100)) throw new Error('expected AVC baseline or high SPS')
     const bits = reader(raw)
     bits.skip(24)
     bits.ue() // sps id
+    if (raw[0] === 100) {
+      const chroma = bits.ue()
+      if (chroma > 3) throw new Error('AVC chroma format')
+      if (chroma === 3) bits.skip(1)
+      bits.ue(); bits.ue() // luma and chroma bit depth
+      bits.skip(1)
+      if (bits.bit()) {
+        for (let i = 0; i < (chroma === 3 ? 12 : 8); i++) {
+          if (!bits.bit()) continue
+          let previous = 8, next = 8
+          for (let j = 0; j < (i < 6 ? 16 : 64); j++) {
+            if (next) {
+              const code = bits.ue()
+              const delta = code % 2 ? (code + 1) / 2 : -code / 2
+              next = (previous + delta + 256) & 255
+            }
+            if (next) previous = next
+          }
+        }
+      }
+    }
     bits.ue() // log2_max_frame_num_minus4
     const order = bits.ue()
     if (order === 0) bits.ue()

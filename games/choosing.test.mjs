@@ -366,17 +366,22 @@ test('real signed TV server (startGames tv mode) + real tv.js: OK reaches server
     highlightedTitle,
     'bottom bar title must match focused tile immediately',
   )
-  assert.equal(await page.run(`document.querySelector('.tv-action-reason').textContent`), 'Press OK to choose')
+  assert.equal(await page.run(`document.querySelector('.tv-action-reason').textContent`), 'Press OK to play')
 
   // 2. Held OK guard + OK reaches REAL server: hold Enter (keydown + repeat + second keydown before keyup)
-  // Must choose the highlighted game on the real server, and must NOT also start it!
+  // Must open the highlighted game on the real server, and must NOT also start it on the screen before it!
   await pressKey('Enter', 13, { hold: true })
   await pressKey('Enter', 13, { hold: true, repeat: true })
   await pressKey('Enter', 13, { hold: true })
   await waitUntil(() => roomState().settings.chosen === highlightedId)
   await new Promise(resolve => setTimeout(resolve, 250))
-  assert.equal(roomState().status, 'lobby', 'held OK must choose once and never also start the game')
+  assert.deepEqual([roomState().status, roomState().before], ['lobby', true], 'held OK must open once and never also start the game')
   await page.run(`document.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', keyCode: 13, bubbles: true }))`)
+  const isOn = screen => page.until(`document.getElementById('stage').getAttribute('data-screen') === '${screen}'`, screen)
+  await isOn('before')
+  await pressKey('Backspace', 8)
+  await isOn('lobby')
+  assert.equal(roomState().before, false)
 
   // 3. Real remote Settings change reaches REAL server, and Back closes settings (not End game)
   await page.run(`document.querySelector('[data-focus-key="action:settings"]').click()`)
@@ -403,8 +408,9 @@ test('real signed TV server (startGames tv mode) + real tv.js: OK reaches server
   // Remote player picks Coconut Catch while TV is highlighting it
   games.hub.dispatch({ type: 'choose', game: 'coconut' })
   await page.until(`document.querySelector('[data-game-id="coconut"]').classList.contains('is-chosen')`)
-  // TV's first OK must confirm, NOT instant-start!
+  // TV's first OK must lead to the screen before it, NOT instant-start!
   await pressKey('Enter', 13)
+  await isOn('before')
   await new Promise(resolve => setTimeout(resolve, 250))
   assert.equal(roomState().status, 'lobby', 'first OK right after remote pick must not instant-start')
 
@@ -428,7 +434,9 @@ test('real signed TV server (startGames tv mode) + real tv.js: OK reaches server
   })()`)
   // Move to draw and trigger a Choose draw that we hold in flight so Start queues behind it
   games.hub.dispatch({ type: 'choose', game: 'match' })
-  await page.until(`document.querySelector('[data-game-id="match"]').classList.contains('is-chosen')`)
+  const beforeIs = title => page.until(`document.querySelector('.before-title')?.textContent === '${title}'`, `before ${title}`)
+  const START = `document.querySelector('[data-focus-key="before:start"]')`
+  await beforeIs('Picture Match-Up')
   // Hold a pulse in flight instead, then press Start on match while server switches to draw
   await page.run(`(() => {
     window.__heldPulse = null
@@ -448,16 +456,19 @@ test('real signed TV server (startGames tv mode) + real tv.js: OK reaches server
   })()`)
   await page.until(`Boolean(window.__heldPulse)`, 'an in-flight signed /event request')
   // Press Start while Match-Up is shown as chosen -> queues Start{game:'match'} in tv.js
-  await page.run(`document.querySelector('[data-focus-key="action:start"]').click()`)
-  assert.equal(await page.run(`document.querySelector('[data-focus-key="action:start"]').textContent`), 'Starting…')
+  await page.run(`${START}.click()`)
+  assert.equal(await page.run(`${START}.textContent`), 'Starting…')
   // Before the held request resolves, someone else switches chosen to draw!
   games.hub.dispatch({ type: 'choose', game: 'draw' })
-  await page.until(`document.querySelector('[data-game-id="draw"]').classList.contains('is-chosen')`)
+  await beforeIs('Draw and Guess')
   // Release the held /event -> tv.js must DROP the queued Start and NEVER start draw!
   await page.run(`window.__heldPulse(); window.fetch = window.__realFetch`)
   await new Promise(resolve => setTimeout(resolve, 350))
   assert.equal(roomState().status, 'lobby', 'queued Start for match must be dropped when chosen changed to draw')
   assert.deepEqual(await page.run(`window.__sentAfterHold.filter(n => n.startsWith('Start'))`), [])
+  await page.until(`${START}.textContent === 'Start'`)
+  await pressKey('Backspace', 8)
+  await isOn('lobby')
   await page.until(`document.querySelector('[data-focus-key="action:start"]').textContent === 'Play Draw and Guess'`)
 
   // 5b. Must fix 2: TV bar and Start button always match; Down 3x from top row lands on Start (not Settings)
@@ -507,8 +518,10 @@ test('real signed TV server (startGames tv mode) + real tv.js: OK reaches server
 
   // 6. Finding 2 + Must fix 3 (non-flaky): Start never locks on "Starting…" if server refuses;
   // wait for the refused Start /event round-trip BEFORE adding a player back!
-  games.hub.dispatch({ type: 'choose', game: 'draw' })
-  await page.until(`document.querySelector('[data-game-id="draw"]').classList.contains('is-chosen')`)
+  const canStart = `${START}?.textContent === 'Start' && ${START}.getAttribute('aria-disabled') === 'false'`
+  games.hub.dispatch({ type: 'operator-open', game: 'draw' })
+  await beforeIs('Draw and Guess')
+  await page.until(canStart)
   await page.run(`(() => {
     window.__realFetchRefuse = window.fetch
     window.__refusedStartSettled = false
@@ -522,17 +535,20 @@ test('real signed TV server (startGames tv mode) + real tv.js: OK reaches server
   })()`)
   // Leave p2 right before Start draw hits the server, then wait until Start draw has actually been refused!
   games.hub.dispatch({ type: 'leave', tokenHash: p2.tokenHash })
-  await page.run(`document.querySelector('[data-focus-key="action:start"]').click()`)
-  await page.until(`window.__refusedStartSettled === true || document.querySelector('[data-focus-key="action:start"]').getAttribute('aria-disabled') === 'true'`, 'Start draw refused or disabled', 6_000)
+  await page.run(`${START}.click()`)
+  await page.until(`window.__refusedStartSettled === true || ${START}.getAttribute('aria-disabled') === 'true'`, 'Start draw refused or disabled', 6_000)
   await page.run(`window.fetch = window.__realFetchRefuse`)
   assert.equal(roomState().status, 'lobby')
   const p2b = addPlayer('Mina', 'avatar-03')
-  await page.until(`document.querySelector('[data-focus-key="action:start"]').textContent === 'Play Draw and Guess' && document.querySelector('[data-focus-key="action:start"]').getAttribute('aria-disabled') === 'false'`, 'Start button recovers from Starting…', 6_000)
+  await page.until(canStart, 'Start button recovers from Starting…', 6_000)
 
   // 6b. How-to -> too few players leave -> returns to lobby with new stage and NOTHING stays stuck!
-  games.hub.dispatch({ type: 'choose', game: 'draw' })
-  await page.until(`document.querySelector('[data-game-id="draw"]').classList.contains('is-chosen')`)
-  await page.run(`document.querySelector('[data-focus-key="action:start"]').click()`)
+  // The family's page starts it straight away, and only then there is a how-to.
+  const playsFromHome = game => {
+    games.hub.dispatch({ type: 'operator-back' })
+    assert.ok(games.hub.dispatch({ type: 'operator-play', game, stage: roomState().stageNumber }).ok)
+  }
+  playsFromHome('draw')
   await waitUntil(() => roomState().status === 'playing' && roomState().game.kind === 'draw' && roomState().game.stage === 'how-to')
   await page.until(`document.getElementById('stage').getAttribute('data-screen') === 'how-to'`)
   // p2b leaves during Draw and Guess how-to (min 2) -> server returns everyone to lobby and explains why
@@ -546,9 +562,7 @@ test('real signed TV server (startGames tv mode) + real tv.js: OK reaches server
   //    OK after guard sends Continue coconut -> playing -> finish ->
   //    Must fix 1: immediate OK/click on Results Play again is IGNORED for 1.5 s ->
   //    Finding 3: Another game -> choose Draw -> Back -> Play again starts Coconut Catch (NOT Draw)!
-  games.hub.dispatch({ type: 'choose', game: 'coconut' })
-  await page.until(`document.querySelector('[data-game-id="coconut"]').classList.contains('is-chosen')`)
-  await page.run(`document.querySelector('[data-focus-key="action:start"]').click()`)
+  playsFromHome('coconut')
   await waitUntil(() => roomState().status === 'playing' && roomState().game.kind === 'coconut')
   if (roomState().game.stage === 'how-to') {
     await page.until(`document.getElementById('stage').getAttribute('data-screen') === 'how-to'`)
@@ -582,9 +596,9 @@ test('real signed TV server (startGames tv mode) + real tv.js: OK reaches server
   await page.run(`document.querySelector('[data-focus-key="results:another"]').click()`)
   await page.until(`document.querySelector('[data-game-id="draw"]') !== null`)
   await page.run(`document.querySelector('[data-game-id="draw"]').click()`)
-  await waitUntil(() => roomState().settings.chosen === 'draw')
-  // The TV must have heard it too: news of another game opens the shelf again.
-  await page.until(`document.querySelector('[data-game-id="draw"]').classList.contains('is-chosen')`, 'the TV to show the new choice')
+  await beforeIs('Draw and Guess')
+  await pressKey('Backspace', 8)
+  await page.until(`document.querySelector('[data-game-id="draw"]')?.classList.contains('is-chosen')`, 'the TV to show the new choice')
   await page.run(`document.querySelector('[data-focus-key="action:back-results"]').click()`)
   await page.until(`document.querySelector('[data-focus-key="results:again"]') !== null && document.querySelector('[data-focus-key="results:again"]').getAttribute('aria-disabled') === 'false'`, 'Play again unlocks after 1.5 s results guard', 4_000)
   await page.run(`document.querySelector('[data-focus-key="results:again"]').click()`)

@@ -18,3 +18,10 @@
   font: 700 36px Helvetica, Arial, sans-serif;
   text-align: center;
 }
+.tv-stage-tile {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 1px;
+  height: 1px;
+}

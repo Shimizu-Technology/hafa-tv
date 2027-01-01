@@ -39,6 +39,7 @@ import { createHouseCamera } from './house-camera.mjs'
 import { hashToken } from './http.mjs'
 import { MATCH_GET_READY_MS, MATCH_REVEAL_MS } from './match.mjs'
 import { MODULES_DIR, SAMPLES_DIR, loadModule } from './modules.mjs'
+import { createPeople } from './people.mjs'
 import { createRoom } from './room.mjs'
 import { createGames } from './registry.mjs'
 import { configFromEnv, startGames } from './server.mjs'
@@ -1207,7 +1208,7 @@ test('control socket: another game in the middle of a round, and a pause. What c
   assert.equal((await now()).paused, null)
 
   const second = (await call('/play', { game: 'draw', room, stage: first.room.stage })).data
-  assert.deepEqual([second.room.status, second.room.game, second.chosen, second.room.players.length], ['playing', 'draw', 'draw', 2])
+  assert.deepEqual([second.room.status, second.room.game, second.chosen, second.room.players.length], ['lobby', null, 'draw', 2], 'the screen before it')
   const late = await call('/play', { game: 'match', room, stage: first.room.stage })
   assert.deepEqual([late.status, late.data.error], [409, 'stage-changed'], 'the second of two taps stops nothing')
   assert.equal((await call('/play', { game: 'match', room: 'room-2', stage: second.room.stage })).data.error, 'stage-changed')
@@ -1512,6 +1513,47 @@ test('control socket: /camera tells which device it is and what it does, and the
   assert.deepEqual((await call('/camera/code', { of: rev })).data, { code: 'c'.repeat(12) })
   assert.deepEqual((await call('/camera/remove', { of: rev })).data, nobody)
   assert.equal(houseCamera.who(), null)
+})
+
+test('control socket: /people says who lives here and who is in, puts them in and out, and keeps the list', async t => {
+  const none = await openLink(t)
+  assert.deepEqual((await none.call('/people')).data, { off: true })
+  assert.equal((await none.call('/people/guest', {})).status, 409)
+
+  const { call, state } = await openLink(t, { hubOptions: { people: createPeople({ now: () => 0 }) } })
+  assert.deepEqual((await call('/people')).data, { off: false, people: [], guests: [] })
+  const kai = { person: 'h0', name: 'Kai', avatar: 'avatar-01', colorSlot: 0, little: false, in: true, last: false }
+  assert.deepEqual((await call('/people/add', { name: 'Kai', little: false })).data, { off: false, people: [kai], guests: [] }, 'and is in')
+  assert.equal(state().noPhone[0].name, 'Kai')
+  assert.deepEqual((await call('/people/guest', {})).data.guests, ['g0'])
+  assert.deepEqual((await call('/people/out', { person: 'g0' })).data.guests, [])
+  assert.deepEqual((await call('/people/out', { person: 'h0' })).data.people, [{ ...kai, in: false }])
+  assert.equal((await call('/people/in', { person: 'h0' })).data.people[0].in, true)
+  assert.equal((await call('/people/change', { person: 'h0', name: 'Kaimana', avatar: 'avatar-05', little: true })).data.people[0].name, 'Kaimana')
+  for (const [path, body, error] of [
+    ['/people/add', { name: 'Kaimana', little: false }, 'name-taken'], ['/people/add', { name: '<b>', little: false }, 'bad-person'],
+    ['/people/in', { person: 'h7' }, 'unknown-person'], ['/people/remove', { person: 'h7' }, 'unknown-person'],
+  ]) assert.deepEqual(await call(path, body).then(({ status, data }) => [status, data]), [409, { error }], path)
+  for (const [path, body] of [
+    ['/people/in', { person: 'g0' }], ['/people/in', { person: 'p1' }], ['/people/in', {}], ['/people/guest', { person: 'h0' }], ['/people/add', { name: 'X' }],
+    ['/people/add', { name: 1, little: false }], ['/people/change', { person: 'h0', name: 'X' }],
+  ]) assert.equal((await call(path, body)).status, 400, path + JSON.stringify(body))
+  assert.deepEqual((await call('/people/remove', { person: 'h0' })).data, { off: false, people: [], guests: [] })
+  assert.equal(state().noPhone.length, 0)
+})
+
+test('control socket: a house full of people with the longest names fits in an answer, and so does the TV’s page of it', async t => {
+  const people = createPeople({ now: () => 0 })
+  const four = '𞤀'
+  const { call, hub, state } = await openLink(t, { hubOptions: { people } })
+  for (let n = 0; n < 12; n++) assert.equal(people.add({ name: four.repeat(11) + String.fromCharCode(97 + n), little: true }).ok, true)
+  hub.dispatch({ type: 'people', people: people.list() })
+  for (let n = 0; n < 8; n++) assert.equal((await call('/people/in', { person: 'h' + n })).status, 200)
+  assert.equal((await call('/people/in', { person: 'h8' })).data.error, 'room-full')
+  const size = value => Buffer.byteLength(JSON.stringify(value))
+  assert.ok(size((await call('/people')).data) < CONTROL_MAX_RESPONSE_BYTES)
+  hub.dispatch({ type: 'operator-open', game: state().settings.chosen })
+  assert.ok(size(hub.getRoom().view({ role: 'tv' }, 50_000)) < MAX_TV_VIEW_BYTES)
 })
 
 test('control socket: the fullest evening there can be fits in an answer', () => {

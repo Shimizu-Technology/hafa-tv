@@ -23,6 +23,7 @@ import {
   readJsonBody,
 } from './http.mjs'
 import { readTvAddress } from './mirror-picture.mjs'
+import { GUESTS, PEOPLE } from './people.mjs'
 import { PHOTO_ADDRESS } from './photo-names.mjs'
 import { loadStageAssets, STAGE_CSP, STAGE_SIGNAL_BYTES, startTvStage } from './stage.mjs'
 import {
@@ -50,9 +51,19 @@ const stageOf = (mark, now) => now - (((now - mark) % STAGE_MARKS) + STAGE_MARKS
 // Everything the TV may sign besides moving about, and what each one does in the room. Each names the game that was
 // on the screen: if somebody has just chosen another one, nothing starts.
 export function buildScreenSignals(games) {
-  const commands = new Map([[END_GAME_SIGNAL, { type: 'remote-key', key: 'end-game' }]])
+  const commands = new Map([
+    [END_GAME_SIGNAL, { type: 'remote-key', key: 'end-game' }],
+    ['Guest', { type: 'operator-guest' }],
+    ['Close game', { type: 'operator-back' }],
+  ])
+  // Everybody by their place, so no name is ever signed.
+  for (const person of [...PEOPLE, ...GUESTS]) {
+    commands.set(`In ${person}`, { type: 'operator-in', person })
+    commands.set(`Out ${person}`, { type: 'operator-out', person })
+  }
   for (const { id: game, options } of games.values()) {
     commands.set(`Choose ${game}`, { type: 'choose', game })
+    commands.set(`Open ${game}`, { type: 'operator-open', game }) // The screen before it.
     commands.set(`Start ${game}`, { type: 'operator-start', game })
     commands.set(`Continue ${game}`, { type: 'operator-continue', game })
     commands.set(`Pause ${game}`, { type: 'operator-pause', game, choosing: true }) // To look at the games.
@@ -71,7 +82,7 @@ export function buildScreenSignals(games) {
 
 const STREAM_PATH_RE = /^\/stream\/([0-9a-f]{32})$/
 const CHECK_PATH_RE = /^\/tv-check\/([0-9a-f]{32})\/(line|ping|bulk|clip)$/
-const STAGE_PATH_RE = /^\/tv-stage\/([0-9a-f]{32})\/(offer|answer|leave)$/
+const STAGE_PATH_RE = /^\/tv-stage\/([0-9a-f]{32})\/(offer|answer|player|leave)$/
 const WENT_PATH_RE = /^\/went\/([0-9a-f]{32})$/
 const FINISH_REASONS = new Set(['tv-end-game', 'idle-timeout'])
 const MAX_TIMER_DELAY_MS = 2_147_483_647
@@ -123,7 +134,9 @@ export function loadTvScreenAssets({ screenDir, art, modules = [] }) {
     const stageHtml = assets.get('/').bytes.toString('utf8')
       .replace('</head>', '  <link rel="stylesheet" href="/screen/stage-receiver.css">\n</head>')
       .replace('  <script src="/screen/tv.js"', '  <script src="/screen/stage-wire.js" defer></script>\n' +
+        '  <script src="/screen/stage-catch-up.js" defer></script>\n' +
         '  <script src="/screen/stage-media.js" defer></script>\n' +
+        '  <script src="/screen/stage-tiles.js" defer></script>\n' +
         '  <script src="/screen/stage-receiver.js" defer></script>\n  <script src="/screen/tv.js"')
     assets.stage.receiver.set('/', { type: assets.get('/').type, bytes: Buffer.from(stageHtml) })
   } catch {
@@ -274,13 +287,14 @@ export function createTvScreenController({
         onDropSockets(() => true)
       }
       const openedAt = now()
-      const stageMode = Boolean(assets.stage && takeStage())
+      const stagePlan = assets.stage && takeStage()
+      const stageMode = Boolean(stagePlan)
       const check = (stageMode || (assets.tvCheck && takeCheck()))
         ? { until: openedAt + TV_CHECK_MS, log: createTvCheckReport(report), ping: 20, bulk: 1, clip: 1 }
         : null
       attempt = {
         check,
-        stageMode,
+        stageMode, stagePlan,
         stage: null,
         id: msg.attempt,
         tv: msg.tv,
@@ -294,6 +308,7 @@ export function createTvScreenController({
         sessionId: null,
         challenge: null, // The newest, once a page has signed in.
         streamKey: null,
+        started: null, // The first stage of the game it has just started.
         finishing: false,
         finishSent: false,
         lastAccepted: null,
@@ -413,6 +428,7 @@ export function createTvScreenController({
           if (req.method !== 'GET' || !hasNoBody(req)) return deny(req, res)
           mine.stage ??= startTvStage({
             ...stageOptions, tv: mine.tv, assets: assets.stage, tvAssets: assets,
+            plan: mine.stagePlan,
             windowMs: TV_CHECK_MS,
             remaining: () => Math.max(0, Math.floor(mine.check.until - now())), report,
           })
@@ -421,10 +437,12 @@ export function createTvScreenController({
           const leave = match[2] === 'leave'
           if (req.method !== 'POST' || req.headers.origin !== origin.origin || (!leave && !mine.stage)) return deny(req, res)
           if (expect) res.writeContinue?.()
-          const body = await readJsonBody(req, { maxBytes: leave ? 80 : STAGE_SIGNAL_BYTES, timeoutMs: bodyTimeout }).catch(() => null)
+          const body = await readJsonBody(req, { maxBytes: leave ? 80 : match[2] === 'player' ? 2048 : STAGE_SIGNAL_BYTES, timeoutMs: bodyTimeout }).catch(() => null)
           if (!proof(match[1])) return deny(req, res)
           if (leave) {
             if (!['back', 'stall', 'no-picture', 'late', 'done'].includes(body?.reason) || !stageLeft(mine, body.reason)) return deny(req, res)
+          } else if (match[2] === 'player') {
+            if (!mine.stage?.player(body)) return deny(req, res)
           } else if (!mine.stage?.answer(body)) return deny(req, res)
         }
         res.writeHead(200, { 'Content-Type': 'application/json' })
@@ -641,7 +659,10 @@ export function createTvScreenController({
         const stage = hub.getRoom?.()?.getState().stageNumber
         if (mark !== undefined) command.stage = stageOf(mark, stage)
         else if (command.type === 'operator-start') command.stage = stage
-        hub.dispatch(command)
+        // Back, and the start before it is through already: the room takes that one back.
+        if (command.type === 'operator-back' && attempt.started) command.started = attempt.started
+        const result = hub.dispatch(command)
+        if (attempt) attempt.started = command.type === 'operator-start' && result?.ok ? hub.getRoom?.()?.getState().gameSince : null
       } else if (eventName === 'pulse') {
         hub.tick()
       }

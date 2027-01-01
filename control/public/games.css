@@ -135,6 +135,27 @@
 .games-start-hint.games-calm { color: var(--dim); font-size: var(--small); text-align: center; }
 :is(.games-start, .games-start-others, .games-skip, .games-end, .games-remove, .games-asking button, .games-controls button)[aria-disabled="true"] { cursor: not-allowed; opacity: .55; }
 
+/* --- The people of the house (house-people.js): who's in tonight, over the games --- */
+
+.games-people { display: grid; gap: var(--s3); }
+.games-people-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 var(--s3); }
+.games-people-change { min-height: var(--touch); padding: 0; background: none; color: var(--accent); font-size: var(--body); font-weight: 600; }
+@media (hover: hover) { .games-people-change.games-people-change:hover { background: none; } }
+.games-people > .details:empty { display: none; }
+.games-people-chips { display: flex; flex-wrap: wrap; gap: var(--s2); }
+.games-person {
+  display: inline-flex; align-items: center; justify-content: flex-start; gap: var(--s2); max-width: 100%; min-height: 48px; padding: 0 var(--s4) 0 var(--s2);
+  border-radius: var(--r-pill); background: var(--surface); color: var(--ink); box-shadow: 0 0 0 1px var(--hairline); font-size: var(--large); font-weight: 600;
+}
+.games-person .initial { flex: none; width: 32px; height: 32px; font-size: var(--small); }
+.games-person-name { min-width: 0; overflow-wrap: anywhere; }
+.games-person[aria-pressed="false"] .initial { opacity: .55; }
+.games-person.games-person[aria-pressed="true"] { background: var(--accent); color: var(--on-accent); box-shadow: none; }
+@media (forced-colors: active) { .games-person[aria-pressed="true"] { outline: 2px solid; } }
+.games-person.is-new { padding-inline: var(--s4); background: none; color: var(--accent); box-shadow: inset 0 0 0 1.5px var(--accent); }
+.people-sheet { gap: var(--s4); }
+.people-sheet .details:empty { display: none; }
+
 /* --- The house's camera (camera-row.js): the row above the games, and its sheet --- */
 
 .games-camera .list-row-words strong { font-size: var(--body); overflow-wrap: anywhere; }

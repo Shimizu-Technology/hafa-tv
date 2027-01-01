@@ -41,8 +41,10 @@ import { NOBODY_MS, createRoom } from './room.mjs'
 import { HOW_TO_MS } from './how-to.mjs'
 import { changeSettings, defaultSettings } from './settings.mjs'
 import { cameraQr, createCameraFile, createHouseCamera } from './house-camera.mjs'
+import { createPeople, createPeopleFile } from './people.mjs'
 import { createRoomHub } from './stream.mjs'
 import { takeTvCheck } from './tv-check.mjs'
+import { takeStagePlan } from './stage-plan.mjs'
 import { RECONNECT_MS, createTvLink } from './tv-link.mjs'
 
 export const GUEST_DEFAULT_PORT = 8756
@@ -128,6 +130,7 @@ export function configFromEnv(env = process.env) {
 
 export async function startGames(config, {
   now = () => performance.now(),
+  calendar = Date.now, // How long ago somebody was in goes on over a restart.
   random = cryptoRandom,
   address = localAddress,
   allowedPeer,
@@ -265,6 +268,7 @@ export async function startGames(config, {
   let closed = false
 
   const games = createGames({ modules, packs: content.packsById })
+  const people = createPeople({ file: createPeopleFile(config.stateDir, report), now: calendar })
   let settings = defaultSettings(games, { hasCamera })
   let lastCode = null
   let lastRoom = null // What its games have used goes on into the next room, in party mode too.
@@ -281,6 +285,9 @@ export async function startGames(config, {
         modules,
         used: lastRoom?.getState().used,
         photos,
+        people: people.list(),
+        tonight: people.tonight(),
+        lastPlayed: people.last(),
         howToMs,
         nobodyMs,
         onProblem: (id, error) => report(`gamesModuleProblem:${id}:${whereItBroke(error)}`),
@@ -311,6 +318,7 @@ export async function startGames(config, {
     houseCamera: anyCode ? createHouseCamera({ now, file: createCameraFile(config.stateDir, report) }) : null,
     cameraQr: code => cameraQr(anyCode.encodeQR, origin.origin, code),
     cameraVersion,
+    people,
     sseHeaders: GAME_SECURITY_HEADERS,
     onSettingsChanged: next => {
       if (isTv) settings = next // Party mode always starts at the defaults.
@@ -417,7 +425,7 @@ export async function startGames(config, {
         sockets: screenSockets,
         createRoomForAttempt: () => makeNewRoom(origin),
         takeCheck: () => takeTvCheck(config.stateDir),
-        takeStage: () => takeTvCheck(config.stateDir, 'tv-stage.once'),
+        takeStage: () => takeStagePlan(config.stateDir, report),
         stageOptions: { ...stageOptions, local: initial.address },
         ...(photoReader ? { readPhoto: photoReader.photo } : {}),
         sendDaemon: (type, attemptId) => tvLink.send(type, attemptId),
