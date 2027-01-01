@@ -345,11 +345,11 @@ export class Pip {
     const still = wind < 1, hips = world('hips'), chest = world('chest')
     const back = new Vector3(0, 0, -1).applyQuaternion(b.chest.getWorldQuaternion(new Quaternion()))
     const body = [[chest.clone().add(new Vector3(0, -0.05, 0)).addScaledVector(back, 0.10), 0.245], [hips.clone().addScaledVector(back, 0.04), 0.31]]
-    const air = wind * 0.50
+    const air = wind * 0.50, blow = (this.blow ?? 0) * (1 + 0.35 * Math.sin(t * 2.3) + 0.2 * Math.sin(t * 5.1)) // The storm pulls everything loose to the left and back.
     for (const [name, chain, seed] of [['long', this.long, 0], ['short', this.short, 2.1]]) {
       const anchor = world(`${name}0`)
       chain.move(anchor, back, dt, { pull: still ? 8 : 6.5, drag: still ? 2.5 : 8.5, balls: body, wind: (i, axis) => axis === 2
-        ? air : axis === 1 ? (still ? 0 : 1.7 + 1.9 * Math.sin(t * 13 - i * 1.0 + seed) * (0.35 + i * 0.13)) : (still ? 0.25 * Math.sin(t * 1.9 + seed) : (seed ? 1.1 : -0.9) + 1.0 * Math.sin(t * 9 - i * 0.9 + seed * 2) * (0.35 + i * 0.16)) })
+        ? air + blow * 3 : axis === 1 ? blow * (1.6 + 2.2 * Math.sin(t * 21 - i * 1.3 + seed)) + (still ? 0 : 1.7 + 1.9 * Math.sin(t * 13 - i * 1.0 + seed) * (0.35 + i * 0.13)) : -blow * 7.5 + (still ? 0.25 * Math.sin(t * 1.9 + seed) : (seed ? 1.1 : -0.9) + 1.0 * Math.sin(t * 9 - i * 0.9 + seed * 2) * (0.35 + i * 0.16)) })
       this.pointBones(name, chain)
     }
     // The tail keeps its own curve, and drags behind it.
@@ -370,7 +370,7 @@ export class Pip {
     const hand = b.handR.localToWorld(new Vector3(-0.052, -0.062, 0.020)), s = this.swing
     if (s.fresh) { s.p.copy(hand).y -= 0.2; s.v.set(0, 0, 0); s.fresh = false }
     s.v.y -= 21 * dt
-    s.v.z += wind * 0.50 * dt
+    s.v.z += wind * 0.50 * dt; s.v.x -= blow * 7 * dt
     s.v.multiplyScalar(Math.exp(-dt * 2.6))
     const old = s.p.clone()
     s.p.addScaledVector(s.v, dt)

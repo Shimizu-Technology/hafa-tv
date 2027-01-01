@@ -30,10 +30,19 @@ const SHAFTS = /* glsl */`
     gl_FragColor = vec4( c / all * uOn, 1.0 );
   }`
 const LAST = /* glsl */`
-  varying vec2 vUv; uniform sampler2D uScene, uBloom, uShafts; uniform float uTime, uGlowing, uGrey, uDim, uShaft, uSplit; uniform vec3 uFlash; uniform vec4 uPart;
+  varying vec2 vUv; uniform sampler2D uScene, uBloom, uShafts; uniform float uTime, uGlowing, uGrey, uDim, uShaft, uSplit; uniform vec3 uFlash; uniform vec4 uPart, uLens;
   vec3 shoulder( vec3 c ) { vec3 over = max( c - 0.62, 0.0 ); return min( c, 0.62 ) + 0.38 * ( 1.0 - exp( -over / 0.52 ) ); }
   void main() {
-    vec3 c = texture2D( uScene, vUv ).rgb;
+    vec2 at = vUv; float shine = 0.0;
+    if ( uLens.x + uLens.y > 0.01 ) { // Drops on the lens after the sea has struck, each a small world upside down. None of them over the lanes.
+      float half2 = uLens.z > 1.5 ? step( 0.5, vUv.x ) : 0.0, much = half2 > 0.5 ? uLens.y : uLens.x; vec2 p = uLens.z > 1.5 ? vec2( fract( vUv.x * 2.0 ), vUv.y ) : vUv;
+      for ( int i = 0; i < 7; i ++ ) {
+        float f = float( i ) + uLens.w * 9.0, a = fract( sin( f * 12.99 ) * 43758.5 ), b = fract( sin( f * 78.23 ) * 24634.6 ), r = mix( 0.012, 0.040, a * b ) * smoothstep( 0.0, 0.25, much );
+        vec2 o = vec2( a < 0.5 ? a * 0.5 : 0.5 + a * 0.5, 0.56 + 0.42 * b - ( 1.0 - much ) * 0.10 * ( 0.4 + a ) ); vec2 d = ( p - o ) * vec2( uLens.z > 1.5 ? 0.889 : 1.778, 0.86 ) / r; float l = dot( d, d );
+        if ( l < 1.0 ) { at = vUv - d * r * 1.5 * sqrt( 1.0 - l * 0.6 ); shine = smoothstep( 0.35, 1.0, l ) * 0.10 + smoothstep( 0.10, 0.02, dot( d - vec2( -0.35, 0.42 ), d - vec2( -0.35, 0.42 ) ) ) * 0.5; }
+      }
+    }
+    vec3 c = texture2D( uScene, at ).rgb + shine;
     c += texture2D( uBloom, vUv ).rgb * uGlowing;
     c += texture2D( uShafts, vUv ).rgb * uShaft * vec3( 1.0, 0.78, 0.55 );
     c = mix( c, c * vec3( 0.72, 0.42, 0.46 ), uDim );
@@ -72,7 +81,7 @@ export class Picture {
     this.downs = pass(DOWN, { uFrom: at(null), uTexel: at(new Vector2()), uCut: at(0) })
     this.ups = pass(UP, { uFrom: at(null), uSame: at(null), uTexel: at(new Vector2()), uAmount: at(1) })
     this.shafts = pass(SHAFTS, { uFrom: at(null), uSun: at(new Vector2()), uOn: at(0) })
-    this.last = pass(LAST, { uScene: at(this.main.texture), uBloom: at(this.up[0].texture), uShafts: at(this.rays.texture), uTime: at(0), uGlowing: at(0.20), uShaft: at(0.16), uGrey: at(0), uDim: at(0), uSplit: at(0), uFlash: at(new Color(0, 0, 0)), uPart: at(new Vector4()) })
+    this.last = pass(LAST, { uScene: at(this.main.texture), uBloom: at(this.up[0].texture), uShafts: at(this.rays.texture), uTime: at(0), uGlowing: at(0.20), uShaft: at(0.16), uGrey: at(0), uDim: at(0), uSplit: at(0), uFlash: at(new Color(0, 0, 0)), uPart: at(new Vector4()), uLens: at(new Vector4()) })
     const triangle = new BufferGeometry()
     triangle.setAttribute('position', new BufferAttribute(new Float32Array([-1, -1, 0, 3, -1, 0, -1, 3, 0]), 3))
     this.quad = new Mesh(triangle, this.last); this.quad.frustumCulled = false

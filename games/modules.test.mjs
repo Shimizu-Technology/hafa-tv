@@ -62,6 +62,16 @@ test('a game is loaded with its rules, its data and only its own files to serve'
   assert.equal(reef.files.tv.get('/games/reef/screen.js').type, 'text/javascript; charset=utf-8')
 })
 
+test("the folder look is the stage's own: it is left alone, however big, and no page gets it", async t => {
+  const root = folder(t, { reef: filesOf('reef'), other: filesOf('other') })
+  for (const at of [['reef', 'look', 'deep'], ['other', 'data', 'look']]) mkdirSync(join(root, ...at), { recursive: true })
+  writeFileSync(join(root, 'reef', 'look', 'painter.js'), 'x'.repeat(MAX_FILE_BYTES + 1))
+  const { modules: [reef, more], rejected } = await loadModules([root])
+  assert.equal(more, undefined)
+  assert.deepEqual(rejected.map(({ id, code }) => [id, code]), [['other', 'unlisted-file']]) // Only right under the game.
+  assert.ok(![...reef.files.tv.keys(), ...reef.files.phone.keys()].some(name => name.includes('look')))
+})
+
 test('a game may say that it has no points', async t => {
   const { modules: [reef], rejected } = await loadModules([folder(t, { reef: filesOf('reef', { points: false }) })])
   assert.deepEqual([rejected, reef.manifest.points], [[], false])

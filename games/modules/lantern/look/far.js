@@ -2,7 +2,9 @@
 import { Group, Mesh } from './three.js'
 import { Mold, box, clamp, lump, mix, randomFrom, rgb, rod, shade, sheet, smooth, turned } from './mold.js'
 import { PAINT as C, bush } from './pier.js'
-import { LEVEL } from './sea.js'
+import { LEVEL, levelAt } from './mood.js'
+import { light } from './light.js'
+import { swell } from './sea.js'
 
 const TAU = Math.PI * 2
 const ROCK = rgb('#8a5f6c'), ROCK2 = rgb('#5d4268'), SAND = rgb('#f4cf98'), WET = rgb('#a8795f'), GREEN = rgb('#4d9a63'), GREEN2 = rgb('#2b7564'), THATCH = rgb('#d09a58')
@@ -33,7 +35,7 @@ export function palm(m, tall, lean, turn, random, fronds = 10) {
   m.pop(); m.pop()
 }
 
-function hut(m, random, { wide = 2.6, lit = true } = {}) {
+export function hut(m, random, { wide = 2.6, lit = true } = {}) {
   const tone = shade(C.beam, C.honey2, random()), h = 1.7, deep = wide * 0.8
   for (const x of [-1, 1]) for (const z of [-1, 1]) m.add(rod([[x * wide * 0.52, -3.4, z * deep * 0.55], [x * wide * 0.46, 0.1, z * deep * 0.45]], 0.10, 6, 1), C.dark)
   m.add(box(wide * 1.35, 0.14, deep * 1.45, { bevel: 0.03 }), C.honey2, { grain: 2 })
@@ -51,7 +53,7 @@ function hut(m, random, { wide = 2.6, lit = true } = {}) {
 }
 
 // An islet out of steps of rock with a skirt of sand. Returns the distance function that the foam follows.
-function islet(m, x, z, size, tall, random, palms) {
+export function islet(m, x, z, size, tall, random, palms) {
   const k = random() * 9, edge = a => size * (1 + 0.20 * Math.sin(a * 2 + k) + 0.12 * Math.sin(a * 3 + k * 2.1) + 0.05 * Math.sin(a * 7 + k))
   const height = (r, a) => { // r is 0 in the middle and 1 at the water.
     const hill = clamp(1 - r / 0.80), cliff = smooth(0, 0.20 + 0.06 * Math.sin(a * 5 + k), hill), ledge = smooth(0.34, 0.46, hill + 0.07 * Math.sin(a * 4 + k * 3))
@@ -82,7 +84,7 @@ function islet(m, x, z, size, tall, random, palms) {
   return { x, z, reach: size * 1.4, distance: (X, Z) => Math.hypot(X - x, Z - z) - edge(Math.atan2(Z - z, X - x)) * 0.955 }
 }
 
-function boat(kind, tones, random) {
+export function boat(kind, tones, random) {
   const m = new Mold(), [one, two, sail] = tones
   const long = kind === 'canoe' ? 3.0 : 2.9, wide = kind === 'canoe' ? 0.36 : 0.86, high = kind === 'canoe' ? 0.50 : 0.78
   const hull = (out, lift) => (u, v) => { // u round the ribs, v from stern to bow.
@@ -111,8 +113,8 @@ function boat(kind, tones, random) {
     m.add(sheet(face(0.006), 8, 2, { flip: true }), color, { glow: 0.10 }); m.add(sheet(face(-0.006), 8, 2), color.map(c => c * 0.94), { glow: 0.10 })
   }
   m.add(rod([[0, 0.84, 0.34], [0, 0.94, 2.55]], 0.032, 6, 2), C.beam)
-  m.add(sheet((u, v) => [u * 0.5, mast + 0.02 - v * 0.24 * (1 - u) - u * 0.1, 0.42], 4, 2, {}), C.coral, { sway: p => p[0] * 0.14 })
-  m.add(sheet((u, v) => [u * 0.5, mast + 0.02 - v * 0.24 * (1 - u) - u * 0.1, 0.415], 4, 2, { flip: true }), C.coral, { sway: p => p[0] * 0.14 })
+  m.add(sheet((u, v) => [u * 0.5, mast + 0.02 - v * 0.24 * (1 - u) - u * 0.1, 0.42], 4, 2, {}), C.gold, { sway: p => p[0] * 0.14 })
+  m.add(sheet((u, v) => [u * 0.5, mast + 0.02 - v * 0.24 * (1 - u) - u * 0.1, 0.415], 4, 2, { flip: true }), C.gold, { sway: p => p[0] * 0.14 })
   m.push(0, 0.95, kind === 'canoe' ? -2.2 : -2.0)
   m.add(turned([[0.06, -0.10], [0.07, -0.02], [0.065, 0.05]], 8), [3.2, 1.6, 0.5], { glow: 1 }); m.add(turned([[0.09, 0.05], [0.03, 0.13], [0, 0.13]], 8), C.dark)
   m.add(rod([[0, -0.7, 0], [0, -0.1, 0]], 0.02, 5, 1), C.dark)
@@ -123,7 +125,7 @@ function boat(kind, tones, random) {
 
 // Real size at the end of the run, and drawn larger the further away it is, so the goal can always be seen.
 export function tower() {
-  const m = new Mold(), cream = rgb('#fff0d8'), red = C.coral
+  const m = new Mold(), cream = rgb('#fff0d8'), red = C.indigo
   m.add(sheet((u, v) => { const a = u * TAU, r = (1 - v), k = 1 + 0.18 * Math.sin(a * 3 + 1) + 0.10 * Math.sin(a * 5); return [Math.cos(a) * r * 15 * k, -2 + 6.6 * smooth(1.05, 0.25, r) + 0.7 * Math.sin(a * 4 + r * 6) * r, Math.sin(a) * r * 11 * k] }, 40, 12, { flip: true }), (p, n) => shade(ROCK2, n[1] > 0.72 ? GREEN2 : ROCK, clamp(0.3 + p[1] * 0.15)))
   const wall = [[3.0, 3.4], [2.75, 5.0], [2.5, 8], [2.25, 11], [2.02, 14], [1.85, 17], [1.78, 19]]
   m.add(turned(Array.from({ length: 33 }, (_, i) => { const t = i / 32 * 6, k = Math.min(5, Math.floor(t)), f = t - k; return [mix(wall[k][0], wall[k + 1][0], f), mix(wall[k][1], wall[k + 1][1], f)] }), 24), p => (p[1] > 7.4 && p[1] < 10.3) || (p[1] > 14 && p[1] < 16.6) ? red : cream)
@@ -140,9 +142,9 @@ export function tower() {
 const roadAhead = (road, d) => road.roadAt(d)
 
 export class Far {
-  constructor(road, material, { to = 330, seed = 23 } = {}) {
+  constructor(road, material, { seed = 23, more = [] } = {}) {
     const random = randomFrom(seed), { roadAt } = road
-    this.road = road; this.group = new Group(); this.boats = []; this.shores = []; this.molds = []
+    this.road = road; this.group = new Group(); this.boats = []; this.shores = []; this.molds = [...more]
     const spots = [] // [distance, x, size, height, palms]: chosen one by one, as in a picture.
     spots.push([38, -25, 8.5, 2.6, 4], [66, 27, 10, 4.4, 5], [104, -38, 15, 7.5, 6], [133, 21, 6.5, 2.0, 3], [158, -22, 7.0, 2.4, 3], [178, 40, 15, 6.0, 6], [214, -33, 12, 5.5, 5], [236, 24, 8, 2.8, 4], [268, -46, 16, 8.0, 5], [300, 34, 13, 5.5, 5], [326, -24, 9, 3, 3])
     for (const [d, x, size, tall, palms] of spots) {
@@ -163,9 +165,10 @@ export class Far {
       const mesh = new Mesh(m.pour(), material)
       mesh.receiveShadow = true; mesh.layers.enable(1); this.group.add(mesh)
     }
-    const kinds = [boat('sloop', [C.coral, C.gold, C.coral], random), boat('canoe', [C.teal, C.cream, C.gold], random), boat('sloop', [C.indigo, C.cream, C.teal], random), boat('canoe', [C.gold, C.coral, C.indigo], random), boat('sloop', [C.cream, C.teal, C.rose], random)]
+    const kinds = [boat('sloop', [C.plum, C.gold, C.gold], random), boat('canoe', [C.teal, C.cream, C.gold], random), boat('sloop', [C.indigo, C.cream, C.teal], random), boat('canoe', [C.gold, C.leaf, C.indigo], random), boat('sloop', [C.cream, C.teal, C.plum], random)]
     this.kinds = kinds
-    const berths = [[14, -7.6, 1, 0.3], [27, 9.5, 0, -0.5], [44, -10.5, 2, 0.9], [57, 8.3, 3, 0.2], [73, -8.4, 4, -0.3], [92, 11, 0, 2.6], [110, -9.2, 1, 0.5], [121, 8.8, 2, -0.2], [141, -12, 3, 1.2], [152, 10, 4, 0.1], [170, -8, 0, 0.2], [187, 12, 1, -0.7], [206, -9, 2, 0.3], [224, 9, 3, 0.1], [243, -11, 4, 0.8], [262, 9, 0, -0.2], [285, -9, 1, 0.2], [310, 10, 2, 0.3], [60, -52, 0, 1.1], [95, 62, 4, -0.9], [140, 58, 2, 0.4], [170, -66, 0, 0.9], [230, 70, 4, 0.5]]
+    const berths = [[14, -7.6, 1, 0.3], [27, 9.5, 0, -0.5], [44, -10.5, 2, 0.9], [57, 8.3, 3, 0.2], [73, -8.4, 4, -0.3], [92, 11, 0, 2.6], [110, -9.2, 1, 0.5], [121, 8.8, 2, -0.2], [141, -12, 3, 1.2], [152, 10, 4, 0.1], [170, -8, 0, 0.2], [187, 12, 1, -0.7], [206, -9, 2, 0.3], [224, 9, 3, 0.1], [243, -11, 4, 0.8], [262, 9, 0, -0.2], [285, -9, 1, 0.2], [310, 10, 2, 0.3], [60, -52, 0, 1.1], [95, 62, 4, -0.9], [140, 58, 2, 0.4], [170, -66, 0, 0.9], [230, 70, 4, 0.5],
+      [474, -11, 0, 0.3], [505, -14, 2, 2.6], [541, -10.5, 1, 0.5], [574, -13, 4, 0.1], [608, -11, 0, 2.9], [643, -12.5, 2, 0.4], [681, -11, 3, 0.2], [722, -13, 4, 2.7]]
     for (const [d, x, kind, turn] of berths) {
       const mesh = new Mesh(kinds[kind], material)
       mesh.position.set(roadAt(d) + x, LEVEL + 0.28, -d); mesh.rotation.y = turn; mesh.receiveShadow = true; mesh.castShadow = Math.abs(x) < 14; mesh.layers.enable(1)
@@ -188,7 +191,8 @@ export class Far {
   move(time, here) {
     for (const one of this.boats) {
       const { seed, turn } = one.userData
-      one.position.y = LEVEL + 0.28 + 0.07 * Math.sin(time * 1.1 + seed); one.rotation.set(0.035 * Math.sin(time * 0.9 + seed * 2), turn + 0.05 * Math.sin(time * 0.4 + seed), 0.07 * Math.sin(time * 1.25 + seed))
+      const { x, z } = one.position, lift = swell(x, z, time), wild = light.uWater.value.x
+      one.position.y = levelAt(here + 12) + 0.28 + 0.07 * Math.sin(time * 1.1 + seed) + lift; one.rotation.set(0.035 * Math.sin(time * 0.9 + seed * 2) + wild * 0.9 * (swell(x, z - 1, time) - swell(x, z + 1, time)), turn + 0.05 * Math.sin(time * 0.4 + seed), 0.07 * Math.sin(time * 1.25 + seed) + wild * 0.9 * (swell(x + 1, z, time) - swell(x - 1, z, time)) / 2)
       one.visible = one.position.z < -here + 12 && one.position.z > -here - 230
     }
     for (const one of this.gulls) { // They keep to the sky ahead and drift from left to right.

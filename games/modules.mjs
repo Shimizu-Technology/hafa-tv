@@ -174,6 +174,7 @@ function listFiles(dir, prefix = '') {
     const file = `${prefix}${name}`
     const stat = lstatSync(join(dir, file))
     must(!stat.isSymbolicLink(), 'link', `${file} is a link`)
+    if (prefix === '' && name === 'look' && stat.isDirectory()) return [] // The stage's painter: too big for a TV page, and never sent to one.
     if (stat.isDirectory()) {
       must(prefix === '', 'unlisted-file', `${file} is a folder too deep`)
       return listFiles(dir, `${file}/`)

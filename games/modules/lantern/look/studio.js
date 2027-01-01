@@ -5,9 +5,18 @@ import { Pip } from './pip.js'
 import { makeBody } from './pip-body.js'
 import { SKY, light, paint } from './light.js'
 import { create } from './painter.js'
-import { intentsBetween, pictureAt } from './pretend.js'
+import * as pretend from './pretend.js'
 
 const stage = document.getElementById('stage')
+// A recorded run through the real rules (real.mjs), or the pretend data of the first studio.
+let tape = null
+window.load = given => { tape = given; return tape.frames.length }
+const intentsBetween = (a, b) => tape ? (list => list.length ? [0, 1].slice(0, tape.frames[0][2].length).map(i => list.find(one => one[1] === i)?.[2] ?? 0) : [])(tape.codes.filter(([at]) => at > a && at <= b)) : pretend.intentsBetween(a, b)
+const pictureAt = (ms, at, options) => {
+  if (!tape) return pretend.pictureAt(ms, at, options)
+  const k = Math.min(tape.frames.length - 1, Math.max(0, Math.floor(ms / tape.tick))), to = tape.frames[Math.min(tape.frames.length - 1, k + 1)]
+  return { from: tape.frames[k], to, newest: to, mix: Math.max(0, Math.min(1, ms / tape.tick - k)), ms, at, isStill: false }
+}
 let body = null
 const getBody = () => body ??= makeBody()
 
@@ -84,16 +93,19 @@ window.pose = async ({ width, height, columns, cells, grey = 0 }) => {
 // --- The pier, drawn by the painter itself from pretend data.
 let show = null, showed = 0
 const shown = { play: { step: 'play', stageNumber: 1, courseLength: 907, people: 1, pace: 'standard' } }
+let asked = {}
 window.open2 = options => {
+  asked = { people: options.people ?? 1 }
   show?.close(); set = null; stage.replaceChildren()
-  show = create(stage, options); showed = 0
+  show = create(stage, options); showed = options.from ?? 0
   show.view({ ...shown.play, people: options.people ?? 1 })
   return show.isReady()
 }
 const jpeg = (type, quality) => show.stage.canvas.toDataURL(type, quality).split(',')[1]
 // Runs on from where it was to `ms`, sixty pictures a second, drawing only the last ones, and gives back the picture.
 // `end: [when, delivered]` lets the run stop there, with the lantern delivered or out.
-window.until = (ms, { clean = false, people = 1, only = null, quiet = 40, end = null, type = 'image/png' } = {}) => {
+window.until = (ms, options = {}) => { runTo(ms, options); return jpeg(options.type ?? 'image/png', 0.96) }
+const runTo = (ms, { clean = false, people = 1, only = null, quiet = 40, end = null } = {}) => {
   while (showed < ms - 0.01) {
     const next = Math.min(ms, showed + 1000 / 60)
     if (end && next >= end[0]) {
@@ -109,7 +121,25 @@ window.until = (ms, { clean = false, people = 1, only = null, quiet = 40, end = 
     show.draw(pictureAt(next, next, { clean, people, only }))
     showed = next
   }
-  return jpeg(type, 0.96)
+}
+// The same for a film: Chrome's own encoder takes each picture from the canvas, and a master of many bits goes to the command line, a piece at a time.
+let encoder = null, pieces = [], count = 0, trouble = null
+window.film = async (from, pictures, options) => {
+  if (!encoder) {
+    encoder = new VideoEncoder({ output: one => { const data = new Uint8Array(one.byteLength); one.copyTo(data); pieces.push(data) }, error: error => { trouble = error } })
+    encoder.configure({ codec: 'avc1.64002a', width: show.stage.canvas.width, height: show.stage.canvas.height, bitrate: 90e6, framerate: 60, avc: { format: 'annexb' }, hardwareAcceleration: 'prefer-hardware', latencyMode: 'quality' })
+  }
+  for (let i = 0; i < pictures; i++, count++) {
+    runTo(from + i * 1000 / 60, options)
+    const frame = new VideoFrame(show.stage.canvas, { timestamp: Math.round(count * 1e6 / 60), duration: 16667 })
+    encoder.encode(frame, { keyFrame: count % 60 === 0 }); frame.close()
+    while (encoder.encodeQueueSize > 8) await new Promise(resolve => encoder.addEventListener('dequeue', resolve, { once: true }))
+    if (trouble) throw trouble
+  }
+  if (options.last) { await encoder.flush(); encoder.close(); encoder = null; count = 0 }
+  const list = pieces; pieces = []
+  const url = await new Promise(resolve => { const reader = new FileReader(); reader.onload = () => resolve(reader.result); reader.readAsDataURL(new Blob(list)) })
+  return url.slice(url.indexOf(',') + 1)
 }
 // How long whole pictures take: one pixel is read back after each, so the graphics chip has finished it.
 window.time = (from, to) => {
@@ -119,7 +149,7 @@ window.time = (from, to) => {
     const codes = intentsBetween(ms - 1000 / 60, ms)
     if (codes.length) show.intent(codes, ms, [0])
     const began = performance.now()
-    show.draw(pictureAt(ms, ms)); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, one)
+    show.draw(pictureAt(ms, ms, asked)); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, one)
     list.push(performance.now() - began)
   }
   showed = to
@@ -130,7 +160,7 @@ window.time = (from, to) => {
 window.flow = (from, to) => {
   const gl = show.stage.picture.renderer.getContext(), one = new Uint8Array(4), began = performance.now()
   let n = 0
-  for (let ms = from; ms < to; ms += 1000 / 60, n++) show.draw(pictureAt(ms, ms))
+  for (let ms = from; ms < to; ms += 1000 / 60, n++) show.draw(pictureAt(ms, ms, asked))
   gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, one)
   showed = to
   return +((performance.now() - began) / n).toFixed(2)
@@ -143,7 +173,7 @@ window.live = seconds => new Promise(resolve => {
     began ??= now
     const ms = now - began, codes = intentsBetween(last, ms)
     if (codes.length) show.intent(codes, ms, [0])
-    show.draw(pictureAt(ms, ms))
+    show.draw(pictureAt(ms, ms, asked))
     if (last) gaps.push(ms - last)
     last = ms
     if (ms < seconds * 1000) return requestAnimationFrame(next)
@@ -155,7 +185,7 @@ window.live = seconds => new Promise(resolve => {
 // The heaviest picture of the run, in draw calls and triangles over all passes.
 window.most = () => {
   let calls = 0, triangles = 0
-  for (let ms = 0; ms < 15000; ms += 250) { show.draw(pictureAt(ms, ms)); const [a, b] = show.metrics().batch; calls = Math.max(calls, a); triangles = Math.max(triangles, b) }
+  for (let ms = 0; ms < 15000; ms += 250) { show.draw(pictureAt(ms, ms, asked)); const [a, b] = show.metrics().batch; calls = Math.max(calls, a); triangles = Math.max(triangles, b) }
   return { mostCalls: calls, mostTriangles: triangles, scriptMemoryMB: Math.round(performance.memory.usedJSHeapSize / 1e6) }
 }
 window.show2 = () => show

@@ -78,21 +78,20 @@ export function box(w, h, d, { bevel = 0.02, taper = 1, skew = 0, random = null 
 // A surface from a function of (u, v) in 0..1. Normals come from the shape itself.
 export function sheet(at, nu, nv, { flip = false, uv = (u, v) => [u, v] } = {}) {
   const out = shape(), e = 1e-3
+  const slope = (u, v) => {
+    const a = at(Math.min(1, u + e), v), b = at(Math.max(0, u - e), v), c = at(u, Math.min(1, v + e)), d = at(u, Math.max(0, v - e))
+    const x0 = a[0] - b[0], x1 = a[1] - b[1], x2 = a[2] - b[2], y0 = c[0] - d[0], y1 = c[1] - d[1], y2 = c[2] - d[2]
+    return [x1 * y2 - x2 * y1, x2 * y0 - x0 * y2, x0 * y1 - x1 * y0]
+  }
+  const size = n => Math.sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2])
   for (let j = 0; j <= nv; j++) for (let i = 0; i <= nu; i++) {
     const u = i / nu, v = j / nv, a = at(u, v)
-    const slope = (u, v) => {
-    const du = at(Math.min(1, u + e), v), du0 = at(Math.max(0, u - e), v), dv = at(u, Math.min(1, v + e)), dv0 = at(u, Math.max(0, v - e))
-    const x = [du[0] - du0[0], du[1] - du0[1], du[2] - du0[2]], y = [dv[0] - dv0[0], dv[1] - dv0[1], dv[2] - dv0[2]]
-    const n = [x[1] * y[2] - x[2] * y[1], x[2] * y[0] - x[0] * y[2], x[0] * y[1] - x[1] * y[0]]
-    return n
-    }
     let n = slope(u, v)
     // At a tip everything meets in one point; the surface just beside it knows which way it faces.
-    if (Math.hypot(...n) < 1e-10) n = slope(u, v + (v < 0.5 ? 0.02 : -0.02))
-    if (Math.hypot(...n) < 1e-10) n = [0, v < 0.5 === flip ? -1 : 1, 0].map(one => one)
-    const l = Math.hypot(...n) || 1
-    if (flip) n = n.map(one => -one)
-    out.p.push(...a); out.n.push(n[0] / l, n[1] / l, n[2] / l); out.uv.push(...uv(u, v))
+    if (size(n) < 1e-10) n = slope(u, v + (v < 0.5 ? 0.02 : -0.02))
+    if (size(n) < 1e-10) n = [0, v < 0.5 === flip ? -1 : 1, 0]
+    const l = (size(n) || 1) * (flip ? -1 : 1), w = uv(u, v)
+    out.p.push(a[0], a[1], a[2]); out.n.push(n[0] / l, n[1] / l, n[2] / l); out.uv.push(w[0], w[1])
   }
   for (let j = 0; j < nv; j++) for (let i = 0; i < nu; i++) {
     const a = j * (nu + 1) + i, b = a + 1, c = a + nu + 1, d = c + 1
@@ -199,43 +198,63 @@ const tint = new Color()
 export const rgb = (value, times = 1) => { tint.set(value); return [tint.r * times, tint.g * times, tint.b * times] }
 export const shade = (color, other, t) => color.map((one, i) => mix(one, other[i], t))
 
+// A list of numbers that grows by itself: a whole course has a few million of them.
+class Numbers {
+  constructor(size = 4096) { this.data = new Float32Array(size); this.length = 0 }
+  room(more) { if (this.length + more > this.data.length) { const next = new Float32Array(Math.max(this.data.length * 2, this.length + more)); next.set(this.data); this.data = next } }
+  cut() { return this.data.slice(0, this.length) }
+}
+const spot = new Vector3(), turnBy = new Quaternion(), angles = new Euler(), scale = new Vector3(), step = new Matrix4(), ORIGIN = [0, 0, 0], WHITE = [1, 1, 1]
+
 // Where finished pieces are collected. Colours may be a colour or a function of the place inside the piece.
 export class Mold {
-  constructor() { this.p = []; this.n = []; this.uv = []; this.c = []; this.fx = []; this.i = []; this.matrix = new Matrix4(); this.stack = [] }
+  constructor() { this.p = new Numbers(); this.n = new Numbers(); this.uv = new Numbers(); this.c = new Numbers(); this.fx = new Numbers(); this.i = []; this.matrix = new Matrix4(); this.stack = [] }
   push(x = 0, y = 0, z = 0, turnY = 0, turnX = 0, turnZ = 0, size = 1) {
     this.stack.push(this.matrix)
-    const s = typeof size === 'number' ? new Vector3(size, size, size) : new Vector3(...size)
-    this.matrix = this.matrix.clone().multiply(new Matrix4().compose(new Vector3(x, y, z), new Quaternion().setFromEuler(new Euler(turnX, turnY, turnZ, 'YXZ')), s))
+    if (typeof size === 'number') scale.set(size, size, size); else scale.set(...size)
+    this.matrix = this.matrix.clone().multiply(step.compose(spot.set(x, y, z), turnBy.setFromEuler(angles.set(turnX, turnY, turnZ, 'YXZ')), scale))
     return this
   }
   pop() { this.matrix = this.stack.pop(); return this }
   // grain: which painted board of the wood picture (0 to 7), or none for a plain colour.
-  add(piece, color, { at = [0, 0, 0], turn = [0, 0, 0], size = 1, grain = null, glow = 0, sway = 0, shift = 0 } = {}) {
-    this.push(at[0], at[1], at[2], turn[1], turn[0], turn[2], size)
-    const base = this.p.length / 3, m = this.matrix, normal = new Matrix4().copy(m).invert().transpose(), v = new Vector3()
-    for (let k = 0; k < piece.p.length; k += 3) {
-      const local = [piece.p[k], piece.p[k + 1], piece.p[k + 2]]
-      v.set(...local).applyMatrix4(m); this.p.push(v.x, v.y, v.z)
-      const way = [piece.n[k], piece.n[k + 1], piece.n[k + 2]]
-      v.set(...way).transformDirection(normal); this.n.push(v.x, v.y, v.z)
-      const u = piece.uv[k / 3 * 2], w = piece.uv[k / 3 * 2 + 1]
-      this.c.push(...(typeof color === 'function' ? color(local, way, u, w) : color))
-      if (grain === null) this.uv.push(0.5, 0.995)
-      else this.uv.push(u * 0.25 + shift, (grain + 0.06 + w * 0.88) / 9)
-      this.fx.push(typeof glow === 'function' ? glow(local) : glow, typeof sway === 'function' ? sway(local) : sway)
+  add(piece, color, { at = ORIGIN, turn = ORIGIN, size = 1, grain = null, glow = 0, sway = 0, shift = 0 } = {}) {
+    const moved = at !== ORIGIN || turn !== ORIGIN || size !== 1
+    if (moved) this.push(at[0], at[1], at[2], turn[1], turn[0], turn[2], size)
+    const { p, n, uv, c, fx } = this, count = piece.p.length / 3, base = p.length / 3, e = this.matrix.elements
+    const [a0, a1, a2, , b0, b1, b2, , c0, c1, c2, , x0, y0, z0] = e
+    for (const [list, wide] of [[p, 3], [n, 3], [uv, 2], [c, 3], [fx, 2]]) list.room(count * wide)
+    // Normals turn with the cofactors, so that squeezed pieces keep the right light.
+    const k00 = b1 * c2 - b2 * c1, k01 = b2 * c0 - b0 * c2, k02 = b0 * c1 - b1 * c0, side = Math.sign(a0 * k00 + a1 * k01 + a2 * k02) || 1
+    const k10 = c1 * a2 - c2 * a1, k11 = c2 * a0 - c0 * a2, k12 = c0 * a1 - c1 * a0, k20 = a1 * b2 - a2 * b1, k21 = a2 * b0 - a0 * b2, k22 = a0 * b1 - a1 * b0
+    const P = p.data, N = n.data, U = uv.data, K = c.data, F = fx.data, many = typeof color === 'function', glows = typeof glow === 'function', sways = typeof sway === 'function', asks = many || glows || sways
+    for (let j = 0; j < count; j++) {
+      const k = j * 3, i3 = (base + j) * 3, i2 = (base + j) * 2, x = piece.p[k], y = piece.p[k + 1], z = piece.p[k + 2], nx = piece.n[k], ny = piece.n[k + 1], nz = piece.n[k + 2], u = piece.uv[j * 2], w = piece.uv[j * 2 + 1]
+      P[i3] = a0 * x + b0 * y + c0 * z + x0; P[i3 + 1] = a1 * x + b1 * y + c1 * z + y0; P[i3 + 2] = a2 * x + b2 * y + c2 * z + z0
+      const X = (k00 * nx + k10 * ny + k20 * nz) * side, Y = (k01 * nx + k11 * ny + k21 * nz) * side, Z = (k02 * nx + k12 * ny + k22 * nz) * side, l = Math.sqrt(X * X + Y * Y + Z * Z) || 1
+      N[i3] = X / l; N[i3 + 1] = Y / l; N[i3 + 2] = Z / l
+      const local = asks ? [x, y, z] : null, tone = many ? color(local, [nx, ny, nz], u, w) : color
+      K[i3] = tone[0]; K[i3 + 1] = tone[1]; K[i3 + 2] = tone[2]
+      if (grain === null) { U[i2] = 0.5; U[i2 + 1] = 0.995 } else { U[i2] = u * 0.25 + shift; U[i2 + 1] = (grain + 0.06 + w * 0.88) / 9 }
+      F[i2] = glows ? glow(local) : glow; F[i2 + 1] = sways ? sway(local) : sway
     }
-    for (const one of piece.i) this.i.push(base + one)
-    return this.pop()
+    p.length += count * 3; n.length += count * 3; uv.length += count * 2; c.length += count * 3; fx.length += count * 2
+    for (let j = 0; j < piece.i.length; j++) this.i.push(base + piece.i[j])
+    return moved ? this.pop() : this
+  }
+  // Another mold put in here as it is: a palm or a house is modelled once and stands in many places.
+  stamp(other, at = ORIGIN, turn = ORIGIN, size = 1, tone = null) {
+    this.add({ p: other.p.cut(), n: other.n.cut(), uv: other.uv.cut(), i: other.i }, WHITE, { at, turn, size })
+    const count = other.p.length / 3, first = this.p.length / 3 - count, k = typeof size === 'number' ? size : 1
+    this.uv.data.set(other.uv.cut(), first * 2); this.c.data.set(other.c.cut(), first * 3)
+    if (tone) for (let i = first * 3; i < this.c.length; i++) this.c.data[i] *= tone[i % 3]
+    for (let i = 0; i < count; i++) { this.fx.data[(first + i) * 2] = other.fx.data[i * 2]; this.fx.data[(first + i) * 2 + 1] = other.fx.data[i * 2 + 1] * k }
+    return this
   }
   get empty() { return this.i.length === 0 }
   pour() {
     const g = new BufferGeometry()
-    g.setAttribute('position', new BufferAttribute(new Float32Array(this.p), 3))
-    g.setAttribute('normal', new BufferAttribute(new Float32Array(this.n), 3))
-    g.setAttribute('uv', new BufferAttribute(new Float32Array(this.uv), 2))
-    g.setAttribute('color', new BufferAttribute(new Float32Array(this.c), 3))
-    g.setAttribute('aFx', new BufferAttribute(new Float32Array(this.fx), 2))
-    g.setIndex(this.p.length / 3 > 65535 ? new BufferAttribute(new Uint32Array(this.i), 1) : new BufferAttribute(new Uint16Array(this.i), 1))
+    for (const [name, list, wide] of [['position', this.p, 3], ['normal', this.n, 3], ['uv', this.uv, 2], ['color', this.c, 3], ['aFx', this.fx, 2]]) g.setAttribute(name, new BufferAttribute(list.cut(), wide))
+    g.setIndex(new BufferAttribute(this.p.length / 3 > 65535 ? new Uint32Array(this.i) : new Uint16Array(this.i), 1))
     g.computeBoundingSphere()
     return g
   }

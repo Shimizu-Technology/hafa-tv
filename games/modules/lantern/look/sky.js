@@ -59,17 +59,17 @@ export class Sky {
     this.high = clouds(29, { rows: 768, wide: [420, 1150], tall: [0.13, 0.22], count: 12, flat: 0.30 })
     const geometry = new BufferGeometry()
     geometry.setAttribute('position', new BufferAttribute(new Float32Array([-1, -1, 0, 3, -1, 0, -1, 3, 0]), 3))
-    this.material = new ShaderMaterial({ side: DoubleSide, depthTest: false, depthWrite: false, uniforms: { ...light, uLow: { value: this.low }, uHigh: { value: this.high } },
-      vertexShader: 'varying vec3 vWay; void main(){ vWay = transpose( mat3( viewMatrix ) ) * vec3( position.x / projectionMatrix[ 0 ][ 0 ], position.y / projectionMatrix[ 1 ][ 1 ], -1.0 ); gl_Position = vec4( position.xy, 1.0, 1.0 ); }',
+    this.material = new ShaderMaterial({ side: DoubleSide, depthTest: true, depthWrite: false, uniforms: { ...light, uLow: { value: this.low }, uHigh: { value: this.high } },
+      vertexShader: 'varying vec3 vWay; void main(){ vWay = transpose( mat3( viewMatrix ) ) * vec3( position.x / projectionMatrix[ 0 ][ 0 ], position.y / projectionMatrix[ 1 ][ 1 ], -1.0 ); gl_Position = vec4( position.xy, 0.999999, 1.0 ); }',
       fragmentShader: /* glsl */`
-        varying vec3 vWay; uniform sampler2D uLow, uHigh; uniform float uTime;
+        varying vec3 vWay; uniform sampler2D uLow, uHigh; uniform float uTime; uniform vec3 uBellySun, uBellyFar, uTopsSun, uTopsFar, uEdge; uniform vec4 uBolt;
         ${SKY}
         vec3 cloud( vec4 t, vec3 behind, vec3 d, float near ) {
           float s = max( dot( normalize( d.xz ), normalize( uSunSpot.xz ) ), 0.0 );
-          vec3 belly = mix( vec3( 0.105, 0.060, 0.175 ), vec3( 0.52, 0.17, 0.20 ), s * s );
-          vec3 top = mix( vec3( 0.42, 0.20, 0.33 ), vec3( 1.10, 0.52, 0.30 ), s );
+          vec3 belly = mix( uBellyFar, uBellySun, s * s );
+          vec3 top = mix( uTopsFar, uTopsSun, s );
           vec3 c = mix( belly, top, smoothstep( 0.05, 0.9, t.r ) );
-          c += vec3( 1.15, 0.62, 0.30 ) * t.g * t.a * ( 0.10 + 0.75 * pow( s, 3.0 ) );
+          c += uEdge * t.g * t.a * ( 0.10 + 0.75 * pow( s, 3.0 ) );
           return mix( behind, mix( behind, c, near ), t.a );
         }
         void main() {
@@ -82,12 +82,12 @@ export class Sky {
           vec2 cell = vec2( round * 210.0, tall * 34.0 ), id = floor( cell );
           float pick = fract( sin( dot( id, vec2( 41.3, 289.1 ) ) ) * 43758.5 );
           vec2 spot = fract( cell ) - 0.5 - 0.3 * vec2( fract( pick * 91.0 ) - 0.5, fract( pick * 57.0 ) - 0.5 );
-          c += vec3( 1.0, 0.92, 0.85 ) * step( 0.93, pick ) * smoothstep( 0.10, 0.02, length( spot * vec2( 1.0, 1.0 ) ) ) * smoothstep( 0.20, 0.45, tall ) * smoothstep( 0.5, -0.4, dot( normalize( d.xz ), normalize( uSunSpot.xz ) ) ) * ( 0.5 + 0.3 * sin( uTime * 2.0 + pick * 300.0 ) );
+          c += vec3( 1.0, 0.92, 0.85 ) * step( 0.93, pick ) * smoothstep( 0.10, 0.02, length( spot * vec2( 1.0, 1.0 ) ) ) * smoothstep( 0.20, 0.45, tall ) * max( smoothstep( 0.5, -0.4, dot( normalize( d.xz ), normalize( uSunSpot.xz ) ) ), uSky.w - 0.5 ) * min( uSky.w * 2.0, 1.4 ) * ( 0.5 + 0.3 * sin( uTime * 2.0 + pick * 300.0 ) );
           // The sun: large, soft, flat as in a picture book.
           float away = acos( clamp( dot( up, uSunSpot ), -1.0, 1.0 ) );
-          float disc = smoothstep( 0.0790, 0.0765, away );
-          vec3 sun = mix( vec3( 1.9, 1.02, 0.42 ), vec3( 2.1, 1.50, 0.78 ), smoothstep( -0.07, 0.07, up.y - uSunSpot.y ) );
-          c += vec3( 0.9, 0.42, 0.14 ) * exp( -max( away - 0.077, 0.0 ) * 10.0 ) * 0.42;
+          float disc = smoothstep( 0.0790, 0.0765, away ) * uSky.y;
+          vec3 sun = mix( vec3( 1.5, 0.80, 0.34 ), vec3( 1.65, 1.16, 0.60 ), smoothstep( -0.07, 0.07, up.y - uSunSpot.y ) );
+          c += vec3( 0.9, 0.42, 0.14 ) * exp( -max( away - 0.077, 0.0 ) * 10.0 ) * 0.26 * uSky.y;
           c = mix( c, sun, disc );
           vec4 a = texture2D( uHigh, vec2( round + 0.11 + uTime * 0.00022, ( tall - 0.115 ) / 0.52 ) );
           a *= step( 0.115, tall ) * step( tall, 0.63 );
@@ -95,15 +95,43 @@ export class Sky {
           vec4 b = texture2D( uLow, vec2( round * 2.0 + 0.315 + uTime * 0.0004, ( tall - 0.004 ) / 0.155 ) );
           b *= step( 0.004, tall ) * step( tall, 0.159 );
           c = cloud( vec4( b.rgb, b.a ), c, d, 0.62 );
+          if ( uSky.z > 0.01 ) { // Storm: a heavy roof of cloud rolls over from the sea, in two layers, lit from under by the slit of evening and from inside by lightning.
+            float roll = uTime * 0.0042, lift = 0.5 + 0.5 * max( dot( normalize( d.xz ), normalize( uSunSpot.xz ) ), 0.0 );
+            vec3 dark = mix( uBellyFar, uBellySun, lift * lift );
+            vec4 e = texture2D( uHigh, vec2( round * 1.0 + 0.37 + roll * 0.55, ( tall - 0.060 ) / 0.36 ) ) * step( 0.060, tall ) * step( tall, 0.42 );
+            vec4 f = texture2D( uHigh, vec2( round * 2.0 + 0.71 + roll, ( tall - 0.035 ) / 0.21 ) ) * step( 0.035, tall ) * step( tall, 0.245 );
+            vec4 g = texture2D( uHigh, vec2( round * 1.0 + 0.05 + roll * 0.4, ( tall - 0.20 ) / 0.85 ) ) * step( 0.20, tall );
+            vec3 roof = mix( c, dark * 1.25, smoothstep( 0.07, 0.34, tall ) * 0.85 );
+            float flare = uBolt.w * smoothstep( 0.55, 0.985, dot( up, normalize( uBolt.xyz ) ) );
+            for ( int k = 0; k < 3; k ++ ) {
+              vec4 t = k == 0 ? g : k == 1 ? e : f;
+              vec3 body = mix( dark, mix( uTopsFar, uTopsSun, lift * lift ), smoothstep( 0.15, 0.95, t.r ) );
+              body += uEdge * ( 1.0 - smoothstep( 0.0, 0.42, t.r ) ) * smoothstep( 0.26, 0.05, tall ) * pow( lift, 5.0 ) * 0.55; // The slit lights their bellies.
+              body += vec3( 0.62, 0.66, 1.0 ) * flare * ( 0.25 + 0.9 * t.g + 0.5 * t.r );
+              roof = mix( roof, body, t.a * ( k == 0 ? 0.85 : 0.94 ) );
+            }
+            c = mix( c, roof, uSky.z );
+            if ( uBolt.w > 0.25 ) { // The bolt: one thick crooked line with two branches.
+              vec3 b = normalize( vec3( uBolt.x, 0.0, uBolt.z ) ); float a0 = atan( b.x, -b.z ), da = atan( d.x, -d.z ) - a0;
+              float seed = floor( uBolt.x * 91.0 ), y = tall * 26.0, k = floor( y ), fy = fract( y );
+              #define JAG( n ) ( fract( sin( ( n ) * 12.9898 + seed ) * 43758.5 ) - 0.5 )
+              float way = mix( JAG( k ), JAG( k + 1.0 ), fy ) * 0.085 + ( tall - 0.2 ) * 0.12 * sign( JAG( 7.0 ) ), wide = mix( 0.0016, 0.0044, tall * 3.0 );
+              float line = smoothstep( wide * 1.6, wide * 0.5, abs( da - way ) );
+              float way2 = way + max( 0.19 - tall, 0.0 ) * 0.9; line = max( line, smoothstep( wide, wide * 0.3, abs( da - way2 - JAG( k + 3.0 ) * 0.02 ) ) * step( 0.07, tall ) * 0.9 );
+              float near = exp( -abs( da - way ) * 34.0 );
+              line *= step( 0.008, tall ) * smoothstep( 0.44, 0.36, tall );
+              c += ( vec3( 1.7, 1.75, 2.2 ) * line + vec3( 0.30, 0.34, 0.62 ) * near * smoothstep( 0.5, 0.2, tall ) ) * smoothstep( 0.25, 0.6, uBolt.w ) * uSky.z;
+            }
+          }
           // Far islands as two rows of cut paper on the horizon.
           float r1 = 0.016 + 0.012 * sin( round * 61.0 + 1.0 ) + 0.008 * sin( round * 143.0 ) + 0.004 * sin( round * 377.0 );
           float r2 = 0.006 + 0.010 * sin( round * 88.0 + 4.0 ) + 0.005 * sin( round * 231.0 + 2.0 );
-          c = mix( c, mix( skyAt( normalize( vec3( d.x, 0.02, d.z ) ) ), vec3( 0.30, 0.15, 0.30 ), 0.34 ), smoothstep( 0.0012, -0.0012, tall - r1 ) );
-          c = mix( c, mix( skyAt( normalize( vec3( d.x, 0.02, d.z ) ) ), vec3( 0.20, 0.11, 0.27 ), 0.55 ), smoothstep( 0.0012, -0.0012, tall - r2 ) );
+          c = mix( c, mix( skyAt( normalize( vec3( d.x, 0.02, d.z ) ) ), uBellySun * 0.9, 0.40 ), smoothstep( 0.0012, -0.0012, tall - r1 ) );
+          c = mix( c, mix( skyAt( normalize( vec3( d.x, 0.02, d.z ) ) ), uBellyFar * 1.6, 0.55 ), smoothstep( 0.0012, -0.0012, tall - r2 ) );
           gl_FragColor = vec4( c, 1.0 );
         }` })
     this.mesh = new Mesh(geometry, this.material)
-    this.mesh.frustumCulled = false; this.mesh.renderOrder = -100
+    this.mesh.frustumCulled = false; this.mesh.renderOrder = 3 // After everything solid: only where the sky really shows.
   }
   close() { this.low.dispose(); this.high.dispose(); this.material.dispose(); this.mesh.geometry.dispose() }
 }

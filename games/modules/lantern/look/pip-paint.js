@@ -208,7 +208,7 @@ export function pipPaint(which) {
   const face = FACES.calm
   Object.assign(uniforms, { uSecond: { value: which }, uHurt: { value: 0 }, uEyes: { value: new Vector4(...face.eyes) }, uSee: { value: new Vector4(...face.see) },
     uMouth: { value: new Vector4(...face.mouth) }, uMore: { value: new Vector4(...face.more) } })
-  return paint({ colors: false, gloss: 0, shine: 26, rim: 2.3, emit: 0.13, uniforms, key: 'pip',
+  return paint({ colors: false, gloss: 0, shine: 26, rim: 2.0, emit: 0.13, fill: 1.0, uniforms, key: 'pip',
     vertexHead: 'attribute float aPart; varying vec3 vRest, vModel; varying float vPart;', vertexBody: 'vRest = position; vModel = normal; vPart = aPart;',
     head: HEAD, body: BODY.replace('lowly = smoothstep( 0.0, 1.0, 1.0 );', '') })
 }

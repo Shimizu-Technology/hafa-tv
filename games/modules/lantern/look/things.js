@@ -1,6 +1,6 @@
 // The three things in the way and the thing worth taking. Each is known by its outline alone: a low bar with air above it, a high bar with air
 // below it, a tall lopsided pile. In the way is always coral over dark wood; to take is always pale light that floats.
-import { AdditiveBlending, Color, Group, Mesh, PlaneGeometry, ShaderMaterial } from './three.js'
+import { AdditiveBlending, Color, Group, Mesh, PlaneGeometry, ShaderMaterial, Vector3 } from './three.js'
 import { Mold, box, clamp, cut, lump, mix, randomFrom, rgb, rod, shade, sheet, turned } from './mold.js'
 import { PAINT as C } from './pier.js'
 import { light, paint } from './light.js'
@@ -119,13 +119,15 @@ export class Things {
   constructor(material) {
     this.group = new Group()
     this.shapes = { rail: [1, 2, 3].map(rail), boom: [1, 2].map(boom), wall: [3, 4, 5, 2].map(pile), barrel: [barrel()], star: star(), post: mastPost(), plank: [WARN, PALE, DARK.map(one => one * 1.8)].map(tone => { const m = new Mold(); m.add(box(0.72, 0.13, 0.05, { bevel: 0.015 }), tone, { grain: 3 }); return m.pour() }) }
-    this.material = paint({ map: material.map, fx: true, rim: 0.9, clear: 0.72, emit: 0.10, key: 'hazard' }) // Stands clear of the haze, so that it is seen from far off.
+    this.material = paint({ map: material.map, fx: true, rim: 0.9, clear: 0.72, emit: 0.10, fill: 0.9, key: 'hazard' }) // Stands clear of the haze, so that it is seen from far off.
     this.starPaint = paint({ fx: true, emit: 0.75, gloss: 0.3, key: 'star' })
     this.halo = new PlaneGeometry(1, 1)
     this.haloPaint = new ShaderMaterial({ ...GLOW, transparent: true, depthWrite: false, blending: AdditiveBlending, uniforms: { uTint: { value: new Color('#ffd98a') }, uBright: { value: 0.50 } } })
     this.motePaint = new ShaderMaterial({ ...GLOW, transparent: true, depthWrite: false, blending: AdditiveBlending, uniforms: { uTint: { value: new Color('#b9ffe2') }, uBright: { value: 0.9 } } })
     this.pool = []; this.posts = []; this.shards = []; this.stars = []; this.motes = []
   }
+  // One of everything, so that the painter can try each material before the run.
+  all() { this.show([['rail', 0], ['boom', 1], ['wall', 2], ['barrel', 0]].map(([kind, lane], i) => ({ kind, lane, id: i, x: lane, barrelX: 0, y: 0, z: 9, heading: 0, pickup: { kind: i % 2 ? 'light' : 'spark', x: 0, y: 1, z: 9 } })), [], new Vector3(), 0, new Vector3(), 9); this.show([{ kind: 'wall', lane: 1, id: 9, x: 0, y: 0, z: 9, breakAmount: 0.5 }], [], new Vector3(), 0, new Vector3(), 9) }
   take(list, make) { const i = this[`n${list}`]++; if (!this[list][i]) { this[list][i] = make(); this.group.add(this[list][i]) } this[list][i].visible = true; return this[list][i] }
   // obstacles come straight from world.js; `origin` is the place of the runner's course origin.
   show(obstacles, pickups, origin, time, lamp, x) {

@@ -1,9 +1,22 @@
 // The sea: long calm swells, the picture of everything above it lying broken on top, foam that hugs posts and shores, and the path of the sun.
-import { DataTexture, FloatType, HalfFloatType, LinearFilter, Matrix4, Mesh, PerspectiveCamera, Plane, PlaneGeometry, RedFormat, RGBAFormat, ShaderMaterial, Vector3, Vector4, WebGLRenderTarget } from './three.js'
-import { SKY, light, hex } from './light.js'
+import { BufferAttribute, BufferGeometry, DataTexture, FloatType, HalfFloatType, LinearFilter, Matrix4, Mesh, PerspectiveCamera, Plane, RedFormat, RGBAFormat, ShaderMaterial, Vector3, Vector4, WebGLRenderTarget } from './three.js'
+import { SKY, light } from './light.js'
+import { LEVEL, levelAt } from './mood.js'
 
-export const LEVEL = -2.55
-const AREA = { x: -72, z: -330, wide: 160, long: 372, cell: 0.25 }
+export { LEVEL, levelAt }
+const AREA = { x: -60, z: -960, wide: 120, long: 1000, cell: 0.4 }
+// The swell of the storm, the same for the water and for what swims on it. It runs in from the right, towards the wall.
+export const swell = (x, z, t) => light.uWater.value.x * (0.62 * Math.sin(x * 0.20 + z * 0.10 + t * 1.15) + 0.34 * Math.sin(x * 0.33 - z * 0.17 + t * 1.6 + 1) + 0.20 * Math.sin(x * 0.12 + z * 0.46 + t * 2.1))
+
+// Rings around the eye that get wider with the distance: fine water near by, a clean horizon far away.
+function rings(around = 120, out = 64) {
+  const g = new BufferGeometry(), p = [], index = []
+  for (let j = 0; j <= out; j++) { const r = j ? 1.2 * 1.145 ** j : 0; for (let i = 0; i < around; i++) { const a = i / around * Math.PI * 2; p.push(Math.sin(a) * r, 0, -Math.cos(a) * r) } }
+  for (let j = 0; j < out; j++) for (let i = 0; i < around; i++) { const a = j * around + i, b = j * around + (i + 1) % around; index.push(a, b, a + around, b, b + around, a + around) }
+  g.setAttribute('position', new BufferAttribute(new Float32Array(p), 3)); g.setIndex(index)
+  return g
+}
+
 
 export class Sea {
   // shores: functions (x, z) -> metres to the nearest rock or sand. posts: [[x, z, radius], ...]
@@ -30,10 +43,20 @@ export class Sea {
     this.matrix = new Matrix4()
     this.material = new ShaderMaterial({
       uniforms: { ...light, uMirror: { value: this.mirror.texture }, uShore: { value: this.shore }, uMirrorMatrix: { value: this.matrix }, uArea: { value: new Vector4(AREA.x, AREA.z, AREA.wide, AREA.long) },
-        uDeep: { value: hex('#1c5f7d') }, uNight: { value: hex('#2c3f78') }, uShallow: { value: hex('#35c2b4') }, uFoam: { value: hex('#fff1dc') } },
-      vertexShader: 'uniform mat4 uMirrorMatrix; varying vec3 vSpot; varying vec4 vMirror; void main(){ vec4 w = modelMatrix * vec4( position, 1.0 ); vSpot = w.xyz; vMirror = uMirrorMatrix * w; gl_Position = projectionMatrix * viewMatrix * w; }',
+        uMirrorOn: { value: 1 } },
+      vertexShader: /* glsl */`uniform mat4 uMirrorMatrix; uniform float uTime; uniform vec4 uWater; varying vec3 vSpot, vLean; varying vec4 vMirror;
+        void main() {
+          vec4 w = modelMatrix * vec4( position, 1.0 ); vMirror = uMirrorMatrix * w; vLean = vec3( 0.0 );
+          if ( uWater.x > 0.0 ) {
+            float a = w.x * 0.20 + w.z * 0.10 + uTime * 1.15, b = w.x * 0.33 - w.z * 0.17 + uTime * 1.6 + 1.0, c = w.x * 0.12 + w.z * 0.46 + uTime * 2.1;
+            float near = smoothstep( 420.0, 60.0, length( position ) ) * uWater.x;
+            vLean = vec3( 0.62 * cos( a ) * vec2( 0.20, 0.10 ) + 0.34 * cos( b ) * vec2( 0.33, -0.17 ) + 0.20 * cos( c ) * vec2( 0.12, 0.46 ), 0.0 ) * near;
+            vLean.z = ( 0.62 * sin( a ) + 0.34 * sin( b ) + 0.20 * sin( c ) ) * near; w.y += vLean.z;
+          }
+          vSpot = w.xyz; gl_Position = projectionMatrix * viewMatrix * w;
+        }`,
       fragmentShader: /* glsl */`
-        varying vec3 vSpot; varying vec4 vMirror; uniform sampler2D uMirror, uShore; uniform vec4 uArea, uAir; uniform float uTime; uniform vec3 uDeep, uNight, uShallow, uFoam, uSunColor;
+        varying vec3 vSpot, vLean; varying vec4 vMirror; uniform sampler2D uMirror, uShore; uniform vec4 uArea, uAir, uWater, uBolt; uniform float uTime, uMirrorOn; uniform vec3 uDeep, uNight, uShallow, uFoam, uSunColor;
         ${SKY}
         float hash( vec2 p ) { p = fract( p * vec2( 123.34, 456.21 ) ); p += dot( p, p + 45.32 ); return fract( p.x * p.y ); }
         float noise( vec2 p ) { vec2 i = floor( p ), f = fract( p ); f = f * f * ( 3.0 - 2.0 * f ); return mix( mix( hash( i ), hash( i + vec2( 1.0, 0.0 ) ), f.x ), mix( hash( i + vec2( 0.0, 1.0 ) ), hash( i + vec2( 1.0, 1.0 ) ), f.x ), f.y ); }
@@ -48,11 +71,13 @@ export class Sea {
           slope += vec2( 0.80, 0.60 ) * cos( dot( q, vec2( 0.80, 0.60 ) ) * 2.10 + t * 1.95 ) * 0.045;
           slope += bend * 0.22;
           slope *= 0.35 + 0.65 * calm;
+          slope += vLean.xy * 1.25;
           vec3 n = normalize( vec3( -slope.x, 1.0, -slope.y ) );
           float facing = max( dot( n, -look ), 0.0 );
           float mirror = clamp( 0.10 + 0.95 * pow( 1.0 - facing, 3.6 ), 0.0, 0.86 );
           vec2 uv = vMirror.xy / vMirror.w + vec2( n.x * 0.34, n.z * 0.20 ) * ( 0.10 + 0.25 * calm );
-          vec3 above = texture2D( uMirror, clamp( uv, 0.002, 0.998 ) ).rgb;
+          vec3 above = uMirrorOn > 0.02 ? texture2D( uMirror, clamp( uv, 0.002, 0.998 ) ).rgb : vec3( 0.0 );
+          if ( uMirrorOn < 0.98 ) { vec3 up = reflect( look, n ); above = mix( skyAt( normalize( vec3( up.x, max( up.y, 0.03 ), up.z ) ) ), above, uMirrorOn ); }
           vec2 at = ( p - uArea.xy ) / uArea.zw;
           float shore = all( greaterThan( at, vec2( 0.0 ) ) ) && all( lessThan( at, vec2( 1.0 ) ) ) ? texture2D( uShore, at ).r : 14.0;
           float side = dot( normalize( ray.xz ), normalize( uSunSpot.xz ) );
@@ -63,13 +88,13 @@ export class Sea {
           // Brush strokes of light lying flat on the water, longer the further away they are.
           vec2 s = vec2( p.x * 0.16, p.y * 0.95 ) * ( 0.35 + 0.65 * calm ) + bend * 0.7;
           float strokes = smoothstep( 0.74, 0.79, noise( s + vec2( t * 0.10, t * 0.16 ) ) ) * smoothstep( 120.0, 20.0, far );
-          c = mix( c, mix( above, skyAt( normalize( vec3( look.x, 0.10, look.z ) ) ), 0.7 ) * 1.18, strokes * 0.42 );
+          c = mix( c, mix( above, skyAt( normalize( vec3( look.x, 0.10, look.z ) ) ), 0.7 ) * 1.18, strokes * uWater.y );
           // The path of the sun.
           vec3 back = reflect( look, normalize( vec3( -slope.x * 1.5, 1.0, -slope.y * 2.6 ) ) );
           float on = max( dot( normalize( back ), uSunSpot ), 0.0 );
           float path = smoothstep( 0.955, 0.995, on );
           float broken = smoothstep( 0.36, 0.60, noise( vec2( p.x * 0.30, p.y * 1.5 ) * ( 0.30 + 0.70 * calm ) + vec2( t * 0.3, -t * 0.55 ) ) + 0.18 * path );
-          c += vec3( 2.1, 1.12, 0.46 ) * path * broken * 0.95 + vec3( 1.0, 0.45, 0.18 ) * smoothstep( 0.80, 1.0, on ) * 0.16;
+          c += ( uHorizonSun * vec3( 1.9, 1.35, 1.0 ) * path * broken * 0.62 + uHorizonSun * vec3( 1.0, 0.6, 0.3 ) * smoothstep( 0.80, 1.0, on ) * 0.10 ) * uWater.z;
           // Foam: one firm ribbon at the edge and two thinner ones that wander out and dissolve.
           float w = noise( p * 1.3 + t * 0.25 ) - 0.5, edge = shore + w * 0.55;
           float foam = smoothstep( 0.62, 0.40, edge );
@@ -77,18 +102,28 @@ export class Sea {
             float out1 = fract( t * 0.13 + float( k ) * 0.5 ), ring = 0.5 + out1 * 2.4;
             foam = max( foam, smoothstep( 0.17, 0.08, abs( edge - ring ) ) * ( 1.0 - out1 ) * smoothstep( 0.30, 0.55, noise( p * 0.9 + float( k ) * 7.0 ) ) );
           }
-          vec3 foamy = uFoam * mix( vec3( 0.62, 0.50, 0.72 ), vec3( 1.05, 0.86, 0.68 ), smoothstep( -0.4, 0.9, side ) );
+          if ( uWater.x > 0.0 ) { // White horses: torn foam on the crests, long streaks behind them, and light that shines through the thin tops.
+            c += uShallow * smoothstep( 0.35, 1.05, vLean.z ) * 0.30;
+            float torn = noise( p * vec2( 0.55, 0.9 ) + bend * 2.0 + t * 0.35 ), fine = noise( p * 2.1 - t * 0.2 );
+            float n1 = vLean.z + torn * 0.55 + fine * 0.30, w1 = fwidth( n1 ) + 0.006; foam = max( foam, smoothstep( 0.98 - w1, 0.98 + w1, n1 ) * uWater.x );
+            float n2 = noise( vec2( p.x * 0.30 + p.y * 0.1, p.y * 1.2 ) + bend * 2.5 + vec2( t * 0.3, 0.0 ) ) + 0.12 * fine, w2 = fwidth( n2 ) + 0.006; foam = max( foam, smoothstep( 0.80 - w2, 0.80 + w2, n2 ) * 0.50 * uWater.x * smoothstep( 90.0, 40.0, far ) );
+          }
+          vec3 foamy = uFoam * mix( mix( vec3( 0.62, 0.50, 0.72 ), vec3( 0.42, 0.50, 0.58 ), uWater.x ), mix( vec3( 0.92, 0.76, 0.62 ), vec3( 0.66, 0.64, 0.62 ), uWater.x ), smoothstep( -0.4, 0.9, side ) ) + uFoam * uBolt.w * 0.35;
+          c += vec3( 0.12, 0.15, 0.22 ) * uBolt.w;
           c = mix( c, foamy, foam * 0.90 );
           float thick = uAir.y * ( 1.0 - exp( -max( far - uAir.z, 0.0 ) * uAir.x * 0.62 ) );
           c = mix( c, skyAt( normalize( vec3( look.x, 0.012, look.z ) ) ), thick * 0.82 );
           gl_FragColor = vec4( c, 1.0 );
         }` })
-    this.mesh = new Mesh(new PlaneGeometry(4000, 4000).rotateX(-Math.PI / 2), this.material)
-    this.mesh.position.y = LEVEL; this.mesh.frustumCulled = false
+    this.mesh = new Mesh(rings(), this.material)
+    this.mesh.position.y = this.level = LEVEL; this.mesh.frustumCulled = false
   }
 
   // Draws what the water shows: everything on layer 1, seen from under the surface.
+  // The water goes with the eye; only its picture stays where it is.
+  place(camera, here, mirror) { this.level = levelAt(here + 12); this.mesh.position.set(camera.position.x, this.level, camera.position.z); this.mesh.updateMatrixWorld(); this.material.uniforms.uMirrorOn.value = mirror }
   reflect(renderer, scene, camera) {
+    const LEVEL = this.level
     const eye = this.eye, normal = new Vector3(0, 1, 0)
     eye.position.copy(camera.position); eye.position.y = 2 * LEVEL - camera.position.y
     const way = camera.getWorldDirection(new Vector3()), target = camera.position.clone().add(way)

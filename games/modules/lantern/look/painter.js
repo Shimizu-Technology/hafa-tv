@@ -10,11 +10,14 @@ import { Pip } from './pip.js'
 import { Sea } from './sea.js'
 import { Sky } from './sky.js'
 import { Things } from './things.js'
+import { Wall, town } from './storm.js'
+import { Wave } from './wave.js'
+import { Weather } from './weather.js'
 import { light, paint } from './light.js'
+import { PLACES, mood, setMood } from './mood.js'
 import { makeBody } from './pip-body.js'
 import { clamp, mix, smooth } from './mold.js'
 
-export const LENGTH = 330 // Metres of pier that are built. The run goes through the first 150 to 200; the rest is the view.
 
 export function create(host, options = {}) {
   const began = performance.now(), World = window.HafaLanternWorld
@@ -31,8 +34,9 @@ export function create(host, options = {}) {
   const gl = picture.renderer, scene = new Scene(), camera = new PerspectiveCamera(60, 1, 0.15, 3000)
   const grain = woodGrain()
   const wood = paint({ map: grain, fx: true, rim: 0.9, key: 'wood' }), boards = paint({ map: grain, fx: true, feet: true, rim: 0, key: 'boards' })
-  const pier = new Pier(World, { to: LENGTH }), far = new Far(World, wood, { to: LENGTH }), sky = new Sky(), things = new Things(wood)
-  const chunks = [...pier.molds.values()].flatMap(({ mold, deck, from }) => [[mold, wood], [deck, boards]].filter(([one]) => !one.empty).map(([one, material]) => {
+  const grounds = [new Pier(World), new Pier(World, { from: PLACES.grove, to: PLACES.storm - 3, seed: 12 }), new Wall(World), new Pier(World, { from: PLACES.tower, to: PLACES.goal + 50, seed: 13 })], hills = town(World)
+  const far = new Far(World, wood, { more: hills.molds }), sky = new Sky(), things = new Things(wood), wave = new Wave(), weather = new Weather({ steady: options.steady })
+  const chunks = grounds.flatMap(one => [...one.molds.values()]).flatMap(({ mold, deck, from }) => [[mold, wood], [deck, boards]].filter(([one]) => !one.empty).map(([one, material]) => {
     const mesh = new Mesh(one.pour(), material)
     mesh.castShadow = material === wood; mesh.receiveShadow = true
     if (material === wood) mesh.layers.enable(1)
@@ -40,7 +44,7 @@ export function create(host, options = {}) {
     scene.add(mesh)
     return mesh
   }))
-  const sea = new Sea({ shores: far.shores, posts: pier.posts, width, height })
+  const sea = new Sea({ shores: [...far.shores, ...hills.shores], posts: grounds.flatMap(one => one.posts), width, height })
   sky.mesh.layers.enable(1)
   const sun = new DirectionalLight('#ffffff', 1)
   sun.castShadow = true; sun.layers.enable(1)
@@ -48,8 +52,8 @@ export function create(host, options = {}) {
   Object.assign(sun.shadow.camera, { left: -27, right: 27, top: 11, bottom: -9, near: 1, far: 90 })
   const bits = new Bits(), body = makeBody()
   const runners = [0, 1].map(which => { const pip = new Pip(which, body), ribbon = new Ribbon(which ? '#4fe0d2' : '#ff9a3c'), place = new Group(); place.add(pip.group); place.visible = false; scene.add(place, ribbon.mesh); return { pip, ribbon, place, last: null, speed: 12, arms: 0 } })
-  scene.add(sky.mesh, sea.mesh, far.group, things.group, bits.mesh, sun, sun.target)
-  pier.molds.clear(); far.molds.length = 0
+  scene.add(sky.mesh, sea.mesh, far.group, things.group, wave.group, weather.rain, bits.mesh, sun, sun.target)
+  grounds.forEach(one => one.molds.clear()); far.molds.length = 0
   const origin = new Vector3(), v = new Vector3(), sunAt = new Vector3(), snap = new Matrix4()
   const stats = { loadMs: 0, frames: 0, calls: 0, triangles: 0 }
   let clock = 0, lastAt = null, first = true
@@ -74,6 +78,7 @@ export function create(host, options = {}) {
     const dt = lastAt === null ? 1 / 60 : clamp((frame.at - lastAt) / 1000, 0, 0.05)
     lastAt = frame.at; clock += dt
     light.uTime.value = clock
+    if (first) { things.all(); warm() }
     gl.info.reset()
     runners.forEach(one => { one.place.visible = one.ribbon.mesh.visible = false })
     frame.views.forEach((view, index) => step(view, index, frame, dt))
@@ -101,6 +106,8 @@ export function create(host, options = {}) {
     const mood = frame.title ? 'ready' : over ? (frame.delivered && !view.actor?.ended ? 'delivered' : 'lost') : 'run'
     const bright = mood === 'lost' ? 0.12 : 0.8 + 0.35 * view.lightMood + 0.9 * Math.max(0, 1 - (clock - (runner.flash ?? -9)) / 1.2) + (view.hud.armed ? 0.25 : 0)
     const fresh = pip.mood === null
+    weather.step(index, here, clock); wave.step(index, view.wave, dt); setMood(here)
+    pip.blow = mood.storm
     pip.update({ x: pose.x, deck: pose.deck, hop: pose.hop, speed: mood === 'run' ? Math.max(4, runner.speed) : 0, tuck: clamp(pose.dip / 0.29), knock: pose.knock, arms: arms && mood === 'run', mood, bright, face: options.face }, dt)
     if (fresh && mood !== 'run') { pip.snapLook = true; pip.update({ x: pose.x, deck: pose.deck, hop: 0, speed: 0, tuck: 0, knock: 9e3, mood, bright }, 1 / 60) }
     for (const what of pip.events) {
@@ -108,9 +115,14 @@ export function create(host, options = {}) {
       if (what !== 'land') bits.puff(runner.origin.x + foot.x, runner.origin.y + pose.deck, runner.origin.z + foot.z, 2, { push: 0.5, size: 0.052, up: 0.7 })
     }
     if (pose.dip > 0.15 && mood === 'run' && bits.random() < dt * 46) bits.puff(runner.origin.x + pose.x + bits.random.between(-0.25, 0.25), runner.origin.y + pose.deck, runner.origin.z + 0.25, 1, { push: 0.7, size: 0.10, up: 1.1, tint: [1.0, 0.78, 0.55] })
-    const age = clock - (runner.flash ?? -9), wave = light.uWave.value[index], on = age < 1.1
+    const struck = wave.state[index], beat = struck.wash > 0.55 ? struck.wash > 1.5 ? 2 : 1 : 0
+    if ((beat > (runner.beat ?? 0) || struck.burst) && !options.steady) { runner.drops = clock; runner.seed = ((runner.seed ?? 0) + 1) % 7 }
+    runner.beat = beat
+    const wash = struck.wash, inSea = mood === 'run' && pose.hop < 0.1 && pose.x > 2.45 - 1.75 * wash && wash > 0.5
+    if (inSea && bits.random() < dt * 40) bits.add({ kind: KIND.spray, p: [runner.origin.x + pose.x + bits.random.between(-0.3, 0.3), runner.origin.y + 0.08, runner.origin.z + 0.1], v: [bits.random.between(-2, 2), bits.random.between(1.5, 3.6), bits.random.between(-3, 1)], fall: 9, life: 0.5, size: bits.random.between(0.05, 0.13), drag: 0.5, tint: [0.72, 0.90, 0.88] })
+    const age = clock - (runner.flash ?? -9), halo = light.uWave.value[index], on = age < 1.1
     light.uWaveOn.value[index] = on ? (1 - age / 1.1) ** 1.3 * 0.85 : 0
-    if (on) wave.set(runner.origin.x + pose.x, runner.origin.y + 1, runner.origin.z, 0.4 + age * 26)
+    if (on) halo.set(runner.origin.x + pose.x, runner.origin.y + 1, runner.origin.z, 0.4 + age * 26)
     runner.ribbon.move(pip.lampAt, gone, mood === 'run' ? smooth(0.12, 0.7, view.lightMood) : 0, runner.origin)
   }
 
@@ -125,6 +137,12 @@ export function create(host, options = {}) {
     const part = Math.floor(width / people)
     camera.fov = cam.fov * 180 / Math.PI; camera.aspect = part / height; camera.updateProjectionMatrix(); camera.updateMatrixWorld()
     const here = view.distance
+    setMood(here)
+    picture.last.uniforms.uGlowing.value = mood.glow; picture.last.uniforms.uShaft.value = mood.shaft
+    weather.show(index, camera.position, v.set(0, 0, -runner.speed), clock, smooth(PLACES.storm - 6, PLACES.storm + 30, here) * (1 - smooth(PLACES.tower - 40, PLACES.tower + 10, here)))
+    wave.show(index, World, here, clock, mood.storm)
+    light.uTower.value = mood.storm * clamp((view.wave.depth ?? view.wave.rise) * (1 - view.wave.pushback / 5.4))
+    const b0 = World.roadAt(here), b1 = World.roadAt(here + 14), b2 = World.roadAt(here + 28); light.uBend.value.set(b0, (4 * b1 - 3 * b0 - b2) / 28, (b2 - 2 * b1 + b0) / 392, here)
     for (const mesh of chunks) mesh.visible = mesh.userData.from < here + 175 && mesh.userData.from + 30 > here - 8
     far.move(clock, here)
     things.show(view.obstacles, view.pickups, at, clock, v.copy(pip.lampAt).add(at).clone(), view.pose.x)
@@ -143,7 +161,8 @@ export function create(host, options = {}) {
 
     scene.updateMatrixWorld()
     camera.layers.set(0)
-    sea.reflect(gl, scene, camera) // With the shadows of the picture before: nobody sees a sixtieth of a second in broken water.
+    const mirror = mood.mirror; sea.place(camera, here, mirror)
+    if (mirror > 0.02) sea.reflect(gl, scene, camera) // With the shadows of the picture before: nobody sees a sixtieth of a second in broken water.
     gl.shadowMap.needsUpdate = true
     const target = picture.main
     target.viewport.set(part * index, 0, part, height); target.scissor.set(part * index, 0, part, height); target.scissorTest = people > 1
@@ -155,7 +174,18 @@ export function create(host, options = {}) {
     last.uDim.value = view.dim; last.uGrey.value = options.grey ?? 0
     const flash = Math.max(0, 1 - (clock - (runner.flash ?? -9)) / 0.35) ** 2
     last.uFlash.value.setRGB(0.07 * flash, 0.035 * flash, 0.01 * flash)
+    const drops = runners.map((one, i) => i < people ? clamp(1 - (clock - (one.drops ?? -9) - 0.12) / 1.9) * (clock - (one.drops ?? -9) > 0.12 ? 1 : 0) : 0); last.uLens.value.set(drops[0], drops[1], people, runner.seed ?? 0)
     picture.finish(people === 1 && sunAt.z < 1 && Math.abs(sunAt.x) < 1.6 ? { x: sunAt.x * 0.5 + 0.5, y: sunAt.y * 0.5 + 0.5 } : null)
+  }
+
+  // Every material is built and used once before the run, so that no place is the first to ask for it: a shader that is made on the way costs a tenth of a second.
+  function warm() {
+    const all = [], hide = []
+    scene.traverse(one => { if (!one.visible) { hide.push(one); one.visible = true } if (one.isMesh && one.frustumCulled) { all.push(one); one.frustumCulled = false } })
+    setMood(500); camera.position.set(0, 2, 0); camera.updateMatrixWorld(); camera.layers.set(0)
+    picture.main.viewport.set(0, 0, 64, 36); gl.setRenderTarget(picture.main); gl.shadowMap.needsUpdate = true; gl.render(scene, camera); picture.main.viewport.set(0, 0, width, height)
+    for (const one of all) one.frustumCulled = true
+    for (const one of hide) one.visible = false
   }
 
   const api = {
@@ -169,11 +199,11 @@ export function create(host, options = {}) {
       canvas.removeEventListener('webglcontextlost', lost, false)
       valid = false
       for (const mesh of chunks) mesh.geometry.dispose()
-      for (const one of [far, sky, sea, things, bits, ...runners.map(one => one.ribbon)]) one.close()
+      for (const one of [far, sky, sea, things, wave, weather, bits, ...runners.map(one => one.ribbon)]) one.close()
       for (const one of [wood, boards, grain, body, ...runners.map(one => one.pip.mesh.material)]) one.dispose()
       sun.dispose(); picture.close(); mount.remove(); void panel
     },
-    stage: { scene, camera, picture, canvas, runners, sea, far, sun, sky, things, chunks, skip: false },
+    stage: { scene, camera, picture, canvas, runners, sea, far, sun, sky, things, wave, weather, chunks, skip: false },
   }
   return api
 }

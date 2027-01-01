@@ -19,7 +19,7 @@ export async function openStudio(t, { width = 1920, height = 1080, gpu = true } 
   })
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
   t.after(() => new Promise(resolve => { server.closeAllConnections(); server.close(resolve) }))
-  const args = gpu && process.platform === 'darwin' ? ['--use-angle=metal', '--enable-gpu-rasterization'] : ['--enable-unsafe-swiftshader', '--use-angle=swiftshader']
+  const args = ['--mute-audio', ...(gpu && process.platform === 'darwin' ? ['--use-angle=metal', '--enable-gpu-rasterization'] : ['--enable-unsafe-swiftshader', '--use-angle=swiftshader'])] // Never a sound from a studio.
   const browser = await openBrowser(t, { gpu, args })
   if (!browser) return null
   if (process.env.LANTERN_LIFECYCLE) execFileSync('dev-lifecycle', ['claim', 'process', String(browser.pid), '--session', process.env.LANTERN_LIFECYCLE, '--reason', 'Lantern Run studio'])

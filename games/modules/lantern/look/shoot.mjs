@@ -2,12 +2,15 @@
 //   node shoot.mjs at 3000,5600 prefix      the pier at these milliseconds
 //   node shoot.mjs sheet out.png           the character sheet
 //   node shoot.mjs try cells.json out.png   any poses, while working on them
-import { spawn } from 'node:child_process'
-import { readFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { closeSync, openSync, readFileSync, unlinkSync, writeSync } from 'node:fs'
 import { openStudio, save } from './studio.mjs'
+import { record } from './real.mjs'
 import { SHEET } from './sheet.mjs'
 
 async function run({ page }, [job, ...rest]) {
+  const opened = JSON.parse([...rest].reverse().find(one => one.startsWith('{')) ?? '{}')
+  if (opened.real) await page.run(`load(${JSON.stringify(record({ people: opened.people ?? 1, ...opened.real }))})`) // "real":{"flare":true}: the run comes from the game's own rules.
   if (job === 'try') {
     const started = Date.now()
     save(rest[1], await page.run(`pose(${readFileSync(rest[0], 'utf8')})`))
@@ -20,15 +23,13 @@ async function run({ page }, [job, ...rest]) {
     for (const ms of rest[0].split(',').map(Number).sort((a, b) => a - b)) save(`${rest[1]}-${ms}.png`, await page.run(`until(${ms}, ${JSON.stringify(options)})`))
     console.log(JSON.stringify((await page.run('stats()')).look))
   }
-  if (job === 'film') { // from, to, out.mp4, options: every picture of a stretch, sixty a second, straight into ffmpeg.
-    const [from, to, out] = rest, options = { ...JSON.parse(rest[3] ?? '{}'), type: 'image/jpeg' }
+  if (job === 'film') { // from, to, out.mp4, options: every picture of a stretch, sixty a second. "mb": how big the file may get.
+    const [from, to, out] = rest, options = JSON.parse(rest[3] ?? '{}'), all = Math.round((to - from) * 0.06), master = `${out}.h264`, file = openSync(master, 'w'), rate = (options.mb ?? 13) * 8e3 / (all / 60)
     await page.run(`open2(${JSON.stringify(options)})`)
-    const film = spawn('ffmpeg', ['-v', 'error', '-y', '-f', 'image2pipe', '-framerate', '60', '-c:v', 'mjpeg', '-i', '-', '-c:v', 'libx264', '-crf', options.crf ?? '18', '-preset', 'veryfast', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', out], { stdio: ['pipe', 'inherit', 'inherit'] })
-    for (let i = 1; i <= Math.round((to - from) * 0.06); i++) {
-      const data = Buffer.from(await page.run(`until(${+from + i * 1000 / 60}, ${JSON.stringify(options)})`), 'base64')
-      if (!film.stdin.write(data)) await new Promise(resolve => film.stdin.once('drain', resolve))
-    }
-    film.stdin.end(); await new Promise(resolve => film.on('close', resolve))
+    for (let i = 0; i < all; i += 120) writeSync(file, Buffer.from(await page.run(`film(${+from + (i + 1) * 1000 / 60}, ${Math.min(120, all - i)}, ${JSON.stringify({ ...options, last: i + 120 >= all })})`), 'base64'))
+    closeSync(file)
+    execFileSync('ffmpeg', ['-v', 'error', '-y', '-r', '60', '-i', master, '-c:v', 'libx264', '-preset', 'faster', '-b:v', `${Math.round(rate)}k`, '-maxrate', `${Math.round(rate * 1.8)}k`, '-bufsize', `${Math.round(rate * 2)}k`, '-pix_fmt', 'yuv420p', '-movflags', '+faststart', out], { stdio: 'inherit' })
+    unlinkSync(master)
   }
   if (job === 'load') { // What the making costs, part by part, on a cold page.
     console.log(JSON.stringify(await page.run(`(async () => {
@@ -36,7 +37,7 @@ async function run({ page }, [job, ...rest]) {
       const [{ makeBody }, { Pier, woodGrain }, { Far }, { Sky }, { Sea }, { Things }] = await Promise.all(['pip-body', 'pier', 'far', 'sky', 'sea', 'things'].map(one => import('./' + one + '.js')))
       const road = window.HafaLanternWorld.create({}) && window.HafaLanternWorld
       await time('grain', () => woodGrain()); await time('body', () => makeBody()); const pier = await time('pier', () => new Pier(road)); await time('pour', () => { for (const one of pier.molds.values()) { one.mold.pour(); one.deck.pour() } })
-      const far = await time('far', () => new Far(road, null)); await time('sky', () => new Sky()); await time('sea', () => new Sea({ shores: far.shores, posts: pier.posts, width: 1920, height: 1080 })); await time('things', () => new Things(null))
+      const far = await time('far', () => new Far(road, null)); await time('sky', () => new Sky()); await time('sea', () => new Sea({ shores: far.shores, posts: pier.posts, width: 1920, height: 1080 })); await time('things', () => new Things({ map: null }))
       return out })()`)))
   }
   if (job === 'profile') { // Which part costs what: the same 2 seconds again with one thing left out.
@@ -45,11 +46,20 @@ async function run({ page }, [job, ...rest]) {
       last: 's.picture.finish = function (sun) { this.run(this.last, null) }', lastonly: 's.picture.finish = function (sun) { this.run(this.last, null) }; s.scene.visible = false; s.sea.reflect = () => {}; s.sun.castShadow = false', world: 's.scene.children.forEach(one => { one.visible = false; one.scale.setScalar(0) }); s.sea.reflect = () => {}; s.sun.castShadow = false; s.sky.mesh.visible = false; s.scene.visible = false', ...JSON.parse(rest[1] ?? '{}') }
     for (const name of (rest[0] ?? 'all,mirror,shadow,far,sea,pier').split(',')) {
       const code = without[name]
-      await page.run(`open2({})`)
+      await page.run(`open2(${rest[2] ?? '{}'})`)
       await page.run('time(4000, 4200)')
       await page.run(`{ const s = show2().stage; ${code}; 1 }`)
       const { median, p95 } = await page.run('time(4200, 5000)'), flow = await page.run('flow(5000, 7000)')
       console.log(name.padEnd(8), median, p95, 'flow', flow, (await page.run('stats()')).look.triangles)
+    }
+  }
+  if (job === 'places') { // What one picture costs with the chip kept busy, place by place.
+    const o = JSON.parse(rest[0] ?? '{}')
+    for (const [name, from] of [['pier', 4000], ['grove', 20000], ['storm', 34200], ['wave', 38000], ['wave two lanes', 40000], ['after', 45000], ['tower', 54000]].filter(([name]) => !o.only || o.only.includes(name))) { // "only":["storm","wave"]
+      await page.run(`open2(${JSON.stringify({ ...o, from: from - 400 })})`); await page.run(`flow(${from - 400}, ${from})`)
+      const list = []; for (let k = 0; k < 3; k++) list.push(await page.run(`flow(${from}, ${from + 1000})`))
+      const each = await page.run(`time(${from + 1000}, ${from + 2000})`), stats = await page.run('stats()')
+      console.log(name.padEnd(15), 'busy', list.join(' '), ' waited for: median', each.median, 'worst', each.worst, ' calls', stats.batch[0], 'triangles', (stats.batch[1] / 1e6).toFixed(2) + 'M', 'load', stats.look.loadMs)
     }
   }
   if (job === 'time') {
@@ -70,3 +80,4 @@ try {
   const studio = await openStudio(t)
   try { await run(studio, process.argv.slice(2)) } finally { if (studio.said.length) console.log([...new Set(studio.said)].join('\n').slice(0, 4000)) }
 } finally { for (const job of jobs.reverse()) await job() }
+process.exit(0) // Chrome and the server are closed by now; a handle left over from the socket kept node waiting for minutes.

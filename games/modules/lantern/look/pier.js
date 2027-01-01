@@ -2,7 +2,7 @@
 // Everything that stands still is made here once from one seed and poured into a mesh for every 30 metres.
 import { CanvasTexture, LinearMipmapLinearFilter, RepeatWrapping } from './three.js'
 import { Mold, box, clamp, cut, lump, mix, randomFrom, rgb, rod, shade, sheet, smooth, turned } from './mold.js'
-import { LEVEL } from './sea.js'
+import { LEVEL } from './mood.js'
 import { FOLK, folk } from './folk.js'
 
 export const HALF = 2.62, CHUNK = 30
@@ -54,7 +54,7 @@ export function woodGrain() {
 }
 
 // One lantern of paper or glass, hanging from (0, 0, 0). Returns where its light is.
-function hangLantern(m, kind, tone, size, sway) {
+export function hangLantern(m, kind, tone, size, sway) {
   const o = { sway }, s = size
   const glowing = tone.map(one => one * 2.5 + 0.22)
   if (kind === 'round') {
@@ -75,11 +75,11 @@ function hangLantern(m, kind, tone, size, sway) {
   }
 }
 
-const lash = (m, r, y, color = C.rope, n = 3) => { for (let i = 0; i < n; i++) m.add(turned([[r, y + i * 0.045 - 0.022], [r + 0.022, y + i * 0.045 - 0.010], [r + 0.022, y + i * 0.045 + 0.010], [r, y + i * 0.045 + 0.022]], 10), shade(C.ropeDark, color, 0.55 + 0.45 * (i % 2))) }
+export const lash = (m, r, y, color = C.rope, n = 3) => { for (let i = 0; i < n; i++) m.add(turned([[r, y + i * 0.045 - 0.022], [r + 0.022, y + i * 0.045 - 0.010], [r + 0.022, y + i * 0.045 + 0.010], [r, y + i * 0.045 + 0.022]], 10), shade(C.ropeDark, color, 0.55 + 0.45 * (i % 2))) }
 
 export class Pier {
-  constructor(road, { from = -12, to = 330, seed = 7 } = {}) {
-    Object.assign(this, { road, from, to, posts: [], lamps: [] })
+  constructor(road, { from = -12, to = 192, seed = 7 } = {}) {
+    Object.assign(this, { road, from, to, posts: [], lamps: [], stalls: [], strings: [] })
     this.molds = new Map()
     const random = this.random = randomFrom(seed)
     this.plan(random)
@@ -104,11 +104,11 @@ export class Pier {
   // Where things stand. Gaps and sizes change all the time, so that nothing seems to come round again.
   plan(random) {
     this.stalls = []; this.strings = []; this.tall = []
-    const awnings = [[C.coral, C.cream], [C.teal, C.cream], [C.gold, C.cream], [C.indigo, C.shell], [C.rose, C.cream], [C.cream, C.teal], [C.gold, C.coral], [C.plum, C.shell]]
+    const awnings = [[C.teal, C.cream], [C.gold, C.plum], [C.indigo, C.shell], [C.leaf, C.cream], [C.gold, C.cream], [C.plum, C.shell], [C.cream, C.indigo], [C.teal, C.gold]] // Red and white belong to what is in the way.
     const goods = ['fruit', 'lanterns', 'fish', 'cloth', 'pots', 'fruit2', 'shells', 'coconuts']
     let n = Math.floor(random() * 8)
     for (const side of [-1, 1]) {
-      let d = side < 0 ? 6 : 13
+      let d = Math.max(0, this.from) + (side < 0 ? 6 : 13)
       while (d < this.to - 10) {
         const long = random.between(3.3, 5.0)
         this.stalls.push({ d: d + long / 2, side, long, deep: random.between(1.9, 2.5), high: random.between(2.35, 2.75), cloth: awnings[n % 8], goods: goods[(n * 3 + (side > 0 ? 1 : 0)) % 8], form: n % 3 })
@@ -116,7 +116,7 @@ export class Pier {
         d += long + random.pick([1.2, 1.6, 6.5, 9, 13, 17])
       }
     }
-    for (let d = 9; d < this.to; d += random.between(10.5, 19)) this.strings.push(d)
+    for (let d = Math.max(0, this.from) + 9; d < this.to - 4; d += random.between(10.5, 19)) this.strings.push(d)
   }
   isStall(d, side, room = 0) { return this.stalls.some(one => one.side === side && Math.abs(one.d - d) < one.long / 2 + room) }
 
@@ -130,7 +130,7 @@ export class Pier {
     const { roadAt, grade } = this.road
     // The lamps are placed first, since the boards are painted with their light.
     this.lampPosts = []
-    for (let d = 3, side = 1; d < this.to; d += random.between(6.0, 9.5), side = -side) {
+    for (let d = Math.max(0, this.from) + 3, side = 1; d < this.to; d += random.between(6.0, 9.5), side = -side) {
       const s = this.isStall(d, side, 0.5) ? -side : side
       if (this.isStall(d, s, 0.5)) continue
       this.lampPosts.push([d, s])
@@ -173,14 +173,14 @@ export class Pier {
     }
   }
 
-  board(m, x, wide, from, to, tone, { lift, grain, shift, nails }) {
-    const { roadAt, grade } = this.road, steps = Math.max(1, Math.round((to - from) / 0.9)), b = 0.018, w = wide / 2 - 0.006
+  board(m, x, wide, from, to, tone, { lift, grain, shift, nails, bevel = 0.018, raise = null }) {
+    const { roadAt, grade } = this.road, steps = Math.max(1, Math.round((to - from) / 0.9)), b = bevel, w = wide / 2 - 0.006
     const line = [[-w, -0.07, -1, 0], [-w, -b, -1, 0], [-w + b, 0, 0, 1], [0, 0.003, 0, 1], [w - b, 0, 0, 1], [w, -b, 1, 0], [w, -0.07, 1, 0]]
     const out = { p: [], n: [], uv: [], i: [] }, colors = [], glows = []
     for (let j = 0; j <= steps; j++) {
       const t = j / steps, d = mix(from, to, t), last = (j === 0 || j === steps) ? 1 : 0
       for (const [px, py, nx, ny] of line) {
-        const X = roadAt(d) + x + px, Y = grade(d) + lift + py - last * 0.004, Z = -d
+        const X = roadAt(d) + x + px, Y = grade(d) + lift + py - last * 0.004 + (raise ? raise(d) : 0), Z = -d
         out.p.push(X, Y, Z); out.n.push(nx, ny, 0); out.uv.push((d - from) * 0.55, clamp(px / wide + 0.5))
         const worn = py < -0.03 ? 0.45 : Math.abs(px) > w - b * 1.1 ? 0.84 : 1
         colors.push(tone.map((one, k) => one * worn * (last ? [0.80, 0.74, 0.76][k] : 1)))
@@ -274,7 +274,7 @@ export class Pier {
       m.add(rod(Array.from({ length: 11 }, (_, i) => at(i / 10)), 0.016, 5, 20), C.ropeDark)
       for (let i = 0; i < n; i++) {
         const t = (i + 0.5) / n, [x, y, z] = at(t)
-        if (flags) { const tone = random.pick([C.coral, C.gold, C.teal, C.cream, C.rose, C.indigo]); for (const flip of [false, true]) m.add(sheet((u, v) => [(u - 0.5) * 0.46 * (1 - v), -v * 0.50, 0.03 * Math.sin(u * 5 + i) + (flip ? 0.004 : 0)], 3, 3, { flip }), tone, { at: [x, y, z], glow: 0.15, sway: p => -p[1] * 0.16 }) }
+        if (flags) { const tone = random.pick([C.leaf, C.gold, C.teal, C.cream, C.plum, C.indigo]); for (const flip of [false, true]) m.add(sheet((u, v) => [(u - 0.5) * 0.46 * (1 - v), -v * 0.50, 0.03 * Math.sin(u * 5 + i) + (flip ? 0.004 : 0)], 3, 3, { flip }), tone, { at: [x, y, z], glow: 0.15, sway: p => -p[1] * 0.16 }) }
         else { m.push(x, y, z); hangLantern(m, random() < 0.72 ? 'round' : 'glass', tones[i % tones.length], random.between(0.95, 1.35), 0.02); m.pop() }
       }
     })
@@ -305,7 +305,7 @@ export class Pier {
       this.awning(m, L, deep, front, back, cloth, random)
       // The back wall half way up, and a counter.
       for (let i = 0, z = -L + 0.1; z < L - 0.12; i++) { const w = random.between(0.22, 0.34); m.add(box(0.05, 1.15 + random.between(-0.03, 0.03), w - 0.012, { bevel: 0.012 }), shade(C.beam, C.honey2, random() * 0.5).map(one => one * 0.85), { at: [deep - 0.10, 0.55, z + w / 2], grain: i % 8 }); z += w }
-      const face = random.pick([C.teal, C.coral, C.indigo, C.gold, C.rose, C.honey2]), hi = 0.78
+      const face = random.pick([C.teal, C.leaf, C.indigo, C.gold, C.plum, C.honey2]), hi = 0.78
       for (let i = 0; i < 4; i++) m.add(box(0.05, 0.185, long - 0.45, { bevel: 0.016 }), shade(face, i % 2 ? C.cream : face, 0.10).map(one => one * random.between(0.86, 1.02)), { at: [0.44, 0.09 + i * 0.19, 0], grain: i + 2, shift: random() })
       m.add(box(0.72, 0.06, long - 0.30, { bevel: 0.02 }), C.honey3, { at: [0.74, hi + 0.02, 0], grain: 4 })
       m.add(box(0.60, 0.72, long - 0.50, { bevel: 0.02 }), C.deep, { at: [0.78, 0.38, 0] })
@@ -369,7 +369,7 @@ export class Pier {
       const list = kind === 'fruit' ? [C.mango, C.lime, C.rose, C.coral] : kind === 'fruit2' ? [C.rose, C.gold, C.leaf2, C.mango] : [C.brown, C.leaf2, C.brown, C.leaf]
       spots(0.66, (z, i, w) => {
         m.push(0, 0, 0, 0, 0, 0)
-        this.crate(m, [0.52, 0.20, w - 0.08], random.pick([C.honey3, C.honey2, C.teal, C.coral]), [0.72, top, z], random)
+        this.crate(m, [0.52, 0.20, w - 0.08], random.pick([C.honey3, C.honey2, C.teal, C.gold]), [0.72, top, z], random)
         this.fruit(m, [0.48, 0.20, w - 0.14], [0.72, top, z], list[(i + Math.floor(random() * 2)) % 4], kind === 'coconuts' ? 0.095 : random.pick([0.062, 0.075, 0.088]), random)
         m.pop()
       })
@@ -423,7 +423,7 @@ export class Pier {
         m.add(turned([[0.13, 0], [0.17, 0.10], [0.20, 0.27], [0.215, 0.30], [0.18, 0.30], [0, 0.27]], 12), random.pick([C.clay, C.teal, C.indigo]))
         bush(m, 0.27, random.between(0.55, 0.85), random, 11)
       } else if (what === 'crates') {
-        this.crate(m, [0.5, 0.34, 0.5], C.honey2, [0, 0, 0], random, 0.15); this.crate(m, [0.42, 0.28, 0.42], random.pick([C.teal, C.coral]), [0.02, 0.35, 0], random, -0.3)
+        this.crate(m, [0.5, 0.34, 0.5], C.honey2, [0, 0, 0], random, 0.15); this.crate(m, [0.42, 0.28, 0.42], random.pick([C.teal, C.gold]), [0.02, 0.35, 0], random, -0.3)
         this.fruit(m, [0.38, 0.28, 0.38], [0.02, 0.35, 0], C.mango, 0.07, random)
       } else if (what === 'sacks') {
         for (let k = 0; k < 3; k++) m.add(lump(0.20, 0.17, 0.25, { round: 10, tall: 7, bumps: 0.06, seed: k * 3, flat: -0.8 }), shade(C.rope, C.shell, random()), { at: [k === 2 ? 0 : (k - 0.5) * 0.1, k === 2 ? 0.37 : 0.13, k === 2 ? 0 : (k - 0.5) * 0.44], turn: [0, random(), 0] })

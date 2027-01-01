@@ -4,8 +4,8 @@
 // then a little of the runner's lantern, then the air between it and the eye. Nothing is ever lit by plain grey.
 import { Color, DoubleSide, FrontSide, MeshLambertMaterial, Vector3, Vector4 } from './three.js'
 
-const hex = value => new Color(value)
-const aim = (side, up) => {
+const hex = value => Array.isArray(value) ? new Color(...value) : new Color(value)
+export const aim = (side, up) => {
   // `side` is degrees to the right of straight ahead (ahead is -Z), `up` degrees above the sea.
   const s = side * Math.PI / 180, u = up * Math.PI / 180
   return new Vector3(Math.sin(s) * Math.cos(u), Math.sin(u), -Math.cos(s) * Math.cos(u))
@@ -33,16 +33,27 @@ export const light = {
   uTopFar: { value: hex('#3b3276') },
   uGlow: { value: hex('#ffb65c') },
   uAir: { value: new Vector4(0.0042, 0.84, 22, 0) }, // thickness, most, from
+  uBellySun: { value: new Color() }, uBellyFar: { value: new Color() }, uTopsSun: { value: new Color() }, uTopsFar: { value: new Color() }, uEdge: { value: new Color() }, // Clouds.
+  uDeep: { value: new Color() }, uNight: { value: new Color() }, uShallow: { value: new Color() }, uFoam: { value: new Color() }, // Water.
+  uSky: { value: new Vector4(0.20, 1, 0, 0.5) }, // how high the light of the horizon reaches, the disc of the sun, storm clouds, stars
+  uWater: { value: new Vector4(0, 0.5, 1, 0) }, // swell, strokes of light, the path of the sun
+  uWind: { value: new Vector4(0.55, 0.62, 0, 1) }, // where to (x, z), steady push, how hard it beats
+  uWet: { value: 0 }, // Wet ground.
+  uFill: { value: hex('#ffc79a').multiplyScalar(0.4) }, // From behind the eye, so that what we look at is never just a dark shape.
+  uBolt: { value: new Vector4(0, 0.5, -1, 0) }, // Lightning: where from, how bright.
+  uBend: { value: new Vector4(0, 0, 0, 0) }, // The road near the runner as a curve: x = a + b s + c s s, with s metres after w.
+  uTower: { value: 0 }, // The shade of the wave over the boards.
 }
 
 export const SKY = /* glsl */`
   uniform vec3 uHorizonSun, uHorizonFar, uMiddleSun, uMiddleFar, uTopSun, uTopFar, uGlow, uSunSpot;
+  uniform vec4 uSky;
   vec3 skyAt( vec3 d ) {
     float side = dot( normalize( d.xz + vec2( 1e-5 ) ), normalize( uSunSpot.xz ) );
     float w = smoothstep( 0.02, 1.0, side ); w = w * w * 0.7 + w * 0.3;
     float h = max( d.y, 0.0 );
-    vec3 c = mix( mix( uHorizonFar, uHorizonSun, w ), mix( uMiddleFar, uMiddleSun, w ), smoothstep( 0.0, 0.20, h ) );
-    c = mix( c, mix( uTopFar, uTopSun, w ), smoothstep( 0.13, 0.56, h ) );
+    vec3 c = mix( mix( uHorizonFar, uHorizonSun, w ), mix( uMiddleFar, uMiddleSun, w ), smoothstep( 0.0, uSky.x, h ) );
+    c = mix( c, mix( uTopFar, uTopSun, w ), smoothstep( uSky.x * 0.65, 0.16 + uSky.x * 2.0, h ) );
     float s = max( dot( d, uSunSpot ), 0.0 );
     return c + uGlow * ( pow( s, 9.0 ) * 0.16 + pow( s, 60.0 ) * 0.30 );
   }
@@ -52,8 +63,9 @@ const SHADE = /* glsl */`
   uniform vec3 uSunColor, uCool, uWarm, uBounce, uRim, uLampColor, uSunDir;
   uniform vec4 uLamps[ 2 ], uWave[ 2 ];
   uniform float uWaveOn[ 2 ];
-  uniform vec4 uAir;
-  uniform float uTime;
+  uniform vec4 uAir, uBolt, uBend;
+  uniform vec3 uFill;
+  uniform float uTime, uTower, uWet;
   ${SKY}
   vec3 gSun = vec3( 0.0 );
   vec3 sphereLight( vec3 n ) {
@@ -73,7 +85,7 @@ const SHADE = /* glsl */`
 `
 
 // One material for everything solid. `fx` geometry has the attribute aFx: [glow of a lamp nearby, sway in the wind].
-export function paint({ map = null, colors = true, color = '#ffffff', gloss = 0, shine = 24, rim = 1, side = FrontSide, fx = false, feet = false,
+export function paint({ map = null, colors = true, color = '#ffffff', gloss = 0, shine = 24, rim = 1, fill = 0.35, side = FrontSide, fx = false, feet = false,
   emit = 0, head = '', body = '', vertexHead = '', vertexBody = '', uniforms = {}, air = true, clear = 0, key = '' } = {}) {
   const material = new MeshLambertMaterial({ color, map, vertexColors: colors, side })
   const own = { uGloss: { value: new Vector3(gloss, shine, rim) }, uEmit: { value: emit }, ...uniforms }
@@ -82,13 +94,15 @@ export function paint({ map = null, colors = true, color = '#ffffff', gloss = 0,
     Object.assign(shader.uniforms, light, own)
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', `#include <common>
-        varying vec3 vSpot; ${fx ? 'attribute vec2 aFx; varying float vGlow; uniform float uTime;' : ''} ${vertexHead}`)
+        varying vec3 vSpot; ${fx ? 'attribute vec2 aFx; varying float vGlow; uniform float uTime; uniform vec4 uWind;' : ''} ${vertexHead}`)
       .replace('#include <project_vertex>', `
         ${fx ? `vGlow = aFx.x;
         if ( aFx.y != 0.0 ) {
           vec3 at = ( modelMatrix * vec4( transformed, 1.0 ) ).xyz;
           float gust = sin( uTime * 1.7 + at.x * 0.55 + at.z * 0.32 ) + 0.55 * sin( uTime * 3.4 + at.x * 1.3 - at.z * 0.7 );
-          transformed += vec3( 0.55, 0.16 * sin( uTime * 2.6 + at.z * 1.9 + at.x ), 0.62 ) * gust * aFx.y;
+          gust = mix( gust, 0.9 * sin( uTime * 9.0 + at.x * 0.9 + at.z * 0.8 ) + 0.5 * sin( uTime * 14.0 - at.y * 2.2 + at.z ), clamp( uWind.z, 0.0, 1.0 ) );
+          float push = uWind.z + gust * uWind.w * ( 1.0 - 0.5 * clamp( uWind.z, 0.0, 1.0 ) );
+          transformed += vec3( uWind.x, 0.16 * sin( uTime * 2.6 + at.z * 1.9 + at.x ) * uWind.w + 0.12 * uWind.z, uWind.y ) * vec3( push, 1.0, push ) * aFx.y;
         }` : ''}
         ${vertexBody}
         vec4 spot4 = vec4( transformed, 1.0 );
@@ -119,7 +133,13 @@ export function paint({ map = null, colors = true, color = '#ffffff', gloss = 0,
         float sunny = gSun.r;
         // Where light turns to shade it goes through a warm red, as in skin and wax. That is what keeps it from looking like plastic.
         vec3 turning = vec3( 0.34, 0.07, 0.06 ) * sunny * ( 1.0 - sunny ) * 1.6;
-        vec3 lit = uSunColor * sunny + turning + sphereLight( wide );
+        vec3 lit = uSunColor * sunny + turning * dot( uSunColor, vec3( 0.25 ) ) + sphereLight( wide );
+        lit += uFill * ${fill.toFixed(2)} * max( dot( wide, look ), 0.0 );
+        if ( uBolt.w > 0.0 ) lit += vec3( 0.72, 0.80, 1.0 ) * uBolt.w * ( 0.25 + 0.85 * max( dot( wide, uBolt.xyz ), 0.0 ) );
+        if ( uTower > 0.0 ) { // The wave stands over the right side and takes the light.
+          float s = -vSpot.z - uBend.w, x = vSpot.x - ( uBend.x + uBend.y * s + uBend.z * s * s );
+          lit *= mix( vec3( 1.0 ), vec3( 0.42, 0.62, 0.68 ), uTower * smoothstep( -2.6, 2.4, x ) * smoothstep( -8.0, 4.0, s ) * smoothstep( 46.0, 24.0, s ) );
+        }
         ${feet ? `
         float under = 1.0;
         for ( int i = 0; i < 6; i ++ ) {
@@ -138,6 +158,15 @@ export function paint({ map = null, colors = true, color = '#ffffff', gloss = 0,
           lit += uLampColor * uWaveOn[ i ] * ( 1.5 * exp( -off * off * 0.55 ) + 0.55 * smoothstep( 0.5, -7.0, off ) * smoothstep( -16.0, -4.0, off ) );
         }
         ${fx ? 'lit += uLampColor * vGlow * 0.42;' : ''}
+        ${feet ? `
+        // Wet ground is darker and shows the sky and the lantern upside down, most of all in the puddles.
+        float pool = uWet * ( 0.45 + 0.55 * smoothstep( 0.0, 0.5, sin( vSpot.x * 1.9 + sin( vSpot.z * 0.83 ) * 1.4 ) * sin( vSpot.z * 0.61 + sin( vSpot.x * 1.3 ) ) + 0.12 ) );
+        flat3 *= 1.0 - 0.42 * uWet;
+        vec3 back = reflect( -look, normalize( wide + vec3( 0.03 * sin( vSpot.z * 9.0 + vSpot.x * 5.0 + uTime * 3.0 ), 0.0, 0.04 * sin( vSpot.x * 11.0 - vSpot.z * 6.0 + uTime * 4.0 ) ) * uWet ) );
+        float slant = pow( 1.0 - max( dot( wide, look ), 0.0 ), 3.0 );
+        glowing += skyAt( normalize( vec3( back.x, max( back.y, 0.02 ), back.z ) ) ) * pool * ( 0.10 + 0.62 * slant ) * under;
+        for ( int i = 0; i < 2; i ++ ) { vec3 to = uLamps[ i ].xyz - vSpot; float d = length( to ); glowing += uLampColor * uLamps[ i ].w * pool * pow( max( dot( back, to / d ), 0.0 ), 26.0 ) * 0.9 * smoothstep( 7.0, 1.0, d ); }
+        glowing += uLampColor * vGlow * vGlow * pool * 0.16;` : ''}
         vec3 outgoingLight = flat3 * lit * hidden + flat3 * uEmit + glowing;
         float edge = pow( 1.0 - max( dot( wide, look ), 0.0 ), 3.0 );
         float sunward = smoothstep( -0.25, 0.9, dot( wide, normalize( uSunSpot * vec3( 1.0, 0.3, 1.0 ) + uSunDir ) ) );
@@ -150,7 +179,7 @@ export function paint({ map = null, colors = true, color = '#ffffff', gloss = 0,
       .replace('#include <opaque_fragment>', `${air ? `outgoingLight = mix( throughAir( outgoingLight, vSpot ), outgoingLight, ${clear.toFixed(2)} );` : ''}
         #include <opaque_fragment>`)
   }
-  material.customProgramCacheKey = () => [key, fx, feet, air, head.length, body.length, vertexBody.length, Boolean(map)].join()
+  material.customProgramCacheKey = () => [key, fx, feet, air, fill, clear, head.length, body.length, vertexBody.length, Boolean(map)].join()
   return material
 }
 
