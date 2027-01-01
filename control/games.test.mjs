@@ -883,8 +883,11 @@ test('what each game is played with, by how many and its picture come from the g
   t.after(() => control.close())
   const f = client(control)
   const look = async () => {
-    await delay(5)
-    return Object.fromEntries((await f.http('/api/games', { cookie: owner.browser })).data.state.games.map(game => [game.id, game]))
+    // Right after the clock jumps, what it knew is too old to say, until the next answer.
+    for (let state; ;) {
+      await delay(5)
+      if (state = (await f.http('/api/games', { cookie: owner.browser })).data.state) return Object.fromEntries(state.games.map(game => [game.id, game]))
+    }
   }
   const asked = path => srv.calls.filter(call => call.path === path).length
 

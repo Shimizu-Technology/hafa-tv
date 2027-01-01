@@ -6,6 +6,7 @@ import { can } from './rights.js'
 // nothing of this shows.
 //
 //   place            goes above the games
+//   isIn(name)       whether somebody of that name is one of those who play here
 //   refresh(), stop()
 
 const PEOPLE_POLL_MS = 3_000
@@ -14,7 +15,7 @@ const PEOPLE_MOST = 12
 const PEOPLE_SEATS = 8
 const PEOPLE_SURE_MS = 4_000
 
-export function housePeople({ api, awake, viewer, openModal, closeModal, onAccessLost, toast }) {
+export function housePeople({ api, awake, viewer, openModal, closeModal, onAccessLost, toast, onChange }) {
   const place = node('section', '', 'games-people')
   place.hidden = true
   place.setAttribute('aria-label', 'Who’s playing?')
@@ -126,6 +127,11 @@ export function housePeople({ api, awake, viewer, openModal, closeModal, onAcces
   }
 
   function draw() {
+    drawChips()
+    onChange()
+  }
+
+  function drawChips() {
     place.hidden = !people || people.off
     if (place.hidden) return
     const house = [...people.people].sort((a, b) => Number(b.last) - Number(a.last))
@@ -266,6 +272,7 @@ export function housePeople({ api, awake, viewer, openModal, closeModal, onAcces
   void look()
   return {
     place,
+    isIn: name => Boolean(name) && !place.hidden && people.people.some(one => one.in && one.name === name),
     refresh: () => void look(),
     stop() {
       stopped = true

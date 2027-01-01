@@ -26,7 +26,8 @@ const look = `(() => {
   for (const item of root.querySelectorAll('h2, p, li, strong, button, input')) {
     if (!item.offsetParent) continue
     const { left, right, height } = item.getBoundingClientRect()
-    if (left < -.5 || right > innerWidth + .5) wrong.push(item.textContent + ' sticks out')
+    const rolls = item.closest('.games-people-chips') && getComputedStyle(item.closest('.games-people-chips')).overflowX === 'auto'
+    if (!rolls && (left < -.5 || right > innerWidth + .5)) wrong.push(item.textContent + ' sticks out')
     if (item.matches('button, input') && height < 43.5) wrong.push(item.textContent + ' is too small')
   }
   return wrong
@@ -139,6 +140,9 @@ test('written down once, one tap is in, and the phone that started it is nobodyâ
   assert.deepEqual(state().noPhone.map(one => one.name), ['Kai', 'Isa'])
   await phone.until(`document.querySelector('.games-people').offsetParent && ${isOn('h1')} && ${tap('person:h1')}`)
   await until(() => state().noPhone.length === 1, 'out in the room as well')
+  // Who plays stands once on the page: now with what it says about the TV, and not in a list of players below it as well.
+  await phone.until(`document.querySelector('.games-room .games-people') && !document.querySelector('.games-setup .games-people') && !document.querySelector('.games-players')?.offsetParent && ${says('The TV is ready')}`)
+  await fits('the-tv-is-ready')
   const { pass } = house.games.hub.givePass(state().id, 'h'.repeat(64), house.control.origin + '/', true)
   await phone.send('Page.navigate', { url: `${house.games.origin}/#pass=${pass}` })
   await phone.until(says('The remote'))
