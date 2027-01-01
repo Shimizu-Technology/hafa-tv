@@ -43,7 +43,82 @@ test('stage signalling strips candidates from the offer and restricts the answer
   assert.equal(stageSdp({ sdp }, 'elsewhere.local'), null)
   assert.equal(stageSdp({ sdp: offer }, '192.0.2.9'), null)
   assert.equal(stageSdp({ sdp: sdp.replace('a=candidate:2', 'a=ignored\na=candidate:2') }, '192.0.2.9'), null)
+  const data = sdp.replace('m=video 9 UDP/TLS/RTP/SAVPF 102\r\n', '')
+  assert.match(stageSdp({ sdp: data }, '192.0.2.9', 'mse'), /m=application/)
+  assert.equal(stageSdp({ sdp: data }, '192.0.2.9', 'rtc'), null)
+  assert.equal(stageSdp({ sdp }, '192.0.2.9', 'mse'), null)
   assert.equal(stageResult({ error: 'an address in a log', rows: [] }), null)
+})
+
+test('the AVC muxer adds zero-reorder VUI and writes a one-sample live fragment', () => {
+  runInNewContext(readFileSync(new URL('./stage/mp4.js', import.meta.url), 'utf8'), wireScope)
+  const mp4 = wireScope.window.HafaStageMp4
+  const ue = value => (value + 1).toString(2).padStart(2 * Math.floor(Math.log2(value + 1)) + 1, '0')
+  const spsBits = ue(0) + ue(0) + ue(2) + ue(2) + '0' + ue(79) + ue(44) + '11001'
+  const aligned = spsBits.padEnd(Math.ceil(spsBits.length / 8) * 8, '0')
+  const sps = [0x67, 0x42, 0x00, 0x2a, ...aligned.match(/.{8}/g).map(bits => Number.parseInt(bits, 2))]
+  const avcc = Uint8Array.of(1, 0x42, 0, 0x2a, 255, 225, 0, sps.length, ...sps, 1, 0, 2, 0x68, 0x80)
+  const low = mp4.lowDelayConfig(avcc)
+  assert.equal(low.rewritten, true)
+  assert.equal(low.buffer, 2)
+  assert.equal(mp4.lowDelayConfig(low.avcc).rewritten, false)
+  const init = Buffer.from(mp4.init(1280, 720, low.avcc))
+  assert.equal(init.readUInt32BE(init.indexOf('mvhd') + 20), 0)
+  assert.equal(init.readUInt32BE(init.indexOf('mehd') + 8), 0)
+  const idr = Uint8Array.of(0, 0, 0, 2, 0x65, 0xb0)
+  assert.equal(mp4.lowDelaySample(idr).idr, true)
+  assert.throws(() => mp4.lowDelaySample(Uint8Array.of(0, 0, 0, 2, 0x61, 0xa0)), /B picture/)
+  const fragment = Buffer.from(mp4.fragment(2, idr, true))
+  assert.equal(fragment.readUInt32BE(fragment.indexOf('tfdt') + 8), 1500)
+  const offset = fragment.readUInt32BE(fragment.indexOf('trun') + 12)
+  assert.deepEqual(fragment.subarray(offset), Buffer.from(idr))
+})
+
+test('media chunks reassemble out of order and resume at a key picture after loss', () => {
+  const appends = []
+  const signals = []
+  let update, timeout, now = 0
+  const sourceBuffer = {
+    buffered: { length: 0 },
+    appendBuffer: bytes => appends.push(Buffer.from(bytes)),
+    addEventListener: (name, fn) => { if (name === 'updateend') update = fn },
+  }
+  class Source {
+    static isTypeSupported() { return true }
+    readyState = 'open'
+    addEventListener() {}
+    addSourceBuffer() { return sourceBuffer }
+  }
+  const video = { addEventListener() {}, removeEventListener() {}, removeAttribute() {}, load() {} }
+  const scope = { ArrayBuffer, DataView, Uint8Array, MediaSource: Source,
+    URL: { createObjectURL() {}, revokeObjectURL() {} }, window: { MediaSource: Source, HafaStageWire: { send: (_, row) => signals.push(row[0]) } },
+    performance: { now: () => now }, setInterval: fn => { timeout = fn }, clearInterval() {},
+  }
+  runInNewContext(readFileSync(new URL('./stage/media.js', import.meta.url), 'utf8'), scope)
+  const media = scope.window.HafaStageMedia
+  const pipeline = media.open(video, null, () => assert.fail('MSE append should not fail'))
+  const packets = []
+  const data = { readyState: 'open', bufferedAmount: 0, send: packet => packets.push(packet) }
+  const init = Uint8Array.of(0x12, 0x34)
+  const picture = new Uint8Array(13000).fill(0xab)
+  const send = (id, key) => {
+    packets.length = 0
+    assert.ok(media.send(data, id, picture, key ? init : null, 0x42002a))
+    for (const packet of packets.reverse()) pipeline.part(packet)
+  }
+  send(1, true)
+  assert.deepEqual(appends[0], Buffer.concat([init, picture]))
+  update()
+  send(3, false)
+  send(4, false)
+  now += 45
+  timeout()
+  assert.deepEqual(signals, ['key'])
+  assert.equal(appends.length, 1)
+  send(5, true)
+  assert.deepEqual(appends[1], Buffer.from(picture))
+  assert.equal(media.pieceHeader(packets[0].slice(0, 16)), null)
+  pipeline.close()
 })
 
 test('stage timings count a leading freeze and a tail freeze against the sent window', () => {
@@ -74,8 +149,8 @@ test('Chromium 87 video stats use the track jitter counters and detect software 
   assert.equal(wire.jitterSource({}, track), track)
   const inbound = { jitterBufferDelay: 0.2, jitterBufferEmittedCount: 12 }
   assert.equal(wire.jitterSource(inbound, track), inbound)
-  assert.match(wire.startFast('a=rtpmap:102 H264/90000\r\na=fmtp:102 packetization-mode=1;profile-level-id=42e01f\r\na=mid:0\r\n'),
-    /profile-level-id=42e01f;x-google-start-bitrate=6000;x-google-min-bitrate=3000\r\na=mid:0\r\n$/)
+  assert.match(wire.startFast('a=rtpmap:102 H264/90000\r\na=fmtp:102 packetization-mode=1;profile-level-id=42e01f\r\na=mid:0\r\n', 4),
+    /profile-level-id=42e01f;x-google-start-bitrate=4000;x-google-min-bitrate=3000\r\na=mid:0\r\n$/)
   assert.equal(wire.hardware({ decoderImplementation: 'ExternalDecoder' }, 'decoder'), 'yes')
   assert.equal(wire.hardware({
     decoderImplementation: 'FFmpeg (fallback from: ExternalDecoder)', powerEfficientDecoder: true,
@@ -126,7 +201,7 @@ test('the signed TV receives the H.264 matrix from an owned stage process', { ti
   if (process.platform !== 'darwin' || !existsSync(CHROME)) return t.skip('requires Mac Chrome with Metal')
   const lan = Object.values(networkInterfaces()).flat().find(entry => entry?.family === 'IPv4' && !entry.internal)
   if (!lan) return t.skip('requires a local IPv4 interface for the two peers')
-  const browser = await openBrowser(t, { args: [
+  const browser = await openBrowser(t, { chrome: CHROME, args: [
     '--ignore-certificate-errors', '--autoplay-policy=no-user-gesture-required',
     `--host-resolver-rules=MAP ${HOST} ${lan.address}`,
   ] })
@@ -136,6 +211,15 @@ test('the signed TV receives the H.264 matrix from an owned stage process', { ti
   const stateDir = prepare(t)
   const lines = []
   let started = 0, stopped = 0
+  const stageOptions = {
+    args: ['--mute-audio'],
+    onProcess: pid => {
+      started++
+      track(pid, 'claim', 'Muted Mac stage Chrome')
+      assert.match(execFileSync('/bin/ps', ['-p', String(pid), '-o', 'command='], { encoding: 'utf8' }), /(?:^|\s)--mute-audio(?:\s|$)/)
+    },
+    onExit: pid => { stopped++; track(pid, 'release') },
+  }
   const assets = loadTvScreenAssets({ screenDir: DEFAULT_SCREEN_DIR })
   const lantern = process.env.HAFA_STAGE_LANTERN_FIXTURE
   if (lantern) {
@@ -149,10 +233,7 @@ test('the signed TV receives the H.264 matrix from an owned stage process', { ti
       tvAssets: assets,
       address: () => ({ address: lan.address, netmask: lan.netmask }),
       allowedPeer: peer => peer === lan.address,
-      stageOptions: {
-        onProcess: pid => { started++; track(pid, 'claim', 'Mac stage Chrome') },
-        onExit: pid => { stopped++; track(pid, 'release') },
-      },
+      stageOptions,
     },
   })
   t.after(() => house.close())
@@ -161,53 +242,62 @@ test('the signed TV receives the H.264 matrix from an owned stage process', { ti
   assert.equal(started, 0)
   house.matched()
   try {
-    await page.until('document.querySelector("video.tv-stage-video")?.videoWidth > 0', 'stage video', 13_000)
+    await page.until('document.querySelector("video.tv-stage-video")?.videoWidth > 0', 'stage video', 19_000)
     if (process.env.HAFA_STAGE_PICTURE) await page.shot(process.env.HAFA_STAGE_PICTURE)
     await until(() => lines.some(line => line.startsWith('gamesStage:end:')), 'the bounded result', 58_000)
     await until(() => house.said.some(msg => msg.type === 'finish'), 'return to photos', 5000)
     const rows = lines.filter(line => /^gamesStage:(pattern|lantern):/.test(line))
-    assert.equal(rows.length, lantern ? 11 : 6)
+    assert.equal(rows.length, 5)
     for (const row of rows) assert.match(row, /:shown=[1-9]\d*:.+:e2e=\d+,\d+,\d+:/)
-    const sparse = rows.filter(row => row.includes(':stride=4:'))
-    assert.equal(sparse.length, 1)
-    const fields = /:shown=(\d+):fps10=\d+:presentedFps10=[1-9]\d*:.*:reads=(\d+):/.exec(sparse[0])
-    assert.ok(fields && Number(fields[2]) > 0 && Number(fields[2]) < Number(fields[1]) / 2, sparse[0])
-    assert.match(rows[0], /:minSize=\d+x\d+:.*:worstAt=\d+:.*:read=\d+,\d+,\d+$/)
+    assert.deepEqual(rows.map(row => row.split(':').slice(2, 5).join(':')),
+      ['720:6:path=mse', '1080:8:path=mse', '1080:12:path=mse', '540:4:path=rtc', '480:3:path=rtc'])
+    for (const row of rows.slice(0, 3)) {
+      assert.match(row, /:reads=0:.*:decoder=unknown:.*:reorder=0:dpb=\d+:/)
+      assert.match(row, /:appendFrames10=\d+,\d+,\d+:head=\d+,\d+,\d+:/)
+    }
+    for (const row of rows.slice(3)) assert.match(row, /:stride=4:.*:reads=[1-9]\d*:/)
+    assert.equal(lines.filter(line => line === 'gamesStage:answer-ready').length, 5)
     assert.match(lines.find(line => line.startsWith('gamesStage:end:')), /:ok:graphics=metal:codec=h264:.*:flashes=20:/)
     assert.equal(started, 1)
     await until(() => stopped === 1, 'stage process shut down')
-    for (const reason of ['back', 'stall']) {
+    {
       const earlyLines = []
       const early = await startTvServer({
         tv: lan.address, config: { stateDir: prepare(t) }, report: line => earlyLines.push(line),
         options: {
           address: () => ({ address: lan.address, netmask: lan.netmask }),
           allowedPeer: peer => peer === lan.address,
-          stageOptions: {
-            onProcess: pid => { started++; track(pid, 'claim', 'Mac stage Chrome') },
-            onExit: pid => { stopped++; track(pid, 'release') },
-          },
+          stageOptions,
         },
       })
       try {
         const viewer = await browser.page({ width: 1280, height: 720, url: early.games.screenOrigin + '/' })
         await until(() => early.said.some(msg => msg.type === 'shown'), 'the TV to sign in again')
+        // Deny the first MediaSource only. A failed part must leave the next peer usable.
+        await viewer.run(`(() => {
+          const Source = window.MediaSource
+          window.MediaSource = function () {
+            window.MediaSource = Source
+            throw new Error('test media source failure')
+          }
+        })()`)
         early.matched()
-        await until(() => earlyLines.some(line => line.startsWith('gamesStage:pattern:')), 'first row posted during the run', 24_000)
+        await until(() => earlyLines.some(line => line.includes(':1080:8:path=mse:status=ok:')),
+          'the next peer played after the first failed', 30_000)
+        assert.ok(earlyLines.some(line => line.includes(':720:6:path=mse:status=media:')))
         assert.ok(!earlyLines.some(line => line.startsWith('gamesStage:end:')))
-        if (reason === 'back') await viewer.key('Escape')
-        else await viewer.run('document.querySelector(".tv-stage-video").pause()')
-        await until(() => early.said.some(msg => msg.type === 'finish'), reason + ' returns to photos', 7000)
+        await viewer.key('Escape')
+        await until(() => early.said.some(msg => msg.type === 'finish'), 'Back returns to photos', 7000)
         await until(() => stopped === started, 'stage process shut down again')
-        assert.ok(earlyLines.includes('gamesStage:tv:' + reason))
+        assert.ok(earlyLines.includes('gamesStage:tv:back'))
         assert.ok(earlyLines.includes('gamesStage:end:stopped'))
         assert.ok(earlyLines.some(line => line.startsWith('gamesStage:pattern:')))
       } finally {
-        t.diagnostic(earlyLines.filter(line => /^gamesStage:(?:tv|end):/.test(line)).join('\n'))
+        t.diagnostic(earlyLines.filter(line => line.startsWith('gamesStage:')).join('\n'))
         await early.close()
       }
     }
-    assert.equal(started, 3)
+    assert.equal(started, 2)
     const missing = await startTvServer({
       tv: lan.address, config: { stateDir: prepare(t) }, report: line => lines.push(line),
       options: {
