@@ -83,8 +83,14 @@
     }
   }
 
+  // Chrome begins as if the line were a slow one, with pictures the size of a stamp, and takes half a minute to find out.
+  function startFast(sdp) {
+    return sdp.replace(/^(a=fmtp:\d+ .*profile-level-id=42[^\r\n]*)/gim, '$1;x-google-start-bitrate=6000;x-google-min-bitrate=3000')
+  }
+
   root.HafaStageWire = {
     cells: CELLS, band: band, readBand: readBand, json: json, send: send,
-    hardware: hardware, jitterSource: jitterSource, phaseTiming: phaseTiming, bounds: bounds
+    hardware: hardware, jitterSource: jitterSource, phaseTiming: phaseTiming, bounds: bounds,
+    startFast: startFast
   }
 }(window))
