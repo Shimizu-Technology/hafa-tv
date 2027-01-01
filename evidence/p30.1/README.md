@@ -68,3 +68,5 @@ In the first sample, 15 of the 15 Regular losses and 16 of the 16 Fast losses we
 ## Round 5 local verification
 
 The merged-branch suite passed 130 tests. The muted WebGL 2 run on the MacBook recorded 3,602 frame gaps with a maximum of 16.8 ms and none over 34 ms. The house-camera browser check passed the three-game cycle with no extra camera start. Household difficulty, actual stage-to-TV delivery and playback through the room speakers still need a separate pass.
+
+The films (`.mp4`) named here are too big for main. They are in the same folder at commit `085e2c9`, on the branch `feature/p30.4c-demo-films`.

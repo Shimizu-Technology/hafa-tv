@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { PEOPLE_ROW } from './body/body.mjs'
-import { MAX_FILE_BYTES, MAX_SOUND_BYTES, loadModules } from './modules.mjs'
+import { MAX_FILE_BYTES, MAX_PAINTER_BYTES, MAX_STILL_BYTES, MAX_SOUND_BYTES, loadModules } from './modules.mjs'
 
 const SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256"><circle cx="128" cy="128" r="90" fill="#FFD13B"/></svg>'
 const RULES = `const state = {}
@@ -44,6 +44,7 @@ function folder(t, games) {
   const root = mkdtempSync(join(tmpdir(), 'hafa-modules-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   for (const [id, files] of Object.entries(games)) {
+    mkdirSync(join(root, id, 'data'), { recursive: true })
     for (const [file, text] of Object.entries(files)) if (text !== null) { mkdirSync(dirname(join(root, id, file)), { recursive: true }); writeFileSync(join(root, id, file), text) }
   }
   return root
@@ -147,6 +148,41 @@ test('a look is for a body game and has to be one there is, and only then there 
   const [alone] = (await loadModules([folder(t, { own })])).modules
   assert.deepEqual([...alone.files.tv].filter(([path]) => path.includes('/sound/')).map(([path, { type }]) => [path, type]), [['/games/own/sound/tune.m4a', 'audio/mp4']], 'a body game may have its own sounds, and what they are made with stays here')
   assert.deepEqual(codes, { unknown: 'bad-manifest', inherited: 'bad-manifest', plain: 'bad-manifest', silent: 'bad-manifest', loud: 'too-big', both: 'too-big' })
+})
+
+test('a painter for the TV\'s video comes with all it imports, and neither the TV nor a phone gets any of it', async t => {
+  const rules = `export const body = { sit: true }\n${RULES}export const world = () => null, step = world, frame = world, scene = world, over = world\n`
+  const stage = { painter: 'look/painter.js', scripts: ['world.js'] }
+  const painted = (id, more = {}, files = {}) => ({
+    ...filesOf(id, { kind: 'live', body: { sit: true }, thumb: 'none', plays: { most: 2, how: 'at-a-time' }, options: [structuredClone(PEOPLE_ROW)], tv: ['world.js', 'screen.js', 'screen.css'], stage, ...more }),
+    'rules.mjs': rules, 'world.js': '',
+    'look/painter.js': "import { sea } from './sea.js'\nimport './sky.js'\n", 'look/sea.js': "export * from './sky.js'\n", 'look/sky.js': 'export const sky = 1\n', 'look/studio.js': "import fs from 'node:fs'\n", ...files,
+  })
+  const games = {
+    good: [painted('good')],
+    plain: [painted('plain', { stage: undefined })],
+    turns: [painted('turns', { body: undefined }), 'bad-manifest'],
+    more: [painted('more', { stage: { ...stage, sound: true } }), 'bad-manifest'],
+    outside: [painted('outside', { stage: { ...stage, painter: 'look/../screen.js' } }), 'bad-manifest'],
+    script: [painted('script', { stage: { ...stage, scripts: ['rules.mjs'] } }), 'bad-manifest'],
+    screen: [painted('screen', { stage: { ...stage, scripts: ['screen.js'] } }), 'bad-manifest'],
+    missing: [painted('missing', {}, { 'look/sky.js': null }), 'missing-file'],
+    reaches: [painted('reaches', {}, { 'look/sky.js': "import '../screen.js'\n" }), 'bad-painter'],
+    net: [painted('net', {}, { 'look/sky.js': "import 'https://example.test/x.js'\n" }), 'bad-painter'],
+    still: [painted('still', { stage: { ...stage, still: ['look/title.jpg'] } }, { 'look/title.jpg': 'a picture' })],
+    'no-still': [painted('no-still', { stage: { ...stage, still: ['look/title.jpg'] } }), 'missing-file'],
+    'big-still': [painted('big-still', { stage: { ...stage, still: ['look/title.jpg'] } }, { 'look/title.jpg': 'x'.repeat(MAX_STILL_BYTES + 1) }), 'too-big'],
+    'bad-still': [painted('bad-still', { stage: { ...stage, still: ['look/../icon.svg'] } }), 'bad-manifest'],
+    heavy: [painted('heavy', {}, { 'look/sky.js': `//${'x'.repeat(MAX_PAINTER_BYTES)}` }), 'too-big'],
+  }
+  const { modules, rejected } = await loadModules([folder(t, Object.fromEntries(Object.entries(games).map(([id, [files]]) => [id, files])))])
+  assert.deepEqual(Object.fromEntries(rejected.map(({ id, code }) => [id, code])), Object.fromEntries(Object.entries(games).filter(([, [, code]]) => code).map(([id, [, code]]) => [id, code])))
+  const { good, plain, still } = Object.fromEntries(modules.map(module => [module.manifest.id, module]))
+  assert.deepEqual([...good.files.stage.keys()].sort(), ['look/painter.js', 'look/sea.js', 'look/sky.js', 'world.js'])
+  assert.equal(plain.files.stage, undefined)
+  for (const { files } of [good, plain]) for (const path of [...files.tv.keys(), ...files.phone.keys()]) assert.doesNotMatch(path, /look/)
+  assert.deepEqual([...still.files.tv.keys(), ...still.files.phone.keys()].filter(path => /look/.test(path)), ['/games/still/look/title.jpg']) // For the TV alone.
+  assert.equal(still.files.tv.get('/games/still/look/title.jpg').type, 'image/jpeg')
 })
 
 test('a body game is served with the shared parts, under its own name, and has to say the same everywhere', async t => {

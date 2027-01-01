@@ -1,4 +1,4 @@
-import { box, button, initial, listCard, listRow, node } from './parts.js'
+import { box, button, initial, listCard, listRow, node, switchRow } from './parts.js'
 import { can } from './rights.js'
 
 // The people of the house: who's in tonight, over the games on Play, and the sheets where somebody is written down,
@@ -6,6 +6,7 @@ import { can } from './rights.js'
 // nothing of this shows.
 //
 //   place            goes above the games
+//   isIn(player)     whether that player of the room is one of those who play here, by name and animal
 //   refresh(), stop()
 
 const PEOPLE_POLL_MS = 3_000
@@ -14,7 +15,7 @@ const PEOPLE_MOST = 12
 const PEOPLE_SEATS = 8
 const PEOPLE_SURE_MS = 4_000
 
-export function housePeople({ api, awake, viewer, openModal, closeModal, onAccessLost, toast }) {
+export function housePeople({ api, awake, viewer, openModal, closeModal, onAccessLost, toast, onChange }) {
   const place = node('section', '', 'games-people')
   place.hidden = true
   place.setAttribute('aria-label', 'Who’s playing?')
@@ -36,7 +37,11 @@ export function housePeople({ api, awake, viewer, openModal, closeModal, onAcces
   let timer = null
   let looking = false
   let stopped = false
-  let turn = 0 // An answer from before a tap says nothing any more.
+  let turn = 0 // What was asked before or during a change says nothing any more.
+  let sends = 0
+  let clock = 0
+  const made = new Map() // What a change that went through has made true, by person: { isIn, at }.
+  const going = new Set() // People whose change is on its way.
   let sheet = null
   const tapped = new Map() // What was tapped and nobody has answered yet, by person.
   const nodes = new Map()
@@ -45,6 +50,13 @@ export function housePeople({ api, awake, viewer, openModal, closeModal, onAcces
     people = answer
     failed = false
     draw()
+  }
+
+  // Two changes on their way can reach the games the other way round, or be answered so. Then an answer may not know of the
+  // other one: what has gone through since it was asked for (`at`) is put into it.
+  function withMade(all, at) {
+    const now = person => { const one = made.get(person); return one && one.at > at ? one.isIn : null }
+    return { ...all, people: all.people.map(one => ({ ...one, in: now(one.person) ?? one.in })), guests: all.guests.filter(person => now(person) !== false) }
   }
 
   async function look() {
@@ -74,16 +86,23 @@ export function housePeople({ api, awake, viewer, openModal, closeModal, onAcces
   // True when it went through. `says` is where a sheet puts why not. Without one it's the toast.
   async function send(what, body, says = null) {
     turn += 1
-    const mine = turn
+    sends += 1
+    const mine = sends
+    const at = ++clock
     const tap = tapped.get(body.person)
     try {
       const answer = await api('/api/games/people/' + what, body)
       if (stopped) return true
+      turn += 1
+      if (what === 'in' || what === 'out') made.set(body.person, { isIn: what === 'in', at: ++clock })
+      const isLast = mine === sends
       settle(body.person, tap)
-      if (mine === turn) hear(answer)
+      hear(withMade(isLast || !people ? answer : people, at))
+      if (!isLast) void look() // And then what's true, from the house itself.
       return true
     } catch (error) {
       if (stopped) return false
+      turn += 1
       settle(body.person, tap)
       draw()
       if (error.message === 'access-denied') await onAccessLost()
@@ -113,7 +132,15 @@ export function housePeople({ api, awake, viewer, openModal, closeModal, onAcces
     const wanted = !(tapped.get(person)?.wanted ?? isIn)
     tapped.set(person, { wanted })
     draw()
-    void send(wanted ? 'in' : 'out', { person })
+    void follow(person)
+  }
+
+  // One after the other: an Out on its way is answered before the In after it goes out, so the last tap is what counts.
+  async function follow(person) {
+    if (going.has(person)) return
+    going.add(person)
+    while (!stopped && tapped.has(person)) await send(tapped.get(person).wanted ? 'in' : 'out', { person })
+    going.delete(person)
   }
 
   function chipOf(key, name, onTap) {
@@ -126,6 +153,11 @@ export function housePeople({ api, awake, viewer, openModal, closeModal, onAcces
   }
 
   function draw() {
+    drawChips()
+    onChange()
+  }
+
+  function drawChips() {
     place.hidden = !people || people.off
     if (place.hidden) return
     const house = [...people.people].sort((a, b) => Number(b.last) - Number(a.last))
@@ -183,9 +215,23 @@ export function housePeople({ api, awake, viewer, openModal, closeModal, onAcces
       row.dataset.control = 'change:' + one.person
       return row
     })
-    const content = box(top, listCard(...rows), node('p', 'The names stay at home. Family off island never sees them.', 'details'))
+    const medals = medalsRow()
+    const content = box(top, listCard(...rows), ...(medals ? [listCard(medals)] : []), node('p', 'The names stay at home. Family off island never sees them.', 'details'))
     content.classList.add('people-sheet')
     open(opener, content, () => top.focus({ preventScroll: true }))
+  }
+
+  // Whether the TV counts who has won tonight. Nothing of it with a game server that doesn't.
+  function medalsRow() {
+    if (typeof people.medals !== 'boolean') return null
+    const row = switchRow({ title: 'Medals for tonight', details: 'The TV shows who has won how many games.', onSwitch: async on => {
+      row.update(people.medals, true)
+      await send('medals', { on })
+      row.update(people.medals)
+    } })
+    row.element.dataset.control = 'people-medals'
+    row.update(people.medals)
+    return row.element
   }
 
   // Somebody new, or `one` of the list.
@@ -252,6 +298,7 @@ export function housePeople({ api, awake, viewer, openModal, closeModal, onAcces
   void look()
   return {
     place,
+    isIn: ({ name, avatar }) => Boolean(name) && !place.hidden && people.people.some(one => one.in && one.name === name && one.avatar === avatar),
     refresh: () => void look(),
     stop() {
       stopped = true

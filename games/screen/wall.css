@@ -1,0 +1,693 @@
+/* The games to choose from, and the way in while nobody is, in the warm look (warm.css). 720p px; exactly 1.5x at 1080p. */
+.tv-lobby-layout,
+.tv-join-layout {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 1280px;
+  height: 720px;
+  padding: 36px 64px;
+}
+
+/* --- On the left: how to get in, and who is --- */
+.tv-lobby-layout {
+  display: flex;
+  align-items: stretch;
+}
+
+.tv-lobby-left {
+  width: 304px;
+  flex: 0 0 304px;
+  margin-right: 16px;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.tv-lobby-left .qr-panel.qr-panel-compact {
+  margin-bottom: 10px;
+  padding: 8px;
+  border: 4px solid #46313d;
+  border-radius: 20px;
+  background: #fff2d1;
+  box-shadow: none;
+}
+
+.tv-lobby-left .qr-frame-lg {
+  width: 170px;
+  height: 170px;
+  flex: 0 0 170px;
+  margin-right: 8px;
+  padding: 2px;
+  border-radius: 8px;
+  box-shadow: none;
+}
+
+.tv-lobby-left .qr-invite {
+  color: #46313d;
+  font-weight: 700;
+  line-height: 1.04;
+}
+
+.tv-lobby-left .room-code-lg {
+  margin-top: 8px;
+  color: #a33f2c;
+  font-size: 29px;
+  letter-spacing: 0.03em;
+}
+
+.tv-lobby-left .room-address {
+  color: #46313d;
+  line-height: 1.06;
+}
+
+.tv-lobby-roster {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 8px 8px 8px 12px;
+  border-radius: 20px;
+  background: rgba(47, 36, 56, 0.78);
+  overflow: hidden;
+}
+
+.tv-roster-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  margin-bottom: 3px;
+}
+
+.tv-roster-title,
+.tv-roster-count {
+  margin: 0;
+  font-size: 24px;
+  font-weight: 700;
+  line-height: 1.1;
+}
+
+.tv-roster-title {
+  font-family: Fraunces, Georgia, "Times New Roman", serif;
+  font-weight: 900;
+}
+
+.tv-roster-count {
+  color: #ffd68e;
+  font-variant-numeric: tabular-nums;
+}
+
+.tv-roster-empty {
+  margin: 8px 0 0 0;
+  font-size: 24px;
+  font-weight: 500;
+  line-height: 1.3;
+}
+
+.tv-chooser-banner {
+  display: flex;
+  align-items: center;
+  margin-bottom: 4px;
+}
+
+.tv-chooser-crown {
+  width: 26px;
+  height: 20px;
+  flex: 0 0 26px;
+  margin-right: 8px;
+  display: block;
+}
+
+.tv-chooser-crown svg,
+.tv-roster-crown svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.tv-chooser-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  color: #ffd68e;
+  font-size: 24px;
+  font-weight: 700;
+  line-height: 1.12;
+  white-space: pre;
+}
+
+.tv-chooser-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tv-roster-chip {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  margin: 2px 0;
+  padding: 3px 0;
+}
+
+.tv-roster-chip.is-away {
+  opacity: 0.5;
+}
+
+.tv-roster-color {
+  width: 8px;
+  height: 28px;
+  flex: 0 0 8px;
+  margin-right: 6px;
+  border-radius: 4px;
+}
+
+.tv-roster-avatar {
+  width: 32px;
+  height: 32px;
+  flex: 0 0 32px;
+  margin-right: 6px;
+  display: block;
+}
+
+.tv-roster-meta {
+  flex: 1;
+  min-width: 0;
+}
+
+.tv-roster-name-row {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.tv-roster-crown {
+  width: 24px;
+  height: 19px;
+  flex: 0 0 24px;
+  margin-right: 6px;
+  display: block;
+}
+
+.tv-roster-crown[hidden] {
+  display: none;
+}
+
+.tv-roster-name {
+  flex: 1;
+  min-width: 0;
+  font-size: 24px;
+  font-weight: 700;
+  line-height: 1.12;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tv-roster-away {
+  flex: 0 0 auto;
+  margin-left: 6px;
+  color: #ffd68e;
+  font-size: 24px;
+  font-weight: 700;
+  line-height: 1.05;
+}
+
+.tv-lobby-left .tv-photos-btn {
+  margin: 10px 0 0 0;
+  padding: 11px 10px;
+}
+
+/* Five to seven people and the code beside them: the crown on a name says who chooses, and with six the address
+ * makes room. */
+.tv-lobby-layout.is-many .tv-chooser-banner,
+.tv-lobby-layout.is-crowded .room-address {
+  display: none;
+}
+
+.tv-lobby-layout.is-many .tv-roster-chip {
+  margin: 0;
+  padding: 1px 0;
+}
+
+/* Over a game that's on: which one waits, where the way to the photos is otherwise. */
+.stage[data-screen="choosing"] .tv-lobby-left {
+  padding-bottom: 64px;
+}
+
+.stage[data-warm][data-screen="choosing"] .round-pill {
+  visibility: visible;
+  position: absolute;
+  left: 0;
+  bottom: -83.5vh;
+  width: 23.7vw;
+  margin: 0;
+  padding: 0;
+  border: none;
+  background: none;
+  color: #ffd68e;
+  line-height: 1.1;
+  text-align: center;
+}
+
+/* --- On the right: the filters, the wall of pictures, and what the one with the ring is about --- */
+.tv-wall-col {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+/* The way out is at the right of this row. With larger letters it goes along with the ring, which needs the room around it. */
+.tv-wall-filters {
+  position: relative;
+  display: flex;
+  flex-shrink: 0;
+  max-width: 660px;
+  margin: -12px 0 -2px -12px;
+  padding: 12px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+
+.tv-wall-filters::-webkit-scrollbar {
+  display: none;
+}
+
+.tv-wall-filter {
+  flex: none;
+  min-height: 46px;
+  margin-right: 10px;
+  padding: 4px 20px;
+  border: 3px solid rgba(255, 242, 209, 0.55);
+  border-radius: 23px;
+  background: rgba(47, 36, 56, 0.72);
+  color: #fff2d1;
+  font: inherit;
+  font-size: 24px;
+  font-weight: 700;
+  line-height: 1.2;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.tv-wall-filter[hidden] {
+  display: none;
+}
+
+.tv-wall-filter:last-child {
+  margin-right: 0;
+}
+
+.tv-wall-filter[aria-pressed="true"] {
+  border-color: #46313d;
+  background: #ffd68e;
+  color: #46313d;
+}
+
+.tv-wall-filter:focus,
+.tv-wall-tile:focus {
+  outline: none;
+}
+
+.tv-wall-filter.is-focused,
+.tv-wall-tile.is-focused {
+  box-shadow: 0 0 0 3px #46313d, 0 0 0 9px #ffffff;
+}
+
+.tv-uses-icon {
+  display: block;
+  flex-shrink: 0;
+  width: 26px;
+  height: 26px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.tv-wall-window {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.tv-wall-groups {
+  flex: 1;
+  min-height: 0;
+  margin: 0 -10px;
+  padding: 0 10px;
+}
+
+/* More than two lines of games: the wall moves under the remote, or a mouse wheel. The room around the tiles is for the
+ * ring, which would be cut off at the edge. */
+.tv-wall-groups.is-many {
+  position: relative;
+  overflow-x: hidden;
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+
+.tv-wall-groups.is-many::-webkit-scrollbar {
+  display: none;
+}
+
+.tv-wall-group {
+  padding-bottom: 14px;
+}
+
+.tv-wall-group-label {
+  display: flex;
+  align-items: center;
+  padding-bottom: 9px;
+  font-family: Fraunces, Georgia, "Times New Roman", serif;
+  font-size: 26px;
+  font-weight: 900;
+  line-height: 1.05;
+  text-shadow: 0 2px 0 rgba(47, 36, 56, 0.75);
+}
+
+.tv-wall-group-label .tv-uses-icon {
+  margin-right: 8px;
+}
+
+.tv-wall-row {
+  display: flex;
+  align-items: stretch;
+}
+
+.tv-wall-row + .tv-wall-row {
+  margin-top: 14px;
+}
+
+/* A picture on paper. */
+.tv-wall-tile {
+  position: relative;
+  flex: none;
+  width: calc(25% - 10.5px);
+  margin-right: 14px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 6px 4px 7px;
+  border: 4px solid #46313d;
+  border-radius: 20px;
+  background: #fff2d1;
+  color: #46313d;
+  font: inherit;
+  text-align: center;
+  cursor: pointer;
+}
+
+.tv-wall-tile:last-child {
+  margin-right: 0;
+}
+
+.tv-wall-tile.is-chosen {
+  background: #ffd68e;
+}
+
+.tv-wall-tile.is-unavailable {
+  background: #c9b3ad;
+}
+
+.tv-wall-tile.is-pending {
+  background: #ffc14f;
+}
+
+.tv-wall-tile.is-focused {
+  z-index: 3;
+}
+
+.tv-wall-icon-box {
+  flex: none;
+  height: 104px;
+  margin-bottom: 4px;
+}
+
+.wall-icon-host,
+.tv-wall-icon {
+  display: block;
+  width: 104px;
+  height: 104px;
+  object-fit: contain;
+}
+
+.tv-wall-tile.is-unavailable .tv-wall-icon-box {
+  opacity: 0.55;
+}
+
+.tv-wall-tile > .tv-uses-icon {
+  position: absolute;
+  top: 7px;
+  left: 8px;
+}
+
+.tv-wall-chosen-badge {
+  position: absolute;
+  top: 7px;
+  right: 7px;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  background: #46313d;
+  color: #fff2d1;
+  font-size: 24px;
+  font-weight: 900;
+  line-height: 34px;
+  text-align: center;
+}
+
+.tv-wall-chosen-badge[hidden],
+.tv-wall-reason[hidden] {
+  display: none;
+}
+
+.tv-wall-text {
+  flex: 1;
+  width: 100%;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.tv-wall-title {
+  width: 100%;
+  font-size: 24px;
+  font-weight: 700;
+  line-height: 1.08;
+  overflow-wrap: break-word;
+}
+
+/* How many play. */
+.tv-wall-count,
+.tv-wall-reason {
+  color: #6b4b57;
+  font-size: 24px;
+  font-weight: 500;
+  line-height: 1.16;
+  white-space: nowrap;
+}
+
+/* Between two tiles, where it covers no word. */
+.tv-wall-more {
+  position: absolute;
+  left: 50%;
+  bottom: -5px;
+  width: 44px;
+  height: 44px;
+  margin-left: -22px;
+  border-radius: 50%;
+  background: #46313d;
+  box-shadow: 0 0 0 3px #fff2d1;
+  font-size: 30px;
+  line-height: 46px;
+  text-align: center;
+  pointer-events: none;
+}
+
+.tv-wall-more[hidden] {
+  display: none;
+}
+
+/* Under the wall: what one does in the game with the ring, and what OK does. */
+.tv-action-bar {
+  flex-shrink: 0;
+  margin-top: 8px;
+  padding: 8px 8px 8px 18px;
+  border-radius: 20px;
+  background: rgba(47, 36, 56, 0.86);
+}
+
+.tv-action-head {
+  display: flex;
+  align-items: baseline;
+  min-height: 30px;
+  font-size: 24px;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+.tv-action-title {
+  flex: none;
+  margin-right: 14px;
+  color: #ffd68e;
+  font-weight: 700;
+}
+
+.tv-action-goal {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tv-action-foot {
+  display: flex;
+  align-items: center;
+  height: 60px;
+}
+
+.tv-action-info {
+  flex: 1;
+  min-width: 0;
+  margin-right: 10px;
+}
+
+.tv-action-reason,
+.tv-action-notice {
+  font-size: 24px;
+  font-weight: 500;
+  line-height: 1.12;
+}
+
+.tv-action-reason.is-flash,
+.tv-action-notice {
+  color: #ffd68e;
+  font-weight: 700;
+}
+
+.tv-action-btns {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+/* --- Nobody is in yet: joining is the whole screen --- */
+.tv-join-layout {
+  display: flex;
+  flex-direction: column;
+}
+
+.tv-join-main {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+}
+
+.tv-join-qr {
+  width: 404px;
+  height: 404px;
+  flex: 0 0 404px;
+  margin: 0 44px 0 8px;
+  padding: 10px;
+  border: 6px solid #46313d;
+  border-radius: 28px;
+  background: #ffffff;
+  transform: rotate(-2deg);
+  box-shadow: 0 10px 0 rgba(38, 26, 45, 0.38);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.tv-join-copy {
+  flex: 1;
+  min-width: 0;
+}
+
+.tv-join-title {
+  font-size: 60px;
+}
+
+.tv-join-away {
+  margin: 14px 0 0 0;
+  font-size: 28px;
+  font-weight: 700;
+  line-height: 1.2;
+}
+
+.tv-join-other {
+  margin-top: 26px;
+}
+
+.tv-join-ask,
+.tv-join-address,
+.tv-join-letters {
+  margin: 0;
+  font-size: 26px;
+  font-weight: 500;
+  line-height: 1.25;
+}
+
+.tv-join-address {
+  font-size: 34px;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.tv-join-letters {
+  display: flex;
+  align-items: center;
+}
+
+.tv-join-code {
+  margin-left: 16px;
+  color: #ffd68e;
+  font-size: 56px;
+  font-weight: 700;
+  line-height: 1.1;
+  letter-spacing: 0.16em;
+}
+
+/* The games as a taste, on one strip of paper. */
+.tv-join-games {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: 10px 0 16px 0;
+  padding: 7px 18px;
+  border: 4px solid #46313d;
+  border-radius: 20px;
+  background: #fff2d1;
+}
+
+.tv-join-games .wall-icon-host,
+.tv-join-games .tv-wall-icon {
+  width: 52px;
+  height: 52px;
+  flex: 0 0 auto;
+}
+
+.tv-join-foot {
+  display: flex;
+}
+
+.tv-join-foot .tv-photos-btn {
+  padding: 12px 26px;
+}
+
+@media (min-width: 1600px) {
+  .tv-lobby-layout,
+  .tv-join-layout {
+    zoom: 1.5;
+  }
+}

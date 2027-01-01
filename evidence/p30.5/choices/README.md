@@ -2,14 +2,16 @@
 
 Four films of 34 s with the same pictures and the same effects. Only the music differs. Please choose by ear.
 
+The films (`.mp4`) are too big for main. They are in the same folder at commit `5f1c90e`, on the branch `feature/p30.5-sound-films`.
+
 **Nobody has heard these yet.** The tracks were found and cut by measurement: beats, keys, loudness, spectrograms, and two models that describe recordings. What is said here about character is a description to check, not a verdict. The game still plays A. Nothing in it was changed.
 
 | Film | Direction | Music |
 | --- | --- | --- |
-| [`A.mp4`](A.mp4) | What the game plays now, for comparison | The second version of our own tune |
-| [`B.mp4`](B.mp4) | Warm and groovy: drums, bass, guitar, saxophone and brass | "Groovy Dadness", John Bartmann |
-| [`C.mp4`](C.mp4) | Big adventure: a real symphony orchestra | Mendelssohn, *Italian* and *Scottish* Symphonies, Musopen Symphony |
-| [`D.mp4`](D.mp4) | Playful and modern: whistling over a beatbox | "Beatboxin' Whistlin' And Clickin'", John Bartmann |
+| `A.mp4` | What the game plays now, for comparison | The second version of our own tune |
+| `B.mp4` | Warm and groovy: drums, bass, guitar, saxophone and brass | "Groovy Dadness", John Bartmann |
+| `C.mp4` | Big adventure: a real symphony orchestra | Mendelssohn, *Italian* and *Scottish* Symphonies, Musopen Symphony |
+| `D.mp4` | Playful and modern: whistling over a beatbox | "Beatboxin' Whistlin' And Clickin'", John Bartmann |
 
 Each film: title 0–4 s, pier 4–12, storm 12–20, tower 20–26, and the ending from 26.
 

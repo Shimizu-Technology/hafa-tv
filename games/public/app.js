@@ -26,7 +26,8 @@
   const SAFE_ART_RE = /^\/art\/[a-z0-9-]+\.svg$/
   const SVG_NS = 'http://www.w3.org/2000/svg'
 
-  // The list in two parts. Each game says which it's in, on its card too.
+  // The same list as on the TV (screen/screen.js): what this house plays, and then the two parts. Each card says which of
+  // the two it's from.
   const GAME_USES = Object.freeze({
     camera: Object.freeze({ heading: 'Move: uses the camera', spoken: 'uses the camera' }),
     phones: Object.freeze({ heading: 'Phones: no camera', spoken: 'played on phones' }),
@@ -35,9 +36,7 @@
     Object.freeze({ id: 'all', label: 'All', has: () => true }),
     Object.freeze({ id: 'camera', label: 'Camera', has: game => game.uses === 'camera' }),
     Object.freeze({ id: 'phones', label: 'Phones', has: game => game.uses === 'phones' }),
-    Object.freeze({ id: 'alone', label: 'Just me', has: game => game.alone }),
-    Object.freeze({ id: 'little', label: 'Little kids', has: game => game.group === 'little' }),
-    Object.freeze({ id: 'grown', label: 'Teens and adults', has: game => game.group === 'grown' }),
+    Object.freeze({ id: 'little', label: 'Kids', has: game => game.group === 'little' }),
   ])
 
   const PLAYER_COLORS = Object.freeze([
@@ -150,9 +149,10 @@
   }
 
   // The server sends the games in the order of the shelf.
-  const sectionsOf = games => Object.entries(GAME_USES)
-    .map(([uses, { heading }]) => ({ uses, heading, games: games.filter(game => game.uses === uses) }))
-    .filter(section => section.games.length > 0)
+  const sectionsOf = games => [
+    { uses: 'again', heading: 'Again?', games: games.filter(({ again }) => again) },
+    ...Object.entries(GAME_USES).map(([uses, { heading }]) => ({ uses, heading, games: games.filter(game => !game.again && game.uses === uses) })),
+  ].filter(section => section.games.length > 0)
 
   // A filter without a game isn't offered. Where the chosen one has none any more, all games are there.
   function filtersOf(games, wanted) {
@@ -3110,14 +3110,13 @@
     if (wall.lastGamesSig !== gamesSig) {
       wall.lastGamesSig = gamesSig
       clearNode(wall.wallGroups)
-      wall.wallGroups.className = 'phone-wall-groups' + (setup.games.length > 12 ? ' is-many' : '')
       wall.tileNodes = {}
       wall.sectionNodes = []
       for (const part of sections) {
         const sec = el('section', 'phone-wall-group')
         sec.setAttribute('data-uses', part.uses)
         const heading = el('h2', 'phone-wall-group-label')
-        heading.append(makeUsesSvg(part.uses, 'uses-icon'), el('span', '', part.heading))
+        heading.append(...(part.uses === 'again' ? [] : [makeUsesSvg(part.uses, 'uses-icon')]), el('span', '', part.heading))
         sec.appendChild(heading)
         const grid = el('div', 'phone-wall-grid')
         for (const gm of part.games) {
@@ -3132,9 +3131,10 @@
           iconWrap.appendChild(badge)
           tile.appendChild(iconWrap)
           const titleEl = el('span', 'phone-wall-title', gm.title)
+          const goalEl = el('span', 'phone-wall-goal', gm.goal || '')
           const playsEl = el('span', 'phone-wall-plays', '')
           const reasonEl = el('span', 'phone-wall-reason', '')
-          tile.append(titleEl, playsEl, reasonEl, makeUsesSvg(gm.uses, 'uses-icon phone-wall-uses'))
+          tile.append(titleEl, goalEl, playsEl, reasonEl, makeUsesSvg(gm.uses, 'uses-icon phone-wall-uses'))
 
           tile.addEventListener('click', () => {
             const game = readSetup(state.view).games.find(one => one.id === gm.id)
@@ -3180,7 +3180,7 @@
       const missing = gm.why === 'photos' || gm.why === 'words' ? reason : ''
       if (ref.reasonEl.textContent !== missing) ref.reasonEl.textContent = missing
       ref.reasonEl.hidden = !missing
-      ref.btn.setAttribute('aria-label', [gm.title, isChosen && 'chosen', GAME_USES[gm.uses].spoken, gm.plays, reason].filter(Boolean).join(', '))
+      ref.btn.setAttribute('aria-label', [gm.title, isChosen && 'chosen', gm.goal, GAME_USES[gm.uses].spoken, gm.plays, reason].filter(Boolean).join(', '))
     }
 
     // Settings (at most 3 rows; the button is hidden when there are none)

@@ -8,9 +8,12 @@
 // A seat in `players` and `noPhone` is the same thing and keeps its id, colour and points when its phone comes or goes.
 // In front of the camera everybody counts (everyone()).
 //
+// A place like h1 or g0 is somebody else's as soon as it's free. So each seat also says `who`: the same for somebody of the
+// house as long as they're on the list, whatever they're called, and a new one for every guest. `known` keeps them by place.
+//
 // `people` is the list of the house (people.mjs), which the server tells the room. Pure, like room.mjs.
 
-import { GUESTS } from './people.mjs'
+import { GUESTS, PEOPLE } from './people.mjs'
 import { shownOptions } from './settings.mjs'
 import { howToPictures } from './shelf.mjs'
 import { firstTime } from './turns.mjs'
@@ -107,8 +110,10 @@ export function comeIn(state, place) {
   const others = state.people.map(({ avatar }) => avatar)
   const anyFree = state.avatars.find(avatar => isFree(avatar) && !others.includes(avatar)) ?? state.avatars.find(isFree)
   const seq = state.nextPlayerSeq
+  const id = `p${seq}` // No seat ever has it again, so the first one somebody has says who they are.
+  const who = (known && state.known[place]) ?? id
   const seat = {
-    id: `p${seq}`, person: place, ...NO_PHONE,
+    id, person: place, who, ...NO_PHONE,
     avatar: known && isFree(known.avatar) ? known.avatar : anyFree,
     colorSlot: freeSlot(state, known?.colorSlot),
     name: known?.name ?? null,
@@ -116,7 +121,7 @@ export function comeIn(state, place) {
     score: 0,
     joinedOrder: seq,
   }
-  return done(state, { ...state, noPhone: [...state.noPhone, seat], nextPlayerSeq: seq + 1 }, { came: seat })
+  return done(state, { ...state, noPhone: [...state.noPhone, seat], nextPlayerSeq: seq + 1, ...(known ? { known: { ...state.known, [place]: who } } : {}) }, { came: seat })
 }
 
 export function guestIn(state) {
@@ -177,7 +182,8 @@ export function phoneIs(state, phone, place) {
 
 // The list of the house changed: whoever is in hears their new name, and who isn't on it any more is out.
 export function tellPeople(before, people) {
-  let state = { ...before, people }
+  const isListed = ([place]) => people.some(({ person }) => person === place)
+  let state = { ...before, people, known: Object.fromEntries(Object.entries(before.known).filter(isListed)) }
   const went = []
   for (const seat of everyone(before)) {
     if (!seat.person || GUESTS.includes(seat.person)) continue
@@ -248,6 +254,21 @@ export function beforeOf(state, icon) {
     },
   }
 }
+
+// ---- Tonight's medals
+
+// Who of the house has won the game that's just over. It takes two with a place, and somebody who did better than another.
+export function winnersOf(standings, seats) {
+  const placed = standings.filter(({ place }) => place)
+  const first = placed.filter(({ place, score }) => place === 1 && score > 0)
+  if (first.length === 0 || first.length === placed.length) return []
+  return first.map(({ id }) => seats.find(seat => seat.id === id)?.person).filter(person => PEOPLE.includes(person))
+}
+
+// For the TV's results: whoever has won tonight, most of all first. Nobody is last in it, because nobody without one is there.
+export const medalsOf = ({ people, medals }) => people.filter(({ person }) => medals?.[person] > 0)
+  .map(({ person, name, avatar, colorSlot }) => ({ person, name, avatar, colorSlot, won: medals[person] }))
+  .sort((a, b) => b.won - a.won)
 
 // The people of the house for every screen in it, and which of them played last time. Only with somebody on the list, or
 // a guest who's in: a house that never used it sees nothing new.

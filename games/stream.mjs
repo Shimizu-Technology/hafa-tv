@@ -14,11 +14,11 @@ import { everyone, phoneWith, phonesOf, whoIsIn } from './who.mjs'
 export const STREAM_HIGH_WATER_BYTES = 256 * 1024
 // `more` of an input is at most this long, except from the camera of a body game: http.mjs has the limit for that one.
 const MAX_MORE = 40
-// The results hold the menu, the options, everyone twice and their notes: up to 10 KiB with 14 games, on the
+// The results hold the menu, the options, everyone twice and their notes: up to 12 KiB with 32 games, on the
 // TV and on the crown player's phone. The TV takes drawings of 80 KB on the same stream, and the cut-off for
 // what a page hasn't read yet is far above this.
-export const MAX_TV_VIEW_BYTES = 12 * 1024
-export const MAX_PHONE_VIEW_BYTES = 12 * 1024
+export const MAX_TV_VIEW_BYTES = 16 * 1024
+export const MAX_PHONE_VIEW_BYTES = 16 * 1024
 export const BEAT_INTERVAL_MS = 3_000
 export const HERE_TIMEOUT_MS = 6_000
 export const JOIN_STREAM_TIMEOUT_MS = 10_000
@@ -79,6 +79,7 @@ export function createRoomHub({
   houseCamera = null, // house-camera.mjs, on a server that has the camera's page.
   cameraQr = () => null, // The picture of the address that adds a camera, from its code.
   cameraVersion = '',
+  show = null, // show.mjs, on a server that can draw a game for the TV's video.
   people = null, // The people of the house: people.mjs.
 } = {}) {
   let room = initialRoom
@@ -127,6 +128,7 @@ export function createRoomHub({
       here: () => far?.watching() ?? false,
       send: (event, json) => far.picture(event, json),
     },
+    ...(show && { show: { here: show.watching, send: show.picture } }),
     // Only to that player's own phone, and never on top of something it hasn't read yet: then the next one is newer.
     phones: {
       send(id, json) {
@@ -148,6 +150,8 @@ export function createRoomHub({
       return dispatch(command)
     },
   })
+  show?.onWatcher(() => live.newPainter())
+  show?.onTv?.(said => live.video(said))
 
   // The camera's picture for the TV. In a live round its number goes out together with the next frame, so it never
   // holds one up. Without a round it goes by itself, and a TV that's behind hears of a later one.
@@ -338,6 +342,11 @@ export function createRoomHub({
     const who = events.filter(ev => ev.type === 'who-changed')
     if (people && who.length > 0 && state.status !== 'closed') people.sat(whoIsIn(state), who.some(({ played }) => played))
 
+    for (const event of events) {
+      if (people && event.type === 'won') people.won(event.people)
+      if (people && event.type === 'game-began') people.plays(event.game)
+    }
+
     // 1. Forward drawing events only to the screen (never phones).
     if (screenStream) {
       for (const ev of events) {
@@ -351,9 +360,10 @@ export function createRoomHub({
     }
 
     // 2. Send updated views to all active streams whose view changed.
-    if (screenStream) {
+    if (screenStream || show) {
       const tvView = room ? screenView(time) : { viewer: 'tv', status: 'closed', reason: state.closeReason }
-      sendStateToScreen(screenStream, tvView, state.status === 'closed')
+      show?.published(state, tvView)
+      if (screenStream) sendStateToScreen(screenStream, tvView, state.status === 'closed')
     }
 
     for (const [tokenHash, stream] of [...playerStreams.entries()]) {
@@ -593,8 +603,7 @@ export function createRoomHub({
     return room.view({ role: 'player', tokenHash }, time)
   }
 
-  function dispatch(command) {
-    const time = now()
+  function dispatch(command, time = now()) {
     processOverdue(time)
     if (!room || room.getState().status === 'closed') {
       schedule()
@@ -1128,6 +1137,14 @@ export function createRoomHub({
   // open they come in there, and otherwise they're in for the next one.
 
   const isOpen = () => room !== null && room.getState().status !== 'closed'
+  // A game that's over by now gives its medal first. What the room hears after this is about the same moment, so it's told
+  // with the same time: one that ends in between gives its medal after that, and not into a list from before it.
+  function catchUp() {
+    const time = now()
+    processOverdue(time)
+    schedule()
+    return time
+  }
   const ofPeople = people && {
     state() {
       const state = isOpen() ? room.getState() : null
@@ -1136,11 +1153,19 @@ export function createRoomHub({
       return {
         people: people.list().map(one => ({ ...one, in: places.includes(one.person), last: last.includes(one.person) })),
         guests: places.filter(place => GUESTS.includes(place)),
+        medals: people.medals() !== null,
       }
     },
+    countMedals(on) {
+      const time = catchUp()
+      const result = people.countMedals(on)
+      if (result.ok && isOpen()) dispatch({ type: 'people', people: people.list(), medals: people.medals() }, time)
+      return result.ok ? { ok: true, status: 200, reply: {} } : refusedChange(result.code)
+    },
     edit(what, { person, ...rest }) {
+      const time = catchUp()
       const result = what === 'add' ? people.add(rest) : what === 'change' ? people.change(person, rest) : people.remove(person)
-      if (result.ok && isOpen()) dispatch({ type: 'people', people: people.list() })
+      if (result.ok && isOpen()) dispatch({ type: 'people', people: people.list(), medals: people.medals() }, time)
       // Whoever was just written down is here.
       if (result.ok && what === 'add') ofPeople.come(result.person)
       return result.ok ? { ok: true, status: 200, reply: {} } : refusedChange(result.code)
@@ -1296,6 +1321,7 @@ export function createRoomHub({
     mirrorOff,
     camera: houseCamera ? ofCamera : null,
     people: ofPeople,
+    played: () => people?.played() ?? null,
     editPeople,
     playerCommand,
     wave,

@@ -36,14 +36,14 @@ export async function until(check, what, timeoutMs = 30_000) { // Only against h
   throw new Error(`Waited for ${what}`)
 }
 
-// Host and origin are the made-up name, and the connection goes to this machine.
+// Host and origin are the made-up name, and the connection goes to this machine, `at` one of its addresses.
 // `raw` is a body as it is, in place of JSON.
-export function call(origin, path, { method = 'POST', body, raw, headers = {}, agent } = {}) {
+export function call(origin, path, { method = 'POST', body, raw, headers = {}, agent, at = '127.0.0.1' } = {}) {
   const bytes = raw ?? (body === undefined ? undefined : Buffer.from(JSON.stringify(body)))
   const { host, port } = new URL(origin)
   return new Promise((resolve, reject) => {
     const req = request({
-      host: '127.0.0.1', port, path, method, agent, rejectUnauthorized: false,
+      host: at, port, path, method, agent, rejectUnauthorized: false,
       headers: { Host: host, ...(method === 'POST' ? { Origin: origin } : {}), ...(bytes ? { 'Content-Type': 'application/json', 'Content-Length': bytes.length } : {}), ...headers },
     }, res => {
       if (/event-stream/.test(res.headers['content-type'])) return resolve(res)

@@ -4,12 +4,14 @@ Worked out offline from the game's own rules, `world.js`, `audio.js` and sound f
 
 **The music is still open.** Four short films to choose from by ear: [`choices/`](choices/README.md).
 
+The films, recordings and spectrograms (`.mp4`, `.m4a`, `.png`) named here are too big for main. They are in the same folder at commit `5f1c90e`, on the branch `feature/p30.5-sound-films`.
+
 ## To listen to
 
 | File | What it is |
 | --- | --- |
-| `whole.mp4` | The film of [`../p30.3/whole.mp4`](../p30.3/whole.mp4) with this sound, 68 s. The pictures weren't touched |
-| `lost.mp4` | [`../p30.3/lost.mp4`](../p30.3/lost.mp4) with this sound: the last lantern goes out |
+| `whole.mp4` | The film `whole.mp4` of [`../p30.3`](../p30.3/README.md) with this sound, 68 s. The pictures weren't touched |
+| `lost.mp4` | `lost.mp4` of `../p30.3` with this sound: the last lantern goes out |
 | `title-to-card.m4a` | The same whole run with 9 s of title and the count-in before it, and 16 s of card: 88 s |
 | `lost.m4a` | The lost run from second 50 to 14 s into the card |
 | `title-to-card-spectrum.png`, `lost-spectrum.png` | Their spectrograms. The place names are in the table below; the picture begins 12 s before the run |

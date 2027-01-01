@@ -2,6 +2,7 @@
  *
  *   HafaSound.play('splat')    one of the names in SOUNDS. A panel has it as ctx.sound('splat')
  *   HafaSound.press()          off, and on again: the bar on the TV, or the button on the party page
+ *   HafaSound.hush(yes)        not a sound from now on, whatever anybody presses: a demo on the TV at night. hush(false) ends it
  *   HafaSound.state()          'on', 'off', 'asleep' until someone presses a key, or 'none'
  *
  * A browser only lets a page make sound after someone presses a key. If this one never does, or can't make
@@ -78,6 +79,7 @@
     var noise = null
     var refused = !Context
     var on = true
+    var hushed = false
     var last = {}
     var playing = 0
     var out = null
@@ -143,11 +145,16 @@
       start: start,
       // 'on', 'off', 'asleep' until someone presses a key, or 'none'.
       state: function () {
-        if (refused) return 'none'
+        if (refused || hushed) return 'none'
         if (!on) return 'off'
         return audio && audio.state === 'running' ? 'on' : 'asleep'
       },
+      hush: function (yes) {
+        hushed = yes
+        if (out) out.gain.value = on && !hushed ? 1 : 0
+      },
       press: function () {
+        if (hushed) return
         if (!on || (audio && audio.state === 'running')) on = !on
         if (out) out.gain.value = on ? 1 : 0
         if (on) start()
@@ -155,7 +162,7 @@
       // For a game with music of its own: { audio, out }, and what goes to `out` is under the same switch. null while
       // there's no sound.
       bus: function () {
-        if (refused || !on || !audio || audio.state !== 'running') return null
+        if (refused || hushed || !on || !audio || audio.state !== 'running') return null
         if (!out) {
           out = audio.createGain()
           out.connect(audio.destination)
@@ -164,7 +171,7 @@
       },
       play: function (name) {
         var parts = Object.prototype.hasOwnProperty.call(SOUNDS, name) ? SOUNDS[name] : null
-        if (!parts || !on || refused || !audio || audio.state !== 'running' || playing >= MOST_AT_ONCE) return
+        if (!parts || !on || refused || hushed || !audio || audio.state !== 'running' || playing >= MOST_AT_ONCE) return
         if (now() - (last[name] === undefined ? -1000 : last[name]) < SAME_AGAIN_MS) return
         last[name] = now()
         try {
@@ -224,7 +231,7 @@
     }
   }
 
-  var api = { SOUNDS: SOUNDS, createSound: createSound, play: function () {}, press: function () {}, state: function () { return 'none' }, bus: function () { return null }, show: function () {} }
+  var api = { SOUNDS: SOUNDS, createSound: createSound, play: function () {}, press: function () {}, hush: function () {}, state: function () { return 'none' }, bus: function () { return null }, show: function () {} }
   root.HafaSound = api
   if (typeof module === 'object' && module.exports) module.exports = api
   if (typeof document === 'undefined' || !document.getElementById) return
@@ -242,6 +249,7 @@
   api.state = sound.state
   api.bus = sound.bus
   api.show = label.show
+  api.hush = sound.hush
   var later = null
   // Starting takes a moment.
   function writeSoon() {

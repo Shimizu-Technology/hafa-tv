@@ -20,6 +20,19 @@ const defaults = {
   jump: 'on', steer: 'off', duration: 'live', group: 1, tiles: 1, seconds: 3, walk: 'off', catch: null, gap: 0, pace: 2,
 }
 
+// A demo of a game, in place of any measuring: one part alone, as in [{ "show": "lantern", "seconds": 60 }]. games/demo.mjs plays it.
+// `kill` is the second of the run in which the stage's Chrome is killed.
+const demoFields = {
+  show: id => typeof id === 'string' && /^[a-z][a-z0-9-]{1,19}$/.test(id), seconds: n => int(n, 10, 60), people: oneOf(1, 2),
+  pace: oneOf('easy', 'standard', 'fast'), height: oneOf(1080, 720), kill: n => int(n, 1, 59), sound: oneOf(true, false),
+}
+const demoDefaults = { seconds: 60, people: 1, pace: 'standard', height: 1080, kill: null, sound: false }
+function demoPlan(raw) {
+  const [part] = raw
+  if (raw.length !== 1 || !Object.entries(part).every(([key, value]) => Object.hasOwn(demoFields, key) && demoFields[key](value))) return null
+  return { demo: { ...demoDefaults, ...part } }
+}
+
 export function stagePlan(text) {
   if (!text) return null
   const line = text.replace(/\r?\n$/, '')
@@ -27,6 +40,7 @@ export function stagePlan(text) {
   let raw
   try { raw = JSON.parse(line) } catch { return null }
   if (!Array.isArray(raw) || raw.length < 1 || raw.length > 8) return null
+  if (raw.some(item => item && Object.hasOwn(item, 'show'))) return demoPlan(raw)
   const parts = []
   for (const item of raw) {
     if (!item || Object.getPrototypeOf(item) !== Object.prototype ||
@@ -53,7 +67,8 @@ export const DEFAULT_STAGE_PLAN = parse([
 export const STAGE_PROBE_PLAN = parse([{ start: 4, behind: 120, steer: 'on' }])
 
 // The service owner can arm one private Stage marker. Read at most one bounded line.
-export function takeStagePlan(dir, report) {
+// One that isn't wanted stays where it is.
+export function takeStagePlan(dir, report, isWanted = () => true) {
   if (typeof dir !== 'string' || !isAbsolute(dir)) return null
   const file = join(dir, 'tv-stage.once')
   let fd
@@ -74,9 +89,9 @@ export function takeStagePlan(dir, report) {
     const current = lstatSync(file)
     if (current.dev !== mark.dev || current.ino !== mark.ino || current.uid !== uid ||
         (current.mode & 0o777) !== 0o600) return null
+    const plan = size === 0 ? DEFAULT_STAGE_PLAN : size <= maxBytes && stagePlan(bytes.toString('utf8', 0, size))
+    if (!isWanted(plan)) return null
     unlinkSync(file)
-    if (size === 0) return DEFAULT_STAGE_PLAN
-    const plan = size <= maxBytes && stagePlan(bytes.toString('utf8', 0, size))
     if (!plan) report('gamesStage:plan:invalid')
     return plan || DEFAULT_STAGE_PLAN
   } catch {

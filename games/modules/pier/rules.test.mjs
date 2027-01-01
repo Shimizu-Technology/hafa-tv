@@ -1093,9 +1093,17 @@ test('a thumb goes straight to 3-2-1, and in a rest it is whoever taps that runs
 })
 
 test('a little thumb gets four to practise with', () => {
-  const seats = SEATS.map(one => ({ ...one, little: true }))
-  const w = world(running({ camera: null, thumb: 'p1' }), { seats, random: mulberry32(1) })
-  assert.equal(w.things.filter(({ practice }) => practice).length, 4)
+  const many = (state, seats) => world(state, { seats, random: mulberry32(1) }).things.filter(({ practice }) => practice).length
+  const tap = (state, seats, type) => act(state, { seats, player: seats[0], action: { type }, now: 60_000 }).state
+  const little = SEATS.map(one => ({ ...one, little: true }))
+  assert.equal(many(tap({ ...base(), step: 'camera' }, little, 'thumb'), little), 4)
+
+  // One phone from hand to hand: what counts is whose turn it is, and not whose phone it is.
+  const house = [{ ...SEATS[0], person: 'h0', phone: true }, { ...SEATS[1], person: 'h1', phone: false, little: true }]
+  const first = tap({ ...start({ seats: house, options: { moves: 'jump', speed: 'easy' }, now: 0 }).state, step: 'camera' }, house, 'thumb')
+  const second = tap({ ...first, step: 'rest', breathAt: 0, turns: { ...first.turns, had: { p1: 1, p2: 0 } } }, house, 'again')
+  const third = tap({ ...second, step: 'rest', breathAt: 0, turns: { ...second.turns, had: { p1: 1, p2: 1 } } }, house, 'again')
+  assert.deepEqual([first, second, third].map(state => [state.thumb, state.up[0], many(state, house)]), [['p1', 'p1', 2], ['p1', 'p2', 4], ['p1', 'p1', 2]])
 })
 
 test('Skip goes on from everywhere, and only where there is somewhere to go', () => {
@@ -1229,7 +1237,7 @@ test('a note for everybody at the end, also for somebody who left and somebody w
 test('what the thumb hears: how many, hits, what to do in the practice, and that it is over', () => {
   for (const [little, many] of [[false, 2], [true, 4]]) {
     const seats = SEATS.map(one => ({ ...one, little }))
-    const w = world(running({ camera: null, thumb: 'p1' }), { seats, random: mulberry32(3) })
+    const w = world(running({ camera: null, thumb: 'p1', little }), { seats, random: mulberry32(3) })
     const heard = []
     const asked = new Set()
     // They only look: every one of the practice bumps, and none of them counts.

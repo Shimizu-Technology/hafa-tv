@@ -108,8 +108,8 @@ describe('the installer, end to end', base, () => {
     assert.equal(lstatSync(mac.plist).mode & 0o777, 0o644)
     const { configFromEnv } = await import(pathToFileURL(join(mac.gamesCode, 'games/server.mjs')))
     const missing = Object.entries(configFromEnv(env)).filter(([, value]) => value === undefined).map(([name]) => name)
-    const off = ['photosDir', 'photosUid', 'photosGid', 'farDir', 'cameraDir', 'stateDir']
-    assert.deepEqual(missing.sort(), off.sort(), 'every setting is given, but the photos, players far away and the camera, which are off')
+    const off = ['photosDir', 'photosUid', 'photosGid', 'farDir', 'cameraDir', 'stateDir', 'stage']
+    assert.deepEqual(missing.sort(), off.sort(), 'every setting is given, but the photos, players far away, the camera and the picture drawn here, which are off')
     assert.doesNotMatch(plist, /HAFA_GAMES_FAR</, 'and without their settings players far away stay off')
     assert.deepEqual([mac.jobs[farJob].loaded, existsSync(mac.farPlist), existsSync(mac.farLink), mac.records['/Users/_hafafar']], [false, false, false, undefined])
   })
@@ -278,6 +278,27 @@ describe('the camera page', base, () => {
     mac.configure({ GAMES_CAMERA: 'yes' })
     await fails(mac, 'start', /GAMES_CAMERA is missing or wrong/)
   })
+})
+
+test('a game is drawn on this Mac only with GAMES_STAGE, at one of two sizes, and a version that cannot is left alone', base, async t => {
+  const mac = await installed(t, ...running)
+  const given = () => mac.jobs[gamesJob].env.HAFA_GAMES_STAGE
+  assert.equal(given(), undefined)
+  mac.configure({ GAMES_STAGE: '720' })
+  await does(mac, 'start', 'verify')
+  assert.equal(given(), '720')
+  mac.release('before')
+  mac.edit('games/server.mjs', text => text.replaceAll('HAFA_GAMES_STAGE', 'HAFA_GAMES_LATER'))
+  await does(mac, 'code')
+  assert.match((await works(mac, 'start')).text, /can't draw a game for the TV yet, so HAFA_GAMES_STAGE is left out/)
+  assert.equal(given(), undefined)
+  await does(mac, 'rollback')
+  assert.equal(given(), '720')
+  mac.configure({ GAMES_STAGE: '4320' })
+  await fails(mac, 'start', /GAMES_STAGE is missing or wrong/)
+  mac.configure({ GAMES_STAGE: '' })
+  await does(mac, 'start')
+  assert.equal(given(), undefined)
 })
 
 describe('the photos for the games', base, () => {
@@ -768,6 +789,8 @@ describe('versions', base, () => {
     const relay = [farJob + '.plist.tmpl', 'far-run.sh', 'far-wall.rules', 'far-wall.sb'] // The game server reads none of these.
     assert.deepEqual(inside('games/deploy'), [...relay, gamesJob + '.plist.tmpl'].sort())
     assert.ok(files.includes('games/later-part.mjs'))
+    assert.ok(files.includes('games/modules/lantern/look/painter.js') && files.includes('games/stage/show.js'))
+    assert.deepEqual(files.filter(name => /look\/(?:studio|shoot|sheet|real|pretend|three-entry|LICENSE)/.test(name)), [], "the painter's own tools")
     assert.deepEqual(files.filter(name => /test|fixture|\.sh$|\.md$/.test(name)), ['games/deploy/far-run.sh'])
   })
 
@@ -790,6 +813,7 @@ const page = file => readFileSync(join(MODULE_DIR, 'live', file))
 export const PAGES = [page('tap.js'), page('tap.css')]
 export const BODY = ['art.js', 'screen.js', 'phone.js', 'screen.css', 'phone.css'].map(file => readFileSync(join(MODULE_DIR, 'body', file)))
 export const STORYBOOK = ['paint.js', 'figure.js', 'stage.js', 'page.css'].map(file => readFileSync(join(MODULE_DIR, 'storybook', file)))
+export const onShelf = modules => modules
 export async function loadModules() {
   const rejected = []
   for (const id of readdirSync(MODULES_DIR).filter(name => !name.includes('.'))) {

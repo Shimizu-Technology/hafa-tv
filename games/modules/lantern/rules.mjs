@@ -2,7 +2,26 @@ import { INTENT } from '../../camera/intent.mjs'
 import { bodyGame, readMore, STOPS } from '../../body/body.mjs'
 import { distanceAt } from './course.mjs'
 import { begin, cueMotion, isDone, play, result, show, waitForRunner } from './run.mjs'
-import { INTENT_REPEAT_MS, MAX_AGE_MS, RETRY, RUN_MS, SWIPE_DISTANCE, THUMB_DUCK_MS, THUMB_FLARE_MS, THUMB_THRESHOLD } from './tuning.mjs'
+import { INTENT_REPEAT_MS, LATE_STEP_MS, MAX_AGE_MS, RETRY, RUN_MS, SWIPE_DISTANCE, THUMB_DUCK_MS, THUMB_FLARE_MS, THUMB_THRESHOLD } from './tuning.mjs'
+
+export { demo } from './pilot.mjs'
+
+// With a video on the TV, people see each moment later than the TV's own picture would show it, and move that much later.
+// So the run is judged that much later too: what they do now meets what they see now. Everything that's still ahead of
+// them is sent as early as ever (show in run.mjs).
+function playLate(round, places, time) {
+  const goal = round.lateGoal ?? 0
+  // In small steps: a moment of the run is never judged twice, and none is left out.
+  round.late = round.late === undefined ? goal : round.late + Math.max(-LATE_STEP_MS, Math.min(LATE_STEP_MS, goal - round.late))
+  if (time.at >= RUN_MS) round.late = 0
+  const { late } = round
+  if (late === 0) return play(round, places, time)
+  play(round, places.map(place => place && { ...place, seenAt: place.seenAt - late }), { ...time, at: Math.max(round.at, time.at - late) })
+}
+
+export function late(world, ms, isBlind) {
+  if (world.kind === 'play') Object.assign(world.round, { lateGoal: ms, isBlind })
+}
 
 // All play modes use the same participant slots. The camera device owns neither one.
 export function participants(options) {
@@ -25,13 +44,15 @@ const game = bodyGame({
         left: input.y <= -THUMB_THRESHOLD / 100 ? 100 : 0, right: input.y <= -THUMB_THRESHOLD / 100 ? 100 : 0,
       })
     }
-    play(round, places, time)
+    playLate(round, places, time)
   },
   show, isDone, result, waitForBody: waitForRunner,
   lastRound: () => false,
   line(results) {
     const { runners } = results.at(-1)
-    return runners.some(runner => runner.delivered) ? 'Lantern delivered!' : 'Lantern out!'
+    return runners.some(runner => runner.delivered) ? 'Lantern delivered!'
+      : runners.some(runner => runner.almost) ? 'So close! Step, jump and duck to light the tower.'
+        : runners.some(runner => runner.unseen) ? 'So close! The camera lost you at the very end.' : 'Lantern out!'
   },
   tv(state) {
     return { pace: state.options.pace, fixed: state.options.course === 'fixed', bestDistance: farthest(state), eveningBest: Math.max(0, ...state.results.flatMap(round => round.runners.map(runner => runner.score))), courseLength: Math.round(distanceAt(RUN_MS, state.options.pace)) }

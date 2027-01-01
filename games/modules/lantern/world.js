@@ -797,8 +797,13 @@
     } }
   }
 
-  root.HafaLanternWorld = { create: create, roadAt: roadAt, course: courseOf, raised: raised, laneOf: laneOf,
+  // On the card of somebody with a lantern who got to the end and didn't light the tower: why, in two lines. Both painters have it from here.
+  function whyNot(result) {
+    return result && result.almost ? ['Step, jump and duck', 'to light the tower'] : result && result.unseen ? ['The camera lost you', 'at the very end'] : null
+  }
+
+  root.HafaLanternWorld = { create: create, whyNot: whyNot, roadAt: roadAt, course: courseOf, raised: raised, laneOf: laneOf,
     waterEdge: waterEdge,
-    motion: { initial: function () { return IDLE_MOTION.slice() }, at: movement, update: updateMotion,
+    motion: { times: [2, 5, 6, 7, 9], initial: function () { return IDLE_MOTION.slice() }, at: movement, update: updateMotion,
       contactZ: CONTACT_Z, collides: collides, width: collisionWidth } }
 }(typeof window !== 'undefined' ? window : this))

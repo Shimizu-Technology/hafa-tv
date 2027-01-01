@@ -3,8 +3,12 @@
 // a picture of every state. Nobody of any house is called that here.
 
 import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import test from 'node:test'
 import { until } from './live/tv-server.mjs'
+import { DEFAULT_AVATARS } from './packs.mjs'
 import { GUARD, openRoom, pause, press as tap, says } from './test-living-room.mjs'
 
 const NAMES = [['Kai'], ['Lani'], ['Tano', true], ['Isa'], ['Malia']]
@@ -111,7 +115,7 @@ test('from the photos, with the remote alone: two people, side by side, a score 
   await pause(GUARD)
   await house.shot('1-7-results')
   const rows = await table(tv)
-  assert.deepEqual(rows.map(([place]) => place), ['#1', '#2'])
+  assert.deepEqual(rows.map(([place]) => place), ['1', ''], 'nobody is called the last')
   assert.deepEqual(rows.map(([, name]) => name).sort(), ['Kai', 'Lani'])
   assert.ok(rows.every(([, , note]) => parseInt(note, 10) > 0), JSON.stringify(rows))
   assert.equal(state().players.length + state().remotes.length, 0, 'no phone at any time')
@@ -131,6 +135,7 @@ test('from the photos, with the remote alone: two people, side by side, a score 
   await until(() => state().game?.kind === 'crab', 'the other game')
 })
 
+const startSays = text => `document.querySelector('.before-start')?.getAttribute('aria-label') === '${text}'`
 const onPhone = screen => `document.getElementById('app').dataset.screen === '${screen}'`
 // On the smallest phone, a large one, one on its side, and with the largest letters: nothing sticks out, and every button is
 // big enough for a thumb.
@@ -162,6 +167,60 @@ const chip = name => `[...document.querySelectorAll('.who-chip')].find(node => n
 const putIn = (page, name) => page.until(`(() => { const node = ${chip(name)}; if (!node?.classList.contains('is-in')) node?.click(); return node?.classList.contains('is-in') })()`)
 const START = `document.querySelector('.before-start')`
 const begin = page => page.until(`(() => { if (${START} && !${START}.disabled) ${START}.click(); return !${START} })()`)
+
+test('another evening: OK on the game of last time and OK on Start, and the two of last time play. Nobody was put in before that', { timeout: 120_000 }, async t => {
+  const stateDir = mkdtempSync(join(tmpdir(), 'hafa-people-'))
+  t.after(() => rmSync(stateDir, { recursive: true, force: true }))
+  const people = NAMES.map(([name, little = false], n) => ({ person: `h${n}`, name, avatar: DEFAULT_AVATARS[n], colorSlot: n, little }))
+  writeFileSync(join(stateDir, 'people.json'), JSON.stringify({ v: 1, people, tonight: { at: 1, in: ['h1', 'h2'] }, last: ['h1', 'h2'], played: { bat: [5, 1], bubbles: [1, 2] } }))
+  const room = await openRoom(t, { model: PAIR, config: { stateDir } })
+  if (!room) return
+  const { tv, state, press } = room
+  await room.at('lobby')
+  await room.addCamera()
+  await tv.until(`document.querySelectorAll('.tv-wall-tile').length >= 12`)
+  await pause(GUARD)
+  assert.equal(await room.ring(), 'game:bubbles')
+  assert.ok(await tv.run(says('Again?')))
+  await room.shot('1-0-the-games-of-last-time')
+  await press('Enter')
+  await room.at('before')
+  await tv.until(startSays('Start with Lani and Tano'))
+  assert.deepEqual([state().noPhone.length, await room.ring()], [0, 'before:start'])
+  await pause(GUARD)
+  await room.shot('1-9-the-two-of-last-time')
+  await press('Enter')
+  await until(() => state().status === 'playing', 'the game')
+  assert.deepEqual(state().noPhone.map(({ person }) => person), ['h1', 'h2'])
+  room.hub.dispatch({ type: 'operator-stop', game: 'bubbles', stage: state().stageNumber })
+
+  // Somebody else is pressed, and Start before the room has said that they're in: then they play alone.
+  for (const person of ['h1', 'h2']) room.hub.dispatch({ type: 'operator-out', person })
+  room.hub.dispatch({ type: 'operator-open', game: 'bubbles' })
+  await room.at('before')
+  await tv.until(startSays('Start with Lani and Tano'))
+  await pause(GUARD)
+  await tv.run(`window.real = window.fetch; window.held = []; window.fetch = (...all) => new Promise((done, no) => window.held.push(() => window.real(...all).then(done, no)))`)
+  await tv.run(`document.querySelector('[data-focus-key="who:h0"]').click()`)
+  await tv.until(startSays('Start'))
+  await tv.run(`document.querySelector('[data-focus-key="before:start"]').click()`)
+  assert.equal(state().noPhone.length, 0, 'nobody is in yet')
+  await tv.run(`window.fetch = window.real; window.held.splice(0).forEach(go => go())`)
+  await until(() => state().status === 'playing', 'the game')
+  assert.deepEqual(state().noPhone.map(({ person }) => person), ['h0'])
+  room.hub.dispatch({ type: 'operator-stop', game: 'bubbles', stage: state().stageNumber })
+
+  // On the phones it asks for theirs, and doesn't begin.
+  room.hub.dispatch({ type: 'operator-out', person: 'h0' })
+  room.hub.dispatch({ type: 'operator-open', game: 'coconut' })
+  await room.at('before')
+  await tv.until(startSays('Same again with Lani and Tano'))
+  await pause(GUARD)
+  await press('Enter')
+  await until(() => state().noPhone.length === 2, 'both are in')
+  await tv.until(says('Lani and Tano need a phone each.'))
+  assert.equal(state().status, 'lobby')
+})
 
 test('four people and a game for two: turns in a fair order, “Next” is always there, and everybody is in the results', { timeout: 150_000 }, async t => {
   const house = await openHouse(t)
@@ -199,8 +258,10 @@ test('four people and a game for two: turns in a fair order, “Next” is alway
     }
     await until(() => step() === 'play' || state().status === 'results', 'a turn', 40_000)
     if (state().status === 'results') break
-    await tv.until(`document.querySelector('.turn-line').innerText.includes('Now')`)
-    stood.push(await house.text('.turn-line'))
+    // In the picture, at their own side, and not in the line at the top as well.
+    await tv.until(`document.querySelector('.body-stage').getAttribute('aria-label').startsWith('Plays now') && !document.querySelector('.turn-line')?.offsetParent`)
+    stood.push(await tv.run(`document.querySelector('.body-stage').getAttribute('aria-label')`))
+    assert.deepEqual(await house.shown('.topbar-right > :not(.sound-sign):not(.sound-btn)'), ['Back', `Round ${turn + 1} of 6`])
     if (turn < 2) {
       await pause(2_500)
       await house.shot(`2-${2 + 2 * turn}-turn-${turn + 1}`)
@@ -212,21 +273,23 @@ test('four people and a game for two: turns in a fair order, “Next” is alway
       await pause(1_200)
       await house.shot(`2-${3 + 2 * turn}-who-is-next`)
     }
-    if (turn === 0) assert.match(await tv.run('document.body.innerText'), /Tano/)
+    if (turn === 0) {
+      assert.match(await house.text('.turn-line'), /^Next\s*Tano \+ Isa$/)
+      assert.deepEqual(await house.shown('.topbar-right > :not(.sound-sign):not(.sound-btn)'), ['OK\nNext round', 'Round 1 of 6'])
+    }
     while (step() === 'rest') { // OK goes on, as soon as it isn't the second half of a tap.
       await press('Enter')
       await pause(250)
     }
   }
-  assert.ok(stood.length >= 2 && stood.every((one, i) => one.includes('Next') === (i < stood.length - 1)), JSON.stringify(stood)) // Nobody comes after the last one.
-  assert.match(stood[0], /Kai[^]*Lani[^]*Next[^]*Tano[^]*Isa/)
-  assert.match(stood[1], /Tano[^]*Isa/)
+  assert.ok(stood.length >= 2, JSON.stringify(stood))
+  assert.deepEqual(stood.slice(0, 2), ['Plays now: Kai and Lani', 'Plays now: Tano and Isa'])
   await house.at('results')
   await pause(GUARD)
   await house.shot('2-6-results-of-four')
   const rows = await table(tv)
   assert.deepEqual(rows.map(([, name]) => name).sort(), ['Isa', 'Kai', 'Lani', 'Tano'])
-  assert.ok(rows.every(([place, , note]) => /^#[1-4]$/.test(place) && parseInt(note, 10) > 0), JSON.stringify(rows))
+  assert.ok(rows.every(([place, , note]) => /^1?$/.test(place) && parseInt(note, 10) > 0), JSON.stringify(rows))
 })
 
 test('one phone that is nobody’s: it says who plays, starts, leaves, comes back and changes the game', { timeout: 120_000 }, async t => {
@@ -341,7 +404,7 @@ test('a game on the phones with three people and two phones: the third is asked 
     phones.push(phone)
   }
   await tv.until(says('Tano needs a phone'))
-  await tv.until(says('Start without Tano'))
+  await tv.until(startSays('Start without Tano'))
   await house.walk('before:start')
   await house.shot('4-3-one-needs-a-phone')
   for (const [n, phone] of phones.entries()) await house.shot(`4-4-before-on-phone-${n + 1}`, phone)
@@ -404,7 +467,7 @@ test('eight are in and nobody has a phone: the ring is where something can be do
   await phone.until(`Boolean(${chip('Maria')})`, 'Maria')
   await phone.run(`${chip('Maria')}.click()`)
   await until(() => state().players[0]?.name === 'Maria Teresa', 'Maria Teresa')
-  await tv.until(says('Start without them'))
+  await tv.until(startSays('Start without them'))
   await house.walk('before:start')
   await house.shot('7-2-one-has-a-phone')
   await press('Enter')
@@ -416,7 +479,7 @@ test('eight are in and nobody has a phone: the ring is where something can be do
   await tv.until(says('Six can play.'))
   await pause(GUARD)
   await house.shot('7-3-six-lanes')
-  assert.match(await house.text('.before-say'), /Maria Teresa and Wilhelmina watch this one\./)
+  assert.match(await house.text('.before-watch'), /Maria Teresa and Wilhelmina watch this one\./)
 })
 
 test('the remote’s quick presses, a guest’s phone, and a start that gets lost: what’s on the screen is what’s true', { timeout: 120_000 }, async t => {
@@ -497,9 +560,14 @@ test('the remote’s quick presses, a guest’s phone, and a start that gets los
   await house.at('before')
   await pause(GUARD)
   await house.walk('before:start')
-  await tv.run(`window.fetch = () => new Promise(() => {})`)
+  await tv.run(`window.real = window.fetch; window.fetch = () => new Promise(() => {})`)
   await press('Enter')
   await tv.until(says('Starting\u2026'))
   await tv.until(`document.querySelector('.before-start').textContent === 'Start'`)
   assert.equal(await tv.run(`document.querySelector('.before-start').getAttribute('aria-disabled')`), 'false')
+  // And it works: what never got an answer isn't waited for.
+  await tv.run(`window.fetch = window.real`)
+  await press('Enter')
+  await until(() => state().status === 'playing', 'the game')
+  assert.equal(state().game.kind, 'bubbles')
 })

@@ -54,6 +54,6 @@ test('a round on real pages: the explaining, a thumb and the button, the points,
   await tv.until(`document.querySelector('.sumo-cover.is-count') && /stayed on!|share it!/.test(document.body.innerText)`, 'the points on the TV')
   await phone.until(`document.querySelector('.game-sumo.is-count')`, 'the points on the phone')
   while (room().status === 'playing') skip()
-  await tv.until(`document.body.innerText.includes('Results')`)
+  await tv.until(`document.getElementById('stage').dataset.screen === 'results'`)
   for (const page of [tv, phone]) assert.deepEqual(await page.run('wrong'), [])
 })

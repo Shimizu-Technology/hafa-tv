@@ -34,13 +34,14 @@ import {
   createPartyServer,
   loadPartyAssets,
 } from './party.mjs'
-import { MODULES_DIR, SAMPLES_DIR, loadModules } from './modules.mjs'
+import { MODULES_DIR, SAMPLES_DIR, loadModules, onShelf } from './modules.mjs'
 import { QR_MAX_HOST_LENGTH, encodeQR, roomLink } from './qr.mjs'
 import { createGames } from './registry.mjs'
 import { NOBODY_MS, createRoom } from './room.mjs'
 import { HOW_TO_MS } from './how-to.mjs'
 import { changeSettings, defaultSettings } from './settings.mjs'
 import { cameraQr, createCameraFile, createHouseCamera } from './house-camera.mjs'
+import { SHOW_HEIGHTS, createShow } from './show.mjs'
 import { createPeople, createPeopleFile } from './people.mjs'
 import { createRoomHub } from './stream.mjs'
 import { takeTvCheck } from './tv-check.mjs'
@@ -120,6 +121,7 @@ export function configFromEnv(env = process.env) {
     photosGid: env.HAFA_GAMES_PHOTOS_GID,
     cameraDir: env.HAFA_GAMES_CAMERA,
     stateDir: env.HAFA_GAMES_STATE,
+    stage: env.HAFA_GAMES_STAGE, // How high a game with a painter is drawn for the TV's video, 1080 or 720. Without it, none is.
     samples: env.HAFA_GAMES_SAMPLES === '1',
     guestPort: GUEST_DEFAULT_PORT,
     partyPort: PARTY_DEFAULT_PORT,
@@ -141,12 +143,14 @@ export async function startGames(config, {
   packsDir,
   // The sample games are only for trying out a TV, with HAFA_GAMES_SAMPLES=1.
   moduleDirs = config?.samples ? [MODULES_DIR, SAMPLES_DIR] : [MODULES_DIR],
+  showsHidden = false, // For tests and trying out: also the games with `"shelf": false`.
   publicDir = DEFAULT_PUBLIC_DIR,
   screenDir = DEFAULT_SCREEN_DIR,
   guestAssets,
   partyAssets,
   tvAssets,
   stageOptions,
+  showOptions,
   restartDelayMs = PARTY_RESTART_DELAY_MS,
   socketReconnectMs = RECONNECT_MS,
   watchIntervalMs = 1_000,
@@ -194,6 +198,8 @@ export async function startGames(config, {
     }
   }
 
+  const stageHeight = config.stage === undefined ? null : Number(config.stage)
+  if (stageHeight !== null && !SHOW_HEIGHTS.includes(stageHeight)) throw new StartupError('HAFA_GAMES_STAGE must be 1080 or 720')
   const photosConfig = readPhotosConfig(config)
 
   let origin = authority(config.name, guestPort, 'invalid-games-address')
@@ -218,10 +224,13 @@ export async function startGames(config, {
     report(`gamesRejectedPacks:${content.rejectedPacks.length}`)
   }
 
-  const { modules, rejected: rejectedModules } = await loadModules(moduleDirs)
+  const { modules: allModules, rejected: rejectedModules } = await loadModules(moduleDirs)
+  const modules = showsHidden ? allModules : onShelf(allModules) // Nothing below knows of the others, so there's no door to them.
   for (const { id, code, reason } of rejectedModules) report(`gamesRejectedModule:${id}:${code}:${JSON.stringify(reason)}`)
 
   const tvScreenModule = isTv ? await import('./screen.mjs') : null
+  const demoModule = isTv ? await import('./demo.mjs') : null
+  const forDemo = id => allModules.find(({ manifest, rules, files }) => manifest.id === id && files.stage && rules.demo)
   const photosModule = photosConfig ? await import('../games-photos.mjs') : null
   const photoReader = photosModule?.createGamePhotosReader({ ...photosConfig, ...photoOptions }) ?? null
   const controlLinkModule = isTv && hasControlDir ? await import('./control-link.mjs') : null
@@ -248,7 +257,7 @@ export async function startGames(config, {
     ? (partyAssets ?? checkStartup('missing-party-assets', () => loadPartyAssets({ screenDir, art: content.art, modules })))
     : null
   const resolvedTvAssets = isTv
-    ? (tvAssets ?? checkStartup('missing-tv-assets', () => tvScreenModule.loadTvScreenAssets({ screenDir, art: content.art, modules })))
+    ? (tvAssets ?? checkStartup('missing-tv-assets', () => tvScreenModule.loadTvScreenAssets({ screenDir, art: content.art, modules, show: stageHeight !== null })))
     : null
 
   const guestSockets = new Set()
@@ -269,7 +278,7 @@ export async function startGames(config, {
 
   const games = createGames({ modules, packs: content.packsById })
   const people = createPeople({ file: createPeopleFile(config.stateDir, report), now: calendar })
-  let settings = defaultSettings(games, { hasCamera })
+  let settings = defaultSettings(games, { hasCamera, played: isTv ? people.played() : null })
   let lastCode = null
   let lastRoom = null // What its games have used goes on into the next room, in party mode too.
   function makeNewRoom(currentOrigin) {
@@ -288,6 +297,8 @@ export async function startGames(config, {
         people: people.list(),
         tonight: people.tonight(),
         lastPlayed: people.last(),
+        medals: people.medals(),
+        played: people.played(),
         howToMs,
         nobodyMs,
         onProblem: (id, error) => report(`gamesModuleProblem:${id}:${whereItBroke(error)}`),
@@ -307,6 +318,7 @@ export async function startGames(config, {
     return { room, meta }
   }
 
+  const show = isTv && stageHeight !== null ? createShow({ modules, height: stageHeight, local: initial.address, report, ...showOptions }) : null
   const hub = createRoomHub({
     room: null,
     roomMeta: null,
@@ -318,6 +330,7 @@ export async function startGames(config, {
     houseCamera: anyCode ? createHouseCamera({ now, file: createCameraFile(config.stateDir, report) }) : null,
     cameraQr: code => cameraQr(anyCode.encodeQR, origin.origin, code),
     cameraVersion,
+    show,
     people,
     sseHeaders: GAME_SECURITY_HEADERS,
     onSettingsChanged: next => {
@@ -364,6 +377,7 @@ export async function startGames(config, {
         closeServer(partyServer, partySockets),
         closeServer(screenServer, screenSockets),
         stageClosed,
+        show?.close(),
         controlLink?.close(),
         farLink?.close(),
       ])
@@ -427,6 +441,16 @@ export async function startGames(config, {
         takeCheck: () => takeTvCheck(config.stateDir),
         takeStage: () => takeStagePlan(config.stateDir, report),
         stageOptions: { ...stageOptions, local: initial.address },
+        ...(show && { show }),
+        demos: {
+          disarm: () => Boolean(takeStagePlan(config.stateDir, report, plan => plan?.demo)),
+          signals: tvScreenModule.buildScreenSignals(createGames({ modules: allModules, packs: content.packsById })).signals,
+          assets({ show: id }) {
+            const module = forDemo(id)
+            return module ? tvScreenModule.loadTvScreenAssets({ screenDir, art: content.art, modules: [...modules.filter(one => one !== module), module], show: true }) : null
+          },
+          create: (plan, over) => demoModule.createDemo({ plan, module: forDemo(plan.show), content, now, random, report, over, sseHeaders: GAME_SECURITY_HEADERS, local: initial.address, showOptions }),
+        },
         ...(photoReader ? { readPhoto: photoReader.photo } : {}),
         sendDaemon: (type, attemptId) => tvLink.send(type, attemptId),
         now,
@@ -451,6 +475,7 @@ export async function startGames(config, {
           getSettings: () => settings,
           getPhotos: () => photos,
           pictures: new Map(modules.map(({ manifest: { id, icon }, files }) => [id, files.phone.get(`/games/${id}/${icon}`).bytes])),
+          familyActs: () => screenServer.controller.familyActs(),
           changeSetting: change => {
             if (hub.getRoom()) {
               // On the family's page a game may be chosen before the people for it are in.

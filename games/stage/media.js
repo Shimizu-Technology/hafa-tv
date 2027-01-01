@@ -1,27 +1,38 @@
 /* Video data messages and the ES5 media-element receiver. */
 (function (root, wire, catchUp) {
   'use strict'
-  var HEADER = 16
+  // id, frame id (4 bytes each), index, count, size of the init part (2), size (4), codec (4), and the moment of the game
+  // in the picture: its round (4) and its step (4, in hundredths). The measuring has none, and sends zeros. Last, how many pictures'
+  // time it stands (1): a picture that came late fills the hole before it, so the next one's id is that much higher.
+  var HEADER = 29
+  var MOST_LONG = 30
   var CHUNK = 12000
   var MAX_PIECE = 256000
+  var MAX_WAITING = 512000 // Of what was sent before and hasn't left yet.
   var MAX_PENDING = 16
+  var KEPT_PENDING = 120 // Where nothing is given up, all that comes meanwhile waits for it: two seconds.
 
-  function send(channel, id, frameId, media, init, codec) {
+  function send(channel, id, frameId, media, init, codec, moment, long) {
     var initSize = init ? init.length : 0
     var size = media.length + initSize
-    if (size > MAX_PIECE || channel.readyState !== 'open' || channel.bufferedAmount + size > MAX_PIECE) return false
+    if (size > MAX_PIECE || channel.readyState !== 'open' || channel.bufferedAmount + size > MAX_WAITING) return false
     var count = Math.ceil(size / CHUNK)
     for (var i = 0; i < count; i++) {
       var start = i * CHUNK, end = Math.min(size, start + CHUNK)
       var packet = new Uint8Array(HEADER + end - start)
       var head = new DataView(packet.buffer)
-      head.setUint16(0, id)
-      head.setUint8(2, i)
-      head.setUint8(3, count)
-      head.setUint16(4, initSize)
-      head.setUint32(6, size)
-      head.setUint32(10, codec)
-      head.setUint16(14, frameId)
+      head.setUint32(0, id)
+      head.setUint32(4, frameId)
+      head.setUint8(8, i)
+      head.setUint8(9, count)
+      head.setUint16(10, initSize)
+      head.setUint32(12, size)
+      head.setUint32(16, codec)
+      if (moment) {
+        head.setUint32(20, moment[0])
+        head.setUint32(24, Math.round(moment[1] * 100))
+      }
+      head.setUint8(28, long || 1)
       if (start < initSize) packet.set(init.subarray(start, end), HEADER)
       if (end > initSize) {
         packet.set(media.subarray(Math.max(0, start - initSize), end - initSize), HEADER + Math.max(0, initSize - start))
@@ -34,13 +45,14 @@
   function pieceHeader(packet) {
     if (!(packet instanceof ArrayBuffer) || packet.byteLength <= HEADER || packet.byteLength > HEADER + CHUNK) return null
     var head = new DataView(packet)
-    var id = head.getUint16(0), index = head.getUint8(2), count = head.getUint8(3)
-    var init = head.getUint16(4), total = head.getUint32(6), codec = head.getUint32(10), frameId = head.getUint16(14)
-    if (!id || id > frameId || frameId > 3600 || !total || total > MAX_PIECE || init > 4096 || init >= total ||
-        index >= count || count !== Math.ceil(total / CHUNK) ||
+    var id = head.getUint32(0), frameId = head.getUint32(4), index = head.getUint8(8), count = head.getUint8(9)
+    var init = head.getUint16(10), total = head.getUint32(12), codec = head.getUint32(16), long = head.getUint8(28)
+    if (!id || id > frameId || !total || total > MAX_PIECE || init > 4096 || init >= total ||
+        !long || long > MOST_LONG || index >= count || count !== Math.ceil(total / CHUNK) ||
         packet.byteLength !== HEADER + Math.min(CHUNK, total - index * CHUNK) ||
         (codec >>> 16) !== 0x42 && (codec >>> 16) !== 0x64) return null
-    return { id: id, frameId: frameId, index: index, count: count, init: init, total: total, codec: codec }
+    return { id: id, frameId: frameId, index: index, count: count, init: init, total: total, codec: codec, long: long,
+      moment: [head.getUint32(20), head.getUint32(24) / 100] }
   }
 
   function open(video, control, fail, settings) {
@@ -53,7 +65,10 @@
     var fps = settings.fps, walking = settings.walk === 'on'
     var target = walking ? wire.walkTargets[0] : settings.behind
     var method = settings.catch === 'prefill' ? 'rate' : settings.catch
-    var pendingLimit = settings.catch === 'prefill' ? fps + MAX_PENDING : MAX_PENDING
+    // For a game: the line brings everything in the end, so a piece that's missing is waited for this long, and not given up for a big one.
+    var patience = settings.patience || 0
+    var pendingLimit = patience ? KEPT_PENDING : settings.catch === 'prefill' ? fps + MAX_PENDING : MAX_PENDING
+    var cameAt = null, wholeAt = null, asked = 0, givenUp = 0, longestGap = 0 // For the log.
     var lastJumpAt = -Infinity, keyAt = -Infinity, usedKey = -Infinity, keys = []
     var seekLimit = Math.min(1500, Math.max(80, target + 40)), rateChanges = 0
     var appended = 0, appendAt = null, presented = false, play = 'idle', walkStep = 0
@@ -65,7 +80,8 @@
     var pacing = method === 'rate' || settings.steer === 'on'
     var controller = pacing && catchUp.create(video, {
       target: target, floor: settings.floor || Math.min(35, target), pace: settings.pace || 2,
-      slack: Math.max(20, 2000 / fps), onRate: onRate
+      slack: Math.max(20, 2000 / fps), onRate: onRate,
+      calm: settings.calm, most: settings.most // For a game: no further behind than `most`, and nearer again after `calm` ms without a stop.
     }, {
       now: function () { return performance.now() },
       setTimeout: function (fn, delay) { return setTimeout(fn, delay) },
@@ -86,6 +102,7 @@
       if (fastBase !== null && drops !== null) fastDrops = (fastDrops || 0) + Math.max(0, drops - fastBase)
       fastBase = rate > 1 ? drops : null
       rateChanges++
+      if (rate > 1) faster++
     }
 
     function pair(samples) {
@@ -129,13 +146,15 @@
       catch (_) { problem() }
     }
 
+    var waits = 0, faster = 0
     function waiting() {
       if (!presented || refilling || video.seeking) return
+      waits++
       motion.waiting(performance.now())
       if (!controller) return
       var higher = controller.waiting()
       if (higher !== undefined) {
-        recoveryTarget = higher
+        recoveryTarget = Math.min(higher, settings.resume || Infinity)
         refilling = true
         video.pause()
       }
@@ -155,6 +174,7 @@
     function askKey(now) {
       if (now - requestAt < 120) return
       requestAt = now
+      asked++
       wire.send(control, ['key'])
     }
 
@@ -167,6 +187,7 @@
       if (closed || failSent) return
       var h = pieceHeader(packet)
       if (!h || h.id < next) return
+      cameAt = performance.now()
       if (!pieces[h.id]) {
         if (pending >= pendingLimit) discard(Math.min.apply(null, Object.keys(pieces)))
         pieces[h.id] = { head: h, data: new Uint8Array(h.total), chunks: [], left: h.count }
@@ -174,12 +195,12 @@
       }
       var p = pieces[h.id], first = p.head
       if (first.total !== h.total || first.init !== h.init || first.codec !== h.codec ||
-          first.frameId !== h.frameId || p.chunks[h.index]) return
+          first.frameId !== h.frameId || first.long !== h.long || p.chunks[h.index]) return
       p.data.set(new Uint8Array(packet, HEADER), h.index * CHUNK)
       p.chunks[h.index] = true
       if (--p.left === 0) {
-        p.received = performance.now()
-        newest = Math.max(newest, h.id)
+        p.received = wholeAt = cameAt
+        newest = Math.max(newest, h.id + h.long - 1)
       }
       drain()
     }
@@ -192,7 +213,9 @@
         if (n && newest < n + 2 && gapAt === null) return
         if (n && gapAt === null) gapAt = now
         // Give UDP chunks a short window to arrive out of order before abandoning the GOP.
-        if (n && now - gapAt < 40 && newest < n + 4) return
+        if (n) longestGap = Math.max(longestGap, now - gapAt)
+        if (n && (patience ? now - gapAt < patience : now - gapAt < 40 && newest < n + 4)) return
+        if (n) givenUp++
         n = 0
         Object.keys(pieces).forEach(function (id) {
           var item = pieces[id]
@@ -203,7 +226,7 @@
       }
       gapAt = null
       var piece = pieces[n], head = piece.head
-      var batch = [], size = 0
+      var batch = [], size = 0, pictures = settings.group === 1 ? head.long : 1 // Only the measuring groups, and there each is one.
       for (var id = n; id < n + settings.group; id++) {
         var item = pieces[id]
         if (!item || item.left) break
@@ -232,7 +255,7 @@
         if (appendAt === null) appendAt = at
         for (var k = n; k < n + batch.length; k++) {
           var queued = pieces[k]
-          marks[k % 512] = { id: k, frameId: queued.head.frameId, at: at, received: queued.received }
+          for (var m = k; m < k + pictures; m++) marks[m % 512] = { id: m, frameId: queued.head.frameId, at: at, received: queued.received, moment: queued.head.moment }
           if (queued.head.init) {
             keyAt = (k - 1) / fps
             keys.push(keyAt)
@@ -241,9 +264,22 @@
         }
         buffer.appendBuffer(payload)
         for (var drop = n; drop < n + batch.length; drop++) discard(drop)
-        appended += batch.length
-        next = n + batch.length
+        appended += batch.length * pictures
+        next = n + batch.length * pictures
       } catch (_) { problem() }
+    }
+
+    // Whatever is thrown away takes along all that's made from it, up to the next whole picture. So only up to just before one.
+    function keyBefore(time) {
+      for (var i = keys.length - 1; i >= 0; i--) if (keys[i] <= time) return keys[i] - 0.004
+      return 0
+    }
+
+    // In ms: what's there to play, how long ago anything came and a whole piece of it, and how long it has been waiting for one that's missing.
+    function reserve() {
+      var ranges = buffer && buffer.buffered, last = ranges ? ranges.length - 1 : -1, at = performance.now()
+      function since(time) { return time === null ? 0 : Math.max(0, at - time) }
+      return { ms: last < 0 ? 0 : Math.max(0, (ranges.end(last) - video.currentTime) * 1000), packet: since(cameAt), whole: since(wholeAt), missing: since(gapAt), isPaused: refilling }
     }
 
     function updated() {
@@ -262,6 +298,14 @@
             if (settings.jump === 'on' && head + 0.002 < start) video.currentTime = start
             play = 'pending'
             Promise.resolve(video.play()).then(function () { play = 'accepted' }, function () { play = 'refused' })
+          }
+          // Pieces were lost, and it goes on from a fresh picture after the hole. Nothing plays over a hole by itself.
+          if (presented && method === 'rate' && head + 0.002 < start && !video.seeking && (end - start) * 1000 >= target) {
+            jumps++
+            recoveryTarget = null
+            refilling = false
+            video.currentTime = start
+            Promise.resolve(video.play()).catch(function () { play = 'refused' })
           }
           var tolerance = wire.targetSlop ? wire.targetSlop(target, fps) : 1000 / fps
           if (recoveryTarget !== null && start <= head + 0.002 && behind >= recoveryTarget) {
@@ -318,8 +362,11 @@
           }
           if (head > 1.5 && head >= reset && ranges.start(0) < head - 1.2) {
             reset = head + 0.75
-            buffer.remove(0, head - 0.9)
-            return
+            var old = patience ? keyBefore(head - 0.9) : head - 0.9
+            if (old > ranges.start(0)) {
+              buffer.remove(0, old)
+              return
+            }
           }
         }
         drain()
@@ -340,7 +387,7 @@
         freeze = shown - (previous === null ? seekAt : previous)
         seekAt = null
       }
-      return { id: mark ? mark.frameId : null, appended: mark ? mark.at : null, received: mark ? mark.received : 0,
+      return { id: mark ? mark.frameId : null, moment: mark ? mark.moment : null, appended: mark ? mark.at : null, received: mark ? mark.received : 0,
         head: head, freeze: freeze, step: walkStep, target: target,
         reached: controller ? !!controller.reached() : null }
     }
@@ -352,7 +399,8 @@
     var timer = setInterval(function () { drain(); sample() }, 35)
     return {
       part: part, timing: timing, report: report,
-      state: function () { return { appendAt: appendAt, play: play } },
+      state: function () { return { appendAt: appendAt, play: play, jumps: jumps, steps: heldRows(), waits: waits, faster: faster, drops: dropped() || 0, asked: asked, givenUp: givenUp, longestGap: longestGap } },
+      reserve: reserve,
       target: function (step, nextTarget, hold) {
         if (!walking || !Number.isInteger(step) || step <= walkStep || step > wire.walkTargets.length ||
             !Number.isInteger(nextTarget) || wire.walkTargets.indexOf(nextTarget) < 0) return

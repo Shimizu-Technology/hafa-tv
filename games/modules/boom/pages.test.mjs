@@ -53,6 +53,6 @@ test('a solo game vs computer players on real pages: ready, thumb + Drop, count,
   await tv.until(`document.querySelector('.boom-cover.is-count') && /last crab standing!|share the beach!|got splashed!/.test(document.body.innerText)`)
   await phone.until(`document.querySelector('.game-boom.is-count')`)
   while (room().status === 'playing') skip()
-  await tv.until(`document.body.innerText.includes('Results')`)
+  await tv.until(`document.getElementById('stage').dataset.screen === 'results'`)
   for (const page of [tv, phone]) assert.deepEqual(await page.run('wrong'), [])
 })

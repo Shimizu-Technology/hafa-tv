@@ -12,7 +12,7 @@ const CHECKPOINT = 81_000
 const AFTER_ROLL = 74_000
 const IDLE_LIMIT = 5 * CHECKPOINT
 const COACH_AFTER = 10_000
-export const namedResults = true
+export const namesPeople = true // By their seat. What they're called is for the page (module-game.mjs).
 const NUMBERS = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, ten: 10 }
 
 function scoreSoFar(card, frames) {
@@ -179,7 +179,7 @@ export function start(args) {
   const count = seats.some(({ person }) => person) ? Math.min(seats.length, 6) : NUMBERS[options.bowlers === 'party' ? options.party : options.bowlers] ?? Math.max(1, Math.min(seats.length, 6))
   started.state.roster = Array.from({ length: count }, (_, i) => seats[i]?.id ?? null)
   started.state.out = [] // The lanes of whoever isn't in any more.
-  started.state.names = started.state.roster.map((_, i) => seats[i]?.name || null)
+  started.state.whose = started.state.roster.map((_, i) => seats[i]?.person ?? null)
   return started
 }
 
@@ -190,14 +190,12 @@ export function seat(state, args) {
   // Somebody of the house who goes out leaves their lane, and has it again when they're back. Anybody else who comes in
   // bowls from the next game: nobody starts five frames behind.
   if (player.person && change === 'joined') {
-    const mine = state.out.find(n => player.name && state.names[n] === player.name)
+    const mine = state.out.find(n => state.whose[n] === player.person)
     if (mine === undefined) return result
     return { ...result, state: { ...result.state, roster: state.roster.map((id, n) => (n === mine ? player.id : id)), out: state.out.filter(n => n !== mine) } }
   }
   if (player.person && i >= 0 && ['left', 'removed'].includes(change)) return { ...result, state: { ...result.state, out: [...state.out, i] } }
-  if (i < 0 || !player.name || !['left', 'removed'].includes(change)) return result
-  const names = state.names.map((name, n) => n === i ? player.name : name)
-  return { ...result, state: { ...result.state, names } }
+  return result
 }
 
 export function world(state, args) {
@@ -229,9 +227,9 @@ export function step(world, inputs, random, room = null) {
 export function tv(state, args) {
   const panel = base.tv(state, args)
   const card = state.step === 'rest' && (latest(state) ?? { cards: state.roster.map(() => []), frames: NUMBERS[state.options?.frames] ?? 5, done: false })
-  const { roster, names, out } = state
+  const { roster, out } = state
   const later = args.seats.filter(({ id, person, remote }) => person && !remote && !roster.includes(id)).map(({ id }) => id)
-  return { ...panel, roster, names, out, ...(later.length > 0 ? { later } : {}), ...(card ? { result: card, card: card.cards.map(row => packed(row, card.frames)) } : {}), pill: '', phase: panel.step === 'rest' && panel.last ? 'rest-last' : panel.phase ?? panel.step }
+  return { ...panel, roster, out, ...(later.length > 0 ? { later } : {}), ...(card ? { result: card, card: card.cards.map(row => packed(row, card.frames)) } : {}), pill: '', phase: panel.step === 'rest' && panel.last ? 'rest-last' : panel.phase ?? panel.step }
 }
 
 export function phone(state, args) {
@@ -249,15 +247,15 @@ export function finished(state, { seats, early }) {
   const places = people.some(({ person }) => person) && last?.rolls
     ? placesOf(Object.fromEntries(people.filter(({ id }) => state.roster.includes(id) && hasRolled(state.roster.indexOf(id))).map(({ id }) => [id, last.scores[state.roster.indexOf(id)]]))) : null
   const entries = state.roster.map((id, i) => ({
-    name: seats.find(seat => seat.id === id)?.name || state.names?.[i] || `Player ${i + 1}`,
+    who: { id, or: `Player ${i + 1}` },
     score: last?.scores[i] ?? 0,
     rolled: hasRolled(i),
   })).filter((_, i) => !state.out?.includes(i)).sort((a, b) => b.score - a.score)
   const [first, second] = entries.filter(({ rolled }) => rolled)
-  const title = !last?.rolls || !first ? 'See you at the lane!' : first.score === second?.score ? 'Tie for first!' : `${first.name} wins!`
-  const text = entries.filter(({ rolled }) => rolled || !places).map(({ name, score }) => `${name} ${score}`).join('  ·  ') || 'Nobody bowled this time'
+  const title = !last?.rolls || !first ? 'See you at the lane!' : first.score === second?.score ? 'Tie for first!' : [first.who, ' wins!']
+  const text = entries.filter(({ rolled }) => rolled || !places).flatMap(({ who, score }, i) => [i > 0 ? '  ·  ' : '', who, ` ${score}`])
   return {
-    moment: { title, text, ids: places?.filter(({ place }) => place === 1).map(({ id }) => id) ?? [] },
+    moment: { title, text: text.length > 0 ? text : 'Nobody bowled this time', ids: places?.filter(({ place }) => place === 1).map(({ id }) => id) ?? [] },
     standings: people.sort((a, b) => placeOf(places, a) - placeOf(places, b)).map(({ id }) => {
       const scored = last?.scores[state.roster.indexOf(id)]
       const { place = null, score = null } = places?.find(one => one.id === id) ?? {}

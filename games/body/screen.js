@@ -27,6 +27,8 @@
   var people // What a game gets for each place, painted a little smoother than the numbers are.
   var glass // The mirror: how wide the picture is, and when its last joints came.
   var film // The picture in it, when the phone sends one.
+  var video // The same game as the Mac draws it, or null: stage/show-tv.js.
+  var tags // Who plays: each one's animal, and the plates with their names.
   var told // What has been said already, so a scene never says it twice.
   var drew = null // The last frame on the stage, to paint it once more.
   var look = null // What a game with a look of its own paints in place of this file: games/storybook/stage.js.
@@ -145,6 +147,7 @@
     beside: { upright: [56, 112, 240, 320], lying: [48, 152, 320, 240] },
     corner: { upright: [812, 16, 132, 176], lying: [792, 16, 152, 114] }
   }
+  var IN_THE_PICTURE = { upright: [800, 16, 144, 192], lying: [734, 16, 210, 158] } // Beside what the Mac paints: drawHello().
 
   // The picture comes by itself, beside the frames. Two images take turns, and there's one request at a time: while
   // one is on its way only the newest address is kept, so a slow TV gets fewer and never falls behind.
@@ -238,7 +241,7 @@
   }
 
   function boxOf(place) {
-    var most = PLACES[place][glass.wide > 100 ? 'lying' : 'upright']
+    var most = (place === 'hello' ? IN_THE_PICTURE : PLACES[place])[glass.wide > 100 ? 'lying' : 'upright']
     var wide = Math.min(most[2], most[3] * glass.wide / 100)
     var high = wide * 100 / glass.wide
     // In the corner it stays at the edge and the top, and everywhere else in the middle of its place.
@@ -625,10 +628,58 @@
     return names.length === 2 ? names[0] + ' and ' + names[1] : names[0] || ''
   }
 
+  // Whoever plays has their animal and name at their own side, so that nobody has to look for it in the line at the top.
+  // Painted once for each, and again when their picture is there.
+  // Under their feet, or where a game says: `names` has the middle of each one's plate, for one and for two.
+  var TAG_HIGH = 40
+  var TAG_WIDE = 240
+  function tagOf(id) {
+    var player = (view.players || []).filter(function (one) { return one.id === id })[0]
+    if (!player) return null
+    var face = tags.faces[player.avatar] || (tags.faces[player.avatar] = ctx.art(player.avatar, ''))
+    var isThere = face.complete && face.naturalWidth > 0
+    var name = ctx.name(player)
+    var key = [id, name, player.avatar, player.colorSlot, isThere].join()
+    if (!tags.drawn[key]) {
+      if (Object.keys(tags.drawn).length > 24) tags.drawn = {}
+      var font = '800 25px "Helvetica Neue", Helvetica, Arial, sans-serif'
+      g.save()
+      g.font = font
+      var wide = Math.ceil(g.measureText(name).width) + 64
+      g.restore()
+      tags.drawn[key] = drawn(wide, TAG_HIGH, function (c) {
+        c.fillStyle = art.PAINTS[(player.colorSlot || 0) % art.PAINTS.length].colour
+        rounded(c, 0, 0, wide, TAG_HIGH, 20)
+        c.fill()
+        c.fillStyle = 'rgba(8,19,28,0.94)'
+        rounded(c, 3, 3, wide - 6, TAG_HIGH - 6, 17)
+        c.fill()
+        if (isThere) c.drawImage(face, 9, 4, 32, 32)
+        c.font = font
+        c.textBaseline = 'middle'
+        c.fillStyle = '#ffffff'
+        c.fillText(name, 47, TAG_HIGH / 2 + 1)
+      })
+    }
+    return tags.drawn[key]
+  }
+
+  function drawTags() {
+    if (look) return
+    ;(view.up || []).slice(0, view.people).forEach(function (id, i) {
+      var tag = tagOf(id)
+      if (!tag) return
+      var wide = Math.min(TAG_WIDE, tag.width / tag.height * TAG_HIGH)
+      var at = game.names ? game.names[view.people][i] : [CENTRES[view.people][i], HEIGHT - TAG_HIGH / 2 - 4]
+      g.drawImage(tag, clamp(at[0] - wide / 2, 8, WIDTH - 8 - wide), at[1] - TAG_HIGH / 2, wide, TAG_HIGH)
+    })
+  }
+
   // --- Finding the place: themselves, large, and one thing to do, or that all is well ---
 
   function drawMeet(f, at) {
     g.clearRect(0, 0, WIDTH, HEIGHT) // The page behind it is dark and quiet.
+    if (isPainted()) return drawHello(f)
     if (look) {
       game.back(g, at)
       look.veil(g)
@@ -677,6 +728,36 @@
     else if (view.people === 2 && who && view.up.length === 2) fit(namesOf([view.up[0]]) + ' left, ' + namesOf([view.up[1]]) + ' right', x, 452, 40, room, '#ffd23f', 'left')
   }
 
+  // The same over what the Mac paints, where a place waits for them already. So there's only what helps them into it: a small
+  // mirror, one line in place of the painter's own sign, and what's fine so far.
+  var HELLO = {
+    1: 'Step back a little', 2: 'Come a little nearer', 3: 'To the middle', 4: 'I can\u2019t see you', 5: 'Turn on a light', 6: 'There you are!',
+    7: 'Step back a little', 8: 'Step back a little', 9: 'The phone is slow', 10: 'Turn to face the phone', 11: 'One moment'
+  }
+  function drawHello(f) {
+    var head = f[1]
+    var hello = head[0] === 1
+    var sign = trueSign(hello && signOf(true) === 0 ? 0 : signOf(false))
+    var seen = playing().filter(function (one) { return one.here }).length
+    var line = HELLO[sign]
+    if (sign && view.sit && SITTING[sign]) line = 'Move back a little'
+    if (sign === NOBODY && !(nobodySince !== null && now() - nobodySince >= NOBODY_LONG)) line = 'Step into your spot'
+    if (!sign) line = !hello && !glass.isThere ? 'One moment' : view.people === 1 ? 'I see you!' : seen > 1 ? 'I see you both!' : hello ? 'I see you!' : 'And the second?'
+    drawMirror(sign, 'hello')
+    rounded(g, 50, 344, 440, 136, 22)
+    g.fillStyle = '#25163a' // The painter's sign is right under it.
+    g.fill()
+    fit(line, 74, seen || sign !== NOBODY ? 389 : 412, 46, sign === TO_THE_MIDDLE ? 300 : 392, sign ? (toneOf(sign) === RED ? '#ffb3a8' : '#ffd23f') : '#ffffff', 'left')
+    if (sign === TO_THE_MIDDLE) drawArrow(430, 389, 0.6, wayBack())
+    if (!glass.isThere || (!seen && sign === NOBODY)) return
+    var isSlow = sign === SLOW || (head[2] && now() - turnedAt > 3500)
+    var ticks = [[sign === 0, view.sit ? 'Upper body' : 'Whole body', 74], [sign !== DARK, 'Light', 226], [!isSlow, 'Connection', 322]]
+    ticks.forEach(function (one) {
+      g.drawImage(one[0] ? pictures.good : pictures.notQuite, one[2], 432, 28, 28)
+      fit(one[1], one[2] + 36, 447, 21, 120, '#ffffff', 'left')
+    })
+  }
+
   // --- The round ---
 
   function drawTime(share) {
@@ -705,6 +786,7 @@
       from: from[0] === 2 ? from[4] : to[4], to: to[4], mix: mixed, newest: newest[4],
       ms: clock * STEP_MS, left: (head[2] - clock) * STEP_MS, at: at, people: playing(), view: view, isStill: head[1] !== 0
     })
+    drawTags()
     if (!game.hideTime) drawTime(1 - Math.max(0, clock) / head[2])
     if (head[1]) return drawStop(head[1])
     // Stepping aside is part of a game. Before it begins, it's still time to say so.
@@ -1106,27 +1188,62 @@
     people = newPeople()
     glass = { wide: 133, at: -Infinity, isThere: false }
     film = newFilm()
+    tags = { faces: {}, drawn: {} }
     painted = null
     turnedAt = -Infinity
     nobodySince = null
+    // A game that the Mac can draw says how its own canvas goes away: away(yes). With still(view), the address of a picture, it's
+    // the Mac's from its title on, and that picture is there until the video is.
+    video = game.away && ctx.video ? ctx.video(stage, onVideo) : null
     kit = { art: art, still: still, sound: sound, name: ctx.name, write: write, fit: fit, drawn: drawn, stage: stage, went: ctx.went }
     if (game.mount) game.mount(kit)
     scene()
     game.back(g, 0)
   }
 
+  // Whether what's on belongs in the Mac's picture, or in the still of it, in place of this page's own: all that comes before a run.
+  function isPainted() { return Boolean(video && game.still && (view.step === 'ready' || view.step === 'camera' || view.step === 'meet')) }
+
+  // The video is on the screen, or the canvas is back.
+  function onVideo() {
+    if (!view) return
+    game.away(isPainted() || video.isShown())
+    showCanvas()
+  }
+
+  function showCanvas() {
+    var isBehind = !cover.hidden && Boolean(look) && game.isWhole(view)
+    var isSeen = isPainted() ? view.step === 'meet' : (cover.hidden || isBehind) && !(video && video.isShown())
+    g.canvas.style.visibility = isSeen ? '' : 'hidden'
+    return isBehind
+  }
+
+  // Which round the video is for. It stays from one to the next, until something comes that isn't in it.
+  function tellVideo(isNew) {
+    var isOurs = isPainted()
+    stage.className = 'body-stage' + (isOurs ? ' is-painted' : '')
+    video.cover(isOurs ? game.still(view) : null)
+    if (isOurs) video.wait(view.stageNumber)
+    else if (view.step === 'play') { if (isNew) video.take(view.stageNumber) }
+    else if (view.step === 'rest') { if (isNew) video.follow(view.stageNumber) }
+    else video.leave()
+    game.away(isOurs || video.isShown())
+  }
+
   function update(next) {
     if (next.turning && !(view && view.turning)) turnedFrom = now()
     if (next.turning || (view && view.turning)) turnedAt = now()
     var was = view && view.step
+    var isNew = !view || view.stageNumber !== next.stageNumber
     view = next
+    stage.setAttribute('aria-label', namesOf(view.up) ? 'Plays now: ' + namesOf(view.up) : '')
     art.warm(view.slots[0])
     if (view.people > 1) requestAnimationFrame(warmSecond) // In a picture of its own, or this one would take too long.
     if (game.view && game.view(view)) forgetAll()
     cover.hidden = view.step !== 'camera'
-    var isBehind = !cover.hidden && Boolean(look) && game.isWhole(view)
-    g.canvas.style.visibility = cover.hidden || isBehind ? '' : 'hidden'
-    if (!isBehind) stopWaiting()
+    if (video) tellVideo(isNew)
+    if (view.step === 'meet' && isNew) g.clearRect(0, 0, WIDTH, HEIGHT) // What was there may not lie over the Mac's picture.
+    if (!showCanvas()) stopWaiting()
     else if (waiting === null) runWaiting()
     if (view.step === 'camera') showSetUp()
     else {
@@ -1136,7 +1253,8 @@
     if (view.step !== 'ready') stopDemo()
     else if (was !== 'ready') {
       demoFrom = now()
-      runDemo()
+      if (isPainted()) game.demo(g, 0, view) // Nobody sees it. But then it has what it needs, if it must draw the run after all.
+      else runDemo()
     }
   }
 
@@ -1145,11 +1263,12 @@
   function unmount() {
     stopDemo()
     stopWaiting()
+    if (video) video.close()
     dropFilm() // Nothing of the family's picture stays behind.
     if (game.unmount) game.unmount()
     art.forget()
-    view = g = reel = cover = stage = ctx = glass = people = kit = drew = null
-    pictures = wordCache = null
+    view = g = reel = cover = stage = ctx = video = glass = people = kit = drew = null
+    pictures = wordCache = tags = null
   }
 
   root.HafaBody = {
@@ -1158,7 +1277,9 @@
       root.HafaGames.add(id, {
         mount: mount, update: update, scene: scene, frame: frame, draw: draw, mirror: mirror, unmount: unmount,
         // The page gives a game with a look of its own the whole screen, but not while a camera is being chosen.
-        isWhole: theirs.isWhole, results: theirs.results, intent: theirs.intent
+        isWhole: theirs.isWhole, results: theirs.results, intent: theirs.intent,
+        glass: function () { return video ? video.glass() : null },
+        namesUp: !theirs.look && !theirs.ownsPlay // Who plays is in the picture, and the page needn't say it.
       })
     }
   }

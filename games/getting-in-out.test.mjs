@@ -165,7 +165,7 @@ test('choosing: only what can be played, one ring that goes where the phone is, 
   // It opens all the same, and there it says who's missing. Start can't be reached yet.
   await table.press('Enter')
   await table.at('before')
-  assert.match(await table.text('.before-join'), /It needs one more phone. Point its camera at the code./)
+  assert.match(await table.text('.before-tell'), /It needs one more phone. Point its camera at the code./)
   // So the ring is on what can be done there, and never on Start.
   assert.equal(await table.ring(), 'set:length:once')
   await table.press('ArrowDown', 'ArrowDown', 'ArrowRight', 'ArrowRight', 'ArrowRight')
@@ -294,7 +294,7 @@ test('a game is on: Back asks, OK opens the bar, and the letters are small', { t
   await pause(1_600)
   assert.equal(table.state().status, 'results')
   assert.equal(await table.ring(), 'results:again')
-  await table.press('ArrowLeft')
+  await table.press('ArrowRight', 'ArrowRight')
   assert.equal(await table.ring(), 'results:photos')
   await table.press('Backspace')
   assert.equal(await table.asks(), false)

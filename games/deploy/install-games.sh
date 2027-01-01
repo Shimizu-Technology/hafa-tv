@@ -185,7 +185,7 @@ closed() { # ACCOUNT OWNER PATH. OWNER is an account that can see PATH.
 
 # --- Settings ---------------------------------------------------------------
 
-GAMES_HOST='' GAMES_INTERFACE='' GAMES_UID='' GAMES_GID='' GAMES_CONTROL_GID='' GAMES_PHOTOS='' GAMES_CAMERA=''
+GAMES_HOST='' GAMES_INTERFACE='' GAMES_UID='' GAMES_GID='' GAMES_CONTROL_GID='' GAMES_PHOTOS='' GAMES_CAMERA='' GAMES_STAGE=''
 GAMES_FAR_MESSENGER='' GAMES_FAR_UID='' GAMES_FAR_GID='' FAR=''
 
 setting() { # NAME PATTERN
@@ -199,7 +199,7 @@ load_config() {
   while IFS='=' read -r key value || [ -n "$key" ]; do
     case "$key" in
       ''|'#'*) ;;
-      GAMES_HOST|GAMES_INTERFACE|GAMES_UID|GAMES_GID|GAMES_CONTROL_GID|GAMES_PHOTOS|GAMES_CAMERA|GAMES_FAR_MESSENGER|GAMES_FAR_UID|GAMES_FAR_GID) printf -v "$key" '%s' "$value" ;;
+      GAMES_HOST|GAMES_INTERFACE|GAMES_UID|GAMES_GID|GAMES_CONTROL_GID|GAMES_PHOTOS|GAMES_CAMERA|GAMES_STAGE|GAMES_FAR_MESSENGER|GAMES_FAR_UID|GAMES_FAR_GID) printf -v "$key" '%s' "$value" ;;
       *) die "$CONFIG has an unknown setting: $key" ;;
     esac
   done < "$CONFIG"
@@ -213,6 +213,7 @@ load_config() {
   [ "$GAMES_CONTROL_GID" != "$GAMES_GID" ] || die "GAMES_GID and GAMES_CONTROL_GID must be different."
   [ -z "$GAMES_PHOTOS" ] || setting GAMES_PHOTOS 'on'
   [ -z "$GAMES_CAMERA" ] || setting GAMES_CAMERA 'on'
+  [ -z "$GAMES_STAGE" ] || setting GAMES_STAGE '1080|720'
   if [ -n "$GAMES_FAR_MESSENGER$GAMES_FAR_UID$GAMES_FAR_GID" ]; then
     FAR=1 # All three or none.
     setting GAMES_FAR_MESSENGER 'https://[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+'
@@ -509,7 +510,7 @@ left_out() { # FILE
   case "$1" in
     games/deploy/*|games/party/*) ;; # This installer, and the party version's scripts.
     games/look/*) ;; # Shared drawings and styles. Each game has its own copy of what it needs. all_covered counts these.
-    # A game's painter for the stage, right under the game: modules.mjs leaves it alone too, and the game server never sends it to a page.
+    # What lies beside a game's painter, right under the game: its studio and tools. What the painter itself is made of is read at the start.
     games/modules/*/look/*) [[ $1 =~ ^games/modules/[^/]+/look/ ]] || return 1 ;;
     # What a game's sounds are made with. The sounds themselves are read, so they're installed.
     games/modules/*/sound/*.mjs|games/modules/*/sound/samples.json) [[ $1 =~ ^games/modules/[^/]+/sound/[^/]+$ ]] || return 1 ;;
@@ -794,6 +795,12 @@ make_plist() { # VERSION. Fills JOB_FILE with its launchd file, without writing 
     KEEPS_CAMERA=1
   fi
   [ -n "$KEEPS_CAMERA" ] || leave_out+=(-e '/<key>HAFA_GAMES_STATE<\/key>/d')
+  if [ -z "$GAMES_STAGE" ]; then
+    leave_out+=(-e '/<key>HAFA_GAMES_STAGE</d')
+  elif ! knows "$1" HAFA_GAMES_STAGE; then
+    echo "This version of the game server can't draw a game for the TV yet, so HAFA_GAMES_STAGE is left out of the job."
+    leave_out+=(-e '/<key>HAFA_GAMES_STAGE</d')
+  fi
   FAR_JOB_FILE=
   if [ -z "$FAR" ]; then
     leave_out+=(-e '/<key>HAFA_GAMES_FAR</d')
@@ -810,7 +817,7 @@ make_plist() { # VERSION. Fills JOB_FILE with its launchd file, without writing 
     -e "s|@NODE@|$NODE|" -e "s|@CODE@|$CODE|g" -e "s|@NAME@|$GAMES_HOST|" -e "s|@INTERFACE@|$GAMES_INTERFACE|" \
     -e "s|@TLS@|$TLS|" -e "s|@LINK@|$LINK|" -e "s|@CONTROL@|$CONTROL_LINK|" \
     -e "s|@PHOTOS@|$PHOTOS|" -e "s|@CONTROL_UID@|$CONTROL_UID|" -e "s|@GAMES_CONTROL_GID@|$GAMES_CONTROL_GID|" \
-    -e "s|@STATE@|$STATE|" -e "s|@TV_UID@|$TV_UID|" -e "s|@GAMES_GID@|$GAMES_GID|" -e "s|@LOG@|$LOG|" -e "s|@FAR@|$FAR_LINK|" \
+    -e "s|@STATE@|$STATE|" -e "s|@STAGE@|$GAMES_STAGE|" -e "s|@TV_UID@|$TV_UID|" -e "s|@GAMES_GID@|$GAMES_GID|" -e "s|@LOG@|$LOG|" -e "s|@FAR@|$FAR_LINK|" \
     "$1/games/deploy/$JOB.plist.tmpl")
   filled_in "$JOB_FILE"
 }

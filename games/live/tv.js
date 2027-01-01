@@ -4,8 +4,11 @@
  *   scene(everything)      a new round, the connection came back, or a crowded moment: start the picture from this
  *   frame(numbers)         once for every frame, in order, when its moment comes: put its changes in. After a
  *                          scene too, with the changes since the last frame, which that scene already has
- *   draw(from, to, mix, newest)  the picture is between two frames, `mix` from 0 to 1.
- *                               `newest` has numbers from the latest frame to arrive, without the wait.
+ *   draw(from, to, mix, newest, step)  the picture is between two frames, `mix` from 0 to 1, and `step` is the moment of
+ *                               the round. `newest` has numbers from the latest frame to arrive, without the wait.
+ *   glass()                only in a game that can come as a video (stage/show-tv.js): what moment the video on the
+ *                          screen shows, [round, step], or null while there's none. With one, everything here waits for it:
+ *                          a frame, a cue and the next round come when their picture is on the screen
  *   mirror(said)           only in a game with a camera: `said.src` is the address of its newest small picture, and
  *                          without one there's none any more. It comes when it comes, also between two rounds
  *
@@ -35,11 +38,17 @@
     var base = 0 // When step 0 would have arrived, by the way frames have been arriving.
     var first = 0 // The same, for the frame that arrived soonest.
     var head = 0 // The step on the screen.
-    var delay = LEAST_DELAY_MS
+    var least = options.leastDelay || LEAST_DELAY_MS // The page that draws for the TV's video has no line in between: stage/show.js.
+    var calm = options.calm || 100 // How many ms it takes to win back one ms of delay, once frames come evenly again.
+    var delay = least
     var loop = null
     var paintedAt = null
     var paints = []
     var emptied = false // With no panel: one that still comes has nothing to start from.
+    var coming = null // The next round, while the video still shows the one before.
+    var comingAt = 0
+    var held = [] // What came meanwhile, in order.
+    var cues = [] // They wait for their picture too.
     var mirror = null // What was last said about the camera's picture.
 
     function reset() {
@@ -50,6 +59,17 @@
       loop = null
       paints = []
       emptied = false
+      cues = []
+    }
+
+    function glass() { return panel && panel.glass ? panel.glass() : null }
+
+    function enter() {
+      stage = coming
+      reset()
+      var list = held
+      held = []
+      list.forEach(function (run) { run() })
     }
 
     function arrived(data, at) {
@@ -66,7 +86,7 @@
 
       if (gap < LOST_MS) {
         // How late could we draw up to the previous frame and still have this one to draw towards?
-        var needs = at - base - newest.t * STEP_MS + LEAST_DELAY_MS - STEP_MS
+        var needs = at - base - newest.t * STEP_MS + least - STEP_MS
         delay = Math.min(MOST_DELAY_MS, Math.max(delay, needs))
       }
       newest = data
@@ -83,6 +103,9 @@
       loop = null
       if (!panel || stage === null) return
       var at = now()
+      var seen = glass()
+      if (coming !== stage && (!seen || seen[0] >= coming)) { enter(); return }
+      if (seen && seen[0] < stage) { paintedAt = at; loop = raf(run); return }
       if (!from) {
         from = waiting[0]
         head = from.t
@@ -101,8 +124,11 @@
         var change = passed / STEP_MS * 0.2
         next += Math.max(-change, Math.min(change, off * 0.1))
       }
-      delay = Math.max(LEAST_DELAY_MS, delay - passed / 100)
+      delay = Math.max(least, delay - passed / calm)
+      if (seen) next = seen[0] === stage ? seen[1] : newest.t
       head = Math.max(head, Math.min(next, newest.t))
+      // The page that draws the video shows a cue at once, and its picture is up to a step behind what it was told.
+      while (cues.length && (!seen || cues[0].t <= head + 1.1)) say(cues.shift(), at)
 
       var due = 0
       var skip = 0
@@ -110,9 +136,11 @@
       for (var i = skip; i < due; i++) show(waiting[i])
       if (due) waiting.splice(0, due)
       var to = waiting[0] || from
-      panel.draw(from.f, to.f, to === from ? 0 : Math.max(0, head - from.t) / (to.t - from.t), newest.f)
+      panel.draw(from.f, to.f, to === from ? 0 : Math.max(0, head - from.t) / (to.t - from.t), newest.f, head)
       loop = raf(run)
     }
+
+    function say(data, at) { panel.intent(data.i, at, [data.a || 0, data.a || 0]) }
 
     function run() {
       try {
@@ -139,9 +167,9 @@
       if (loop === null && panel && stage !== null && started()) loop = raf(run)
     }
 
-    function take(data) {
+    function take(data, at) {
       if (data.t <= newest.t) return
-      arrived(data, now())
+      arrived(data, at)
       waiting.push(data)
       if (waiting.length > MOST_WAITING) {
         reset()
@@ -155,9 +183,24 @@
     return {
       // With every view: a frame or scene of another round is never shown.
       round: function (number) {
-        if (number === stage) return
-        stage = number
-        reset()
+        if (number === coming) return
+        var waits = number !== null && loop !== null && Boolean(glass())
+        coming = number
+        comingAt = now()
+        if (!waits) enter()
+      },
+      // Whether the video still shows the round before: then it's too early for what belongs to this one.
+      isWaiting: function () { return coming !== stage },
+      // How many ms of the game are here that a picture of this moment, [round, step], doesn't have yet.
+      ahead: function (at) {
+        if (coming === null || at[0] > coming) return 0
+        if (at[0] < coming) return now() - comingAt
+        return stage === coming && newest ? Math.max(0, (newest.t - at[1]) * STEP_MS) : 0
+      },
+      // For the panel's view: at once, or when the video is at that round.
+      when: function (then) {
+        if (coming === stage) then()
+        else held.push(then)
       },
       attach: function (to) {
         panel = to
@@ -170,30 +213,38 @@
       },
       detach: function () {
         panel = null
+        held = []
+        stage = coming
         mirror = null // Its picture is a second old at most, and the next one says so itself.
         reset()
       },
-      scene: function (data) {
+      // What's held until the video is at its round has come when it came. Or the first delay of every run would be none.
+      scene: function scene(data, came) {
+        var at = came === undefined ? now() : came
+        if (data && data.r === coming && coming !== stage) held.push(function () { scene(data, at) })
         if (!data || data.r !== stage) return
         if (started()) {
-          take(data)
+          take(data, at)
           return
         }
         newest = data
-        arrivedAt = now()
+        arrivedAt = at
         base = first = arrivedAt - data.t * STEP_MS
-        delay = LEAST_DELAY_MS
+        delay = least
         paintedAt = null
         waiting.push(data)
         start()
       },
-      frame: function (data) {
-        if (data && data.r === stage && started()) take(data)
+      frame: function frame(data, came) {
+        var at = came === undefined ? now() : came
+        if (data && data.r === coming && coming !== stage) held.push(function () { frame(data, at) })
+        if (data && data.r === stage && started()) take(data, at)
       },
       intent: function (data) {
         if (!data || data.r !== stage || !panel || !panel.intent) return
+        if (glass() && loop !== null) { cues.push(data); return }
         try {
-          panel.intent(data.i, now(), [data.a || 0, data.a || 0])
+          say(data, now())
         } catch (error) {
           reset()
           options.broke(error)
@@ -240,6 +291,6 @@
     return canvas.getContext('2d')
   }
 
-  root.HafaLive = { STEP_MS: STEP_MS, createPlayer: createPlayer, addCanvas: addCanvas }
+  root.HafaLive = { STEP_MS: STEP_MS, LEAST_DELAY_MS: LEAST_DELAY_MS, createPlayer: createPlayer, addCanvas: addCanvas }
   if (typeof module === 'object' && module.exports) module.exports = root.HafaLive
 }(typeof window !== 'undefined' ? window : this))

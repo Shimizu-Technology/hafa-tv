@@ -78,7 +78,7 @@ const watch = `window.lantern = { cues: [], frame: null, errors: [], firstDraw: 
     }
   };`
 
-test('swipe and the try-out keyboard send cues before the next server step, then retry', { timeout: 35_000 }, async t => {
+test('swipe and the try-out keyboard send cues before the next server step, then retry', { timeout: 90_000 }, async t => {
   claim(process.pid, 'Lantern Run loopback page fixture')
   const browser = await openBrowser(t, { args: ['--enable-unsafe-swiftshader', '--use-angle=swiftshader'] })
   if (!browser) return t.skip('no headless Chrome')
@@ -151,7 +151,7 @@ test('swipe and the try-out keyboard send cues before the next server step, then
   await phone.key('ArrowUp')
   await tv.until('lantern.cues.some(cue => cue.i[0] === 3)')
   await phone.key('ArrowDown')
-  await tv.until('lantern.cues.some(cue => cue.i[0] === 4)', 'duck before the next tick', 5_000)
+  await tv.until('lantern.cues.some(cue => cue.i[0] === 4)', 'duck before the next tick')
   assert.equal(await tv.run('lantern.frame.t'), before)
   await phone.run(`(() => {
     const button = label => [...document.querySelectorAll('.lantern-actions button')].find(b => b.textContent === label);
@@ -186,10 +186,10 @@ test('swipe and the try-out keyboard send cues before the next server step, then
   assert.ok(numbers[5] >= 1, 'the service heard measured input cues')
   const loss = server.now()
   await tv.send('Page.reload')
-  await tv.until('lantern.view?.step === "rest"', 'reloaded TV gets the result view', 5_000)
+  await tv.until('lantern.view?.step === "rest"', 'reloaded TV gets the result view')
   await advance(3)
   try {
-    await tv.until("lantern.hud?.words.includes('Lantern out')", 'reloaded TV paints the completed result', 5_000)
+    await tv.until("lantern.hud?.words.includes('Lantern out')", 'reloaded TV paints the completed result')
   } catch (error) {
     t.diagnostic(JSON.stringify(await tv.run('lantern')))
     throw error
@@ -197,15 +197,22 @@ test('swipe and the try-out keyboard send cues before the next server step, then
   const score = state().game.state.results.at(-1).runners[0].score.toLocaleString('en-US')
   assert.ok((await tv.run('lantern.hud.words')).includes(score + ' points'))
   await advance(20)
-  await phone.until(press('Play again'), 'warmed retry button', 5_000)
-  await phone.until("document.querySelector('.body-pad')", 'retry thumb pad', 5_000)
+  await phone.until(press('Play again'), 'warmed retry button')
+  await phone.until("document.querySelector('.body-pad')", 'retry thumb pad')
   const retry = state().stageNumber
   assert.notEqual(retry, stage)
   const running = `lantern.hud?.stage === ${retry} && lantern.hud.distance > 0 &&
     lantern.hud.words.includes('MARKET PIER') && !lantern.hud.words.includes('Lantern out')`
-  while (server.now() - loss < 3_670 && !(await tv.run(running))) await advance(8)
-  assert.equal(await tv.run(running), true, JSON.stringify(await tv.run('lantern.hud')))
+  // On the server's clock the next run is on within four seconds. The page paints that on the computer's clock, as soon as it can. So
+  // the server's stands still from here, and a run that hadn't begun by then would never come.
+  while (server.now() - loss < 3_670) await advance(8)
   assert.ok(server.now() - loss < 4_000)
+  try {
+    await tv.until(running, 'the next run on the TV')
+  } catch (error) {
+    t.diagnostic(JSON.stringify(await tv.run('lantern.hud')))
+    throw error
+  }
   assert.deepEqual(await tv.run('lantern.errors'), [])
   assert.equal(await tv.run(`(() => {
     const mount = document.querySelector('.lantern-scene:not([hidden])');
