@@ -206,7 +206,7 @@ export class Signs {
     // Painting the whole card in one picture would hold that picture up. So its signs are painted one by one while nobody sees them yet.
     hide(); const due = turn => since > -0.9 + turn * 0.12 + index * 0.06, unseen = 0.005
     if (!due(0)) return
-    const best = Math.max(result.score, panel.eveningBest || 0), isBest = result.score > 0 && result.score >= (panel.eveningBest || 0), goal = Math.ceil((best + 1) / 500) * 500, next = result.endedAt < 33500 ? 445 : panel.courseLength || 907, k = people > 1 ? 0.62 : 1 // With two, the card keeps to the left of its half: the tower and the runner have the right.
+    const best = Math.max(panel.eveningBest || 0, ...frame.views.map(one => one.hud.result?.score ?? 0)), isBest = result.score > 0 && result.score >= best, goal = Math.ceil((best + 1) / 500) * 500, next = result.endedAt < 33500 ? 445 : panel.courseLength || 907, k = people > 1 ? 0.62 : 1 // With two, the card keeps to the left of its half: the tower and the runner have the right.
     const line = result.delivered ? `Next: ${count(goal)}` : `${count(Math.max(1, next - result.distance))} m to the ${next === 445 ? 'storm' : 'tower'}`
     one.card.paint(JSON.stringify([result, best, line, people]), (g, w) => {
       plate(g, 8, 8, w - 16, 800, 54, 'rgba(37,22,58,.90)'); g.strokeStyle = index ? TEAL : GOLD; g.lineWidth = 7; g.beginPath(); g.roundRect(20, 20, w - 40, 776, 44); g.stroke()
