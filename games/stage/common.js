@@ -78,14 +78,14 @@
     })
     return {
       fps10: Math.round(10000 * phase.shown / span),
-      presentedFps10: phase.presented ? Math.round(10000 * phase.presented / span) : null,
       freezes: freezes, gaps: bounds(gaps), worst: worst
     }
   }
 
   // Chrome begins as if the line were a slow one, with pictures the size of a stamp, and takes half a minute to find out.
-  function startFast(sdp) {
-    return sdp.replace(/^(a=fmtp:\d+ .*profile-level-id=42[^\r\n]*)/gim, '$1;x-google-start-bitrate=6000;x-google-min-bitrate=3000')
+  function startFast(sdp, rate) {
+    return sdp.replace(/^(a=fmtp:\d+ .*profile-level-id=42[^\r\n]*)/gim,
+      '$1;x-google-start-bitrate=' + rate * 1000 + ';x-google-min-bitrate=3000')
   }
 
   root.HafaStageWire = {

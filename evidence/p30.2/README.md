@@ -1,5 +1,7 @@
 # Stage latency measurement
 
+The current one-shot marker runs the [media-element comparison](../p30.2c/README.md). The operator commands below still apply. The original WebRTC measurements remain here for comparison.
+
 This one-shot check runs the transport and measurement before the live game integration. The signed TV browser displays H.264 from a private headless Chrome stage. If the stream fails, the check returns to photos. A live game will need to connect its ordinary frames and cues to the stage and resume local drawing at the same game state after a failure.
 
 ## On the mini

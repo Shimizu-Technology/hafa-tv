@@ -15,17 +15,30 @@ export const STAGE_SIGNAL_BYTES = 24 * 1024
 export const STAGE_CSP = "default-src 'none'; script-src 'self'; connect-src 'self'; media-src blob:; style-src 'self'; base-uri 'none'; frame-ancestors 'none'"
 const TERMINAL = new Set(['ok', 'timeout', 'h264', 'bitrate', 'stage', 'no-picture'])
 const HARDWARE = new Set(['yes', 'no', 'unknown'])
-const METRICS = ['e2e', 'ack', 'gaps', 'arrival', 'kbps', 'encode', 'line', 'buffer', 'decode', 'frameDecode', 'read']
+const METRICS = ['e2e', 'ack', 'gaps', 'arrival', 'kbps', 'encode', 'line', 'buffer', 'decode', 'frameDecode', 'read',
+  'appendFrames10', 'decoderFrames10', 'head', 'jumpGap']
+const PARTS = [
+  { mode: 'mse', width: 1280, height: 720, rate: 6 },
+  { mode: 'mse', width: 1920, height: 1080, rate: 8 },
+  { mode: 'mse', width: 1920, height: 1080, rate: 12 },
+  { mode: 'rtc', width: 960, height: 540, rate: 4 },
+  { mode: 'rtc', width: 854, height: 480, rate: 3 },
+]
+const PROBE = [{ mode: 'mse', width: 1280, height: 720, rate: 6 }]
+const PHASE_STATUS = new Set(['ok', 'timeout', 'h264', 'encoder', 'stage', 'no-picture', 'slow', 'stall', 'media'])
 
 const own = file => readFileSync(new URL('./stage/' + file, import.meta.url))
 export function loadStageAssets() {
   return {
     browser: new Map([
       ['wire.js', { type: JS, bytes: own('common.js') }],
+      ['mp4.js', { type: JS, bytes: own('mp4.js') }],
+      ['media.js', { type: JS, bytes: own('media.js') }],
       ['sender.js', { type: JS, bytes: own('sender.js') }],
     ]),
     receiver: new Map([
       ['/screen/stage-wire.js', { type: JS, bytes: own('common.js') }],
+      ['/screen/stage-media.js', { type: JS, bytes: own('media.js') }],
       ['/screen/stage-receiver.js', { type: JS, bytes: own('receiver.js') }],
       ['/screen/stage-receiver.css', { type: 'text/css; charset=utf-8', bytes: own('receiver.css') }],
     ]),
@@ -38,15 +51,20 @@ const measurement = n => n === null || uint(n, 60000)
 const shown = n => n ?? 'unknown'
 
 export function stagePhase(row) {
-  if (!row || !['pattern', 'lantern'].includes(row.scene) || ![720, 1080].includes(row.height) ||
-      ![6, 10, 15].includes(row.rate) || ![1, 4].includes(row.stride) ||
-      !['sent', 'shown', 'fps10', 'freezes', 'dropped', 'width', 'decodedHeight', 'minWidth', 'minHeight', 'reads']
+  if (!row || !['pattern', 'lantern'].includes(row.scene) ||
+      !PARTS.some(part => part.mode === row.mode && part.height === row.height && part.rate === row.rate) ||
+      !PHASE_STATUS.has(row.status) || !HARDWARE.has(row.decoder) || !HARDWARE.has(row.encoder) ||
+      ![0, 4].includes(row.stride) ||
+      !['sent', 'shown', 'fps10', 'freezes', 'dropped', 'width', 'decodedHeight', 'minWidth', 'minHeight', 'reads', 'jumps']
         .every(key => uint(row[key], 16000)) ||
-      !['steady', 'worstAt', 'presentedFps10'].every(key => measurement(row[key])) ||
+      !['startup', 'steady', 'worstAt', 'clockRtt', 'rateChanges', 'spsRewritten', 'reorder', 'dpb'].every(key => measurement(row[key])) ||
+      !(row.seekLimit === null || (uint(row.seekLimit, 250) && row.seekLimit >= 80)) ||
       !METRICS.every(key => row[key] === null || (Array.isArray(row[key]) && row[key].length === 3 && row[key].every(n => uint(n, 60000))))) return null
-  return `gamesStage:${row.scene}:${row.height}:${row.rate}:stride=${row.stride}:sent=${row.sent}:shown=${row.shown}:fps10=${row.fps10}:presentedFps10=${shown(row.presentedFps10)}:` +
+  return `gamesStage:${row.scene}:${row.height}:${row.rate}:path=${row.mode}:status=${row.status}:stride=${row.stride}:sent=${row.sent}:shown=${row.shown}:fps10=${row.fps10}:` +
     `size=${row.width}x${row.decodedHeight}:minSize=${row.minWidth}x${row.minHeight}:freezes=${row.freezes}:dropped=${row.dropped}:reads=${row.reads}:` +
-    `steady=${shown(row.steady)}:worstAt=${shown(row.worstAt)}:` +
+    `startup=${shown(row.startup)}:steady=${shown(row.steady)}:worstAt=${shown(row.worstAt)}:clockRtt=${shown(row.clockRtt)}:` +
+    `jumps=${row.jumps}:seekLimit=${shown(row.seekLimit)}:rateChanges=${shown(row.rateChanges)}:encoder=${row.encoder}:decoder=${row.decoder}:` +
+    `spsRewritten=${shown(row.spsRewritten)}:reorder=${shown(row.reorder)}:dpb=${shown(row.dpb)}:` +
     METRICS.map(key => `${key}=${row[key]?.join(',') ?? 'unknown'}`).join(':')
 }
 
@@ -63,7 +81,7 @@ export function stageResult(packet) {
 
 // Host-only ICE. The caller supplies the already known address of each peer.
 // No SDP, TURN, relay, mDNS lookup or TCP candidate supplies a new destination.
-export function stageSdp(body, tv) {
+export function stageSdp(body, tv, mode = 'rtc') {
   const sdp = body?.sdp
   if (typeof sdp !== 'string' || sdp.length > STAGE_SIGNAL_BYTES || /[^\x20-\x7e\r\n]/.test(sdp) ||
       !sdp.startsWith('v=0\r\n') || (tv !== undefined && !isIPv4(tv))) return null
@@ -71,7 +89,9 @@ export function stageSdp(body, tv) {
   const lines = sdp.trimEnd().split(/\r\n/)
   if (lines.some(line => /[\r\n]/.test(line))) return null
   const media = lines.filter(line => line.startsWith('m='))
-  if (media.length !== 2 || !media[0].startsWith('m=video ') || !media[1].startsWith('m=application ')) return null
+  if (mode === 'mse') {
+    if (media.length !== 1 || !media[0].startsWith('m=application ')) return null
+  } else if (media.length !== 2 || !media[0].startsWith('m=video ') || !media[1].startsWith('m=application ')) return null
   const safe = []
   for (const line of lines) {
     if (line.startsWith('a=candidate:')) {
@@ -173,23 +193,34 @@ export function startTvStage({
   }
   let closed = false, offer = null, answer = null, result = null, error = null
   let stopping
-  const phaseRows = new Map()
+  const parts = probe ? PROBE : PARTS
+  const phaseRows = []
   const browsers = []
   let origin
   let videoEncode = 'unknown'
   let done
   const completed = new Promise(resolve => { done = resolve })
+  const current = () => parts[phaseRows.length]
+  const tvOffer = () => ({
+    sdp: offer, phase: phaseRows.length, mode: current()?.mode, done: Boolean(result), error,
+  })
+  function acceptAnswer(body) {
+    if (closed || !offer || answer || body?.phase !== phaseRows.length) return false
+    answer = stageSdp(body, tv, current()?.mode)
+    if (answer) report('gamesStage:answer-ready')
+    return Boolean(answer)
+  }
   const server = createServer(async (req, res) => {
     applySecurityHeaders(res)
     const route = req.url?.startsWith(key + '/') ? req.url.slice(key.length + 1) : null
     if (closed || !origin || req.headers.host !== origin.host ||
         req.socket.remoteAddress !== '127.0.0.1' || (req.url !== key && route === null)) return json(res, {}, 404)
     if (req.method === 'GET') {
-      if (req.url === key) return html(res, key, ['wire.js', ...lantern, 'sender.js'])
-      if (route === 'probe' && probe) return html(res, key, ['wire.js', 'receiver.js', 'probe.js'])
-      if (route === 'config') return json(res, { ms: remaining(), windowMs, probe, videoEncode })
-      if (route === 'answer') return json(res, { sdp: answer })
-      if (route === 'offer' && probe) return json(res, { sdp: offer, error })
+      if (req.url === key) return html(res, key, ['wire.js', 'mp4.js', 'media.js', ...lantern, 'sender.js'])
+      if (route === 'probe' && probe) return html(res, key, ['wire.js', 'media.js', 'receiver.js', 'probe.js'])
+      if (route === 'config') return json(res, { ms: remaining(), windowMs, probe, videoEncode, parts })
+      if (route === 'answer') return json(res, { sdp: answer, phase: phaseRows.length })
+      if (route === 'offer' && probe) return json(res, tvOffer())
       const asset = browserAssets.get(route)
       if (!asset) return json(res, {}, 404)
       res.writeHead(200, { 'Content-Type': asset.type })
@@ -198,18 +229,18 @@ export function startTvStage({
     if (req.method !== 'POST' || req.headers.origin !== origin.origin) return json(res, {}, 404)
     const body = await readJsonBody(req, { maxBytes: STAGE_SIGNAL_BYTES, timeoutMs: 1500 }).catch(() => null)
     if (closed) return json(res, {}, 404)
-    if (route === 'offer' && !offer) {
-      offer = stageSdp(body, local)
+    if (route === 'offer' && current() && !offer && body?.phase === phaseRows.length) {
+      offer = stageSdp(body, local, current().mode)
       if (offer) report('gamesStage:offer-ready')
-    } else if (route === 'answer' && probe && !answer) {
-      answer = stageSdp(body, tv)
-      if (answer) report('gamesStage:answer-ready')
-    } else if (route === 'phase' && !result && phaseRows.size < 12) {
+      return json(res, {}, offer ? 200 : 400)
+    } else if (route === 'answer' && probe) {
+      return json(res, {}, acceptAnswer(body) ? 200 : 400)
+    } else if (route === 'phase' && !result && current() && body?.phase === phaseRows.length) {
       const line = stagePhase(body)
-      if (!line) return json(res, {}, 400)
-      const label = [body.scene, body.height, body.rate, body.stride].join(':')
-      if (phaseRows.has(label)) return json(res, {}, 409)
-      phaseRows.set(label, body)
+      const part = current()
+      if (!line || body.mode !== part.mode || body.height !== part.height || body.rate !== part.rate) return json(res, {}, 400)
+      phaseRows.push(body)
+      offer = answer = null
       report(line)
       return json(res, {})
     } else if (route === 'result' && !result) {
@@ -217,12 +248,11 @@ export function startTvStage({
       if (result) {
         report(result)
         if (body.error !== 'ok') error = body.error
-        done({ ...body, rows: [...phaseRows.values()] })
+        done({ ...body, rows: phaseRows })
         return json(res, {})
       }
       return json(res, {}, 400)
     } else return json(res, {}, 404)
-    return json(res, {}, (route === 'offer' ? offer : answer) ? 200 : 400)
   })
   server.requestTimeout = 4000
 
@@ -230,7 +260,7 @@ export function startTvStage({
     const profile = await mkdtemp(join(tmpdir(), 'hafa-stage-'))
     if (closed) return rm(profile, { recursive: true, force: true })
     const graphics = renders ? ['--enable-gpu', '--use-gl=angle', '--use-angle=metal'] : ['--disable-gpu']
-    const child = spawn(chrome, ['--headless=new', ...graphics,
+    const child = spawn(chrome, ['--headless=new', ...(process.env.HAFA_SOUND === 'on' ? [] : ['--mute-audio']), ...graphics,
       '--remote-debugging-pipe', '--no-first-run', '--no-default-browser-check', '--no-proxy-server',
       // A service account has no keychain: without this, Chrome waits for one and never opens the page.
       '--use-mock-keychain', '--disable-background-networking', '--disable-sync', '--autoplay-policy=no-user-gesture-required',
@@ -277,13 +307,8 @@ export function startTvStage({
   })
 
   return {
-    offer: () => ({ sdp: offer, error }),
-    answer(body) {
-      if (closed || !offer || answer) return false
-      answer = stageSdp(body, tv)
-      if (answer) report('gamesStage:answer-ready')
-      return Boolean(answer)
-    },
+    offer: tvOffer,
+    answer: acceptAnswer,
     completed,
     stop() {
       if (stopping) return stopping
@@ -330,7 +355,8 @@ if (process.argv[2] === '--probe' && process.argv[1] && pathToFileURL(realpathSy
     const windowMs = 18000
     const probe = startTvStage({
       tv: local.address, local: local.address, assets, windowMs,
-      remaining: () => windowMs - (performance.now() - at), report: line => console.log(line), probe: true,
+      remaining: () => windowMs - (performance.now() - at), report: line => console.log(line),
+      probe: true,
     })
     const timer = setTimeout(() => { void probe.stop() }, windowMs + 500)
     const result = await probe.completed
