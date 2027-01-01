@@ -113,7 +113,7 @@ function star() {
 
 const GLOW = {
   vertexShader: 'varying vec2 vUv; void main(){ vUv = uv * 2.0 - 1.0; vec4 c = modelViewMatrix * vec4( 0.0, 0.0, 0.0, 1.0 ); float s = length( modelMatrix[ 0 ].xyz ); c.xy += position.xy * s; c.z += 0.2; gl_Position = projectionMatrix * c; }',
-  fragmentShader: 'varying vec2 vUv; uniform vec3 uTint; uniform float uBright; void main(){ float d = length( vUv ); float g = pow( max( 1.0 - d, 0.0 ), 2.4 ) + 0.55 * smoothstep( 0.05, 0.0, abs( d - 0.60 ) ) * 0.35; gl_FragColor = vec4( uTint * g * uBright, 1.0 ); }',
+  fragmentShader: 'varying vec2 vUv; uniform vec3 uTint; uniform float uBright; void main(){ float d = length( vUv ); float g = pow( max( 1.0 - d, 0.0 ), 2.4 ) ; gl_FragColor = vec4( uTint * g * uBright, 1.0 ); }',
 }
 
 export class Things {
@@ -157,7 +157,7 @@ export class Things {
   }
   // What was run into flies apart: planks, no splinters, and it is gone before the next one comes.
   shatter(one, t, origin) {
-    for (let i = 0; i < 9; i++) {
+    for (let i = 0; i < 15; i++) {
       const plank = this.take('shards', () => { const made = new Mesh(this.shapes.plank[0], this.material); made.castShadow = true; return made }), a = i * 2.4 + one.id, out = Math.sin(a) * (0.5 + (i % 3) * 0.5)
       plank.geometry = this.shapes.plank[i % 3]
       plank.position.set(origin.x + one.x + (i % 3 - 1) * 0.45 + out * t * 1.8, origin.y + one.y + 0.35 + (i % 4) * 0.42 + Math.sin(Math.PI * Math.min(1, t * 1.15)) * (0.5 + (i % 2) * 0.8) - t * t * (i % 4) * 0.4, origin.z - one.z + t * (0.3 + Math.cos(a) * 1.6))

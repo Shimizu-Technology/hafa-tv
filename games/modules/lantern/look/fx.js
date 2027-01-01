@@ -32,7 +32,7 @@ export class Bits {
           if ( k < 0.5 ) { a = smoothstep( 1.0, 0.25, d ) * left * left * 0.20; c *= mix( 0.74, 1.12, smoothstep( -0.7, 0.7, vUv.y + vUv.x * 0.5 ) ); }
           else if ( k < 1.5 ) { vec2 q = abs( vUv ); float s = pow( q.x, 0.5 ) + pow( q.y, 0.5 ); a = smoothstep( 1.0, 0.86, s ); a = max( a, 0.35 * pow( max( 1.0 - d, 0.0 ), 2.0 ) ) * min( 1.0, left * 3.0 ); add = 1.0; }
           else if ( k < 2.5 ) { a = step( max( abs( vUv.x ), abs( vUv.y ) ), 0.92 ) * min( 1.0, left * 4.0 ); }
-          else if ( k < 3.5 ) { a = smoothstep( 0.16, 0.0, abs( d - 0.84 ) ) * left; add = 1.0; }
+          else if ( k < 3.5 ) { a = ( smoothstep( 0.14, 0.0, abs( d - 0.84 ) ) + 0.25 * smoothstep( 0.1, 0.84, d ) * step( d, 0.84 ) ) * left; add = 1.0; }
           else { a = smoothstep( 1.0, 0.5, d ) * min( 1.0, left * 2.0 ) * 0.9; }
           gl_FragColor = vec4( c * a, a * ( 1.0 - add ) );
         }` })

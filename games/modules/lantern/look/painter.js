@@ -108,6 +108,9 @@ export function create(host, options = {}) {
       if (what !== 'land') bits.puff(runner.origin.x + foot.x, runner.origin.y + pose.deck, runner.origin.z + foot.z, 2, { push: 0.5, size: 0.052, up: 0.7 })
     }
     if (pose.dip > 0.15 && mood === 'run' && bits.random() < dt * 46) bits.puff(runner.origin.x + pose.x + bits.random.between(-0.25, 0.25), runner.origin.y + pose.deck, runner.origin.z + 0.25, 1, { push: 0.7, size: 0.10, up: 1.1, tint: [1.0, 0.78, 0.55] })
+    const age = clock - (runner.flash ?? -9), wave = light.uWave.value[index], on = age < 1.1
+    light.uWaveOn.value[index] = on ? (1 - age / 1.1) ** 1.3 * 0.85 : 0
+    if (on) wave.set(runner.origin.x + pose.x, runner.origin.y + 1, runner.origin.z, 0.4 + age * 26)
     runner.ribbon.move(pip.lampAt, gone, mood === 'run' ? smooth(0.12, 0.7, view.lightMood) : 0, runner.origin)
   }
 
@@ -115,8 +118,10 @@ export function create(host, options = {}) {
     const runner = runners[index], { pip, place } = runner, people = frame.views.length, at = runner.origin, cam = view.camera
     runners.forEach((one, i) => { one.place.visible = i === index })
     place.position.copy(at)
-    camera.position.set(at.x + cam.x, at.y + cam.y, at.z - cam.z)
-    camera.rotation.set(-cam.pitch, -cam.yaw, -(cam.roll ?? 0), 'YXZ')
+    // At the finish the camera goes round Pip on the same path, but far enough away to show the whole dance.
+    const show = frame.ended && frame.delivered && !view.actor?.ended ? smooth(0, 1250, frame.at - frame.endAt) : 0
+    camera.position.set(at.x + mix(cam.x, Math.min(cam.x, 1.75), show), at.y + mix(cam.y, 1.75, show), at.z - cam.z * (1 + 0.75 * show))
+    camera.rotation.set(-cam.pitch - 0.13 * show, -cam.yaw, -(cam.roll ?? 0), 'YXZ')
     const part = Math.floor(width / people)
     camera.fov = cam.fov * 180 / Math.PI; camera.aspect = part / height; camera.updateProjectionMatrix(); camera.updateMatrixWorld()
     const here = view.distance

@@ -231,13 +231,12 @@ export class Pier {
         if (!inStall) this.on(d, x, 0, m => {
           const tone = shade(C.beam, C.dark, random() * 0.6), tilt = random.between(-0.03, 0.03)
           m.push(0, 0, 0, random() * 3, 0, tilt)
-          m.add(turned([[r * 1.12, -0.5], [r * 1.08, 0.1], [r, high * 0.5], [r * 0.94, high - 0.05], [r * 0.74, high], [0, high + 0.008]], 10, { wobble: 0.04, seed: d }), p => tone.map(one => one * mix(0.72, 1.15, clamp(p[1] / high))), { grain: Math.floor(random() * 8), shift: random() })
+          m.add(turned([[r * 1.12, -0.5], [r * 1.08, 0.1], [r, high * 0.5], [r * 0.94, high - 0.05], [r * 0.74, high], [0, high + 0.008]], 15, { wobble: 0.04, seed: d }), p => tone.map(one => one * mix(0.72, 1.15, clamp(p[1] / high))), { grain: Math.floor(random() * 8), shift: random() })
           lash(m, r, high - (lamp ? 1.75 : 0.22))
           m.pop()
           if (lamp) { // A crooked arm with a lantern that leans over the boards.
             const a = -side
-            m.add(rod([[0, high - 0.42, 0], [a * 0.16, high - 0.10, 0], [a * 0.42, high + 0.03, 0], [a * 0.62, high - 0.02, 0]], t => 0.042 - t * 0.014, 7, 8), C.dark)
-            m.add(rod([[0, high - 0.05, 0], [a * 0.1, high + 0.02, 0]], 0.02, 5, 1), C.rope)
+            m.add(rod([[0, high - 0.42, 0], [a * 0.16, high - 0.10, 0], [a * 0.42, high + 0.03, 0], [a * 0.62, high - 0.02, 0]], t => 0.042 - t * 0.014, 9, 14), C.dark)
             m.push(a * 0.60, high - 0.04, 0); hangLantern(m, 'glass', C.lamp, random.between(1.15, 1.35), 0.010); m.pop()
           }
         })

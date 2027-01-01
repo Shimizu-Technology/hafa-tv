@@ -22,6 +22,8 @@ export const light = {
   uRim: { value: hex('#ffcf8f').multiplyScalar(0.85) },
   uLampColor: { value: hex('#ffa245').multiplyScalar(1.5) },
   uLamps: { value: [new Vector4(0, -99, 0, 0), new Vector4(0, -99, 0, 0)] },
+  uWave: { value: [new Vector4(0, -99, 0, 0), new Vector4(0, -99, 0, 0)] }, // Light that runs out over the pier when a flare goes up: middle and how far it is.
+  uWaveOn: { value: [0, 0] },
   uFeet: { value: Array.from({ length: 6 }, () => new Vector4(0, -99, 0, 0.1)) },
   uHorizonSun: { value: hex('#ffcf85').multiplyScalar(1.12) },
   uHorizonFar: { value: hex('#e8918f') },
@@ -48,7 +50,8 @@ export const SKY = /* glsl */`
 
 const SHADE = /* glsl */`
   uniform vec3 uSunColor, uCool, uWarm, uBounce, uRim, uLampColor, uSunDir;
-  uniform vec4 uLamps[ 2 ];
+  uniform vec4 uLamps[ 2 ], uWave[ 2 ];
+  uniform float uWaveOn[ 2 ];
   uniform vec4 uAir;
   uniform float uTime;
   ${SKY}
@@ -129,6 +132,10 @@ export function paint({ map = null, colors = true, color = '#ffffff', gloss = 0,
           vec3 to = uLamps[ i ].xyz - vSpot;
           float far2 = dot( to, to );
           lit += uLampColor * uLamps[ i ].w * ( 0.35 + 0.65 * max( dot( wide, to / sqrt( far2 + 1e-4 ) ), 0.0 ) ) / ( 1.0 + far2 * 2.2 ) * smoothstep( 16.0, 2.0, far2 );
+        }
+        for ( int i = 0; i < 2; i ++ ) if ( uWaveOn[ i ] > 0.0 ) {
+          float off = distance( vSpot, uWave[ i ].xyz ) - uWave[ i ].w;
+          lit += uLampColor * uWaveOn[ i ] * ( 1.5 * exp( -off * off * 0.55 ) + 0.55 * smoothstep( 0.5, -7.0, off ) * smoothstep( -16.0, -4.0, off ) );
         }
         ${fx ? 'lit += uLampColor * vGlow * 0.42;' : ''}
         vec3 outgoingLight = flat3 * lit * hidden + flat3 * uEmit + glowing;

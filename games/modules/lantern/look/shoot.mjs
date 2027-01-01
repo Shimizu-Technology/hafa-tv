@@ -2,6 +2,7 @@
 //   node shoot.mjs at 3000,5600 prefix      the pier at these milliseconds
 //   node shoot.mjs sheet out.png           the character sheet
 //   node shoot.mjs try cells.json out.png   any poses, while working on them
+import { spawn } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { openStudio, save } from './studio.mjs'
 import { SHEET } from './sheet.mjs'
@@ -18,6 +19,16 @@ async function run({ page }, [job, ...rest]) {
     if (!await page.run(`open2(${JSON.stringify(options)})`)) throw new Error('no WebGL 2')
     for (const ms of rest[0].split(',').map(Number).sort((a, b) => a - b)) save(`${rest[1]}-${ms}.png`, await page.run(`until(${ms}, ${JSON.stringify(options)})`))
     console.log(JSON.stringify((await page.run('stats()')).look))
+  }
+  if (job === 'film') { // from, to, out.mp4, options: every picture of a stretch, sixty a second, straight into ffmpeg.
+    const [from, to, out] = rest, options = { ...JSON.parse(rest[3] ?? '{}'), type: 'image/jpeg' }
+    await page.run(`open2(${JSON.stringify(options)})`)
+    const film = spawn('ffmpeg', ['-v', 'error', '-y', '-f', 'image2pipe', '-framerate', '60', '-c:v', 'mjpeg', '-i', '-', '-c:v', 'libx264', '-crf', options.crf ?? '18', '-preset', 'medium', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', out], { stdio: ['pipe', 'inherit', 'inherit'] })
+    for (let i = 1; i <= Math.round((to - from) * 0.06); i++) {
+      const data = Buffer.from(await page.run(`until(${+from + i * 1000 / 60}, ${JSON.stringify(options)})`), 'base64')
+      if (!film.stdin.write(data)) await new Promise(resolve => film.stdin.once('drain', resolve))
+    }
+    film.stdin.end(); await new Promise(resolve => film.on('close', resolve))
   }
   if (job === 'profile') { // Which part costs what: the same 2 seconds again with one thing left out.
     const without = { all: '', mirror: 's.sea.reflect = () => {}', shadow: 's.sun.castShadow = false', far: 's.far.group.visible = false', sea: 's.sea.mesh.visible = false; s.sea.reflect = () => {}',
