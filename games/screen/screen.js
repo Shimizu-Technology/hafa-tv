@@ -902,6 +902,8 @@
     var joinChangedAt = -Infinity // When the first one came in, or the last one went.
     var leavingEl = null
     var pausedEl = null
+    var pausedWhy = null // What it says: 'asked' or 'away'. null when it isn't there.
+    var pausedAt = -Infinity
     var leavingOff = false // Somebody pressed a button, and the server doesn't know yet.
 
     // Interactive focus & action guards
@@ -3787,7 +3789,7 @@
     // The game stands still. Over the list of games there's nothing to say about it.
     var PAUSED = {
       asked: ['Paused', 'Press OK to go on'],
-      away: ['Waiting for a phone\u2026', 'Open the game on a phone and it goes on']
+      away: ['Waiting for a phone\u2026', 'Open the game on a phone and it goes on. Or press OK to do something else.']
     }
     function showPaused(why) {
       var words = PAUSED[why]
@@ -3801,6 +3803,8 @@
         stageEl.appendChild(pausedEl)
       }
       if (!pausedEl) return
+      if (words && (pausedEl.hidden || pausedWhy !== why)) pausedAt = nowMono()
+      pausedWhy = words ? why : null
       pausedEl.hidden = !words
       if (!words) return
       pausedEl.querySelector('.modal-title').textContent = words[0]
@@ -3809,10 +3813,8 @@
 
     // The first button only says that somebody is there.
     function stayHere() {
-      if (!leavingEl || leavingEl.hidden) return false
       leavingOff = true
       leavingEl.hidden = true
-      return true
     }
 
     function render() {
@@ -4008,7 +4010,10 @@
       },
       handleKey: handleKey,
       handleBack: handleBack,
+      isLeaving: function () { return Boolean(leavingEl && !leavingEl.hidden) },
       stayHere: stayHere,
+      // What it says over the game, and for how long already. null when the game goes on.
+      pausedNow: function () { return pausedWhy && { why: pausedWhy, ms: nowMono() - pausedAt } },
       msOnScreen: function () { return nowMono() - screenEnteredAt },
       clearPending: function () {
         pendingChoose = null

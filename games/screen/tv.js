@@ -207,9 +207,22 @@
     switchBox.close()
   }
 
+  // What lies over what, and the only place that says so. The topmost is what's seen (the same order is in screen.css), and
+  // it alone gets the keys.
+  var BOXES = { stop: stopBox, switching: switchBox, bar: barBox }
+  function topLayer() {
+    if (renderer.isLeaving()) return 'leaving'
+    if (stopBox.isOpen()) return 'stop'
+    if (switchBox.isOpen()) return 'switching'
+    if (renderer.pausedNow()) return 'paused'
+    return barBox.isOpen() ? 'bar' : 'game'
+  }
+
   function openEndModal() {
     if (ended || closing || !active) return
     closeRoundBar()
+    var paused = renderer.pausedNow()
+    document.getElementById('modal-keep-btn').textContent = paused && paused.why === 'away' ? 'Keep waiting' : 'Keep playing'
     stopBox.open(document.getElementById('modal-keep-btn'))
   }
 
@@ -240,6 +253,7 @@
   // neither skip the next one nor press a button that's gone.
   function followRound() {
     if (!barBox.isOpen()) return
+    if (renderer.pausedNow()) return closeRoundBar() // It would be under it.
     var view = renderer.getView()
     if (barBox.isOn(barSkipBtn) && !(view.canSkip && view.stageNumber === barStage)) return closeRoundBar()
     barSkipBtn.hidden = !view.canSkip
@@ -261,6 +275,7 @@
 
   function goOnPlaying() {
     var view = renderer.getView()
+    switchBox.close()
     if (view && view.game) queueTvSignal('Go on ' + view.game, { kind: 'go-on', game: view.game })
   }
 
@@ -829,6 +844,14 @@
     })
   }
 
+  // OK on what it says over a game that stands still, but not when it was still meant for the game.
+  function pressPaused() {
+    var paused = renderer.pausedNow()
+    if (paused.ms <= ROUND_OK_GUARD_MS) return
+    if (paused.why === 'asked') goOnPlaying()
+    else openEndModal()
+  }
+
   function goToPhotos() {
     if (ended || closing || !active) return
     closeBoxes()
@@ -852,7 +875,9 @@
       if (isBackKey(e) && !e.repeat) check.back()
       return
     }
-    if (renderer.stayHere()) {
+    var layer = topLayer()
+    if (layer === 'leaving') {
+      renderer.stayHere()
       e.preventDefault()
       e.stopImmediatePropagation()
       if (isEnterKey(e)) held = true
@@ -860,7 +885,7 @@
       beatNow()
       return
     }
-    var box = stopBox.isOpen() ? stopBox : (switchBox.isOpen() ? switchBox : (barBox.isOpen() ? barBox : null))
+    var box = BOXES[layer]
     if (isBackKey(e)) {
       e.preventDefault()
       e.stopImmediatePropagation()
@@ -870,7 +895,7 @@
         box.close()
         return
       }
-      var back = renderer.handleBack()
+      var back = layer !== 'paused' && renderer.handleBack()
       if (back === 'photos') goToPhotos()
       else if (!back) openEndModal()
       return
@@ -895,12 +920,12 @@
         moved = true
         if (!held && !e.repeat) {
           held = true
+          if (layer === 'paused') return pressPaused()
           var handled = Boolean(renderer.handleKey && renderer.handleKey(e))
           // In a round OK opens the bar, but not when it was still meant for the screen before.
           if (!handled && renderer.msOnScreen() > ROUND_OK_GUARD_MS && root.HafaGameScreen.isRoundScreen(renderer.getScreen())) {
             var view = renderer.getView()
-            if (view.paused === 'asked') goOnPlaying()
-            else if (root.HafaGameScreen.isRest(view)) skipRound()
+            if (root.HafaGameScreen.isRest(view)) skipRound()
             else openRoundBar()
           }
         }
@@ -910,7 +935,7 @@
         e.preventDefault()
         e.stopImmediatePropagation()
         moved = true
-        if (renderer.handleKey) renderer.handleKey(e)
+        if (layer !== 'paused' && renderer.handleKey) renderer.handleKey(e)
         return
       }
       if (e.key === 'AudioVolumeMute' || e.keyCode === 173) {

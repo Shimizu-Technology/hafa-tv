@@ -9,6 +9,7 @@ import { loadContent } from './content.mjs'
 import { loadGuestAssets } from './http.mjs'
 import { HOST, startTvServer, until } from './live/tv-server.mjs'
 import { MODULES_DIR, loadModules } from './modules.mjs'
+import { LEAVING_MS } from './room.mjs'
 import { openBrowser } from './test-browser.mjs'
 import { DANCER, cameraBrowser, modelAssets } from './test-model.mjs'
 
@@ -19,7 +20,7 @@ const says = text => `document.body.innerText.includes(${JSON.stringify(text)})`
 const press = text => `(() => { const node = [...document.querySelectorAll('button')].find(node => !node.disabled && node.offsetParent && node.innerText.includes(${JSON.stringify(text)})); node?.click(); return Boolean(node) })()`
 const moduleDirs = [MODULES_DIR]
 
-async function openRoom(t) {
+async function openRoom(t, options = {}) {
   const browser = await openBrowser(t, { args: [
     '--ignore-certificate-errors', `--host-resolver-rules=MAP ${HOST} 127.0.0.1`,
     '--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', '--autoplay-policy=no-user-gesture-required'
@@ -27,7 +28,7 @@ async function openRoom(t) {
   if (!browser) { t.skip('no Chrome here'); return null }
   const guestAssets = loadGuestAssets({ publicDir: fileURLToPath(new URL('public', import.meta.url)), art: loadContent().art, modules: (await loadModules(moduleDirs)).modules })
   for (const [route, asset] of modelAssets(t, DANCER)) guestAssets.set(route, asset)
-  const server = await startTvServer({ moduleDirs, options: { guestAssets, sharedPeer: '192.0.2.1' } })
+  const server = await startTvServer({ moduleDirs, options: { guestAssets, sharedPeer: '192.0.2.1', ...options } })
   t.after(() => server.close())
   const { hub, screenOrigin, origin } = server.games
   const tv = await browser.page({ width: 1280, height: 720, url: `${screenOrigin}/` })
@@ -40,6 +41,11 @@ async function openRoom(t) {
     at: screen => tv.until(`document.getElementById('stage')?.dataset.screen === '${screen}'`),
     text: css => tv.run(`document.querySelector(${JSON.stringify(css)})?.innerText ?? null`),
     shown: css => tv.run(`[...document.querySelectorAll(${JSON.stringify(css)})].filter(node => node.offsetParent).map(node => node.innerText.trim())`),
+    // What's seen in the middle of the TV, over everything else there.
+    top: () => tv.run(`(() => {
+      const on = document.elementFromPoint(innerWidth / 2, innerHeight / 2)
+      return ['tv-leaving', 'tv-paused'].find(name => on.closest('.' + name)) ?? on.closest('#end-modal, #switch-modal')?.id ?? 'game'
+    })()`),
     shot: async (name, page = tv) => { if (process.env.PICTURES) await page.shot(join(process.env.PICTURES, `${name}.png`)) },
     async press(...keys) {
       for (const key of keys) for (const type of ['keydown', 'keyup']) {
@@ -178,4 +184,72 @@ test('the phone that started it goes: the TV shows nothing of it, and two hands 
   hub.dispatch({ type: 'connect', ...phone })
   await tv.until(`document.querySelector('.tv-paused').hidden`)
   assert.equal(state().status, 'playing')
+})
+
+const comeIn = ({ hub, state }, name) => {
+  const phone = { tokenHash: name, connectionId: name }
+  assert.ok(hub.dispatch({ type: 'join', code: state().code, avatar: `avatar-0${state().players.length + 1}`, ...phone }).ok)
+  return phone
+}
+
+test('a paused evening that’s forgotten: the TV says it goes back to the photos over everything else, and a key is for that alone', { timeout: 120_000 }, async t => {
+  const room = await openRoom(t, { nobodyMs: LEAVING_MS + 5_000 }) // As if it were 10 minutes.
+  if (!room) return
+  const { tv, hub, state } = room
+  const leaves = `document.querySelector('.tv-leaving')?.hidden === false`
+  await room.at('lobby')
+  comeIn(room, 'one')
+  // Once before, so that what's made later lies over it in the page.
+  await tv.until(leaves)
+  await room.press('ArrowRight')
+  assert.ok(hub.dispatch({ type: 'operator-play', game: 'match', stage: state().stageNumber }).ok)
+  await room.at('how-to')
+  assert.ok(hub.dispatch({ type: 'operator-pause', game: 'match' }).ok)
+  await tv.until(says('Press OK to go on'))
+  assert.equal(await room.top(), 'tv-paused')
+  await room.press('Backspace')
+  assert.equal(await room.top(), 'end-modal', 'the question is over the pause it was asked in')
+  await room.press('Backspace')
+  await tv.until(leaves)
+  assert.equal(await room.top(), 'tv-leaving')
+  await room.shot('tv-leaving-over-paused')
+  await room.press('Enter')
+  assert.deepEqual([await room.top(), state().pause.why], ['tv-paused', 'asked'], 'it only says that somebody is there')
+})
+
+test('OK on a paused game goes on with it and does nothing else, and on one that waits for a phone it opens the ways on', { timeout: 120_000 }, async t => {
+  const room = await openRoom(t)
+  if (!room) return
+  const { tv, hub, state } = room
+  await room.at('lobby')
+  const phone = comeIn(room, 'one')
+  assert.ok(hub.dispatch({ type: 'operator-play', game: 'match', stage: state().stageNumber }).ok)
+  await room.at('how-to')
+  const { stageNumber } = state()
+  assert.ok(hub.dispatch({ type: 'operator-pause', game: 'match' }).ok)
+  await tv.until(says('Press OK to go on'))
+  await pause(GUARD)
+  await room.press('Enter')
+  await until(() => state().pause === null, 'the game to go on')
+  assert.equal(state().stageNumber, stageNumber, 'the how-to is still there')
+
+  assert.ok(hub.dispatch({ type: 'operator-play', game: 'canoe', stage: state().stageNumber }).ok)
+  await room.at('panel')
+  await pause(GUARD)
+  // The bar is open when the phone goes.
+  while (await tv.run(`document.getElementById('round-bar').hidden`)) { await room.press('Enter'); await pause(300) }
+  hub.dispatch({ type: 'disconnect', ...phone })
+  await tv.until(says('Waiting for a phone'))
+  await until(() => tv.run(`document.getElementById('round-bar').hidden`), 'the bar under it to close')
+  await pause(GUARD)
+  await room.press('Enter')
+  assert.equal(await tv.run(`document.getElementById('round-bar').hidden`), true, 'nothing opens where nobody sees it')
+  assert.equal(await room.top(), 'end-modal')
+  assert.deepEqual(await room.shown('#end-modal button'), ['Keep waiting', 'Another game', 'Back to photos'])
+  await room.shot('tv-waiting-ways-on')
+  await room.press('Backspace')
+  assert.equal(await room.top(), 'tv-paused')
+  await room.press('Enter', 'ArrowRight', 'Enter')
+  await room.at('choosing')
+  assert.equal(state().pause.why, 'choosing')
 })

@@ -1342,12 +1342,17 @@ body {
   left: 0;
   right: 0;
   bottom: 0;
-  z-index: 40;
+  z-index: 50;
   background: rgba(4, 11, 17, 0.78);
   display: flex;
   align-items: center;
   justify-content: center;
 }
+
+/* What lies over what is the order of topLayer() in tv.js: the keys go to the one that's seen. */
+.round-bar { z-index: 30; }
+.modal-backdrop.tv-paused { z-index: 40; }
+.modal-backdrop.tv-leaving { z-index: 60; }
 
 .modal-card {
   max-width: 84vw;
@@ -1416,7 +1421,6 @@ body {
   left: 0;
   right: 0;
   bottom: 0;
-  z-index: 30;
   padding: 3vh 5vw 6vh 4.2vw;
   display: flex;
   align-items: center;
