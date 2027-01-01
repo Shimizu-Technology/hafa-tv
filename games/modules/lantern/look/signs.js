@@ -208,15 +208,16 @@ export class Signs {
     hide(); const due = turn => since > -0.9 + turn * 0.12 + index * 0.06, unseen = 0.005
     if (!due(0)) return
     const toStorm = Math.round(WAY.storm) - 8, best = Math.max(panel.eveningBest || 0, ...frame.views.map(one => one.hud.result?.score ?? 0)), isBest = result.score > 0 && result.score >= best, goal = Math.ceil((best + 1) / 500) * 500, next = result.endedAt < 33500 ? toStorm : panel.courseLength || WAY.goal, k = people > 1 ? 0.60 : 1 // With two, the card keeps to the left of its half: the tower and the runner have the right.
+    const why = window.HafaLanternWorld.whyNot(result)
     const line = result.delivered ? `Next: ${count(goal)}` : `${count(Math.max(1, next - result.distance))} m to the ${next === toStorm ? 'storm' : 'tower'}`
     one.card.paint(JSON.stringify([result, best, line, people]), (g, w) => {
       plate(g, 8, 8, w - 16, 800, 54, 'rgba(37,22,58,.90)'); g.strokeStyle = index ? TEAL : GOLD; g.lineWidth = 7; g.beginPath(); g.roundRect(20, 20, w - 40, 776, 44); g.stroke()
-      letters(g, result.delivered ? 'Lantern delivered!' : result.left ? 'Run ended' : result.almost ? 'So close!' : result.endedAt < STARTS[1] ? 'So close! Once more?' : 'What a run!', w / 2, 116, 78, { align: 'center', edge: 0.08, low: '#ffc24b', most: w - 110 })
+      letters(g, result.delivered ? 'Lantern delivered!' : result.left ? 'Run ended' : why ? 'So close!' : result.endedAt < STARTS[1] ? 'So close! Once more?' : 'What a run!', w / 2, 116, 78, { align: 'center', edge: 0.08, low: '#ffc24b', most: w - 110 })
       letters(g, 'points', w / 2, 508, 50, { align: 'center', edge: 0.06, low: '#ffe7b8' })
       flame(g, 104, 590, 34); letters(g, `${result.streak} in a row`, 152, 610, 54, { edge: 0.06, low: '#fff3d2', most: 262 }); star(g, 478, 592, 34, true); letters(g, `${result.sparks || 0} ${result.sparks === 1 ? 'spark' : 'sparks'}`, 526, 610, 54, { edge: 0.06, low: '#fff3d2', most: 180 })
-      const up = result.almost ? 20 : 0, size = up ? 46 : 52 // Three lines instead of two.
+      const up = why ? 20 : 0, size = up ? 46 : 52 // Three lines instead of two.
       g.fillStyle = 'rgba(255,243,210,.22)'; g.fillRect(90, 650 - up, w - 180, 4)
-      letters(g, isBest ? 'Best of the evening!' : `Evening best ${count(best)}`, w / 2, 712 - up * 1.35, size, { align: 'center', edge: 0.06, low: isBest ? GOLD : '#fff3d2', most: w - 120 }); (up ? ['Step, jump and duck', 'to light the tower'] : [line]).forEach((words, i, all) => letters(g, words, w / 2, 772 + (i - all.length + 1) * 46 + up * 0.2, size, { align: 'center', edge: 0.06, low: '#ffd98c', most: w - 120 }))
+      letters(g, isBest ? 'Best of the evening!' : `Evening best ${count(best)}`, w / 2, 712 - up * 1.35, size, { align: 'center', edge: 0.06, low: isBest ? GOLD : '#fff3d2', most: w - 120 }); (why ?? [line]).forEach((words, i, all) => letters(g, words, w / 2, 772 + (i - all.length + 1) * 46 + up * 0.2, size, { align: 'center', edge: 0.06, low: '#ffd98c', most: w - 120 }))
     })
     const come = this.steady ? smooth(0, 0.3, t) : spring(t * 1.7), x = left + (people > 1 ? 12 + 380 * k : 84 + 380), y = (people > 1 ? 590 : 478) + 46 * (1 - come), alpha = Math.max(unseen, smooth(0, 0.18, t))
     one.card.put(x, y, { size: k, alpha })

@@ -51,7 +51,8 @@ const game = bodyGame({
   line(results) {
     const { runners } = results.at(-1)
     return runners.some(runner => runner.delivered) ? 'Lantern delivered!'
-      : runners.some(runner => runner.almost) ? 'So close! Step, jump and duck to light the tower.' : 'Lantern out!'
+      : runners.some(runner => runner.almost) ? 'So close! Step, jump and duck to light the tower.'
+        : runners.some(runner => runner.unseen) ? 'So close! The camera lost you at the very end.' : 'Lantern out!'
   },
   tv(state) {
     return { pace: state.options.pace, fixed: state.options.course === 'fixed', bestDistance: farthest(state), eveningBest: Math.max(0, ...state.results.flatMap(round => round.runners.map(runner => runner.score))), courseLength: Math.round(distanceAt(RUN_MS, state.options.pace)) }

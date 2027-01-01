@@ -555,15 +555,16 @@
         var goal = Math.ceil((best + 1) / 500) * 500
         var toStorm = Math.round(course(view.pace).places[2]) - 8
         var next = one && one.endedAt < 33500 ? toStorm : view.courseLength || course(view.pace).goal
+        var why = root.HafaLanternWorld.whyNot(one)
         var card = deliveredHere && !small ? 232 : mid
         pill(card - 182, 106, 364, 263, 'rgba(17,24,34,.89)')
-        text(deliveredHere ? 'Lantern delivered' : one && one.left ? 'Run ended' : one && one.almost ? 'So close!' : 'Lantern out', card, 134, 27, '#ffd585', 'center')
+        text(deliveredHere ? 'Lantern delivered' : one && one.left ? 'Run ended' : why ? 'So close!' : 'Lantern out', card, 134, 27, '#ffd585', 'center')
         text(score.toLocaleString() + ' points', card, 174, 32, '#fff1cd', 'center')
         if (one) text(one.streak + ' best streak  ·  ' + (one.sparks || 0) + ' sparks', card, 220, 22, '#eaf2ee', 'center')
         text('Evening best ' + best.toLocaleString(), card, 253, 22, '#fff1cd', 'center')
-        if (one && one.almost) {
-          text('Step, jump and duck', card, 280, 22, '#ffe197', 'center')
-          text('to light the tower', card, 304, 22, '#ffe197', 'center')
+        if (why) {
+          text(why[0], card, 280, 22, '#ffe197', 'center')
+          text(why[1], card, 304, 22, '#ffe197', 'center')
         } else text(deliveredHere ? 'Next  ' + goal.toLocaleString() + ' points'
           : Math.max(1, next - (one ? one.distance : metres)) + ' m to ' + (next === toStorm ? 'the storm' : 'the tower'),
           card, 291, 22, '#ffe197', 'center')

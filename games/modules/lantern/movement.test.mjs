@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { STEP_MS } from '../../live/world.mjs'
 import { begin, play, result } from './run.mjs'
@@ -66,6 +67,25 @@ test('a settled step, a middle overshoot and small or slow steps each move once'
     }
     t.diagnostic(`${name}: 12/12 single changes at ${Math.min(...decisions)}–${Math.max(...decisions)} ms across 4–30 looks/s`)
   }
+})
+
+test('somebody the camera lost just before the end reads that on the card, and not how many metres were missing', () => {
+  const { motion, whyNot } = world.HafaLanternWorld
+  const end = (lastSeen, moves = [5_000]) => {
+    const round = begin({ people: 1, options: { pace: 'standard' } }), [runner] = round.runners
+    Object.assign(runner, { rows: [], nextStage: STAGES.length, motion: motion.initial() })
+    for (const at of [0, ...moves, lastSeen, RUN_MS - 400, RUN_MS]) play(round, [at <= lastSeen ? { here: true, side: 0, crouch: 0, left: 0, right: 0, seenAt: at, jumped: moves.includes(at) } : null], { at })
+    return result(round).runners[0]
+  }
+  const gone = end(RUN_MS - 1_000)
+  assert.deepEqual([gone.unseen, gone.delivered, gone.almost, gone.left], [true, false, false, false])
+  assert.deepEqual(whyNot(gone), ['The camera lost you', 'at the very end'])
+  const there = end(RUN_MS)
+  assert.deepEqual([there.unseen, there.delivered, whyNot(there)], [false, true, null])
+  assert.deepEqual([gone.score, gone.medal], [there.score, 1]) // What they earned is as ever.
+  assert.deepEqual(whyNot(end(RUN_MS, [])), ['Step, jump and duck', 'to light the tower'])
+  assert.equal(whyNot({ left: true }), null)
+  for (const file of ['./scene.js', './look/signs.js']) assert.match(readFileSync(new URL(file, import.meta.url), 'utf8'), /whyNot\((one|result)\)/)
 })
 
 test('Gentle requires four moves spread through the thirds, and accepts small gestures', () => {

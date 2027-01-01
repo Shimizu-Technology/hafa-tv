@@ -79,6 +79,8 @@ test('the phone and the TV say why a runner with every lantern did not light the
   assert.equal(lineOf({ almost: true }), 'So close! Step, jump and duck to light the tower.')
   assert.equal(lineOf({ almost: false }, { almost: true }), 'So close! Step, jump and duck to light the tower.')
   assert.equal(lineOf({ almost: true }, { delivered: true }), 'Lantern delivered!')
+  assert.equal(lineOf({ unseen: true }), 'So close! The camera lost you at the very end.')
+  assert.equal(lineOf({ unseen: true }, { almost: true }), 'So close! Step, jump and duck to light the tower.')
   assert.equal(lineOf({ almost: false }), 'Lantern out!')
 })
 
