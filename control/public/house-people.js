@@ -37,7 +37,9 @@ export function housePeople({ api, awake, viewer, openModal, closeModal, onAcces
   let timer = null
   let looking = false
   let stopped = false
-  let turn = 0 // An answer from before a tap says nothing any more.
+  let turn = 0 // What was asked before or during a change says nothing any more.
+  let sends = 0
+  const going = new Set() // People whose change is on its way.
   let sheet = null
   const tapped = new Map() // What was tapped and nobody has answered yet, by person.
   const nodes = new Map()
@@ -75,16 +77,19 @@ export function housePeople({ api, awake, viewer, openModal, closeModal, onAcces
   // True when it went through. `says` is where a sheet puts why not. Without one it's the toast.
   async function send(what, body, says = null) {
     turn += 1
-    const mine = turn
+    sends += 1
+    const mine = sends
     const tap = tapped.get(body.person)
     try {
       const answer = await api('/api/games/people/' + what, body)
       if (stopped) return true
+      turn += 1
       settle(body.person, tap)
-      if (mine === turn) hear(answer)
+      if (mine === sends) hear(answer)
       return true
     } catch (error) {
       if (stopped) return false
+      turn += 1
       settle(body.person, tap)
       draw()
       if (error.message === 'access-denied') await onAccessLost()
@@ -114,7 +119,15 @@ export function housePeople({ api, awake, viewer, openModal, closeModal, onAcces
     const wanted = !(tapped.get(person)?.wanted ?? isIn)
     tapped.set(person, { wanted })
     draw()
-    void send(wanted ? 'in' : 'out', { person })
+    void follow(person)
+  }
+
+  // One after the other: an Out on its way is answered before the In after it goes out, so the last tap is what counts.
+  async function follow(person) {
+    if (going.has(person)) return
+    going.add(person)
+    while (!stopped && tapped.has(person)) await send(tapped.get(person).wanted ? 'in' : 'out', { person })
+    going.delete(person)
   }
 
   function chipOf(key, name, onTap) {

@@ -676,7 +676,8 @@ function startGame(state, by, now, random, events, { known = false } = {}) {
       stage: currentStageName(next),
       stageNumber: next.stageNumber,
     },
-    state: game.inFront ? { ...began, beganWith: (state.beganWith + goOnBy(state, game)) % 840 } : began, // 840: for 1 to 8 people.
+    // 840: for 1 to 8 people.
+    state: { ...began, beganBefore: state.beganWith, beganWith: game.inFront ? (state.beganWith + goOnBy(state, game)) % 840 : state.beganWith },
     events,
   }
 }
@@ -706,8 +707,7 @@ function openGame(state, game, now, events) {
 function closeGame(state, now, events, started = null) {
   if (state.status !== 'playing' || started !== state.gameSince) return toTheGames(state, now, events)
   const game = state.games.get(state.game.kind)
-  const beganWith = game.inFront ? (state.beganWith + 840 - goOnBy(state, game)) % 840 : state.beganWith
-  return openGame(backToLobby({ ...state, ...noPoints(state), beganWith }, events), game.id, now, events)
+  return openGame(backToLobby({ ...state, ...noPoints(state), beganWith: state.beganBefore }, events), game.id, now, events)
 }
 const toTheGames = (state, now, events) => ({ ok: true, status: 200, reply: {}, state: { ...state, before: false, lastActivityAt: now }, events })
 
@@ -875,6 +875,7 @@ export function createRoomState({ now, random, packs: rawPacks, avatars = DEFAUL
     medals, // How many games each of them has won tonight, { h0: 2 }. null: nobody counts.
     before: false, // The screen before the chosen game is open.
     beganWith: 0, // So not always the same people begin.
+    beganBefore: 0, // And what that was before the last start, which can be taken back.
     removedTokenHashes: new Set(),
     nextPlayerSeq: 1,
     nextRemoteSeq: 1,

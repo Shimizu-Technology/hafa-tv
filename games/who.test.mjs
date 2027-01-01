@@ -439,6 +439,19 @@ test('Back while the TV’s own start was on its way: that game ends, and nobody
   assert.deepEqual([t.state().status, t.state().before, t.tv().before.game, t.tv().before.turns], ['lobby', true, 'crab', turns])
 })
 
+test('Back after a start, when two went out in between: whoever was to begin still does', () => {
+  const t = evening({ people: EIGHT })
+  t.comes(...EIGHT.map(one => one.person))
+  t.open('bowling') // Six of eight have a lane, and with six everybody has one: the next one begins elsewhere then.
+  const { turns } = t.tv().before
+  t.start('bowling')
+  const started = t.state().gameSince
+  for (const person of ['h6', 'h7']) t.must({ type: 'operator-out', person })
+  t.must({ type: 'operator-back', started })
+  assert.deepEqual([names(t, t.tv().before.turns.flat()), t.state().beganWith], [EIGHT.slice(0, 6).map(one => one.name), 0])
+  assert.equal(turns.flat().length, 6)
+})
+
 test('eight are in without a phone: one that comes may be somebody’s, and isn’t told that it’s full', () => {
   const t = evening({ people: EIGHT })
   t.comes(...EIGHT.map(one => one.person))
@@ -471,6 +484,15 @@ test('eight for bowling: six have a lane, the screen before it says who watches,
   t.must({ type: 'operator-out', person: 'g0' })
   t.comes('h1')
   assert.deepEqual([t.state().game.state.out, t.tv().panel.roster[1]], [[], t.id('h1')])
+  // Also with another name, while somebody else who's out has the old one now.
+  const named = (...changed) => t.must({ type: 'people', people: EIGHT.map(one => ({ ...one, name: { ...Object.fromEntries(changed) }[one.person] ?? one.name })) })
+  for (const person of ['h1', 'h2']) t.must({ type: 'operator-out', person })
+  named(['h1', 'Lena'], ['h2', 'Lani'])
+  t.comes('h1', 'h2')
+  assert.deepEqual([1, 2].map(n => [t.tv().panel.roster[n], t.tv().panel.names[n]]), [[t.id('h1'), 'Lena'], [t.id('h2'), 'Lani']])
+  for (const person of ['h1', 'h2']) t.must({ type: 'operator-out', person })
+  named()
+  t.comes('h1', 'h2')
 
   const scores = [30, 12, 25, 8, 40, 19]
   t.over({ why: 'done', quiet: false, result: { score: 40, scores, each: [30, 12], cards: scores.map(() => [[3, 4]]), frames: 5, done: true, rolls: 20, pinfall: 99, bowler: 0, frameNo: 5, mask: 1023, phase: 0 } })

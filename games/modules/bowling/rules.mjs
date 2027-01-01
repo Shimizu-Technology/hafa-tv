@@ -180,6 +180,7 @@ export function start(args) {
   started.state.roster = Array.from({ length: count }, (_, i) => seats[i]?.id ?? null)
   started.state.out = [] // The lanes of whoever isn't in any more.
   started.state.names = started.state.roster.map((_, i) => seats[i]?.name || null)
+  started.state.whose = started.state.roster.map((_, i) => seats[i]?.person ?? null)
   return started
 }
 
@@ -190,9 +191,10 @@ export function seat(state, args) {
   // Somebody of the house who goes out leaves their lane, and has it again when they're back. Anybody else who comes in
   // bowls from the next game: nobody starts five frames behind.
   if (player.person && change === 'joined') {
-    const mine = state.out.find(n => player.name && state.names[n] === player.name)
+    const mine = state.out.find(n => state.whose[n] === player.person) // By who they are: a name can change in between.
     if (mine === undefined) return result
-    return { ...result, state: { ...result.state, roster: state.roster.map((id, n) => (n === mine ? player.id : id)), out: state.out.filter(n => n !== mine) } }
+    const own = (list, value) => list.map((old, n) => (n === mine ? value : old))
+    return { ...result, state: { ...result.state, roster: own(state.roster, player.id), names: own(state.names, player.name || null), out: state.out.filter(n => n !== mine) } }
   }
   if (player.person && i >= 0 && ['left', 'removed'].includes(change)) return { ...result, state: { ...result.state, out: [...state.out, i] } }
   if (i < 0 || !player.name || !['left', 'removed'].includes(change)) return result

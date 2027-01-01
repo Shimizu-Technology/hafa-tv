@@ -65,7 +65,7 @@ With reduced motion every picture stands where you put it, so the drawing must m
 Who plays is somebody of the house or a guest, and not a phone. They're switched on with one press, on the TV, on a phone or on the family's page, and the screen before a game shows them. **Your game does nothing for that screen.** It comes from `game.json`, with at most two of your rows: `people` first if you have it.
 
 - **A game on the phones** has only people with a phone in it, as before.
-- **A game in front of the camera** has everybody who's in, with or without a phone. `seat.person` is true for them. A seat with `remote: true` is a phone that belongs to nobody: it may be the camera, and never plays, scores or stands in the results.
+- **A game in front of the camera** has everybody who's in, with or without a phone. `seat.person` says who it is, `h1` or `g0` for a guest, and stays the same when their name changes or they go and come back with another `id`. A seat with `remote: true` is a phone that belongs to nobody: it may be the camera, and never plays, scores or stands in the results.
 - **`seat.phone`** says whether somebody has a phone of their own. Only somebody with one can be asked for their thumb.
 - **With nobody in, no seat has a `person`**, and the game goes on as it always did, for whoever stands there.
 

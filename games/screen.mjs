@@ -662,7 +662,9 @@ export function createTvScreenController({
         // Back, and the start before it is through already: the room takes that one back.
         if (command.type === 'operator-back' && attempt.started) command.started = attempt.started
         const result = hub.dispatch(command)
-        if (attempt) attempt.started = command.type === 'operator-start' && result?.ok ? hub.getRoom?.()?.getState().gameSince : null
+        // Whatever else comes in between, somebody who sits out or a setting, it's still the same start.
+        if (attempt && command.type === 'operator-start' && result?.ok) attempt.started = hub.getRoom?.()?.getState().gameSince
+        else if (attempt && command.type === 'operator-back') attempt.started = null
       } else if (eventName === 'pulse') {
         hub.tick()
       }

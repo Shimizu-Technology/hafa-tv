@@ -18,7 +18,7 @@ const press = text => `(() => { const button = [...document.querySelectorAll('.g
 // a new page comes, and somebody has to tap again.
 const pressUntil = (text, there) => `Boolean(${there}) || (${press(text)}, false)`
 
-async function open(t, { camera }) {
+async function open(t, { camera, first = null }) {
   const browser = await openBrowser(t)
   if (!browser) { t.skip('no Chrome here'); return null }
   const server = await startFixtureServer({ moduleDirs: [MODULES_DIR], restartDelayMs: null })
@@ -34,6 +34,7 @@ async function open(t, { camera }) {
   await phone.until(`document.querySelector('.btn-who')?.click() || document.querySelector('.player-bar, .play-shell') !== null`)
   const room = () => server.getRoom().getState()
   const go = command => assert.ok(server.hub.dispatch(command).ok, command.type)
+  if (first) go(first)
   const skip = () => go({ type: 'operator-skip', stage: room().stageNumber })
   go({ type: 'start-game', tokenHash: room().players[0].tokenHash, game: 'pier', stage: room().stageNumber })
   return { server, tv, phone, room, go, skip, state: () => room().game.state }
@@ -93,6 +94,25 @@ test('by thumb on real pages: one button, the pad and Jump on the smallest phone
   while (room().status === 'playing') skip()
   await tv.until(`document.getElementById('stage').dataset.screen === 'results'`)
   for (const page of [tv, phone]) assert.deepEqual(await page.run('wrong'), [])
+})
+
+test('somebody who comes or goes in the middle of a run changes nothing under the thumb', { timeout: 60_000 }, async t => {
+  const all = await open(t, { camera: false, first: { type: 'operator-guest' } })
+  if (!all) return
+  const { phone, room, go, skip, state } = all
+  await phone.until(pressUntil('Play with my thumb', `document.querySelector('.pier-jump')`), 'the pad')
+  await phone.run(`window.pad = document.querySelector('.pier-pad'); window.heard = 0; window.parse = JSON.parse; JSON.parse = text => { if (text.includes('"panel"')) heard += 1; return parse(text) }`)
+  const guest = room().noPhone[0].person
+  for (const type of ['operator-out', 'operator-guest']) {
+    const before = await phone.run('heard')
+    go(type === 'operator-out' ? { type, person: guest } : { type })
+    await phone.until(`heard > ${before}`, 'the phone knows')
+  }
+  assert.ok(await phone.run(`document.querySelector('.pier-pad') === pad`), 'the same pad')
+  assert.equal(state().step, 'run')
+  skip()
+  await phone.until(`document.querySelector('.pier-big')`, 'and in the rest it says who is next')
+  assert.deepEqual(await phone.run('wrong'), [])
 })
 
 test('with a camera page: the big button leads to it, the TV says how, and the camera of somebody else', { timeout: 90_000 }, async t => {

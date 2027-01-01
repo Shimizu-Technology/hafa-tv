@@ -66,7 +66,7 @@
 // A game with `"points": false` in game.json has no points and no places: returning either is an error, every
 // `score` and `place` that leaves the server is null, and the results show the notes in the order people sit.
 //
-// In front of a camera a seat has three more: `person` is true for somebody of the house or a guest who said that they're in,
+// In front of a camera a seat has three more: `person` says who it is ('h1', or 'g0' for a guest) when they said that they're in,
 // `phone` when they have one here, and `remote` for a phone that's nobody's: it may be the camera and plays nothing. With at least
 // one `person` in, the rules give everybody their turns (games/turns.mjs), and may end with places there too: such a
 // standing has its `score`, what they reached.
@@ -217,7 +217,7 @@ export function moduleGame({ manifest, rules, data = {}, year = yearNow }) {
     away: player.away,
     little: Boolean(player.little),
     crown: player.id === hostId,
-    ...(hasCamera ? { person: Boolean(player.person), remote: player.remote === true, phone: player.tokenHash !== null } : {}),
+    ...(hasCamera ? { person: player.person ?? null, remote: player.remote === true, phone: player.tokenHash !== null } : {}),
   })
   const seated = state => (hasCamera ? [...inTurn(state, sidesOf(state, { id })), ...state.remotes] : state.players)
   const seatsOf = state => Object.freeze(seated(state).map(player => seatOf(player, state.hostId)))

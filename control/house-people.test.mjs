@@ -12,6 +12,7 @@ import { openBrowser } from '../games/test-browser.mjs'
 import { startHouse } from './house.fixture.mjs'
 import { person } from './photo-library.fixture.mjs'
 
+const pause = ms => new Promise(done => setTimeout(done, ms))
 const says = text => `document.body.innerText.includes(${JSON.stringify(text)})`
 const tap = control => `(() => { const node = document.querySelector('[data-control="${control}"]'); if (!node || node.disabled || !node.offsetParent) return false; node.click(); return true })()`
 const isOn = person => `(document.querySelector('[data-control="person:${person}"]')?.getAttribute('aria-pressed') === 'true')`
@@ -96,6 +97,35 @@ test('written down once, one tap is in, and the phone that started it is nobodyâ
   house.games.hub.people.come('h1')
   house.games.hub.people.go('g0')
   await phone.until(`${isOn('h1')} && !document.querySelector('[data-control="person:g0"]')`)
+
+  // Out and In of the same one go one after the other, and the last tap is what counts.
+  await phone.until(`${isOn('h1')}`)
+  await phone.run(HOLD)
+  await phone.until(tap('person:h1'))
+  await phone.until(`held.length === 1 && !${isOn('h1')}`)
+  await phone.until(tap('person:h1'))
+  await pause(200)
+  assert.equal(await phone.run('held.length'), 1, 'the second waits for the first')
+  await phone.run(LET_GO)
+  await until(() => !list()[1].in, 'out first')
+  await until(() => list()[1].in, 'and in again')
+  await phone.until(isOn('h1'))
+
+  // What was asked for while a tap was on its way, and comes after its answer, is older than that and says nothing.
+  await phone.run(`${HOLD}; window.old = null; window.tapped = false; const writes = fetch; window.fetch = (path, options) => tapped && !old && String(path).endsWith('/people')
+    ? real(path, options).then(reply => new Promise(done => { old = () => done(reply) })) : writes(path, options)`)
+  await phone.until(`${tap('person:h1')} && (tapped = true)`)
+  await phone.until('held.length === 1 && old !== null')
+  await phone.run(LET_GO)
+  await until(() => !list()[1].in, 'out')
+  await phone.until(`!${isOn('h1')}`)
+  await pause(200)
+  await phone.run(`window.wasOn = false; new MutationObserver(() => { wasOn ||= ${isOn('h1')} }).observe(document.querySelector('.games-people'), { subtree: true, attributes: true }); old()`)
+  await pause(300)
+  assert.equal(await phone.run('wasOn'), false, 'never shown as in again')
+  await phone.until(tap('person:h1'))
+  await until(() => list()[1].in, 'in')
+  await phone.until(isOn('h1'))
 
   // The list can be changed, and somebody taken off it. That takes two taps.
   await phone.until(tap('people-list'))

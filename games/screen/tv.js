@@ -14,6 +14,7 @@
   var CLOSING_BEAT_MS = 500
   var RETRY_DELAY_MS = 500
   var SILENCE_TIMEOUT_MS = 9000
+  var ANSWER_LIMIT_MS = 2500
   var CLOSED_FALLBACK_MS = 10000
   var MODAL_AUTO_CLOSE_MS = 15000
   var END_GAME_SIGNAL = 'End game'
@@ -554,7 +555,21 @@
     return err
   }
 
+  // One that gets no answer makes room for the next try. Hafa TV takes the same words twice for one.
   function postRawJson(path, rawBody) {
+    return new Promise(function (resolve, reject) {
+      var slow = setTimeout(function () { reject(new Error('slow')) }, ANSWER_LIMIT_MS)
+      function done(how) {
+        return function (value) {
+          clearTimeout(slow)
+          how(value)
+        }
+      }
+      postOnce(path, rawBody).then(done(resolve), done(reject))
+    })
+  }
+
+  function postOnce(path, rawBody) {
     return fetch(path, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },

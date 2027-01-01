@@ -2121,6 +2121,21 @@ test('an OK on the TV starts, or goes on to, only the game it was drawn for', as
   assert.equal(await press('Continue draw'), 'draw ready')
 })
 
+test('Back right after Start ends that game, also when somebody sat out or a setting came in between', async () => {
+  for (const between of [[], ['Out h7'], ['Set draw time relaxed'], ['Start draw']]) {
+    const h = makeHarness()
+    let { id, challenge, signer } = await h.openAndActivate(ATTEMPT_1, TV_IP)
+    const status = () => h.hub.getRoom().getState().status
+    for (const n of [1, 2]) h.hub.join(hashToken('p' + n), h.hub.getRoom().getState().code, 'avatar-0' + n)
+    for (const signal of ['Open draw', 'Start draw', ...between, 'Close game', 'Start draw']) {
+      const res = await h.call('/event', { method: 'POST', body: signer.signPacket(id, challenge, signal) })
+      assert.deepEqual([res.status, res.data.state], [200, 'active'], signal)
+      challenge = res.data.challenge
+      assert.equal(status(), ['Open draw', 'Close game'].includes(signal) ? 'lobby' : 'playing', `${between}: ${signal}`)
+    }
+  }
+})
+
 test('Skip and Stop on the TV count for the round and the game they were pressed in, and for nothing after', async () => {
   const h = makeHarness()
   let { id, challenge, signer } = await h.openAndActivate(ATTEMPT_1, TV_IP)
