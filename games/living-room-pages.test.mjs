@@ -166,4 +166,16 @@ test('the phone that started it goes: the TV shows nothing of it, and two hands 
   await pause(GUARD)
   await room.press('Enter')
   await until(() => step() === 'play', 'the next round')
+
+  // A game on the phones needs that one. The TV says what it waits for, and it goes on by itself.
+  assert.ok(hub.dispatch({ type: 'connect', ...phone }).ok)
+  assert.ok(hub.dispatch({ type: 'play-game', tokenHash: 'one', game: 'canoe', stage: state().stageNumber }).ok)
+  await until(() => state().game?.kind === 'canoe', 'the race')
+  hub.dispatch({ type: 'disconnect', ...phone })
+  await tv.until(says('Open the game on a phone and it goes on'))
+  await pause(400)
+  await room.shot('tv-waits-for-a-phone')
+  hub.dispatch({ type: 'connect', ...phone })
+  await tv.until(`document.querySelector('.tv-paused').hidden`)
+  assert.equal(state().status, 'playing')
 })

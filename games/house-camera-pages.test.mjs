@@ -218,6 +218,7 @@ test('nobody has done anything for long: the camera asks, two hands up keep the 
   await tv.until(says('Still here?'))
   await device.until(says('Hold both hands up.'))
   await shot(device, 'camera-still-here')
+  await shot(tv, 'tv-still-here')
   await tv.until(`!${says('Still here?')}`, 'the evening goes on')
   await device.until(says('Leave me under the TV'), 'off again')
   assert.equal(await device.run(`document.querySelector('video').srcObject`), null)
