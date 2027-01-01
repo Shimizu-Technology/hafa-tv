@@ -82,6 +82,8 @@ export function createDemo({ plan, module, content, now, random, report, over, s
     connectionId = must(hub.openPlayerStream(TOKEN, new EventEmitter(), page)).connectionId
     hub.letFarIn({ watching: () => true, picture: (_, json) => { newest = JSON.parse(json) }, published() {}, newRoom() {}, newPhone() {}, newTv() {}, note: () => false, wave: () => ({ ok: false, code: 'not-now' }) })
     must(hub.playerCommand(TOKEN, connectionId, { type: 'start-game', game: id, stage: room().stageNumber }))
+    step = game()?.step ?? null // The title's time runs from here, however late the first look is.
+    stepAt = now()
     for (let place = 0; place < people; place++) runners.push({ play: module.rules.demo.player({ ...plan, place }), cue: createIntent(), isUp: false })
     // Whatever is wrong with a demo ends the demo, and nothing else.
     timer = setInterval(() => { try { look() } catch { end('broken') } }, 33)
