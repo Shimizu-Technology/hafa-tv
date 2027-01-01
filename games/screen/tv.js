@@ -818,6 +818,7 @@
           againTries = null
           session.challenge = reply.challenge
           armWatchdog()
+          if (root.HafaSound) root.HafaSound.hush(reply.quiet === true) // A demo with nobody there.
 
           if (reply.state === 'active') {
             active = true

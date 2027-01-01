@@ -465,7 +465,7 @@ test('the video of a game: only the signed-in TV gets its offer, answers it and 
   assert.equal(await post('said', streamKey, { round: 1, delay: 200 }), 200)
   assert.deepEqual(heard, [['answer', { n: 1, sdp: 'mine' }, TV_IP], ['said', { round: 1, delay: 200 }]])
   assert.equal(await post('answer', streamKey, { n: 2 }), 404)
-  assert.equal(await post('said', streamKey, { round: 1, word: 'x'.repeat(200) }), 404)
+  assert.equal(await post('said', streamKey, { round: 1, word: 'x'.repeat(300) }), 404)
   assert.equal((await h.call('/')).headers['content-security-policy'].includes('media-src blob:'), true)
   assert.equal((await h.call(`/stream/${streamKey}`)).status, 200) // None of it ends anything.
 

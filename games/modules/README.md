@@ -380,16 +380,18 @@ test('it rings, and the TV shows it', async () => {
 
 A game can also be drawn on the Mac, with more than a TV can do, and go to the TV as a video. `games/show.mjs` opens the painter in a hidden Chrome when somebody opens the game, and closes it with the game. It's off unless the server has `HAFA_GAMES_STAGE`. "The picture drawn here" in `games/README.md` says when people see which picture. `screen.js` still draws the whole game: on a TV without the video, and whenever that is lost.
 
-    "stage": { "painter": "look/painter.js", "scripts": ["world.js"] }
+    "stage": { "painter": "look/painter.js", "scripts": ["world.js"], "still": ["look/title.jpg"] }
 
-`scripts` are files of `tv` that the page loads first, in this order. `painter` is a module in the game's `look/` folder. It imports only files beside it, 2 MB in all, and neither the TV nor a phone ever gets them. It exports `create(host, { width, height })`, which returns `isReady()`, `view(panel)`, `intent(codes, at, ages)`, `draw(picture)` and `close()`, as the painter in Lantern Run's `scene.js` does. It gets the same frames and cues as the TV, in the same order, and decides nothing.
+`still` is optional: one or two pictures of the title as the painter draws it, .jpg, 150 KB at most each. With them and `still(view)` in the panel of `screen.js`, which says which one, the painter also draws the title and the hello. The picture lies there until the video comes. `scripts` are files of `tv` that the page loads first, in this order. `painter` is a module in the game's `look/` folder. It imports only files beside it, 2 MB in all, and neither the TV nor a phone ever gets them. It exports `create(host, { width, height })`, which returns `isReady()`, `view(panel)`, `intent(codes, at, ages)`, `draw(picture)` and `close()`, as the painter in Lantern Run's `scene.js` does. It gets the same frames and cues as the TV, in the same order, and decides nothing.
 
 Two more things make a game ready for it:
 
 - **`away(yes)` in the panel of `screen.js`**: the video is on the screen now, or your own canvas is back. While it's away, paint nothing and keep everything else going: sounds, numbers and what the next picture needs. Without `away` the game never gets the video.
 - **`late(world, ms, isBlind)` in `rules.mjs`**: how much later than usual people see the picture, 0 to 400 ms, before every step. Judge what they do by what they saw then, and go on sending what's ahead of them as early as ever. `isBlind` means that the picture stands still, and nobody may lose anything for it. Change the delay in small steps, so that no moment is judged twice or left out. Test that the same people get the same verdicts with 0 and with 300 ms, as in Lantern Run's `video.test.mjs`.
 
-`node games/test-show.mjs --out folder` plays a real round with a made-up person, with the real page of the TV and the video on it. It compares what both pages were given to draw and says how even the pictures were and how long they took from the server to the TV. `--watch` films the TV's page, `--journey` loses a run first, `--kill 20` ends the Mac's Chrome in the run, and `--film` films both pictures. `--cut` makes the films.
+For a demo on the TV ("A demo on the TV" in `games/README.md`), `rules.mjs` also exports `demo`: `{ settings(plan), player({ place, people, pace, seconds }) }`. `settings` gives the game's settings for it, and `player` somebody who plays: a function that gets the newest frame, the clock of the run in ms and how many ms ago they saw that, and returns how they stand, as in `games/made-up-body.mjs`. Lantern Run's is in `pilot.mjs`.
+
+`node games/test-show.mjs --out folder` plays a real round with a made-up person, with the real page of the TV and the video on it. It compares what both pages were given to draw and says how even the pictures were and how long they took from the server to the TV. `--watch` films the TV's page, `--journey` loses a run first, `--kill 20` ends the Mac's Chrome in the run, and `--film` films both pictures. `--cut` makes the films. `--demo` plays the demo.
 
 ## Computer players
 

@@ -227,6 +227,8 @@ export async function startGames(config, {
   for (const { id, code, reason } of rejectedModules) report(`gamesRejectedModule:${id}:${code}:${JSON.stringify(reason)}`)
 
   const tvScreenModule = isTv ? await import('./screen.mjs') : null
+  const demoModule = isTv ? await import('./demo.mjs') : null
+  const forDemo = id => allModules.find(({ manifest, rules, files }) => manifest.id === id && files.stage && rules.demo)
   const photosModule = photosConfig ? await import('../games-photos.mjs') : null
   const photoReader = photosModule?.createGamePhotosReader({ ...photosConfig, ...photoOptions }) ?? null
   const controlLinkModule = isTv && hasControlDir ? await import('./control-link.mjs') : null
@@ -431,6 +433,14 @@ export async function startGames(config, {
         takeStage: () => takeStagePlan(config.stateDir, report),
         stageOptions: { ...stageOptions, local: initial.address },
         ...(show && { show }),
+        demos: {
+          signals: tvScreenModule.buildScreenSignals(createGames({ modules: allModules, packs: content.packsById })).signals,
+          assets({ show: id }) {
+            const module = forDemo(id)
+            return module ? tvScreenModule.loadTvScreenAssets({ screenDir, art: content.art, modules: [...modules.filter(one => one !== module), module], show: true }) : null
+          },
+          start: (plan, over) => demoModule.createDemo({ plan, module: forDemo(plan.show), content, now, random, report, over, sseHeaders: GAME_SECURITY_HEADERS, local: initial.address, showOptions }),
+        },
         ...(photoReader ? { readPhoto: photoReader.photo } : {}),
         sendDaemon: (type, attemptId) => tvLink.send(type, attemptId),
         now,
@@ -456,6 +466,7 @@ export async function startGames(config, {
           getPhotos: () => photos,
           pictures: new Map(modules.map(({ manifest: { id, icon }, files }) => [id, files.phone.get(`/games/${id}/${icon}`).bytes])),
           changeSetting: change => {
+            screenServer.controller.leaveDemo()
             if (hub.getRoom()) {
               // On the family's page a game may be chosen before the people for it are in.
               const result = hub.dispatch(change.key === undefined ? { type: 'choose', ...change, ahead: true } : { type: 'set-up', ...change })

@@ -691,6 +691,22 @@ test('sounds: the bus for a game’s own music is one and the same, and under th
   }
 })
 
+test('sounds: in a demo there are none, whatever is pressed, and afterwards they are as they were', () => {
+  const { made, Context } = speaker(), sound = HafaSound.createSound(Context, () => 0)
+  sound.hush(true) // Before anything could start it.
+  sound.start(); sound.press(); sound.play('go')
+  assert.deepEqual([sound.state(), sound.bus(), made.length], ['none', null, 0])
+  sound.hush(false)
+  const { out } = sound.bus()
+  sound.hush(true)
+  sound.play('go')
+  assert.deepEqual([out.gain.value, made.length], [0, 0]) // Also a music that's on.
+  sound.hush(false)
+  sound.play('go')
+  assert.deepEqual([sound.state(), out.gain.value], ['on', 1])
+  assert.ok(made.length > 0)
+})
+
 test('sounds: a browser that says no is silent and nothing breaks', () => {
   const none = HafaSound.createSound(undefined, () => 0)
   none.start(); none.play('go'); none.press()

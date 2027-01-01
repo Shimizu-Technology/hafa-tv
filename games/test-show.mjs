@@ -9,14 +9,15 @@
 //   node games/test-show.mjs --out folder --cut         puts them side by side, the stage and the TV's own canvas at the same moment
 //   node games/test-show.mjs --out folder --watch       also keeps what the TV's whole page shows, and --cut makes tv-page.mp4 of it
 //   node games/test-show.mjs --out folder --kill 20     the Mac's Chrome is killed 20 s into the run
+//   node games/test-show.mjs --out folder --demo '[{"show":"lantern","seconds":60}]'   what the private marker on the real TV does: games/README.md
 //   ... --journey (the first run is lost, and OK begins another)   --for 15 (seconds of the run, and not all of it)   --height 720   --profile clumsy   --pace easy
 //
 // Both pages use the game's own world.js, so what each of them was about to draw is written down there, with the time.
 
 import { execFileSync, spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { createWriteStream, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { loadavg, networkInterfaces } from 'node:os'
+import { createWriteStream, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { loadavg, networkInterfaces, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { setTimeout as pause } from 'node:timers/promises'
 import { createIntent } from './camera/intent.mjs'
@@ -185,16 +186,53 @@ async function even(path, times, [wide, high], from, to, out, format = 'h264') {
   await done
 }
 
+// Two browsers find each other only over a real address of this computer, not over 127.0.0.1.
+function myAddress() {
+  const lan = Object.values(networkInterfaces()).flat().find(one => one.family === 'IPv4' && !one.internal)
+  if (!lan) throw new Error('This computer has no address in a network')
+  return lan
+}
+const claim = (pid, why) => { if (process.env.LANTERN_LIFECYCLE) execFileSync('dev-lifecycle', ['claim', 'process', String(pid), '--session', process.env.LANTERN_LIFECYCLE, '--reason', why]) }
+const ARGS = lan => ['--mute-audio', '--use-angle=metal', `--host-resolver-rules=MAP ${HOST} ${lan.address}`, '--ignore-certificate-errors']
+
+// The demo as the real TV gets it: the marker, the signed page, and nothing else. Gives the log's lines.
+export async function playDemo({ out, plan, isWatched = false, log = console.log }) {
+  mkdirSync(out, { recursive: true })
+  const lan = myAddress(), after = [], lines = [], began = performance.now(), stateDir = mkdtempSync(join(tmpdir(), 'demo-'))
+  const t = { after: run => after.push(run), diagnostic: console.error }
+  after.push(() => rmSync(stateDir, { recursive: true, force: true }))
+  try {
+    writeFileSync(join(stateDir, 'tv-stage.once'), plan, { mode: 0o600 })
+    const house = await startTvServer({ tv: lan.address, moduleDirs: [MODULES_DIR], config: { stateDir }, report: line => { lines.push(line); log(`${Math.round(performance.now() - began)} ${line}`) },
+      options: { address: () => ({ address: lan.address, netmask: lan.netmask }), allowedPeer: peer => peer === lan.address, showOptions: { onProcess: pid => claim(pid, 'Lantern Run demo stage Chrome') } } })
+    after.push(() => house.close())
+    const browser = await openBrowser(t, { gpu: true, args: ARGS(lan) })
+    claim(browser.pid, 'Lantern Run demo TV page Chrome')
+    const tv = await browser.page({ width: 1280, height: 720, url: 'about:blank' })
+    await tv.send('Page.navigate', { url: house.games.screenOrigin + '/' })
+    await until(() => house.said.some(({ type }) => type === 'shown'), 'the signed TV page')
+    house.matched()
+    const isOver = () => house.said.some(({ type }) => type === 'finish')
+    const reel = isWatched ? await watchPage(browser, tv, join(out, 'tv-page')) : null
+    const sounds = new Set()
+    while (!isOver()) { sounds.add(await tv.run('window.HafaSound ? HafaSound.state() : null')); await pause(1_000) }
+    if (reel) await reel()
+    await until(() => lines.some(line => /^gamesShow:lantern:end/.test(line)), 'the end of the stage', 15_000)
+    const said = { load: Math.round(loadavg()[0]), sounds: [...sounds], lines }
+    writeFileSync(join(out, 'demo.json'), JSON.stringify(said, null, 2))
+    return said
+  } finally {
+    for (const run of after.reverse()) await run()
+  }
+}
+
 // One evening. `journey`: the first run is lost by standing still, arms up, and the second one is played, and `kill` counts there.
 // Gives what was seen and measured, or throws.
 export async function playShow({ out = null, count = 1, height = 1080, pace = 'standard', profile = 'good', isFilm = false, isWatched = false, journey = false, seconds = 999, kill = null, log = console.log }) {
   if (out) mkdirSync(out, { recursive: true })
-  // Two browsers find each other only over a real address of this computer, not over 127.0.0.1.
-  const lan = Object.values(networkInterfaces()).flat().find(one => one.family === 'IPv4' && !one.internal)
-  if (!lan) throw new Error('This computer has no address in a network')
+  const lan = myAddress()
   const after = [], lines = [], t = { after: run => after.push(run), diagnostic: console.error }
   const every = (ms, run) => { const timer = setInterval(run, ms); after.push(() => clearInterval(timer)) }
-  const claim = (pid, why) => { if (process.env.LANTERN_LIFECYCLE) execFileSync('dev-lifecycle', ['claim', 'process', String(pid), '--session', process.env.LANTERN_LIFECYCLE, '--reason', why]) }
   const began = performance.now(), since = () => Math.round(performance.now() - began)
   let stage = null, opened = null, chrome = null
   const launch = async options => {
@@ -221,7 +259,7 @@ export async function playShow({ out = null, count = 1, height = 1080, pace = 's
     })
     after.push(() => house.close())
     const { hub, origin, screenOrigin } = house.games
-    const browser = await openBrowser(t, { gpu: true, args: ['--mute-audio', '--use-angle=metal', `--host-resolver-rules=MAP ${HOST} ${lan.address}`, '--ignore-certificate-errors'] })
+    const browser = await openBrowser(t, { gpu: true, args: ARGS(lan) })
     claim(browser.pid, 'Lantern Run TV page Chrome')
     const tv = await browser.page({ width: 1280, height: 720, url: 'about:blank' })
     await tv.send('Page.addScriptToEvaluateOnNewDocument', { source: WATCH + ';' + WATCH_TV })
@@ -414,9 +452,12 @@ async function cut(out) {
 // `node --test` runs this file too, because of its name: without a folder it only says how to use it.
 if (process.argv[1] && resolve(process.argv[1]) === import.meta.filename) {
   if (!has('out')) {
-    console.log('node games/test-show.mjs --out folder [--two] [--film | --cut] [--watch] [--journey] [--kill 20] [--for 15] [--height 720] [--profile good] [--pace standard]')
+    console.log('node games/test-show.mjs --out folder [--two] [--film | --cut] [--watch] [--journey] [--kill 20] [--demo plan] [--for 15] [--height 720] [--profile good] [--pace standard]')
   } else if (has('cut')) await cut(resolve(value('out')))
-  else {
+  else if (has('demo')) {
+    console.log(JSON.stringify(await playDemo({ out: resolve(value('out')), plan: value('demo'), isWatched: has('watch') }), null, 2))
+    process.exit()
+  } else {
     const seen = await playShow({ out: resolve(value('out')), count: has('two') ? 2 : 1, height: Number(value('height', 1080)), pace: value('pace', 'standard'), profile: value('profile', 'good'),
       isFilm: has('film'), isWatched: has('watch'), journey: has('journey'), seconds: Number(value('for', 999)), kill: has('kill') ? Number(value('kill')) : null })
     console.log(JSON.stringify(seen, null, 2))

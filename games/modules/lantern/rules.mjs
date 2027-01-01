@@ -4,6 +4,8 @@ import { distanceAt } from './course.mjs'
 import { begin, cueMotion, isDone, play, result, show, waitForRunner } from './run.mjs'
 import { INTENT_REPEAT_MS, LATE_STEP_MS, MAX_AGE_MS, RETRY, RUN_MS, SWIPE_DISTANCE, THUMB_DUCK_MS, THUMB_FLARE_MS, THUMB_THRESHOLD } from './tuning.mjs'
 
+export { demo } from './pilot.mjs'
+
 // With a video on the TV, people see each moment later than the TV's own picture would show it, and move that much later.
 // So the run is judged that much later too: what they do now meets what they see now. Everything that's still ahead of
 // them is sent as early as ever (show in run.mjs).
