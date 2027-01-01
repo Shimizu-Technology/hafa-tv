@@ -424,7 +424,7 @@ test('every address that needs a switch asks for it at both addresses, the games
   await phone.cross((await phone.ask('home', '/api/crossing', {})).data.link)
   const routes = [...controlRoutes].filter(([, route]) => rightNames.includes(route.needs))
   assert.deepEqual(routes.filter(([, route]) => route.needs === 'games').map(([path]) => path).sort(), [
-    '/api/games', '/api/games/camera', '/api/games/camera/code', '/api/games/camera/remove', '/api/games/choose', '/api/games/end', '/api/games/far', '/api/games/remove', '/api/games/set', '/api/games/skip', '/api/games/start',
+    '/api/games', '/api/games/camera', '/api/games/camera/code', '/api/games/camera/remove', '/api/games/choose', '/api/games/end', '/api/games/far', '/api/games/go-on', '/api/games/pause', '/api/games/play', '/api/games/remove', '/api/games/set', '/api/games/skip', '/api/games/start', '/api/games/stop',
     '/api/games/tv', '/api/games/tv/go', '/api/games/tv/return', '/api/tv/game'
   ])
   const people = [{ who: 'signed out', browser: f.browser() }, { who: 'owner', role: 'owner', browser: phone }]

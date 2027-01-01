@@ -939,9 +939,11 @@ test('ties, skip, away/back, leaver, and early ending all work cleanly', async (
   t.skip() // Skip round 2 -> goes to round 3 with no points added
   assert.equal(t.tv().step, 'play')
   assert.equal(t.tv().pill, 'Round 3 of 3')
-  // Everyone locks phone -> wait state until someone returns.
+  // Everyone locks phone -> the game stands still until someone returns.
   t.lock('p1'); t.lock('p2')
-  t.wait(11_000)
+  t.wait(60_000)
+  assert.deepEqual([t.tv().step, t.view().paused], ['play', 'away'])
+  t.unlock('p1')
   endRound(t, [1_000_000, 500])
   t.waitForDeadline()
   assert.equal(t.view().stage, 'results')

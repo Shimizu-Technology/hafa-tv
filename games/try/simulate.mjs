@@ -193,6 +193,8 @@ export function simulateOne({ id, module, bot, photos = [] }, { players, seed, s
     return step({ type: 'operator-skip', stage: state().stageNumber })
   }
 
+  const dueAt = () => room.nextDeadline() ?? Infinity // Nothing is due while a live round goes by itself.
+
   // A live round, step by step: a thumb from everybody 15 times a second, as their phones send it.
   function liveRound(round, somethingElse) {
     const slots = createSlots()
@@ -290,13 +292,13 @@ export function simulateOne({ id, module, bot, photos = [] }, { players, seed, s
       const round = openRound?.(state(), Math.floor(random() * 2 ** 32))
       if (round) {
         liveRound(round, () => {
-          if (room.nextDeadline() <= now) step({ type: 'tick' })
+          if (dueAt() <= now) step({ type: 'tick' })
           else if (troubleAt <= now) someTrouble()
         })
         if (state().status === 'closed') throw new Error('it was stuck until the room closed itself')
         continue
       }
-      const due = room.nextDeadline()
+      const due = dueAt()
       const [token, one] = [...people].reduce((first, next) => (next[1].at < first[1].at ? next : first), [null, { at: Infinity }])
       const next = Math.min(due, one.at, troubleAt)
       now = Math.max(now, next)

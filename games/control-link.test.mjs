@@ -1116,6 +1116,10 @@ test('control socket: every write takes exactly its own fields of the right kind
     '/set': { game: 'match', key: 'length', value: 'long' },
     '/start': { game: 'match', room: 'room-1', stage: 1 },
     '/skip': { room: 'room-1', stage: 1 },
+    '/play': { game: 'match', room: 'room-1', stage: 1 },
+    '/stop': { game: 'match', room: 'room-1', stage: 1 },
+    '/pause': { game: 'match', room: 'room-1' },
+    '/go-on': { game: 'match', room: 'room-1' },
     '/remove': { room: 'room-1', playerId: 'p1' },
     '/end': { room: 'room-1' },
   }
@@ -1187,6 +1191,34 @@ test('control socket: a change is for the game it names, and Start for the game 
   const start = await call('/start', { game: 'match', room: 'room-1', stage: 1 })
   assert.deepEqual([start.status, start.data], [409, { error: 'game-changed' }])
   assert.deepEqual(state(), before)
+})
+
+test('control socket: another game in the middle of a round, and a pause. What cannot be played stops nothing', async t => {
+  const { call, state } = await openLink(t, { players: 2 })
+  const now = async () => (await call('/now')).data
+  assert.deepEqual(await now(), { room: 'room-1', camera: false, asleep: false, paused: null, rest: false })
+  const room = 'room-1'
+  const first = (await call('/play', { game: 'match', room, stage: 1 })).data
+  assert.deepEqual([first.room.status, first.room.game, first.chosen], ['playing', 'match', 'match'])
+  assert.equal((await call('/pause', { game: 'match', room })).status, 200)
+  assert.equal((await now()).paused, 'asked')
+  assert.equal((await call('/pause', { game: 'draw', room })).data.error, 'not-now', 'it names the game')
+  assert.equal((await call('/go-on', { game: 'match', room })).status, 200)
+  assert.equal((await now()).paused, null)
+
+  const second = (await call('/play', { game: 'draw', room, stage: first.room.stage })).data
+  assert.deepEqual([second.room.status, second.room.game, second.chosen, second.room.players.length], ['playing', 'draw', 'draw', 2])
+  const late = await call('/play', { game: 'match', room, stage: first.room.stage })
+  assert.deepEqual([late.status, late.data.error], [409, 'stage-changed'], 'the second of two taps stops nothing')
+  assert.equal((await call('/play', { game: 'match', room: 'room-2', stage: second.room.stage })).data.error, 'stage-changed')
+  await call('/remove', { room, playerId: 'p2' })
+  const on = state().status
+  if (on === 'playing') assert.equal((await call('/play', { game: 'draw', room, stage: state().stageNumber })).data.error, 'needs-players')
+  assert.equal(state().status, on)
+
+  const again = (await call('/play', { game: 'match', room, stage: state().stageNumber })).data
+  assert.equal((await call('/stop', { game: 'match', room, stage: again.room.stage })).data.room.status, 'lobby')
+  assert.equal((await call('/stop', { game: 'match', room, stage: state().stageNumber })).data.error, 'not-now')
 })
 
 const sample = await loadModule(join(SAMPLES_DIR, 'sample-secret'), 'sample-secret')

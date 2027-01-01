@@ -187,14 +187,29 @@
     return !players.some(function (player) { return player && !player.away })
   }
 
+  // Nobody is in, and nothing can be played without a phone. With the house's camera there's always something.
+  function isEmpty(view) {
+    return isNobodyIn(view) && !normalizeTvSetup(view).games.some(function (game) { return game.ok })
+  }
+
+  // It was played to its end, also by people who have no phone and so no place.
+  function isPlayedOut(view) {
+    return Boolean(view.moment) && view.endReason === 'completed'
+  }
+
   // Whoever comes in after everybody left has no scores to go back to.
   function hasScores(view) {
-    return Boolean(view && view.standings && view.standings.length > 0)
+    return Boolean(view && ((view.standings && view.standings.length > 0) || isPlayedOut(view)))
   }
 
   // A game is on: how to play, or a round.
   function isGameScreen(screen) {
     return screen === 'how-to' || isRoundScreen(screen)
+  }
+
+  // Between two rounds, which whoever is there may end.
+  function isRest(view) {
+    return Boolean(view && view.panel && view.panel.step === 'rest' && view.canSkip)
   }
 
   function isRoundScreen(screen) {
@@ -273,6 +288,7 @@
     var connected = countConnected(players)
     var isV2 = setup.v === 2 || typeof setup.chosen === 'string' || Array.isArray(setup.options) || Array.isArray(setup.games)
     var chosen = setup.chosen || setup.game || (setup.settings && setup.settings.game) || 'match'
+    if (view && view.stage === 'choosing') chosen = view.game // Over a game it's the one that's on.
 
     var rawGames = Array.isArray(setup.games) && setup.games.length > 0 ? setup.games : null
     var games = []
@@ -423,7 +439,8 @@
         }
       }
     }
-    if (isNobodyIn(view) && view && (view.endReason === 'everyone-left' || view.endReason === 'too-few-players' || !standings.length)) {
+    if (isNobodyIn(view) && view && !isPlayedOut(view) &&
+        (view.endReason === 'everyone-left' || view.endReason === 'too-few-players' || !standings.length)) {
       return { title: 'Everybody left', reason: 'Point your phone\u2019s camera at the TV to play again', winners: [], hideList: true }
     }
     // One line says how it went against the computer. Points beside it would only seem to disagree.
@@ -513,6 +530,7 @@
       return 'how-to'
     }
     if (view.status === 'playing') {
+      if (view.stage === 'choosing') return 'choosing' // The games, over the one that's on. That one waits.
       if (Object.prototype.hasOwnProperty.call(view, 'panel')) return 'panel'
       if (view.game === 'match') {
         if (view.stage === 'get-ready') return 'match-countdown'
@@ -836,6 +854,8 @@
     var joinLine = elements.joinLine || null
     var joinLetters = elements.joinLetters || null
     var backHint = elements.backHint || null
+    var backKey = backHint && backHint.querySelector ? backHint.querySelector('.back-key') : null
+    var backText = backHint && backHint.querySelector ? backHint.querySelector('.back-text') : null
     var endGameBtn = elements.endGameBtn || null
     var options = opts || {}
     var connectingTitle = options.connectingTitle !== undefined ? options.connectingTitle : 'Starting\u2026'
@@ -847,6 +867,7 @@
     var onLiveBehind = typeof options.onLiveBehind === 'function' ? options.onLiveBehind : null
     var onPhotos = typeof options.onPhotos === 'function' ? options.onPhotos : null
     var onScreen = typeof options.onScreen === 'function' ? options.onScreen : null
+    var onSwitch = typeof options.onSwitch === 'function' ? options.onSwitch : null
     var onWent = typeof options.onWent === 'function' ? options.onWent : null
     var isTvMode = Boolean(stageEl && stageEl.getAttribute('data-mode') === 'tv')
 
@@ -880,6 +901,9 @@
     var remoteUsed = false
     var joinChangedAt = -Infinity // When the first one came in, or the last one went.
     var leavingEl = null
+    var pausedEl = null
+    var pausedWhy = null // What it says: 'asked' or 'away'. null when it isn't there.
+    var pausedAt = -Infinity
     var leavingOff = false // Somebody pressed a button, and the server doesn't know yet.
 
     // Interactive focus & action guards
@@ -1157,7 +1181,8 @@
         blockedGame = shownGame
         line = whyNotFullText(shownGame, setup.connected)
       } else if (shownGame) {
-        line = shownGame.id === setup.chosen ? toPlay : 'Press OK to choose'
+        line = currentScreen === 'choosing' ? (shownGame.id === setup.chosen ? 'Press OK to keep playing' : 'Press OK to play it instead')
+          : shownGame.id === setup.chosen ? toPlay : 'Press OK to choose'
       }
       shell.actionTitle.textContent = title
       shell.actionPlays.textContent = shownGame && title === shownGame.title ? shownGame.plays : ''
@@ -1167,15 +1192,15 @@
 
       var showActions = isTvMode || Boolean(onSignal)
       shell.startBtn.hidden = !showActions
-      shell.settingsBtn.hidden = !showActions || setup.options.length === 0
+      shell.settingsBtn.hidden = !showActions || setup.options.length === 0 || currentScreen === 'choosing'
       shell.backResultsBtn.hidden = !resultsChoosing || !hasScores(currentView)
 
       shell.startBtn._boundStage = view.stageNumber
       shell.startBtn._boundGameId = activeGame ? activeGame.id : null
-      var canStartChosen = Boolean(activeGame && activeGame.ok)
+      var canStartChosen = Boolean(activeGame && activeGame.ok) || currentScreen === 'choosing'
       var startingNow = Boolean(pendingStart && pendingStart.stage === view.stageNumber)
       shell.startBtn.setAttribute('aria-disabled', !canStartChosen || startingNow ? 'true' : 'false')
-      var startLabel = activeGame ? ('Play ' + activeGame.title) : 'Play'
+      var startLabel = currentScreen === 'choosing' ? 'Keep playing' : activeGame ? ('Play ' + activeGame.title) : 'Play'
       shell.startBtn.textContent = startingNow ? 'Starting\u2026' : startLabel
       shell.startBtn.setAttribute('aria-label', startLabel)
       refreshNoticeNodes()
@@ -1712,6 +1737,9 @@
         }
       }
       if (backHint) backHint.hidden = !inGame
+      // Between two rounds OK is the way on.
+      if (backKey) backKey.textContent = isRest(view) ? 'OK' : 'Back'
+      if (backText) backText.textContent = isRest(view) ? 'Next round' : 'Games'
     }
 
     // Who does what, and with what: always at the top left while a game is on.
@@ -1733,7 +1761,11 @@
     }
 
     function writeHeader(screen, view) {
-      if (screen === 'lobby' || (screen === 'results' && resultsChoosing)) {
+      if (screen === 'choosing') {
+        headerContext.textContent = 'Games'
+        roundPill.textContent = view.title + ' waits'
+        roundPill.hidden = false
+      } else if (screen === 'lobby' || (screen === 'results' && resultsChoosing)) {
         headerContext.textContent = 'Games'
         roundPill.hidden = true
       } else if (screen === 'how-to') {
@@ -1885,6 +1917,7 @@
         timerSync = {
           timeLeftMs: Math.max(0, timeLeftMs),
           durationMs: durationMs,
+          stands: Boolean(currentView && currentView.paused),
           syncedAt: nowMono()
         }
       } else {
@@ -1896,7 +1929,7 @@
 
     function paintTimerFrame() {
       if (!timerSync) return
-      var elapsed = Math.max(0, nowMono() - timerSync.syncedAt)
+      var elapsed = timerSync.stands ? 0 : Math.max(0, nowMono() - timerSync.syncedAt)
       var left = Math.max(0, timerSync.timeLeftMs - elapsed)
       var ratio = Math.max(0, Math.min(1, left / timerSync.durationMs))
 
@@ -1923,7 +1956,7 @@
 
     function ensureRaf() {
       if (rafId !== null || typeof requestAnimationFrame !== 'function') return
-      if (!timerSync) return
+      if (!timerSync || timerSync.stands) return
       rafId = requestAnimationFrame(function step() {
         rafId = null
         if (!timerSync) return
@@ -2037,6 +2070,17 @@
         }
       }
       if (!game || !onSignal) return
+      if (currentScreen === 'choosing') {
+        if (game.id === currentView.game) keepPlaying()
+        else if (!game.ok) {
+          playSound('oops')
+          flashNotice(whyNotFullText(game, setup.connected))
+        } else if (onSwitch) {
+          playSound('pop')
+          onSwitch({ game: game.id, title: game.title, from: currentView.game, fromTitle: currentView.title, stage: stage })
+        }
+        return
+      }
 
       if (setup.chosen !== game.id) {
         // What can't be played never takes the place of the chosen one. OK says what's missing.
@@ -2072,8 +2116,15 @@
       triggerStartActivate(stage, game.id)
     }
 
+    // Back into the game that waits under the list.
+    function keepPlaying() {
+      playSound('go')
+      emitSignal('Go on ' + currentView.game, { kind: 'go-on', game: currentView.game })
+    }
+
     function triggerStartActivate(capturedStage, expectedGameId) {
       if (!currentView) return
+      if (currentScreen === 'choosing') return keepPlaying()
       var stage = typeof capturedStage === 'number' ? capturedStage : currentView.stageNumber
       // Protection 2: never act on a stale stage!
       if (currentView.stageNumber !== stage) return
@@ -2288,14 +2339,21 @@
       ensureValidFocus('action:photos', false)
     }
 
+    // Where the ring is first: on the chosen game. While nobody is in, on one that can be played without a phone.
+    function firstGame(view) {
+      var setup = normalizeTvSetup(view)
+      var playable = isNobodyIn(view) ? setup.games.filter(function (game) { return game.ok })[0] : null
+      return 'game:' + (playable && !(setup.chosenGame && setup.chosenGame.ok) ? playable.id : setup.chosen)
+    }
+
     // The games to choose from, or the way in while nobody is.
     function renderChoosing(view) {
-      var nobody = isNobodyIn(view)
+      var nobody = currentScreen !== 'choosing' && isEmpty(view)
       if (nobody && !mountedJoin || !nobody && !mountedLobby) {
         // The first one came in, or the last one went.
         if (nobody ? mountedLobby : mountedJoin) joinChangedAt = nowMono()
         settingsOpen = false
-        focusKey = nobody ? 'action:photos' : 'game:' + normalizeTvSetup(view).chosen
+        focusKey = nobody ? 'action:photos' : firstGame(view)
       }
       if (nobody) {
         mountedLobby = null
@@ -2338,6 +2396,8 @@
       chooserBanner.hidden = true
       roster.appendChild(chooserBanner)
 
+      var rosterEmpty = el('p', 'tv-roster-empty', 'Play in front of the camera, or join with a phone.')
+      roster.appendChild(rosterEmpty)
       var rosterGrid = el('div', 'tv-roster-grid is-single-col')
       roster.appendChild(rosterGrid)
       leftCol.appendChild(roster)
@@ -2464,6 +2524,7 @@
         photosBtn: photosBtn,
         houseMark: houseMark,
         rosterGrid: rosterGrid,
+        rosterEmpty: rosterEmpty,
         playerNodes: {},
         wallGroupsEl: wallGroupsEl,
         wallMore: wallMore,
@@ -2496,6 +2557,7 @@
       var players = (view && view.players) || []
       var count = players.length
       var full = isRoomFull(view)
+      shell.photosBtn.hidden = !onPhotos || currentScreen === 'choosing' // Over a game nothing ends it with one press.
 
       shell.layout.className = 'tv-lobby-layout' + (full ? ' is-full' : (count > 5 ? ' is-many is-crowded' : (count > 4 ? ' is-many' : '')))
       if (root.HafaHouse) root.HafaHouse.mark(shell.houseMark, view && view.house)
@@ -2505,7 +2567,8 @@
       }
 
       shell.rosterTitle.textContent = full ? roomFullCopy(view) : 'Players'
-      shell.rosterCount.textContent = full ? '' : String(countConnected(players))
+      shell.rosterEmpty.hidden = players.length > 0
+      shell.rosterCount.textContent = full || players.length === 0 ? '' : String(countConnected(players))
 
       var host = hostPlayerOf(view)
       if (isHere(host)) {
@@ -3511,7 +3574,7 @@
       shell.againBtn.textContent = startingNow ? 'Starting\u2026' : 'Play again'
 
       // With nobody here there's nothing to play: the photos are one press away, and the code is there to come back.
-      var nobody = Boolean(onPhotos) && isNobodyIn(view)
+      var nobody = Boolean(onPhotos) && isEmpty(view)
       if (shell.nobody !== nobody) {
         if (shell.nobody !== null) {
           screenEnteredAt = nowMono() // OK was for the buttons before.
@@ -3592,8 +3655,12 @@
     // it's the way to the photos: 'photos'. False: ask first.
     function handleBack() {
       if (settingsOpen) return closeSettingsOverlay()
-      if (currentScreen === 'results' && resultsChoosing && hasScores(currentView) && !isNobodyIn(currentView)) {
+      if (currentScreen === 'results' && resultsChoosing && hasScores(currentView) && !isEmpty(currentView)) {
         exitResultsChoosing()
+        return true
+      }
+      if (currentScreen === 'choosing') {
+        keepPlaying()
         return true
       }
       if (nowMono() - backToResultsAt < DOUBLE_TAP_GUARD_MS) return true // The same press, twice.
@@ -3625,7 +3692,7 @@
         }
         if (nowMono() - continuedAt < DOUBLE_TAP_GUARD_MS) return true // The same press, twice.
       }
-      var interactiveScreen = currentScreen === 'lobby' || currentScreen === 'results' || currentScreen === 'how-to'
+      var interactiveScreen = currentScreen === 'lobby' || currentScreen === 'results' || currentScreen === 'how-to' || currentScreen === 'choosing'
       if (!interactiveScreen) return false
       useRemote()
 
@@ -3706,19 +3773,48 @@
         leavingEl.setAttribute('role', 'alertdialog')
         var card = el('div', 'modal-card')
         card.appendChild(el('h2', 'modal-title', 'Going back to the photos\u2026'))
-        card.appendChild(el('p', 'modal-copy', 'Nobody is playing. Press any button to stay here.'))
+        card.appendChild(el('p', 'modal-copy', ''))
         leavingEl.appendChild(card)
         stageEl.appendChild(leavingEl)
       }
-      if (leavingEl) leavingEl.hidden = !show
+      if (!leavingEl) return
+      leavingEl.hidden = !show
+      var how = currentView && currentView.phone
+        ? 'Still here? Press any button, or tap your phone.'
+        : 'Still here? Press any button.'
+      var copy = leavingEl.querySelector('.modal-copy')
+      if (show && copy.textContent !== how) copy.textContent = how
+    }
+
+    // The game stands still. Over the list of games there's nothing to say about it.
+    var PAUSED = {
+      asked: ['Paused', 'Press OK to go on'],
+      away: ['Waiting for a phone\u2026', 'Open the game on a phone and it goes on. Or press OK to do something else.']
+    }
+    function showPaused(why) {
+      var words = PAUSED[why]
+      if (words && !pausedEl) {
+        pausedEl = el('div', 'modal-backdrop tv-paused')
+        pausedEl.setAttribute('role', 'status')
+        var card = el('div', 'modal-card')
+        card.appendChild(el('h2', 'modal-title', ''))
+        card.appendChild(el('p', 'modal-copy', ''))
+        pausedEl.appendChild(card)
+        stageEl.appendChild(pausedEl)
+      }
+      if (!pausedEl) return
+      if (words && (pausedEl.hidden || pausedWhy !== why)) pausedAt = nowMono()
+      pausedWhy = words ? why : null
+      pausedEl.hidden = !words
+      if (!words) return
+      pausedEl.querySelector('.modal-title').textContent = words[0]
+      pausedEl.querySelector('.modal-copy').textContent = words[1]
     }
 
     // The first button only says that somebody is there.
     function stayHere() {
-      if (!leavingEl || leavingEl.hidden) return false
       leavingOff = true
       leavingEl.hidden = true
-      return true
     }
 
     function render() {
@@ -3746,7 +3842,7 @@
         if (screen === 'lobby') {
           joinChangedAt = isGameScreen(prevScreen) ? nowMono() : -Infinity
           var initSetup = normalizeTvSetup(currentView)
-          focusKey = 'game:' + initSetup.chosen
+          focusKey = firstGame(currentView)
           settingsOpen = false
           resultsChoosing = false
           if (prevScreen === 'how-to' && initSetup.chosenGame && !initSetup.chosenGame.ok) {
@@ -3774,6 +3870,10 @@
               syncMountedResults()
             }
           }, RESULTS_GUARD_MS + 20)
+        } else if (screen === 'choosing') {
+          focusKey = 'game:' + currentView.game
+          settingsOpen = false
+          resultsChoosing = false
         } else if (screen === 'how-to') {
           focusKey = 'howto:ok'
           settingsOpen = false
@@ -3789,6 +3889,7 @@
       }
 
       showLeaving(Boolean(screen !== 'ended' && screen !== 'replaced' && currentView && currentView.leaving))
+      showPaused(isGameScreen(screen) && currentView ? currentView.paused : null)
       if (prevScreen !== screen && onScreen) onScreen(screen)
 
       activeTimerFill = null
@@ -3840,7 +3941,7 @@
         timerSync = null
         if (onClosedRender) onClosedRender()
         renderClosed()
-      } else if (screen === 'lobby') {
+      } else if (screen === 'lobby' || screen === 'choosing') {
         timerSync = null
         renderLobby(currentView)
       } else if (screen === 'how-to') {
@@ -3910,7 +4011,10 @@
       },
       handleKey: handleKey,
       handleBack: handleBack,
+      isLeaving: function () { return Boolean(leavingEl && !leavingEl.hidden) },
       stayHere: stayHere,
+      // What it says over the game, and for how long already. null when the game goes on.
+      pausedNow: function () { return pausedWhy && { why: pausedWhy, ms: nowMono() - pausedAt } },
       msOnScreen: function () { return nowMono() - screenEnteredAt },
       clearPending: function () {
         pendingChoose = null
@@ -3950,6 +4054,8 @@
     whyNotFullText: whyNotFullText,
     shortAddress: shortAddress,
     isNobodyIn: isNobodyIn,
+    isEmpty: isEmpty,
+    isRest: isRest,
     isGameScreen: isGameScreen,
     isRoundScreen: isRoundScreen,
     normalizeTvSetup: normalizeTvSetup,
