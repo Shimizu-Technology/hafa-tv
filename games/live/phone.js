@@ -455,6 +455,7 @@
     const thumb = createThumb(options)
     const { feel = createFeel() } = options
     let pads = []
+    const released = new Set()
     return {
       steer: thumb.steer,
       lift: thumb.lift,
@@ -469,9 +470,14 @@
         pads.push(stop)
         return stop
       },
+      onRelease(reset) {
+        released.add(reset)
+        return () => released.delete(reset)
+      },
       // The shell calls this when something opens over the panel. A finger that's still down has to come down again.
       letGo() {
         for (const stop of pads) stop.letGo()
+        for (const reset of released) reset()
         thumb.release()
       },
       // The shell calls this when the panel goes.

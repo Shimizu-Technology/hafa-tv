@@ -188,6 +188,8 @@ function inStance(look, first) {
 
 const OUTLINE = [0, 11, 12, 13, 14, 15, 16, 23, 24, 25, 26, 27, 28]
 
+const WRISTS = [15, 16].map(index => OUTLINE.indexOf(index) * 2)
+
 export function outlineOf(joints, width) {
   return OUTLINE.flatMap(i => {
     const joint = point(joints, i)
@@ -569,13 +571,14 @@ export function createRestGesture({ holdMs = 1_000, neutral = false } = {}) {
   let since = null
   let lastAt = -Infinity
   let sent = false
-  return ({ at, rest, ready, left, right, sign }) => {
+  return ({ at, rest, ready, left, right, sign, outline }) => {
     if (!rest) { sent = false; armed = !neutral }
     if (at - lastAt > 250) since = null
     lastAt = at
     const visible = sign !== SIGN.nobody && sign !== SIGN.dark && (!neutral || sign !== SIGN.turned)
-    if (rest && visible && left < 60 && right < 60) armed = true
-    if (!rest || !visible || left < 75 || right < 75) since = null
+    const seen = !neutral || WRISTS.every(index => outline?.[index] >= 0)
+    if (rest && visible && seen && left < 60 && right < 60) armed = true
+    if (!rest || !visible || !seen || left < 75 || right < 75) since = null
     else if (armed) since ??= at
     if (sent || !ready || since === null || at - since < holdMs) return false
     sent = true

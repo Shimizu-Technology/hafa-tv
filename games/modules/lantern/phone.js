@@ -7,6 +7,12 @@ function controls(surface, ctx, { controls: motion }) {
   const instructions = ctx.el('span', 'lantern-swipe', 'Arrow keys also work')
   const buttons = ctx.el('div', 'lantern-actions')
   const send = () => input.steer(lane, pose, true)
+  const forget = input.onRelease(() => {
+    clearTimeout(timer)
+    timer = null
+    lane = pose = 0
+    finger = null
+  })
 
   function move(direction) {
     if (direction === 'left') lane = Math.max(-1, lane - 1)
@@ -70,6 +76,7 @@ function controls(surface, ctx, { controls: motion }) {
   return () => {
     document.removeEventListener('keydown', key)
     clearTimeout(timer)
+    forget()
     input.lift()
   }
 }

@@ -13,6 +13,21 @@ const { create, laneOf, roadAt, motion } = realm.window.HafaLanternWorld
 const FPS = 60
 const FRAME = 1000 / FPS
 
+test('opening a finished run applies the result without playing its transition sounds', () => {
+  const sounds = []
+  const world = create({ sound: name => sounds.push(name) })
+  world.view({
+    step: 'rest', people: 2, pace: 'standard',
+    result: { runners: [{ seat: 1, score: 1234, distance: 620, health: 0, endedAt: 45_200 }] },
+  })
+  const frame = world.draw({ at: 16, ms: 0, mix: 0 })
+  assert.deepEqual([frame.ended, frame.metres, frame.place], [true, 620, 2])
+  assert.equal(frame.views.length, 1)
+  const [view] = frame.views
+  assert.deepEqual([view.seat, view.hud.score, view.hud.pips], [1, 1234, 0])
+  assert.deepEqual(sounds, [])
+})
+
 test('Lantern Run presents consistent contact, movement and scoring for 36 bots at each pace', t => {
   const failures = Object.fromEntries(['vertical speed', 'side speed', 'road attachment', 'obstacle motion', 'blocked picture',
     'solid overlap', 'late hit', 'score without contact', 'streak without a miss'].map(name => [name, 0]))

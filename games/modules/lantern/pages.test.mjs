@@ -12,14 +12,35 @@ const claim = (pid, reason) => {
   execFileSync('dev-lifecycle', ['claim', 'process', String(pid), '--session', process.env.LANTERN_LIFECYCLE, '--reason', reason])
 }
 
-const watch = `window.lantern = { cues: [], frame: null, errors: [], firstDraw: [], went: [] }
+const watch = `window.lantern = { cues: [], frame: null, errors: [], firstDraw: [], went: [], hud: null, view: null }
   const requests = window.fetch;
   window.fetch = async (url, options) => {
     const response = await requests(url, options);
     if (url === '/went') lantern.went.push([response.status, JSON.parse(options.body)]);
     return response;
   };
-  let scene;
+  let drawing, scene, world;
+  const fillText = CanvasRenderingContext2D.prototype.fillText;
+  CanvasRenderingContext2D.prototype.fillText = function (value, ...args) {
+    if (drawing && this.canvas.parentElement?.classList.contains('lantern-scene')) drawing.words.push(String(value));
+    return fillText.call(this, value, ...args);
+  };
+  Object.defineProperty(window, 'HafaLanternWorld', {
+    get: () => world,
+    set(value) {
+      world = value;
+      const create = value.create;
+      value.create = (...args) => {
+        const model = create(...args), draw = model.draw;
+        model.draw = picture => {
+          const frame = draw(picture);
+          if (drawing) drawing.distance = frame.views[0]?.distance;
+          return frame;
+        };
+        return model;
+      };
+    }
+  });
   Object.defineProperty(window, 'HafaLanternScene', {
     get: () => scene,
     set(value) {
@@ -27,13 +48,19 @@ const watch = `window.lantern = { cues: [], frame: null, errors: [], firstDraw: 
       const create = value.create;
       value.create = (...args) => {
         const renderer = create(...args), originalCue = renderer.intent, originalDraw = renderer.draw;
-        let pending = null;
+        let pending = null, view;
+        const setView = renderer.view;
+        renderer.view = next => { view = next; lantern.view = next; setView(next); };
         renderer.intent = (codes, ...rest) => {
           pending = { code: codes[0], count: renderer.metrics().cues };
           originalCue(codes, ...rest);
         };
         renderer.draw = picture => {
-          originalDraw(picture);
+          drawing = { stage: view?.stageNumber, words: [], distance: 0 };
+          try {
+            originalDraw(picture);
+            if (drawing.words.length) lantern.hud = drawing;
+          } finally { drawing = null; }
           if (pending) lantern.firstDraw.push([pending.code, renderer.metrics().cues - pending.count]);
           pending = null;
         };
@@ -62,6 +89,12 @@ test('swipe and the try-out keyboard send cues before the next server step, then
   const phone = await browser.page({ width: 390, height: 844, mobile: true, url: 'about:blank' })
   await tv.send('Page.addScriptToEvaluateOnNewDocument', { source: watch })
   await tv.send('Page.navigate', { url: server.screenUrl })
+  await phone.send('Page.addScriptToEvaluateOnNewDocument', { source: `window.lanternInputs = [];
+    const post = window.fetch;
+    window.fetch = (url, options) => {
+      if (url === '/api/input') { const { x, y } = JSON.parse(options.body); lanternInputs.push([x, y]); }
+      return post(url, options);
+    };` })
   await phone.send('Page.navigate', { url: `${server.guestUrl}/#${server.getCode()}` })
   await phone.until("document.querySelector('.avatar-tile:not([disabled])')?.click(); document.querySelector('.btn-who, .player-bar, .play-shell')")
   await phone.until("document.querySelector('.btn-who')?.click() || document.querySelector('.player-bar, .play-shell')")
@@ -120,6 +153,17 @@ test('swipe and the try-out keyboard send cues before the next server step, then
   await phone.key('ArrowDown')
   await tv.until('lantern.cues.some(cue => cue.i[0] === 4)', 'duck before the next tick', 5_000)
   assert.equal(await tv.run('lantern.frame.t'), before)
+  await phone.run(`(() => {
+    const button = label => [...document.querySelectorAll('.lantern-actions button')].find(b => b.textContent === label);
+    button('Right').click();
+    button('Duck').click();
+    document.querySelector('#more-btn').click();
+  })()`)
+  await phone.until("document.querySelector('[role=dialog]') && lanternInputs.at(-1)?.every(n => n === null)")
+  await phone.run('new Promise(resolve => setTimeout(resolve, 550))')
+  assert.deepEqual(await phone.run('lanternInputs.at(-1)'), [null, null], 'held duck cannot steer after shell release')
+  assert.ok(await phone.run(press('Keep playing')))
+
   if (process.env.LANTERN_PICTURES) {
     await advance(50)
     await tv.run("document.querySelector('.topbar').style.visibility = 'hidden'")
@@ -141,20 +185,33 @@ test('swipe and the try-out keyboard send cues before the next server step, then
   assert.equal(numbers.length, 11)
   assert.ok(numbers[5] >= 1, 'the service heard measured input cues')
   const loss = server.now()
+  await tv.send('Page.reload')
+  await tv.until('lantern.view?.step === "rest"', 'reloaded TV gets the result view', 5_000)
+  await advance(3)
+  try {
+    await tv.until("lantern.hud?.words.includes('Lantern out')", 'reloaded TV paints the completed result', 5_000)
+  } catch (error) {
+    t.diagnostic(JSON.stringify(await tv.run('lantern')))
+    throw error
+  }
+  const score = state().game.state.results.at(-1).runners[0].score.toLocaleString('en-US')
+  assert.ok((await tv.run('lantern.hud.words')).includes(score + ' points'))
   await advance(20)
   await phone.until(press('Play again'), 'warmed retry button', 5_000)
   await phone.until("document.querySelector('.body-pad')", 'retry thumb pad', 5_000)
   const retry = state().stageNumber
   assert.notEqual(retry, stage)
-  for (let attempt = 0; attempt < 8 && server.now() - loss < 3_670; attempt++) {
-    await advance(10)
-    if (await tv.run(`lantern.frame?.r === ${retry} && lantern.frame.f[1][0] > 0`)) break
-  }
-  const restarted = await tv.run('lantern.frame && [lantern.frame.r, lantern.frame.t, lantern.frame.f[1]]')
-  assert.equal(restarted?.[0], retry, JSON.stringify(restarted))
-  assert.ok(restarted[2][0] > 0, JSON.stringify(restarted))
+  const running = `lantern.hud?.stage === ${retry} && lantern.hud.distance > 0 &&
+    lantern.hud.words.includes('MARKET PIER') && !lantern.hud.words.includes('Lantern out')`
+  while (server.now() - loss < 3_670 && !(await tv.run(running))) await advance(8)
+  assert.equal(await tv.run(running), true, JSON.stringify(await tv.run('lantern.hud')))
   assert.ok(server.now() - loss < 4_000)
   assert.deepEqual(await tv.run('lantern.errors'), [])
+  assert.equal(await tv.run(`(() => {
+    const mount = document.querySelector('.lantern-scene:not([hidden])');
+    mount.firstChild.dispatchEvent(new Event('webglcontextlost', { cancelable: true }));
+    return mount.hidden;
+  })()`), true, 'context loss uncovers the shared fallback')
 })
 
 const CAMERA_BODY = `
