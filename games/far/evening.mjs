@@ -42,6 +42,7 @@ import { MAX_SEATS } from '../room.mjs'
 import { cleanText, validateName } from '../packs.mjs'
 import { createClock } from './clock.mjs'
 import { pauseOf, stepOf } from './pauses.mjs'
+import { everyone } from '../who.mjs'
 import { clearFrom, drawingFrom, isShown, lineFrom, nameFor, noteFrom, phoneFrom, pictureFrom, replyFrom, screenFrom } from './pictures.mjs'
 import { canSitDown, isFar } from './seat.mjs'
 import {
@@ -285,8 +286,8 @@ export function createEvening({
     if (!state || !canSitDown(state)) return keepWaiting(guest)
     const connectionId = newConnection()
     if (guest.playerId === null) {
-      const free = state.avatars.filter(id => !state.players.some(({ avatar }) => avatar === id))
-      if (state.players.length >= MAX_SEATS) return keepWaiting(guest)
+      const free = state.avatars.filter(id => !everyone(state).some(({ avatar }) => avatar === id))
+      if (everyone(state).length >= MAX_SEATS) return keepWaiting(guest)
       const avatar = free.includes(guest.avatar) ? guest.avatar : free[Math.floor(random() * free.length)]
       const { ok, code, reply } = hub.dispatch({ type: 'join', code: state.code, tokenHash: tokenOf(guest), avatar, connectionId, far: true })
       if (code === 'player-removed') return showOut(guest, { why: 'removed' }) // In this room's earlier evening. It never takes them back.

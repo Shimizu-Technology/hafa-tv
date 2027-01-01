@@ -19,20 +19,22 @@
 // WHEN IT'S OVER. While a round or any other step of a game goes by itself, never: every one of those ends by itself.
 // Otherwise it's so long since the last sign of anybody: a tap, a key, or the end of a game they played.
 
+import { phonesOf } from './who.mjs'
+
 // As long as a phone call, the door, or a battery that needs its charger.
 export const WAIT_MS = 5 * 60_000
 export const waitEndsAt = ({ pause }) => (pause?.why === 'away' ? pause.at + WAIT_MS : null)
 
 // How many there are for this game. `isHere` says which phones count, where a game needs them.
-export const howMany = (game, { players, house }, isHere) =>
-  (game.inFront ? players.length + (house ? 1 : 0) : players.filter(isHere).length)
+export const howMany = (game, { players, noPhone = [], house }, isHere) =>
+  (game.inFront ? players.length + noPhone.length + (house ? 1 : 0) : players.filter(isHere).length)
 
 const gameOn = state => (state.status === 'playing' ? state.games.get(state.game.kind) : null)
 
 // Whose phone a game in front of the camera is played with: as the thumb, or as the camera where the house has none.
-const phoneInUse = ({ game: { state }, players }) => {
+const phoneInUse = ({ game: { state }, ...room }) => {
   const id = state?.thumb ?? state?.camera ?? null
-  return players.some(player => player.id === id) ? id : null
+  return phonesOf(room).some(phone => phone.id === id) ? id : null
 }
 
 // Somebody plays in front of the house's camera right now, or could.

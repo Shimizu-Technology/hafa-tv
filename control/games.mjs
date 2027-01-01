@@ -214,6 +214,29 @@ export function parseCamera(value) {
   must(name === null ? doing === null && rev === null : matches(rev, CAMERA_REV) && CAMERA_NAMES.includes(name) && CAMERA_DOINGS.includes(doing), 'camera')
   return { off: false, rev, name, doing, wanted }
 }
+// The people of the house and who's in tonight. `off` is a game server from before it.
+const PERSON = /^h(?:\d|1[01])$/
+const GUEST = /^g[0-7]$/
+const MAX_PEOPLE = 12
+const peopleOff = Object.freeze({ off: true })
+export function parsePeople(value) {
+  if (value?.off === true) return peopleOff
+  must(hasExactKeys(value, ['off', 'people', 'guests']) && value.off === false, 'people')
+  return {
+    off: false,
+    people: parseList(value.people, MAX_PEOPLE, 'people', one => one.person, one => {
+      must(hasExactKeys(one, ['person', 'name', 'avatar', 'colorSlot', 'little', 'in', 'last']), 'person')
+      must(matches(one.person, PERSON) && matches(one.avatar, AVATAR_ID) && isWholeNonNeg(one.colorSlot) && one.colorSlot < MAX_PLAYERS, 'person')
+      must([one.little, one.in, one.last].every(flag => typeof flag === 'boolean'), 'person')
+      return { ...one, name: parseLabel(one.name, 'person') }
+    }),
+    guests: parseList(value.guests, MAX_PLAYERS, 'guests', place => place, place => {
+      must(matches(place, GUEST), 'guests')
+      return place
+    })
+  }
+}
+const PEOPLE_REFUSALS = ['room-full', 'house-full', 'bad-person', 'name-taken', 'unknown-person', 'not-saved', 'not-now']
 const CAMERA_CODE = /^[A-Za-z0-9_-]{12}$/
 const CAMERA_REFUSALS = ['changed', 'not-saved']
 
@@ -287,7 +310,11 @@ const fields = {
   guest: value => typeof value === 'boolean',
   id: value => matches(value, FAR_ID),
   names: value => typeof value === 'boolean',
-  show: value => typeof value === 'boolean'
+  show: value => typeof value === 'boolean',
+  person: value => matches(value, PERSON) || matches(value, GUEST),
+  name: value => typeof value === 'string' && value.length > 0 && value.length <= MAX_TEXT, // The game server says which are allowed.
+  avatar: value => matches(value, AVATAR_ID),
+  little: value => typeof value === 'boolean'
 }
 const commands = {
   choose: ['game'],
@@ -304,6 +331,10 @@ const commands = {
 }
 const farCommands = {
   open: ['names'], close: [], 'new-link': [], names: ['show'], 'let-in': ['id'], remove: ['id'], link: []
+}
+
+const peopleCommands = {
+  in: ['person'], out: ['person'], guest: [], add: ['name', 'little'], change: ['person', 'name', 'avatar', 'little'], remove: ['person']
 }
 
 export function createGamesClient(config = {}, {
@@ -567,6 +598,22 @@ export function createGamesClient(config = {}, {
     onDown: () => {}
   })
 
+  let askPeopleAt = -Infinity
+  const people = sharedState({
+    async read() {
+      if (clock() < askPeopleAt) return peopleOff
+      try {
+        return await callSocket('GET', '/people', undefined, { parse: parsePeople })
+      } catch (error) {
+        if (!error.unknown) throw error
+        askPeopleAt = clock() + PASSES_RETRY_MS
+        return peopleOff
+      }
+    },
+    clock, pollMs, watchTtlMs, maxAgeMs: STATE_MAX_AGE_MS,
+    onDown: () => {}
+  })
+
   async function callFar(run) {
     if (!messenger) throw new ControlError(409, 'not-set-up')
     return run()
@@ -645,6 +692,19 @@ export function createGamesClient(config = {}, {
     removeCamera: async (payload, options) => ({
       ...await sendFor(camera, '/camera/remove', payload, { ...options, parse: parseCamera, refusals: CAMERA_REFUSALS }), url: guestUrl + 'camera'
     }),
+    // No name from here is written down anywhere: not in what was done, and not in a report.
+    preparePeople: (command, data) => prepared(data, peopleCommands[command]),
+    async readPeople(options) {
+      if (!configured) return peopleOff
+      const latest = closed ? null : await people.latest(options)
+      if (!latest) throw unavailable()
+      return latest.state
+    },
+    async sendPeople(command, payload, options) {
+      const state = await sendFor(people, '/people/' + command, payload, { ...options, parse: parsePeople, refusals: PEOPLE_REFUSALS })
+      shared.changed() // Who's in the room is different too.
+      return state
+    },
     // Everything about the evening. What somebody may see of it is up to the route.
     async readFar(options) {
       if (!configured || !messenger) return farOff
@@ -677,6 +737,7 @@ export function createGamesClient(config = {}, {
       shared.close()
       evening.close()
       camera.close()
+      people.close()
       socket.close()
     }
   }

@@ -6,6 +6,7 @@
 //
 // It's never in the room's state, a view, a frame, a report or an error, and never on disk.
 
+import { phonesOf } from './who.mjs'
 import { randomBytes } from 'node:crypto'
 import { isFar } from './far/seat.mjs'
 import { HOUSE } from './house-camera.mjs'
@@ -130,7 +131,7 @@ export function createMirror({ now, here, changed, house = () => null, autoTimer
 
   function isStillRight(state) {
     const { seat, connection, round, pose } = picture
-    const player = seat === HOUSE ? house() : state?.players.find(({ id }) => id === seat)
+    const player = seat === HOUSE ? house() : state && phonesOf(state).find(({ id }) => id === seat)
     return cameraSeat(state) === seat && (!pose || canShowLarge(state)) && state.stageNumber === round && player?.connected === true && player.connectionId === connection
   }
 
