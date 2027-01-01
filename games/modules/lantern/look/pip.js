@@ -1,6 +1,6 @@
 // Pip moves. Poses are written as plain numbers and blended by weight; springs and hanging chains add what follows after:
 // ears, tuft, scarf, tail, coat hem, bag and the lantern. Legs are solved backwards from the feet, so a foot on the boards stays there.
-import { AdditiveBlending, Color, Euler, Group, Mesh, PlaneGeometry, Quaternion, ShaderMaterial, SkinnedMesh, Vector3 } from './three.js'
+import { AdditiveBlending, Color, Euler, Group, Mesh, PlaneGeometry, Quaternion, ShaderMaterial, SkinnedMesh, Vector3, Vector4 } from './three.js'
 import { makeSkeleton, placeOf } from './pip-body.js'
 import { FACES, pipPaint } from './pip-paint.js'
 import { light, paint } from './light.js'
@@ -201,7 +201,7 @@ export class Pip {
     this.squash.add(this.mesh); this.turner.add(this.squash); this.group.add(this.turner)
     this.lantern = makeLantern()
     this.group.add(this.lantern.group)
-    this.face = this.mesh.material.userData.uniforms
+    this.face = this.mesh.material.userData.uniforms; this.lampLight = new Vector4(0, -99, 0, 0)
     this.reset()
   }
 
@@ -439,6 +439,6 @@ export class Pip {
     const bright = now.bright ?? 1
     this.lantern.glass.material.userData.uniforms.uEmit.value = 0.25 + 2.3 * bright
     this.lantern.halo.material.uniforms.uBright.value = 0.55 * bright * (1 + 0.05 * Math.sin(this.time * 11))
-    light.uLamps.value[this.which].set(this.lampAt.x, this.lampAt.y, this.lampAt.z, 0.40 * bright)
+    this.lampLight.set(this.lampAt.x, this.lampAt.y, this.lampAt.z, 0.40 * bright) // The painter puts it into the picture of this runner.
   }
 }

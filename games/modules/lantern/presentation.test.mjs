@@ -137,6 +137,30 @@ test('Lantern Run presents consistent contact, movement and scoring for 36 bots 
   assert.deepEqual(Object.entries(failures).filter(([, count]) => count > 0), [])
 })
 
+test('with two, each half picture keeps its own runner whole, also in the bends, and teaches each seat', () => {
+  for (const tier of TIERS) {
+    const world = create(), frames = [], told = [new Set(), new Set()]
+    race({ people: 2, tier, seed: 2, profile: 'good', sample: round => frames.push(show(round)) })
+    world.view({ step: 'play', stageNumber: 1, people: 2, pace: tier })
+    let yaw = null
+    for (let index = 0; index < frames.length * 2 - 2; index++) {
+      const at = index * FRAME, i = index >> 1
+      const { views } = world.draw({ from: frames[i], to: frames[i + 1], newest: frames[i], mix: (index % 2) * 0.5, ms: at, at })
+      for (const [seat, { camera, pose, distance, hud }] of views.entries()) {
+        const half = Math.tan(camera.fov / 2) * 960 / 1080
+        const across = x => Math.tan(Math.atan2(x - camera.x, pose.z - camera.z) - camera.yaw) / half
+        assert.ok(across(pose.x - 0.55) > -0.8 && across(pose.x + 0.55) < 0.8, `${tier} ${Math.round(at)}: seat ${seat} at ${across(pose.x).toFixed(2)}`)
+        const middle = roadAt(distance + camera.z) - roadAt(distance)
+        assert.ok(Math.abs(camera.x - middle) < 2.2, `${tier} ${Math.round(at)}: the camera left the road`)
+        if (hud.lesson) told[seat].add(hud.lesson)
+      }
+      if (yaw !== null) assert.ok(Math.abs(views[0].camera.yaw - yaw) < 0.035, `${tier} ${Math.round(at)}: the camera jerks`)
+      yaw = views[0].camera.yaw
+    }
+    for (const lessons of told) assert.ok(lessons.has('Move aside') && lessons.has('Duck'), [...lessons].join())
+  }
+})
+
 test('a released early duck stays low through the beam and rises in one motion', () => {
   const state = motion.initial()
   motion.update(state, 0, 1, true, 1300, false, 0)
