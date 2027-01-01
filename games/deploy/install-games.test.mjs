@@ -108,8 +108,8 @@ describe('the installer, end to end', base, () => {
     assert.equal(lstatSync(mac.plist).mode & 0o777, 0o644)
     const { configFromEnv } = await import(pathToFileURL(join(mac.gamesCode, 'games/server.mjs')))
     const missing = Object.entries(configFromEnv(env)).filter(([, value]) => value === undefined).map(([name]) => name)
-    const off = ['photosDir', 'photosUid', 'photosGid', 'farDir', 'cameraDir', 'stateDir']
-    assert.deepEqual(missing.sort(), off.sort(), 'every setting is given, but the photos, players far away and the camera, which are off')
+    const off = ['photosDir', 'photosUid', 'photosGid', 'farDir', 'cameraDir', 'stateDir', 'stage']
+    assert.deepEqual(missing.sort(), off.sort(), 'every setting is given, but the photos, players far away, the camera and the picture drawn here, which are off')
     assert.doesNotMatch(plist, /HAFA_GAMES_FAR</, 'and without their settings players far away stay off')
     assert.deepEqual([mac.jobs[farJob].loaded, existsSync(mac.farPlist), existsSync(mac.farLink), mac.records['/Users/_hafafar']], [false, false, false, undefined])
   })
