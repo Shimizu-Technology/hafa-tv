@@ -241,8 +241,9 @@ test('the painter is told the pace in its first view and it never changes, also 
 
 test('what the page says is a line of whole numbers or nothing, and a painter that breaks is closed until the game is opened again', async t => {
   assert.equal(showLine({ ready: 2100 }), 'ready:painter=2100')
-  assert.match(showLine({ run: Array.from({ length: 21 }, (_, i) => i) }), /^run:pictures=0:fps10=1:.*:behind=14:encode=15:encode95=16:encodeMost=17:filled=18:left=19:full=20$/)
-  for (const said of [null, {}, { ready: 'soon' }, { ready: -1 }, { ready: 1.5 }, { run: [1] }, { run: Array(21).fill('x') }]) assert.equal(showLine(said), null)
+  assert.match(showLine({ run: Array.from({ length: 29 }, (_, i) => i) }),
+    /^run:pictures=0:fps10=1:.*:behind=14:encode=15:encode95=16:encodeMost=17:filled=18:left=19:full=20:fullMost=21:refused=22:keyWaits=23:asked=24:keys=25:rate=26:queue95=27:queueMost=28$/)
+  for (const said of [null, {}, { ready: 'soon' }, { ready: -1 }, { ready: 1.5 }, { run: [1] }, { run: Array(29).fill('x') }]) assert.equal(showLine(said), null)
 
   const { lines, chromes, show } = setUp(t)
   show.published(room('lantern'), tvView(1, 'ready'))
@@ -307,6 +308,13 @@ test('what the TV says of its video is a delay, a standstill or one of four word
   assert.deepEqual([{ round: 9, delay: 200 }, { round: 9, still: true }, { round: 9, word: 'shown' }].map(one => show.said(one)), [false, false, true])
   assert.equal(lines.at(-1), 'gamesShow:lantern:tv:shown') // And none of that delay.
   assert.deepEqual(lines.filter(line => line.includes(':tv:')), ['gamesShow:lantern:tv:shown', 'gamesShow:lantern:tv:still:delay=250:most=310', 'gamesShow:lantern:tv:shown'])
+  // Why it was lost: no new picture, the same moment in each, or no line.
+  const has = [0, 740, 2, 3, 1, 1, 0]
+  for (const [rule, lost] of [['picture', [1_040, 1_040, ...has]], ['moment', [16, 1_010, ...has]], ['line', [16, 20, ...has]]]) {
+    assert.equal(show.said({ round: 1, lost }), true)
+    assert.equal(lines.at(-1), `gamesShow:lantern:tv:lost:rule=${rule}:picture=${lost[0]}:moment=${lost[1]}:reserve=0:packet=740:whole=2:missing=3:paused=1:asked=1:givenUp=0`)
+  }
+  for (const lost of [[1], [1_040, 1_040, ...has, 1], [1_040, 1_040, ...has.slice(1), 'x'], 'picture']) assert.equal(tvSaid({ round: 1, lost }), null)
 })
 
 test('without Chrome there is one line, and the game goes on', async t => {
@@ -393,8 +401,15 @@ test('opened on a phone, the real painter draws its first picture, and is gone w
   assert.equal(lines.some(line => line.endsWith('profile-cleanup')), false)
 })
 
-// The real server, its signed TV page with the video, a pretend camera, and the stage killed in the middle of a run.
+// The real server, its signed TV page with the video, a pretend camera, and the stage killed in the middle of a run, or only its Wi-Fi away.
 const isHome = hasChrome && Object.values(networkInterfaces()).flat().some(one => one.family === 'IPv4' && !one.internal)
+test('when the Wi-Fi is away for two seconds in a run the canvas goes on, and the video comes back in the same run', { skip: !isHome, timeout: 110_000 }, async t => {
+  const { video, said, wrong } = await playShow({ height: 720, line: { delay: 2 }, away: 3, seconds: 16, log: () => {} })
+  t.diagnostic(JSON.stringify({ video, said }))
+  assert.deepEqual([wrong.tv, video.changes.map(([what]) => what)], [[], ['video', 'canvas', 'video']])
+  assert.match(said.find(line => line.includes(':tv:lost:')), /:tv:lost:rule=picture:picture=1\d\d\d:.*:packet=[1-9]\d\d+:/) // Nothing came, so it's not the player's fault.
+})
+
 for (const [count, journey] of [[1, true], [2, false]]) {
   test(journey ? 'a lost run, its result and the next run are one video, and when its Chrome dies the canvas goes on' : 'two people in the video when its Chrome dies: nobody is hit for it', { skip: !isHome, timeout: 110_000 }, async t => {
     const seen = await playShow({ count, journey, height: 720, kill: 5, seconds: 8, log: () => {} })

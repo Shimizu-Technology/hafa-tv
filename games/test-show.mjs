@@ -11,6 +11,7 @@
 //   node games/test-show.mjs --out folder --kill 20     the Mac's Chrome is killed 20 s into the run
 //   node games/test-show.mjs --out folder --demo '[{"show":"lantern","seconds":60}]'   what the private marker on the real TV does: games/README.md
 //   ... --journey (the first run is lost, and OK begins another)   --for 15 (seconds of the run, and not all of it)   --height 720   --profile clumsy   --pace easy
+//   ... --line holes (the video goes through a made-up Wi-Fi, LINES in test-line.mjs has them all, to a TV as slow as the real one)   --away 5 (and it's away for 2 s, 5 s into the run)
 //
 // Both pages use the game's own world.js, so what each of them was about to draw is written down there, with the time.
 
@@ -27,6 +28,7 @@ import { PROFILES, pilot } from './modules/lantern/bot.test.mjs'
 import { launchStageChrome } from './stage-chrome.mjs'
 import { openBrowser } from './test-browser.mjs'
 import { PEOPLE, newCamera } from './test-body.mjs'
+import { LINES, openLine } from './test-line.mjs'
 
 const has = name => process.argv.includes(`--${name}`)
 const value = (name, fallback) => (has(name) ? process.argv[process.argv.indexOf(`--${name}`) + 1] : fallback)
@@ -135,6 +137,20 @@ const WATCH_TV = `(() => {
   } })
 })()`
 
+// The other browser is behind a port of test-line.mjs, which has the line.
+const through = port => `(() => {
+  const { setRemoteDescription } = RTCPeerConnection.prototype
+  RTCPeerConnection.prototype.setRemoteDescription = function ({ type, sdp }) {
+    return setRemoteDescription.call(this, { type, sdp: sdp.replace(/^(a=candidate:\\S+ 1 udp \\d+ \\S+) \\d+/gm, '$1 ${port}') })
+  }
+})();`
+// A TV's browser: it takes a turn for every other picture of the screen, and isn't told when one of the video is shown.
+const SLOW_TV = `(() => {
+  delete HTMLVideoElement.prototype.requestVideoFrameCallback
+  const { requestAnimationFrame: ask } = window
+  window.requestAnimationFrame = run => ask(() => ask(run))
+})();`
+
 const share = (list, part) => { const sorted = [...list].sort((a, b) => a - b); return sorted[Math.max(0, Math.ceil(sorted.length * part) - 1)] ?? 0 }
 
 // What the two pages drew, at the same moments of the run.
@@ -226,13 +242,14 @@ export async function playDemo({ out, plan, isWatched = false, log = console.log
   }
 }
 
-// One evening. `journey`: the first run is lost by standing still, arms up, and the second one is played, and `kill` counts there.
+// One evening. `away`: so many s into the run, nothing gets through the `line` for two seconds. `journey`: the first run is lost by standing still, arms up, and the second one is played, and `kill` counts there.
 // Gives what was seen and measured, or throws.
-export async function playShow({ out = null, count = 1, height = 1080, pace = 'standard', profile = 'good', isFilm = false, isWatched = false, journey = false, seconds = 999, kill = null, log = console.log }) {
+export async function playShow({ out = null, count = 1, height = 1080, pace = 'standard', profile = 'good', isFilm = false, isWatched = false, journey = false, seconds = 999, kill = null, line: way = null, away = null, log = console.log }) {
   if (out) mkdirSync(out, { recursive: true })
-  const lan = myAddress()
+  const lan = myAddress(), line = way && await openLine({ address: lan.address, ...way })
   const after = [], lines = [], t = { after: run => after.push(run), diagnostic: console.error }
   const every = (ms, run) => { const timer = setInterval(run, ms); after.push(() => clearInterval(timer)) }
+  if (line) after.push(() => line.close())
   const began = performance.now(), since = () => Math.round(performance.now() - began)
   let stage = null, opened = null, chrome = null
   const launch = async options => {
@@ -242,7 +259,7 @@ export async function playShow({ out = null, count = 1, height = 1080, pace = 's
       const { targetId } = await pipe.send('Target.createTarget', { url: 'about:blank', newWindow: true })
       const { sessionId } = await pipe.send('Target.attachToTarget', { targetId, flatten: true })
       await pipe.send('Page.enable', {}, sessionId)
-      await pipe.send('Page.addScriptToEvaluateOnNewDocument', { source: WATCH }, sessionId)
+      await pipe.send('Page.addScriptToEvaluateOnNewDocument', { source: (line ? through(line.forStage) : '') + WATCH }, sessionId)
       await pipe.send('Page.navigate', { url }, sessionId)
       stage = async expression => {
         const { result, exceptionDetails } = await pipe.send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true }, sessionId)
@@ -262,7 +279,7 @@ export async function playShow({ out = null, count = 1, height = 1080, pace = 's
     const browser = await openBrowser(t, { gpu: true, args: ARGS(lan) })
     claim(browser.pid, 'Lantern Run TV page Chrome')
     const tv = await browser.page({ width: 1280, height: 720, url: 'about:blank' })
-    await tv.send('Page.addScriptToEvaluateOnNewDocument', { source: WATCH + ';' + WATCH_TV })
+    await tv.send('Page.addScriptToEvaluateOnNewDocument', { source: (line ? through(line.forTv) + SLOW_TV : '') + WATCH + ';' + WATCH_TV })
     await tv.send('Page.navigate', { url: screenOrigin + '/' })
     await until(() => house.said.some(({ type }) => type === 'shown'), 'the signed TV page')
     house.matched()
@@ -347,9 +364,10 @@ export async function playShow({ out = null, count = 1, height = 1080, pace = 's
     pips.length = 0
     log(JSON.stringify(marks))
     const enough = since() + seconds * 1000
-    let killed = null
+    let killed = null, isAway = false
     while (game()?.step === 'play' && since() < enough) {
       if (kill !== null && killed === null && since() - opened - (marks.again ?? marks.play) > kill * 1000) { chrome.kill('SIGKILL'); killed = Date.now() }
+      if (away !== null && !isAway && since() - opened - marks.play > away * 1000) { isAway = true; line.set({ loss: 1 }); setTimeout(() => line.set({ loss: 0 }), 2_000) }
       await pause(50)
     }
     load.push(loadavg()[0])
@@ -397,8 +415,9 @@ export async function playShow({ out = null, count = 1, height = 1080, pace = 's
     const gaps = shown.slice(1).map((one, i) => one[0] - shown[i][0])
     const parted = list => Object.fromEntries([0.05, 0.5, 0.95, 1].map(part => [`p${part * 100}`, Math.round(share(list, part))]))
     report.video = { pictures: shown.length, fps: +(1000 * gaps.length / (shown.at(-1)?.[0] - shown[0]?.[0])).toFixed(1), serverToGlassMs: parted(shown.map(sinceServer).filter(ms => ms < 5_000)), drawnToGlassMs: parted(drawnToGlass),
-      gapMs: parted(gaps), changes: glass.filter(one => one.length === 2).map(([at, what]) => [what, Math.round(at - glass[0][0])]), sender: await stage(`({ ...sender.stats, encode: sender.stats.encode.length })`),
+      gapMs: parted(gaps), changes: glass.filter(one => one.length === 2).map(([at, what]) => [what, Math.round(at - glass[0][0])]), sender: await stage(`({ ...sender.stats, encode: sender.stats.encode.length, queue: Math.round(Math.max(0, ...(sender.stats.queue ?? []))) })`),
       tv: await tv.run('video.state()'), encodeMs: parted(await stage('sender.stats.encode')) }
+    if (line) report.line = await line.stats()
     const ends = lines.length, ending = performance.now()
     const ended = await command({ type: 'end-games' })
     if (ended.status !== 200) throw new Error(`It didn't end: ${ended.bytes}`)
@@ -451,15 +470,16 @@ async function cut(out) {
 
 // `node --test` runs this file too, because of its name: without a folder it only says how to use it.
 if (process.argv[1] && resolve(process.argv[1]) === import.meta.filename) {
-  if (!has('out')) {
-    console.log('node games/test-show.mjs --out folder [--two] [--film | --cut] [--watch] [--journey] [--kill 20] [--demo plan] [--for 15] [--height 720] [--profile good] [--pace standard]')
+  if (!has('out') || (has('line') && !LINES[value('line')])) {
+    console.log('node games/test-show.mjs --out folder [--two] [--film | --cut] [--watch] [--journey] [--kill 20] [--demo plan] [--for 15] [--height 720] [--profile good] [--pace standard] [--line ' + Object.keys(LINES).join('|') + '] [--away 5]')
   } else if (has('cut')) await cut(resolve(value('out')))
   else if (has('demo')) {
     console.log(JSON.stringify(await playDemo({ out: resolve(value('out')), plan: value('demo'), isWatched: has('watch') }), null, 2))
     process.exit()
   } else {
     const seen = await playShow({ out: resolve(value('out')), count: has('two') ? 2 : 1, height: Number(value('height', 1080)), pace: value('pace', 'standard'), profile: value('profile', 'good'),
-      isFilm: has('film'), isWatched: has('watch'), journey: has('journey'), seconds: Number(value('for', 999)), kill: has('kill') ? Number(value('kill')) : null })
+      isFilm: has('film'), isWatched: has('watch'), journey: has('journey'), seconds: Number(value('for', 999)), kill: has('kill') ? Number(value('kill')) : null,
+      line: LINES[value('line', has('away') ? 'clean' : null)], away: has('away') ? Number(value('away')) : null })
     console.log(JSON.stringify(seen, null, 2))
     process.exit() // The made-up house keeps a few lines open.
   }

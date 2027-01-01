@@ -148,7 +148,7 @@ test('the AVC muxer adds zero-reorder VUI and writes a one-sample live fragment'
   assert.deepEqual(stands.subarray(stands.readUInt32BE(trun + 12)), Buffer.from(idr))
 })
 
-function mediaFixture(video, sourceBuffer, settings) {
+function mediaFixture(video, sourceBuffer, settings, listeners = {}) {
   const signals = []
   let update, timeout, stopBurst, now = 0
   sourceBuffer.addEventListener = (name, fn) => { if (name === 'updateend') update = fn }
@@ -158,7 +158,7 @@ function mediaFixture(video, sourceBuffer, settings) {
     addEventListener() {}
     addSourceBuffer() { return sourceBuffer }
   }
-  Object.assign(video, { addEventListener() {}, removeEventListener() {}, removeAttribute() {}, load() {} })
+  Object.assign(video, { addEventListener(name, run) { listeners[name] = run }, removeEventListener() {}, removeAttribute() {}, load() {} })
   if (!video.play) video.play = async () => {}
   const scope = { ArrayBuffer, DataView, Uint8Array, MediaSource: Source,
     URL: { createObjectURL() {}, revokeObjectURL() {} }, window: { MediaSource: Source, HafaStageWire: { ...wire, send: (_, row) => signals.push(Array.from(row)) } },
@@ -408,7 +408,7 @@ test('a picture that came late stands for the ones that are missing, and what fo
   const shown = [0, 1, 2, 3, 4, 5].map(n => pipeline.timing((n + 0.5) / 60, 0, null, true))
   assert.deepEqual(shown.map(({ id, moment }) => [id, moment[1]]), [[11, 1], [12, 2], [12, 2], [12, 2], [12, 2], [16, 6]])
   assert.deepEqual(signals, []) // Nothing was lost, so it doesn't ask for anything.
-  for (const long of [0, 16]) { const wrong = packets[0].slice(0); new DataView(wrong).setUint8(28, long); assert.equal(media.pieceHeader(wrong), null) }
+  for (const long of [0, 31]) { const wrong = packets[0].slice(0); new DataView(wrong).setUint8(28, long); assert.equal(media.pieceHeader(wrong), null) }
   pipeline.close()
 })
 
@@ -425,7 +425,7 @@ test('an encoder that is behind gets no picture twice and never more than three,
   class RTCPeerConnection {
     iceGatheringState = 'complete'
     localDescription = { sdp: 'mine' }
-    createDataChannel(label) { const channel = { label, readyState: 'open' }; channels.push(channel); return channel }
+    createDataChannel(label) { const channel = { label, readyState: 'open', bufferedAmount: 0 }; channels.push(channel); return channel }
     async createOffer() {}
     async setLocalDescription() {}
   }
@@ -458,7 +458,146 @@ test('an encoder that is behind gets no picture twice and never more than three,
   })
   assert.ok(video.stats.filled > 40 && video.stats.left > 40)
   video.begin()
-  assert.deepEqual({ ...video.stats, encode: video.stats.encode.length }, { sent: 0, filled: 0, left: 0, full: 0, encode: 0 })
+  assert.deepEqual({ ...video.stats, encode: video.stats.encode.length, queue: video.stats.queue.length },
+    { sent: 0, filled: 0, left: 0, full: 0, fullMost: 0, refused: 0, keyWaits: 0, asked: 0, keys: 0, rate: 10_000, queue: 0, encode: 0 })
+})
+
+// The sender and its own packets, with an encoder whose pictures are as big as its bitrate says (a whole one four times that), and a line that
+// takes away what it's given at the rate it's told, in bits a second.
+async function onLine(play) {
+  const encoded = [], bitrates = [], sent = [], channels = []
+  let output = null, now = 0, bitrate = 0
+  class VideoEncoder {
+    static async isConfigSupported() { return { supported: true } }
+    constructor(options) { output = options.output }
+    configure(config) { bitrates.push(bitrate = config.bitrate) }
+    encode({ timestamp }, { keyFrame }) {
+      encoded.push({ keyFrame })
+      output({ timestamp, byteLength: bitrate / 480 * (keyFrame ? 4 : 1), copyTo() {} }, { decoderConfig: { description: 1 } })
+    }
+  }
+  class RTCPeerConnection {
+    iceGatheringState = 'complete'
+    localDescription = { sdp: 'mine' }
+    createDataChannel(label, options) {
+      const channel = { label, options, readyState: 'open', bufferedAmount: 0, send(packet) { this.bufferedAmount += packet.byteLength; sent.push(media.pieceHeader(packet)) } }
+      channels.push(channel)
+      return channel
+    }
+    async createOffer() {}
+    async setLocalDescription() {}
+  }
+  const scope = { Map, Math, ArrayBuffer, DataView, Uint8Array, Number, Error, console, VideoEncoder, RTCPeerConnection, performance: { now: () => now }, setTimeout() {}, clearTimeout() {},
+    VideoFrame: class { constructor(_, { timestamp }) { this.timestamp = timestamp } close() {} } }
+  scope.window = { VideoEncoder, HafaStageWire: wire,
+    HafaStageMp4: { lowDelayConfig: () => ({ codec: 'avc1.42002a' }), init: () => new Uint8Array(8), lowDelaySample: data => ({ data, idr: encoded.at(-1).keyFrame }), fragment: (_, data) => data } }
+  for (const file of ['catch-up', 'media', 'show-video']) runInNewContext(readFileSync(new URL(`./stage/${file}.js`, import.meta.url), 'utf8'), scope)
+  const media = scope.window.HafaStageMedia
+  const video = scope.window.HafaShowVideo.create({ width: 1920, height: 1080, offer() {}, broke: word => assert.fail(word) })
+  await new Promise(resolve => setImmediate(resolve))
+  channels.forEach(channel => channel.onopen())
+  const data = channels.find(({ label }) => label === 'video')
+  let step = 0
+  await play({ video, encoded, bitrates, data, sent,
+    // So many ms of the game, with so much room on the line.
+    pass(ms, rate) {
+      for (const end = step + ms * 60 / 1000; step < end; step++) {
+        now = step * 1000 / 60
+        data.bufferedAmount = Math.max(0, data.bufferedAmount - rate / 480)
+        video.picture({}, now, [1, step])
+      }
+    },
+  })
+}
+
+test('a line that is full takes no picture that needs a whole one after it, and the video is as long as the game', () => onLine(({ video, encoded, data, sent, pass }) => {
+  assert.equal(data.options.maxRetransmits, undefined) // What the encoder built on goes out until it's there.
+  pass(1_000, 40e6)
+  const before = encoded.length
+  for (let n = 0; n < 6; n++) { pass(n === 5 ? 260 : 100, 0); pass(400, 40e6) } // The Wi-Fi is away, and then there's room again.
+  const { full, fullMost, refused, keyWaits, keys } = video.stats
+  assert.deepEqual([refused, keyWaits, keys], [0, 0, 1], JSON.stringify(video.stats))
+  assert.ok(full > 0 && fullMost < 10 && encoded.length - before > 150, JSON.stringify([full, fullMost, encoded.length - before]))
+  const { id, long, moment } = sent.at(-1)
+  assert.ok(Math.abs(id + long - 1 - moment[1]) <= 2, JSON.stringify([id, long, moment])) // No time of the game is missing in it.
+}))
+
+test('on a line with less room the pictures get smaller, not fewer, and bigger again when there is room, without a whole one for it', () => onLine(({ video, encoded, bitrates, pass }) => {
+  pass(3_000, 40e6)
+  assert.deepEqual(bitrates, [10e6])
+  pass(8_000, 6e6)
+  assert.ok(bitrates.at(-1) < 6e6 && bitrates.at(-1) >= 4e6, String(bitrates))
+  const before = encoded.length
+  pass(3_000, 6e6)
+  assert.ok(encoded.length - before >= 178, `${encoded.length - before} of 180`)
+  pass(60_000, 40e6)
+  assert.equal(bitrates.at(-1), 10e6)
+  const { asked, refused } = video.stats
+  assert.deepEqual([asked, refused], [0, 0])
+  assert.ok(encoded.filter(({ keyFrame }) => keyFrame).length <= 1 + 74 / 5, 'whole pictures')
+  // And never smaller than one can look at.
+  pass(20_000, 1e6)
+  assert.equal(Math.min(...bitrates), 4e6)
+}))
+
+const GAME = { most: 200, calm: 4_000, fps: 60, behind: 150, floor: 60, pace: 2, start: 30, jump: 'on', steer: 'off', duration: 'live', group: 1, catch: 'rate', patience: 1_000, resume: 80 }
+
+test('a player for a game waits for a piece that is late and then has them all, and asks for a whole picture only when it never comes', () => {
+  const appends = []
+  const { media, pipeline, packets, picture, init, signals, update, timeout, time } = mediaFixture({ currentTime: 0 },
+    { buffered: { length: 0 }, appendBuffer: bytes => appends.push(bytes.length) }, GAME)
+  const data = { readyState: 'open', bufferedAmount: 0, send: packet => packets.push(packet) }
+  const made = (id, key) => { packets.length = 0; assert.ok(media.send(data, id, id, picture, key ? init : null, 0x42002a)); return packets.slice() }
+  const give = list => list.forEach(packet => pipeline.part(packet))
+  give(made(1, true))
+  update()
+  signals.length = 0
+  const { asked } = pipeline.state() // For the first one.
+  const late = made(2)
+  give(late.slice(1))
+  for (let id = 3; id <= 50; id++) { time(id * 16); give(made(id, id === 30)) }
+  timeout()
+  assert.deepEqual([appends.length, signals], [1, []])
+  assert.ok(pipeline.reserve().missing > 700)
+  give(late.slice(0, 1))
+  while (appends.length < 50) { const { length } = appends; update(); assert.ok(appends.length > length, `only ${length}`) }
+  assert.deepEqual([pipeline.state().asked - asked, pipeline.state().givenUp, pipeline.reserve().missing], [0, 0, 0])
+  give(made(52))
+  give(made(53))
+  time(1_700)
+  timeout()
+  assert.deepEqual(signals, [])
+  time(1_900)
+  timeout()
+  assert.deepEqual([signals, pipeline.state().asked - asked], [[['key']], 1])
+  pipeline.close()
+})
+
+test('a player for a game throws nothing away that what it still shows is made from, and after it ran dry it goes on with less than it had', () => {
+  const removed = [], calls = [], listeners = {}
+  let end = 0
+  const video = { currentTime: 0, playbackRate: 1, seeking: false, paused: false, play: async () => { calls.push('play') }, pause() { calls.push('pause') } }
+  const fixture = mediaFixture(video, { buffered: { length: 1, start: () => 0, end: () => end }, appendBuffer() {}, remove: (from, to) => removed.push(to) }, GAME, listeners)
+  const { pipeline, send, update, time, timeout } = fixture
+  for (let id = 1; id <= 480; id++) {
+    time(id * 1000 / 60)
+    send(id, id % 300 === 1)
+    end = id / 60
+    video.currentTime = Math.max(0, end - 0.15)
+    pipeline.timing(video.currentTime, 0, null, true)
+    update()
+    timeout()
+  }
+  assert.ok(removed.length > 0)
+  for (const to of removed) assert.ok(to <= 5 && to > 4.99, String(removed)) // Just before the whole picture at 5 s.
+  calls.length = 0
+  video.currentTime = end
+  listeners.waiting()
+  assert.deepEqual(calls, ['pause'])
+  for (let id = 481; calls.length < 2 && id < 520; id++) { send(id); end = id / 60; update() }
+  assert.equal(calls[1], 'play')
+  assert.ok(Math.abs((end - video.currentTime) * 1000 - 80) < 17, String((end - video.currentTime) * 1000))
+  pipeline.close()
 })
 
 test('a picture keeps its moment of the game on its way to the TV, and the video goes on behind a hole once it has enough', () => {
