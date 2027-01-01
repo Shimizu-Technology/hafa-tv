@@ -121,7 +121,8 @@ export class Things {
   constructor(material) {
     this.group = new Group()
     this.shapes = { rail: [1, 2, 3].map(rail), boom: [1, 2].map(boom), wall: [3, 4, 5, 2].map(pile), barrel: [barrel()], star: star(), post: mastPost(), plank: [WARN, PALE, DARK.map(one => one * 1.8)].map(tone => { const m = new Mold(); m.add(box(0.72, 0.13, 0.05, { bevel: 0.015 }), tone, { grain: 3 }); return m.pour() }) }
-    this.material = paint({ map: material.map, fx: true, rim: 0.9, clear: 0.72, emit: 0.10, fill: 0.9, lens: 'ahead', key: 'hazard' }) // Stands clear of the haze, so that it is seen from far off.
+    this.material = paint({ map: material.map, fx: true, rim: 0.9, clear: 0.72, emit: 0.10, fill: 0.9, key: 'hazard' }) // Stands clear of the haze, so that it is seen from far off.
+    this.fading = paint({ map: material.map, fx: true, rim: 0.9, clear: 0.72, emit: 0.10, fill: 0.9, lens: 'ahead', key: 'fading' }) // The same, for the moment when it passes the eye.
     this.starPaint = paint({ fx: true, emit: 0.75, gloss: 0.3, key: 'star' })
     this.halo = new PlaneGeometry(1, 1)
     this.haloPaint = new ShaderMaterial({ ...GLOW, transparent: true, depthWrite: false, blending: AdditiveBlending, uniforms: { uTint: { value: new Color('#ffd98a') }, uBright: { value: 0.50 } } })
@@ -129,28 +130,34 @@ export class Things {
     this.pool = []; this.posts = []; this.shards = []; this.stars = []; this.motes = []
   }
   // One of everything, so that the painter can try each material before the run.
-  all() { this.show([['rail', 0], ['boom', 1], ['wall', 2], ['barrel', 0]].map(([kind, lane], i) => ({ kind, lane, id: i, x: lane, barrelX: 0, y: 0, z: 9, heading: 0, pickup: { kind: i % 2 ? 'light' : 'spark', x: 0, y: 1, z: 9 } })), [], new Vector3(), 0, new Vector3(), 9); this.show([{ kind: 'wall', lane: 1, id: 9, x: 0, y: 0, z: 9, breakAmount: 0.5 }], [], new Vector3(), 0, new Vector3(), 9) }
+  all() { this.show([['rail', 0], ['boom', 1], ['wall', 2], ['barrel', 0]].map(([kind, lane], i) => ({ kind, lane, id: i, x: lane, barrelX: 0, y: 0, z: 9, heading: 0, lensFade: i % 2 ? 0.5 : 1, pickup: { kind: i % 2 ? 'light' : 'spark', x: 0, y: 1, z: 9 } })), [], new Vector3(), 0, new Vector3(), 9); this.show([{ kind: 'wall', lane: 1, id: 9, x: 0, y: 0, z: 9, breakAmount: 0.5 }], [], new Vector3(), 0, new Vector3(), 9) }
   take(list, make) { const i = this[`n${list}`]++; if (!this[list][i]) { this[list][i] = make(); this.group.add(this[list][i]) } this[list][i].visible = true; return this[list][i] }
   // obstacles come straight from world.js; `origin` is the place of the runner's course origin.
   show(obstacles, pickups, origin, time, lamp, x) {
     this.lamp = lamp; this.runner = x; this.nshards = 0
     this.npool = this.nposts = this.nstars = this.nmotes = 0
     for (const one of obstacles) {
-      const { kind, lane, id, z } = one, gone = one.lensFade === 0 ? 1 : one.vanishing ?? 0, broken = one.breakAmount ?? 0
+      const { kind, lane, id, z } = one, fold = one.fold ?? 0, gone = one.lensFade === 0 ? 1 : one.vanishing ?? 0, broken = one.breakAmount ?? 0
       if (broken > 0.01) { if (kind !== 'open' && broken < 1) this.shatter(one, broken, origin); continue }
       if (kind !== 'open' && gone < 0.98) {
         const mesh = this.take('pool', () => { const made = new Mesh(this.shapes.rail[0], this.material); made.castShadow = made.receiveShadow = true; return made })
         const shapes = this.shapes[kind]
         mesh.geometry = shapes[Math.abs(id * 7 + lane * 3) % shapes.length]
+        mesh.material = one.lensFade < 1 ? this.fading : this.material
         mesh.position.set(origin.x + (kind === 'barrel' ? one.barrelX : one.x), origin.y + one.y, origin.z - z)
         mesh.rotation.set(0, -one.heading, 0); mesh.scale.setScalar(1)
         if (kind === 'barrel') { mesh.position.y += 0.70; mesh.rotation.x = -time * 5 }
         if (kind === 'boom') mesh.rotation.z = Math.sin(time * 2.1 + id) * 0.018
+        // What no longer counts opens like a gate: the rail lies down, the boom is pulled up, the stack sinks.
+        if (kind === 'rail') mesh.rotation.x = -1.42 * fold
+        if (kind === 'boom') mesh.position.y += 1.5 * fold
+        if (kind === 'wall' || kind === 'barrel') mesh.position.y -= 2.3 * gone
         if (kind === 'wall') mesh.rotation.y += (id % 2 ? 0.07 : -0.06)
       }
       if (kind === 'boom' && gone < 0.98) for (const s of [-1, 1]) {
         if (obstacles.some(other => other.id === id && other.kind === 'boom' && other.lane === lane + s)) continue
         const post = this.take('posts', () => { const made = new Mesh(this.shapes.post, this.material); made.castShadow = made.receiveShadow = true; return made })
+        post.material = one.lensFade < 1 ? this.fading : this.material
         post.position.set(origin.x + one.x + s * (W / 2 + 0.04), origin.y + one.y, origin.z - z)
       }
       if (one.pickup) this.pick(one.pickup, kind, id, origin, time)
@@ -185,6 +192,6 @@ export class Things {
       mote.scale.setScalar((0.50 + 0.05 * Math.sin(time * 5 + i * 2)) * (1 - fly * 0.7))
     }
   }
-  close() { for (const list of Object.values(this.shapes)) for (const one of [list].flat()) one.dispose(); this.halo.dispose(); this.material.dispose(); this.haloPaint.dispose(); this.motePaint.dispose(); this.starPaint.dispose() }
+  close() { for (const list of Object.values(this.shapes)) for (const one of [list].flat()) one.dispose(); this.halo.dispose(); this.material.dispose(); this.fading.dispose(); this.haloPaint.dispose(); this.motePaint.dispose(); this.starPaint.dispose() }
 }
 void light

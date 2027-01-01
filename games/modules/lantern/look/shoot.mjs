@@ -3,14 +3,14 @@
 //   node shoot.mjs sheet out.png           the character sheet
 //   node shoot.mjs try cells.json out.png   any poses, while working on them
 import { execFileSync } from 'node:child_process'
-import { closeSync, openSync, readFileSync, unlinkSync, writeSync } from 'node:fs'
+import { closeSync, openSync, readFileSync, unlinkSync, writeFileSync, writeSync } from 'node:fs'
 import { openStudio, save } from './studio.mjs'
-import { record } from './real.mjs'
+import { judged, record } from './real.mjs'
 import { SHEET } from './sheet.mjs'
 
 async function run({ page }, [job, ...rest]) {
   const opened = JSON.parse([...rest].reverse().find(one => one.startsWith('{')) ?? '{}')
-  if (opened.real) await page.run(`load(${JSON.stringify(record({ people: opened.people ?? 1, ...opened.real }))})`) // "real":{"flare":true}: the run comes from the game's own rules.
+  if (opened.real) await page.run(`load(${JSON.stringify(opened.real.judged ? { ...judged({ people: opened.people ?? 1, ...opened.real }), judged: true } : record({ people: opened.people ?? 1, ...opened.real }))})`) // "real":{"flare":true}: the run comes from the game's own rules.
   if (job === 'try') {
     const started = Date.now()
     save(rest[1], await page.run(`pose(${readFileSync(rest[0], 'utf8')})`))
@@ -28,7 +28,11 @@ async function run({ page }, [job, ...rest]) {
     const began = Date.now(); await page.run(`open2(${JSON.stringify(options)})`)
     for (let i = 0; i < all; i += 120) writeSync(file, Buffer.from(await page.run(`film(${+from + (i + 1) * 1000 / 60}, ${Math.min(120, all - i)}, ${JSON.stringify({ ...options, last: i + 120 >= all })})`), 'base64'))
     closeSync(file); const drawn = Date.now(); if (options.raw) return console.log(`${all} pictures in ${master}`) // For packing by hand.
-    execFileSync('ffmpeg', ['-v', 'error', '-y', '-r', '60', '-i', master, '-c:v', 'libx264', '-preset', options.preset ?? 'faster', '-b:v', `${Math.round(rate)}k`, '-maxrate', `${Math.round(rate * 1.8)}k`, '-bufsize', `${Math.round(rate * 2)}k`, '-pix_fmt', 'yuv420p', '-movflags', '+faststart', out], { stdio: 'inherit' })
+    const song = `${out}.f32`; writeFileSync(song, Buffer.from(await page.run(`song(${from}, ${to})`), 'base64')) // The game's own sound, made offline by its own synth.
+    const pack = options.av1 ? ['-c:v', 'libsvtav1', '-preset', '5', '-b:v', `${Math.round(rate - 130)}k`, '-g', '300'] // For a whole run: a minute and more in 15 MB.
+      : ['-c:v', 'libx264', '-preset', options.preset ?? 'faster', '-b:v', `${Math.round(rate - 130)}k`, '-maxrate', `${Math.round(rate * 1.8)}k`, '-bufsize', `${Math.round(rate * 2)}k`]
+    execFileSync('ffmpeg', ['-v', 'error', '-y', '-r', '60', '-i', master, '-f', 'f32le', '-ar', '48000', '-ac', '2', '-i', song, ...pack, '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '128k', '-af', 'loudnorm=I=-18:TP=-1.5:LRA=10', '-ar', '48000', '-shortest', '-movflags', '+faststart', out], { stdio: ['ignore', 'inherit', 'ignore'] })
+    unlinkSync(song)
     unlinkSync(master); console.log(`${all} pictures: drawn in ${drawn - began} ms, packed in ${Date.now() - drawn} ms`)
   }
   if (job === 'load') { // What the making costs, part by part, on a cold page.

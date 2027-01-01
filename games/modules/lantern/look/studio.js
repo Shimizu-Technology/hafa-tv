@@ -11,7 +11,8 @@ const stage = document.getElementById('stage')
 // A recorded run through the real rules (real.mjs), or the pretend data of the first studio.
 let tape = null
 window.load = given => { tape = given; return tape.frames.length }
-const intentsBetween = (a, b) => tape ? (list => list.length ? [0, 1].slice(0, tape.frames[0][2].length).map(i => list.find(one => one[1] === i)?.[2] ?? 0) : [])(tape.codes.filter(([at]) => at > a && at <= b)) : pretend.intentsBetween(a, b)
+let lag = [0, 0] // How old a gesture is when the camera tells of it.
+const intentsBetween = (a, b) => tape?.judged ? (one => { if (!one || !one[1].some(Boolean)) return []; lag = one[1].map(() => one[2]); return one[1] })(tape.codes.find(([at]) => at > a && at <= b)) : tape ? (list => list.length ? [0, 1].slice(0, tape.frames[0][2].length).map(i => list.find(one => one[1] === i)?.[2] ?? 0) : [])(tape.codes.filter(([at]) => at > a && at <= b)) : pretend.intentsBetween(a, b)
 const pictureAt = (ms, at, options) => {
   if (!tape) return pretend.pictureAt(ms, at, options)
   const k = Math.min(tape.frames.length - 1, Math.max(0, Math.floor(ms / tape.tick))), to = tape.frames[Math.min(tape.frames.length - 1, k + 1)]
@@ -94,10 +95,21 @@ window.pose = async ({ width, height, columns, cells, grey = 0 }) => {
 let show = null, showed = 0, rested = false
 const PLAY = { step: 'play', stageNumber: 1, courseLength: 907, people: 1, pace: 'standard' }, shown = { play: PLAY }
 let asked = {}
+// The game's own sound, written down while the pictures are drawn and worked out afterwards as data. Nothing here can be heard.
+let notes = [], when = 0
+const note = (name, level) => { notes.push([when, name, level || 1]) }
+window.song = async (from, to) => {
+  const rate = 48000, offline = new OfflineAudioContext(2, Math.ceil((to - from) * rate / 1000), rate), play = window.HafaLanternAudio.synth(offline, offline.destination)
+  for (const [at, name, level] of notes) if (at >= from && at < to) play(name, (at - from) / 1000, level)
+  const made = await offline.startRendering(), sides = [0, 1].map(i => made.getChannelData(i)), all = new Float32Array(sides[0].length * 2)
+  for (let i = 0; i < sides[0].length; i++) { all[2 * i] = sides[0][i]; all[2 * i + 1] = sides[1][i] }
+  return new Promise(resolve => { const reader = new FileReader(); reader.onload = () => resolve(reader.result.split(',')[1]); reader.readAsDataURL(new Blob([all.buffer])) })
+}
 window.open2 = options => {
   asked = { people: options.people ?? 1 }; rested = false
   show?.close(); set = null; stage.replaceChildren()
-  show = create(stage, options); showed = options.from ?? 0
+  const pulse = window.HafaLanternAudio.pulse(note); pulse.reset(); notes = []; when = options.from ?? 0
+  show = create(stage, { ...options, sound: note, beat: pulse.tick, resetBeat: pulse.reset }); showed = options.from ?? 0
   shown.play = { ...PLAY, ...options.panel, people: options.people ?? 1 }; show.view({ ...shown.play, step: options.step ?? 'play' })
   if (options.probe) { // "probe":["rail","wall","boom"]: one of each, 30 m ahead, left to right, and a spark in front of each. Can it be told apart from there?
     const things = show.stage.things, own = things.show, { roadAt, grade, laneOf } = window.HafaLanternWorld
@@ -117,13 +129,14 @@ const runTo = (ms, { clean = false, people = 1, only = null, quiet = 40, end = n
     if (step) { show.stage.skip = ms - next > quiet; show.draw({ at: next, ms: 0, mix: 0 }); showed = next; continue } // The title, or looking for a place.
     if (end && next >= end[0]) {
       if (showed < end[0]) show.view({ ...shown.play, step: 'rest', result: tape?.result ?? { runners: [{ delivered: end[1], health: 1, score: 1840, distance: 150, streak: 6, sparks: 2, endedAt: end[0] }] } })
-      show.stage.skip = ms - next > quiet
+      show.stage.skip = ms - next > quiet; when = next
       show.draw({ ...pictureAt(end[0], next, { clean, people }), isStill: true })
       showed = next
       continue
     }
+    when = next
     const codes = only ? [] : intentsBetween(showed, next)
-    if (codes.length) show.intent(codes, next, people > 1 ? [0, 0] : [0])
+    if (codes.length) show.intent(codes, next, lag)
     show.stage.skip = ms - next > quiet
     show.draw(pictureAt(next, next, { clean, people, only }))
     showed = next
@@ -151,7 +164,7 @@ window.film = async (from, pictures, options) => {
 // One picture of a timed stretch, over the end of the run as well.
 const timed = ms => {
   const over = tape && ms >= tape.end, codes = over ? [] : intentsBetween(ms - 1000 / 60, ms)
-  if (codes.length) show.intent(codes, ms, [0])
+  when = ms; if (codes.length) show.intent(codes, ms, lag)
   if (over && !rested) show.view({ ...shown.play, people: asked.people, step: 'rest', result: tape.result })
   rested = over
   show.draw(over ? { ...pictureAt(tape.end, ms, asked), isStill: true } : pictureAt(ms, ms, asked))
@@ -185,7 +198,7 @@ window.live = seconds => new Promise(resolve => {
   const next = now => {
     began ??= now
     const ms = now - began, codes = intentsBetween(last, ms)
-    if (codes.length) show.intent(codes, ms, [0])
+    if (codes.length) show.intent(codes, ms, lag)
     show.draw(pictureAt(ms, ms, asked))
     if (last) gaps.push(ms - last)
     last = ms

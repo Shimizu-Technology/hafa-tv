@@ -118,7 +118,7 @@ export class Signs {
     if (hud.streak > was.streak) { mark('streak'); if (hud.streak === 3) one.said = ['Double points!', clock]; else if (hud.streak === 6) one.said = ['Triple points!', clock]; else if (hud.streak % 10 === 0) one.said = [`${hud.streak} in a row!`, clock] }
     one.was = { pips: hud.pips, streak: hud.streak, charge: hud.charge, armed: hud.armed, score: hud.score }
 
-    const hurt = clamp(1 - (at - actor.impact) / 520); if (hurt > 0 && !out && actor.effect !== 4) one.edge.put(mid, 540, wide, 1080, hurt * 0.85); else one.edge.hide()
+    const hurt = clamp(1 - (at - actor.verdictAt) / 520); if (hurt > 0 && !out && actor.effect === 2) one.edge.put(mid, 540, wide, 1080, hurt * 0.85); else one.edge.hide()
     const fade = out ? 1 - smooth(0, 0.35, sad ?? (at - frame.endAt) / 1000) : 1
     // Top left: the three lamps, and under them the sparks. Top right: the points, and under them the streak with the time it still has.
     one.lamps.paint(`${hud.pips}`, g => { for (let i = 0; i < 3; i++) lamp(g, 58 + i * 104, 8, 104, i < hud.pips, tone) })
@@ -137,16 +137,16 @@ export class Signs {
 
     // In the middle, over the far end of the road: one word at a time, the most urgent first.
     const arch = !out && !still && view.runnerData?.[9].some(row => row[7] && row[7] - time <= 1500 && row[7] - time > -240) && hud.charge >= 2 && !hud.armed
-    const counting = !out && (time < 0 || time < 420), hit = at - actor.impact, brush = at - actor.brush, stage = frame.place, named = time - STARTS[stage]
+    const counting = !out && (time < 0 || time < 420), hit = at - actor.verdictAt, brush = at - actor.brush, stage = frame.place, named = time - STARTS[stage]
     let tip = !out && !still && !counting && !arch ? hud.lesson : ''
     let word = null, age = 0
     if (out) word = null
     else if (still) word = ['Hold your spot', 'plain']
     else if (arch || counting) word = null
     else if (hit < 700 && actor.effect === 4) { word = ['Shield!', 'gold']; age = hit / 1000 }
-    else if (hit < 700) { word = ['Ouch!', 'coral']; age = hit / 1000 }
+    else if (hit < 700 && actor.effect === 2) { word = ['Ouch!', 'coral']; age = hit / 1000 }
     else if (frame.waveWord && time >= 34000 && time < 35300) { word = ['Wave!', 'wave']; age = (time - 34000) / 1000 }
-    else if (brush < 800) { word = ['Close call!  +60', 'teal']; age = brush / 1000 }
+    else if (brush < 800) { word = ['Close!  +60', 'teal']; age = brush / 1000 }
     else if (one.said && clock - one.said[1] < 1.0) { word = [one.said[0], 'gold']; age = clock - one.said[1] }
     else if (named >= 0 && named < 1900 && time > 420) { word = [PLACES[stage], 'place']; age = named / 1000 }
     if (word && word[1] !== 'place' && word[1] !== 'plain') tip = null // One thing to read at a time.

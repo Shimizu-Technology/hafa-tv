@@ -106,9 +106,8 @@ export class Wave {
       vertexShader: /* glsl */`${SHAPE}
         varying vec3 vSpot; varying vec3 vIn;
         void main() {
-          float s = position.x, v = position.y; vec4 road = roadAt( s ); float d = road.z, w = uWash * smoothstep( 64.0, 40.0, s );
-          float edge = w < 1.0 ? mix( 2.95, 0.98, w ) : mix( 0.98, -0.78, w - 1.0 );
-          edge += ( 0.13 * sin( d * 0.9 + uTime * 2.6 ) + 0.08 * sin( d * 2.1 - uTime * 3.3 ) ) * min( w * 2.0, 1.0 );
+          float s = position.x, v = position.y; vec4 road = roadAt( s ); float d = road.z, far = smoothstep( 64.0, 40.0, s ), w = max( ( 2.80 - uWash ) / 1.75, 0.0 ) * far;
+          float edge = mix( 2.95, uWash, far ) + ( 0.035 * sin( d * 0.9 + uTime * 2.6 ) + 0.025 * sin( d * 2.1 - uTime * 3.3 ) ) * min( w * 2.0, 1.0 ); // uWash is wetEdge from world.js: where the water looks to be is where it is.
           float x = mix( 2.95, edge, v ), rim = exp( -pow( ( v - 0.93 ) * 9.0, 2.0 ) );
           vIn = vec3( ( x - edge ), d, w ); vSpot = vec3( road.x + x, road.y + 0.035 + rim * 0.10 * min( w, 1.0 ) + 0.03 * sin( d * 1.3 + uTime * 4.0 ) * ( 1.0 - v ), -d );
           gl_Position = projectionMatrix * viewMatrix * vec4( vSpot, 1.0 );
@@ -121,7 +120,7 @@ export class Wave {
           float in1 = vIn.x, d = vIn.y, t = uTime; vec2 p = vec2( vSpot.x * 1.0 + t * 1.5, d );
           float a = noise( p * vec2( 1.1, 0.9 ) ), b = noise( p * vec2( 2.6, 2.0 ) + 7.0 );
           vec2 warp = p + 0.35 * vec2( a, b ), net = cells( warp * vec2( 2.1, 1.25 ) ), puffs = cells( p * 3.1 );
-          float torn = in1 + ( a - 0.5 ) * 0.30 + 0.16 * ( 0.6 - puffs.x ), band = crisp( torn, 0.0 );
+          float torn = in1 + ( a - 0.5 ) * 0.12 + 0.08 * ( 0.6 - puffs.x ), band = crisp( torn, 0.0 );
           float rim = ( 1.0 - crisp( torn + 0.2 * ( b - 0.5 ), 0.34 ) ) * band, open1 = noise( p * vec2( 0.55, 0.33 ) + 3.0 ), lace = ( 1.0 - crisp( net.y - net.x, 0.30 * ( open1 - 0.42 ) + 0.16 * smoothstep( 1.1, 0.3, in1 ) + 0.10 * ( b - 0.5 ) ) ) * band;
           vec3 look = normalize( vSpot - cameraPosition ); float edge = pow( 1.0 - max( -look.y, 0.0 ), 3.0 );
           vec3 water = mix( uDeep * 0.75, uShallow * 0.62, 0.35 + 0.5 * a ), sky = skyAt( normalize( vec3( look.x + ( a - 0.5 ) * 0.4, max( -look.y, 0.03 ), look.z ) ) );
@@ -184,15 +183,14 @@ export class Wave {
         }` }))
     this.foam.renderOrder = 5
     for (const mesh of [this.body, this.sheet, this.foam]) { mesh.frustumCulled = false; this.group.add(mesh) }
-    this.state = [0, 1].map(() => ({ wash: 0, reach: 0, back: 0, next: 0 })); this.plume = 0
+    this.state = [0, 1].map(() => ({ wash: 0, edge: 2.62, reach: 0, back: 0, next: 0 })); this.plume = 0
   }
   // Once per picture and runner: soft edges for what world.js switches from one moment to the next.
   step(index, wave, dt) {
     const one = this.state[index], go = (key, to, speed) => { one[key] += (to - one[key]) * (1 - Math.exp(-dt * speed)) }
     one.up = wave.depth ?? wave.rise
     if (wave.pushback > 0.05 && !(one.back > 0.05)) one.burst = true // The flare has just struck it.
-    const wet = wave.wetLanes.length
-    go('wash', wave.pushback > 0.1 ? 0 : wet || (one.up > 0.75 ? 0.24 : 0), wave.pushback > 0.1 ? 7 : 4.2); go('reach', wet === 2 ? 3.3 : 1.8, 2.6); one.back = wave.pushback; one.flash = wave.flash ?? 0
+    one.edge = wave.wetEdge ?? 2.62; one.wash = clamp((2.62 - one.edge) / 1.56, 0, 2); go('reach', mix(1.8, 3.3, clamp(one.wash - 1)), 2.6); one.back = wave.pushback; one.flash = wave.flash ?? 0
     return one
   }
   // Before the picture of one runner: bends the wave along the road that they see.
@@ -201,8 +199,8 @@ export class Wave {
     this.group.visible = stormy > 0.05
     if (!this.group.visible) return
     for (let i = 0; i < SPOTS; i++) { const d = here + FIRST + i * GAP; u.uRoad.value[i].set(road.roadAt(d), road.grade(d), d, 0) }
-    u.uSurge.value.set(one.up, one.reach, one.back, one.flash); u.uWash.value = one.wash; u.uRun.value = here
-    this.body.visible = one.up > 0.01; this.sheet.visible = one.wash > 0.02
+    u.uSurge.value.set(one.up, one.reach, one.back, one.flash); u.uWash.value = one.edge; u.uRun.value = here
+    this.body.visible = one.up > 0.01; this.sheet.visible = one.up > 0.4 || one.wash > 0.01
     if (one.burst) { one.burst = false; for (let i = 0; i < PLUMES; i++) u.uPlume.value[i].set(here + 7 + i * 6.5, time + i * 0.07, 1.25, 1); one.next = time + 2.2 }
     if (index === 0 && time > one.next) { // Another sea against the wall, somewhere ahead.
       const r = this.random

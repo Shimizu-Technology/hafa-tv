@@ -1,7 +1,11 @@
 // A whole run through the game's own rules (run.mjs), played by a careful runner, as the list of frames the TV would get. For the studio only.
 import { STEP_MS } from '../../../live/world.mjs'
 import { begin, isDone, play, result, show } from '../run.mjs'
-import { MOVE, RUN_MS } from '../tuning.mjs'
+import { MOVE, PACE, RUN_MS } from '../tuning.mjs'
+import { createIntent } from '../../../camera/intent.mjs'
+import { cueMotion } from '../run.mjs'
+import { PROFILES, pilot } from '../bot.test.mjs'
+import { randomFor } from '../course.mjs'
 
 const { open, jump, duck } = MOVE
 // `flare`: raises both arms at the arch. `miss`: row ids that are run into. `until`: when the last lamp goes out.
@@ -32,6 +36,31 @@ export function record({ people = 1, flare = false, miss = [], pace = 'standard'
     play(round, places, { at })
     frames.push(show(round))
     if (isDone(round)) break
+  }
+  return { tick: STEP_MS, frames, codes, end: (frames.length - 1) * STEP_MS, result: result(round) }
+}
+
+// The run of evidence/p30.1/lantern-run.mp4, picture by picture: the same bot, the same mistakes, the same gestures read by the same camera code (race() in replay.test.mjs).
+// `centre`: from when to when it's led into the crate at the first fork.
+export function judged({ people = 1, seed = 17, profile = 'ordinary', strategy = 'plan', pace = 'standard', centre = [14600, 21650] } = {}) {
+  const round = begin({ people, options: { seed, pace, course: 'fixed' } }), rng = randomFor(seed + 100), frames = [], codes = []
+  const bots = Array.from({ length: people }, (_, i) => pilot(PROFILES[i === 0 ? profile : 'good'], seed * 137 + i, strategy)), last = Array(people).fill(null), rising = Array(people).fill(false), sees = Array.from({ length: people }, createIntent), seen = Array.from({ length: people }, createIntent)
+  for (let tick = 0; tick <= 1800 && !isDone(round); tick++) {
+    const at = tick * STEP_MS
+    const places = round.runners.map((runner, i) => {
+      if (tick % 2 !== 0) return last[i] && { ...last[i], jumped: false }
+      const age = Math.round(115 + rng() * 40), seenAt = at - age
+      const visible = runner.rows.filter(row => row.at - seenAt <= PACE[row.tier].lead + age && row.at >= seenAt - 120 && row.at - seenAt <= PACE[row.tier].lead + 750)
+      let action = bots[i](visible, seenAt, runner.route)
+      if (centre && seenAt > centre[0] && seenAt < centre[1]) action = { ...action, side: 0 }
+      const jumped = !rising[i] && Boolean(action.jump); rising[i] = Boolean(action.jump)
+      const flare = strategy === 'plan' && runner.sparks === 2 && runner.rows.some(row => row.archAt && seenAt >= row.archAt - 440 && seenAt <= row.archAt + 260)
+      return last[i] = { here: true, seenAt, side: action.side * 100, crouch: action.duck * 100, left: flare ? 95 : 0, right: flare ? 95 : 0, jumped }
+    })
+    places.forEach((pose, i) => cueMotion(round, i, pose?.here ? sees[i]({ ...pose, jump: pose.jumped, sign: 0 }, pose.seenAt) : sees[i](null, at)))
+    play(round, places, { at })
+    frames.push(show(round))
+    codes.push([at, places.map((pose, i) => !pose?.here ? seen[i](null, at) : seen[i]({ ...pose, jump: pose.jumped, sign: 0 }, pose.seenAt)), places[0]?.here ? Math.round(at - places[0].seenAt) : 0])
   }
   return { tick: STEP_MS, frames, codes, end: (frames.length - 1) * STEP_MS, result: result(round) }
 }

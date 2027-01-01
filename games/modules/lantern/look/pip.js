@@ -208,7 +208,7 @@ export class Pip {
   reset() {
     this.phase = 0.1; this.time = 0; this.left = 0
     this.look = Math.PI; this.looking = new Spring(Math.PI)
-    this.s = Object.fromEntries(['lean', 'slide', 'arms', 'squash', 'speed', 'earLx', 'earRx', 'earLz', 'earRz', 'tipL', 'tipR', 'tuftX', 'tuftZ', 'bag', 'bagZ', 'bow', 'air'].map(name => [name, new Spring()]))
+    this.s = Object.fromEntries(['force', 'lean', 'slide', 'arms', 'squash', 'speed', 'earLx', 'earRx', 'earLz', 'earRz', 'tipL', 'tipR', 'tuftX', 'tuftZ', 'bag', 'bagZ', 'bow', 'air'].map(name => [name, new Spring()]))
     this.hem = Array.from({ length: 8 }, () => new Spring(0.05))
     this.long = new Chain(7, 0.15); this.short = new Chain(6, 0.14); this.tail = new Chain(6, 0.135)
     this.swing = { p: new Vector3(), v: new Vector3(), fresh: true }
@@ -241,7 +241,7 @@ export class Pip {
     this.phase += speed * dt / (speed / (stepsPerSecond(speed) / 2) || 1) * (active ? 1 : 0)
 
     // --- The pose.
-    const knock = now.knock / 1000
+    const knock = now.knock / 1000, force = s.force.to((now.hurt ?? now.knock) < 850 ? 1 : 0.55, 9, 1, dt) // A scrape makes Pip stumble, a hit throws Pip.
     const pose = P({})
     const go = running(this.phase, Math.max(speed, 6))
     const still = now.mood === 'ready' ? idling(this.time) : null
@@ -274,8 +274,8 @@ export class Pip {
       const back = knock < 0.30 ? smooth(-0.03, 0.10, knock) * (1 - smooth(0.20, 0.30, knock) * 0.0) : 0
       const first = smooth(-0.02, 0.09, knock) * (1 - smooth(0.24, 0.40, knock)), then = smooth(0.24, 0.40, knock) * (1 - smooth(0.56, 0.85, knock))
       void back
-      blend(pose, KNOCKED, first); blend(pose, TRIP, then)
-      const flail = Math.sin(knock * 30) * (first + then)
+      blend(pose, KNOCKED, first * force); blend(pose, TRIP, then * force)
+      const flail = Math.sin(knock * 30) * (first + then) * force
       pose.armL[1] += 0.55 * flail; pose.armR[1] -= 0.45 * flail; pose.armL[2] += 0.4 * Math.cos(knock * 30) * (first + then)
     }
 
@@ -425,7 +425,7 @@ export class Pip {
   }
 
   expressions(now, dt) {
-    const name = now.face ?? (now.mood === 'delivered' ? 'joy' : now.mood === 'lost' ? 'sad' : now.mood === 'ready' ? 'grin' : now.knock < 620 ? 'ouch' : now.hop > 0.05 ? 'effort' : now.tuck > 0.4 ? 'effort' : now.arms ? 'wonder' : 'keen')
+    const name = now.face ?? (now.mood === 'delivered' ? 'joy' : now.mood === 'lost' ? 'sad' : now.mood === 'ready' ? 'grin' : (now.hurt ?? now.knock) < 620 ? 'ouch' : now.knock < 420 ? 'effort' : now.hop > 0.05 ? 'effort' : now.tuck > 0.4 ? 'effort' : now.arms ? 'wonder' : 'keen')
     const want = FACES[name], k = 1 - Math.exp(-dt * 16), f = this.face
     const bind = (uniform, list) => { uniform.value.x = mix(uniform.value.x, list[0], k); uniform.value.y = mix(uniform.value.y, list[1], k); uniform.value.z = mix(uniform.value.z, list[2], k); uniform.value.w = mix(uniform.value.w, list[3], k) }
     this.blink -= dt
@@ -435,7 +435,7 @@ export class Pip {
     f.uMore.value.z = want.more[2]
     bind(f.uEyes, want.eyes)
     if (shut) { f.uEyes.value.x = f.uEyes.value.y = 0; f.uEyes.value.z = -0.6 }
-    f.uHurt.value = now.knock < 260 ? (1 - now.knock / 260) * 0.8 : 0
+    const ago = now.hurt ?? now.knock; f.uHurt.value = ago < 260 ? (1 - ago / 260) * 0.8 : 0
     const bright = now.bright ?? 1
     this.lantern.glass.material.userData.uniforms.uEmit.value = 0.25 + 2.3 * bright
     this.lantern.halo.material.uniforms.uBright.value = 0.55 * bright * (1 + 0.05 * Math.sin(this.time * 11))

@@ -73,7 +73,8 @@ export function create(host, options = {}) {
       if (event.kind === 'spark') { bits.sparkle(o.x + x, o.y + 1.2, o.z - 0.6, 16, () => lamp(), undefined, me); bits.add({ kind: KIND.ring, rides: me, p: [o.x + x, o.y + 0.08, o.z], life: 0.45, size: 0.5, grow: 2.2, tint: [1.6, 1.0, 0.4], drag: 0 }) }
       if (event.kind === 'cleared') bits.sparkle(o.x + x, o.y + 0.8, o.z - 0.3, 5, () => lamp(), [0.9, 1.7, 1.3], me)
       if (event.kind === 'flare') { bits.sparkle(o.x + x, o.y + 1.95, o.z, 22, null, undefined, me); for (const k of [0, 1, 2]) bits.add({ kind: KIND.ring, rides: me, p: [o.x + x, o.y + 0.10 + k * 0.05, o.z], life: 0.5 + k * 0.16, size: 0.7 + k * 0.3, grow: 4.5, tint: [2.0, 1.15, 0.42], drag: 0 }); runner.arms = clock + 1.0; runner.flash = clock }
-      if (event.kind === 'hit') { bits.chips(o.x + x, o.y, o.z - 0.7, 26); bits.puff(o.x + x, o.y + 0.7, o.z - 0.6, 8, { push: 2.6, size: 0.17, up: 2 }) }
+      if (event.kind === 'contact') { bits.sparkle(o.x + x, o.y + 0.75 + (pip.last.hop ?? 0), o.z - 0.45, 13, null, [2.3, 1.15, 0.28], me); bits.puff(o.x + x, o.y + 0.25, o.z - 0.35, 5, { push: 1.5, size: 0.09, up: 1.0, tint: [1.0, 0.80, 0.55] }) } // It scraped. Whether it counts, the camera says up to 300 ms later.
+      if (event.kind === 'hit' || event.kind === 'shieldHit') { bits.chips(o.x + x, o.y, o.z - 0.7, 26); bits.puff(o.x + x, o.y + 0.7, o.z - 0.6, 8, { push: 2.6, size: 0.17, up: 2 }) }
       if (event.kind === 'delivered') bits.paper(o.x, o.y, o.z, 90)
     }
     void frame
@@ -120,8 +121,10 @@ export function create(host, options = {}) {
     weather.step(index, here, clock); wave.step(index, view.wave, dt); setMood(here)
     pip.blow = mood.storm
     pip.lantern.group.visible = mood !== 'delivered'
-    pip.update({ x: pose.x, deck: pose.deck, hop: pose.hop, speed: mood === 'run' ? Math.max(4, runner.speed) : 0, tuck: clamp(pose.dip / 0.29), knock: pose.knock, arms: arms && mood === 'run', mood, bright, facing: frame.title ? -0.30 : undefined, face: options.face ?? (ember > 0.3 ? 'wonder' : undefined) }, dt)
-    if (fresh && mood !== 'run') { pip.snapLook = true; pip.update({ x: pose.x, deck: pose.deck, hop: 0, speed: 0, tuck: 0, knock: 9e3, mood, bright, facing: frame.title ? -0.30 : undefined }, 1 / 60) }
+    // Delivered: with the first jump for joy Pip comes to the middle of the way, where the tower stands behind.
+    const stands = runner.stands = mood === 'delivered' ? pose.x * (1 - 0.9 * smooth(0.1, 0.8, (frame.at - frame.endAt) / 1000)) : pose.x
+    pip.update({ x: stands, deck: pose.deck, hop: pose.hop, speed: mood === 'run' ? Math.max(4, runner.speed) : 0, tuck: clamp(pose.dip / 0.29), knock: pose.knock, hurt: view.actor?.effect === 2 ? frame.at - view.actor.verdictAt : 9e3, arms: arms && mood === 'run', mood, bright, facing: frame.title ? -0.30 : undefined, face: options.face ?? (ember > 0.3 ? 'wonder' : undefined) }, dt)
+    if (fresh && mood !== 'run') { pip.snapLook = true; pip.update({ x: stands, deck: pose.deck, hop: 0, speed: 0, tuck: 0, knock: 9e3, mood, bright, facing: frame.title ? -0.30 : undefined }, 1 / 60) }
     if (frame.title) { // Before the run both of them stand there, when two are playing.
       const two = (panel.people ?? 1) > 1, other = runners[1]
       if (two) { other.pip.blow = 0; other.pip.update({ x: pose.x + 1.55, deck: 0, hop: 0, speed: 0, tuck: 0, knock: 9e3, mood, bright, facing: -0.42 }, dt) }
@@ -135,7 +138,7 @@ export function create(host, options = {}) {
     const struck = wave.state[index], beat = struck.wash > 0.55 ? struck.wash > 1.5 ? 2 : 1 : 0
     if ((beat > (runner.beat ?? 0) || struck.burst) && !options.steady) { runner.drops = clock; runner.seed = ((runner.seed ?? 0) + 1) % 7 }
     runner.beat = beat
-    const wash = struck.wash, inSea = mood === 'run' && pose.hop < 0.1 && pose.x > 2.45 - 1.75 * wash && wash > 0.5
+    const wash = struck.wash, inSea = mood === 'run' && pose.hop < 0.1 && pose.x > struck.edge && wash > 0.2
     if (inSea && bits.random() < dt * 40) bits.add({ kind: KIND.spray, p: [runner.origin.x + pose.x + bits.random.between(-0.3, 0.3), runner.origin.y + 0.08, runner.origin.z + 0.1], v: [bits.random.between(-2, 2), bits.random.between(1.5, 3.6), bits.random.between(-3, 1)], fall: 9, life: 0.5, size: bits.random.between(0.05, 0.13), drag: 0.5, tint: [0.72, 0.90, 0.88] })
     const age = clock - (runner.flash ?? -9), halo = light.uWave.value[index], on = age < 1.1
     light.uWaveOn.value[index] = on ? (1 - age / 1.1) ** 1.3 * 0.85 : 0
@@ -150,7 +153,7 @@ export function create(host, options = {}) {
     // At the finish the camera goes round Pip on the same path, but far enough away to show the whole dance.
     const show = frame.ended && frame.delivered && !view.actor?.ended ? smooth(0, 1250, frame.at - frame.endAt) : 0
     const since = frame.ended ? (frame.at - frame.endAt) / 1000 : null, rise = show * smooth(0.9, 7, since ?? 0) // Later it draws back slowly, and the bay comes in.
-    camera.position.set(at.x + mix(cam.x, Math.min(cam.x, 1.50), show) + 0.5 * rise, at.y + mix(cam.y, 1.22, show) + 0.70 * rise, at.z - cam.z * (1 + 0.22 * show) + 1.0 * rise)
+    camera.position.set(at.x + mix(cam.x, runner.stands + 1.5, show) + 0.5 * rise, at.y + mix(cam.y, 1.22, show) + 0.70 * rise, at.z - cam.z * (1 + 0.22 * show) + 1.0 * rise)
     camera.rotation.set(mix(-cam.pitch, 0.19, show) - 0.05 * rise, mix(-cam.yaw, 0.70, show), -(cam.roll ?? 0), 'YXZ')
     if (frame.title) { const two = runners[1].waits; camera.position.set(at.x + view.pose.x - (two ? 0.95 : 1.35), at.y + 1.18, at.z + (two ? 4.1 : 3.4)); camera.rotation.set(0.015, 0, 0, 'YXZ') }
     // A lantern that went out: the eye comes close and stays low, beside Pip, and whatever was hit gets out of the way.
@@ -170,8 +173,8 @@ export function create(host, options = {}) {
     wave.show(index, World, here, clock, mood.storm); wave.group.visible = wave.group.visible && here > PLACES.storm - 70 && here < PLACES.tower + 20
     light.uTower.value = mood.storm * clamp((view.wave.depth ?? view.wave.rise) * (1 - view.wave.pushback / 5.4))
     const b0 = World.roadAt(here), b1 = World.roadAt(here + 14), b2 = World.roadAt(here + 28); light.uBend.value.set(b0, (4 * b1 - 3 * b0 - b2) / 28, (b2 - 2 * b1 + b0) / 392, here)
-    for (const mesh of chunks) mesh.visible = (!mesh.userData.high || panel.pace !== 'easy') && mesh.userData.from < here + mesh.userData.far && mesh.userData.from + 30 > here - 8
-    for (const mesh of chunks) if (mesh.material !== boards) mesh.material = mesh.userData.from < here && mesh.userData.from + 34 > here - 7 ? nearWood : wood // What comes near the eye dissolves; only the pieces around it pay for that.
+    for (const mesh of chunks) mesh.visible = (!mesh.userData.high || panel.pace !== 'easy') && mesh.userData.from < here + mesh.userData.far * (people > 1 && mesh.userData.far < 150 ? 0.84 : 1) && mesh.userData.from + 30 > here - 8
+    for (const mesh of chunks) if (mesh.material !== boards) mesh.material = mesh.userData.from < here - 3 && mesh.userData.from + 33 > here - 9 ? nearWood : wood // What comes near the eye dissolves; only the pieces around it pay for that.
     for (const mesh of chunks) if (mesh.userData.whole && mesh.userData.far < 150) mesh.userData.from < here + (people > 1 ? 22 : 45) ? mesh.layers.enable(1) : mesh.layers.disable(1) // In the wood only what is near is seen in the water.
     far.move(clock, here)
     light.uKindle.value.x = here + (frame.ended ? 60 : 27); finish.show(index, runner.out === null ? since : clock - runner.out, frame.delivered && runner.out === null, v.copy(pip.lampAt).add(at), plaza, frame.delivered ? since : null)
