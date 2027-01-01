@@ -553,7 +553,7 @@
         var next = one && one.endedAt < 33500 ? 445 : view.courseLength || 907
         var card = deliveredHere && !small ? 232 : mid
         pill(card - 182, 106, 364, 263, 'rgba(17,24,34,.89)')
-        text(deliveredHere ? 'Lantern delivered' : 'Lantern out', card, 134, 27, '#ffd585', 'center')
+        text(deliveredHere ? 'Lantern delivered' : one && one.left ? 'Run ended' : 'Lantern out', card, 134, 27, '#ffd585', 'center')
         text(score.toLocaleString() + ' points', card, 174, 32, '#fff1cd', 'center')
         if (one) text(one.streak + ' best streak  ·  ' + (one.sparks || 0) + ' sparks', card, 220, 22, '#eaf2ee', 'center')
         text('Evening best ' + best.toLocaleString(), card, 253, 22, '#fff1cd', 'center')
@@ -647,6 +647,11 @@
           text('OK to play', 75, 312, 18, '#bee8de')
         } else {
           display(actor, data, index, persons, clock, picture.isStill, partView.hud.lesson, partView.seat)
+          if (frame.waitCount) {
+            var center = (index + 0.5) * W / persons
+            pill(center - 126, H / 2 - 34, 252, 68, 'rgba(17,24,34,.89)')
+            text(frame.waitCount > 0 ? frame.waitCount : 'Step back in', center, H / 2, 30, '#fff1c1', 'center')
+          }
         }
       }
     }

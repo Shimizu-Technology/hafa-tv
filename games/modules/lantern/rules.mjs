@@ -1,7 +1,7 @@
 import { INTENT } from '../../camera/intent.mjs'
-import { bodyGame, canPlay, readMore, STOPS } from '../../body/body.mjs'
+import { bodyGame, readMore, STOPS } from '../../body/body.mjs'
 import { distanceAt } from './course.mjs'
-import { begin, cueMotion, isDone, play, result, show } from './run.mjs'
+import { begin, cueMotion, isDone, play, result, show, waitForRunner } from './run.mjs'
 import { INTENT_REPEAT_MS, MAX_AGE_MS, RETRY, RUN_MS, SWIPE_DISTANCE, THUMB_DUCK_MS, THUMB_FLARE_MS, THUMB_THRESHOLD } from './tuning.mjs'
 
 // All play modes use the same participant slots. The camera device owns neither one.
@@ -22,7 +22,7 @@ const game = bodyGame({
     }
     play(round, places, time)
   },
-  show, isDone, result,
+  show, isDone, result, waitForBody: waitForRunner,
   lastRound: () => false,
   line(results) {
     const { runners } = results.at(-1)
@@ -48,10 +48,6 @@ export function frame(world) {
   if (world.kind !== 'play') return numbers
 
   const lantern = numbers[4]
-  if (!world.round.started) {
-    const seen = world.crowd.people.filter(canPlay)
-    if (seen.length === 1) lantern[2] = lantern[2].filter(runner => world.crowd.people[runner[20]] === seen[0])
-  }
   // Two courses use the frame budget. A solo frame has room for the camera outline.
   if (lantern[2].length === 2) numbers[3] = []
   return numbers
@@ -65,7 +61,7 @@ export function step(world, inputs, random, state) {
 // Send the immediate TV cue and give the next simulation tick the same gesture.
 // Never preview a benched or unseen body.
 export function intent(world, id, input, now) {
-  if (world.kind !== 'play' || world.who !== id || world.clock < 0 || world.end !== null) return null
+  if (world.kind !== 'play' || world.who !== id || world.clock < 0 || world.still || world.end !== null) return null
   if (world.crowd.by === 'thumb') {
     const last = world.lastThumb ?? { x: 0, y: 0, button: 0 }
     const x = input.x ?? 0, y = input.y ?? 0

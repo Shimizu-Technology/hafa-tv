@@ -28,8 +28,9 @@
  *
  * Load world.js before a painter. HafaLanternWorld.create({steady, sound})
  * returns {view(panel), intent(codes, atMs, sampleAgesMs), draw(picture), metrics()}.
- * picture is the live TV frame {from,to,newest,mix,ms,at,isStill}. ms is course
- * time, at is monotonic presentation time. intent codes are 1 left, 2 right,
+ * picture is the live TV frame {from,to,newest,mix,ms,at,isStill,waitCount}.
+ * ms is course time, at is monotonic presentation time. waitCount is -1
+ * while waiting for the camera or a positive number during the resume count. intent codes are 1 left, 2 right,
  * 3 jump, 4 duck, 5 arms up. view is the existing room panel with step, people,
  * stageNumber, courseLength, pace and result.
  *
@@ -345,8 +346,9 @@
       actor.foot = foot
     }
 
-    function countAt(play) {
-      var next = play < 0 ? Math.ceil(-play / 1000) : 0
+    function countAt(play, waitCount) {
+      if (waitCount < 0) return
+      var next = waitCount > 0 ? waitCount : play < 0 ? Math.ceil(-play / 1000) : 0
       if (next !== countdown && (next > 0 || countdown > 0)) emit(next > 0 ? 'ready' : 'go')
       countdown = next
     }
@@ -530,7 +532,7 @@
           if (waveWord) remember('wave')
         }
         stage = chapter
-        countAt(clock)
+        countAt(clock, picture.waitCount)
         for (var i = 0; i < runnerData.length; i++) {
           runnerIndex = i
           var seat = runnerData[i][20] === undefined ? i : runnerData[i][20]
@@ -557,7 +559,7 @@
         var next = nextRunners.find(function (runner, i) { return (runner[20] === undefined ? i : runner[20]) === seat })
         var pathDistance = data && next && data[19] !== undefined && next[19] !== undefined
           ? mix(data[19], next[19], picture.mix) / 100 : metres
-        if (data && active && !picture.isStill) contact(data[9], pathDistance, actor)
+        if (data && active && !picture.isStill && !data[21]) contact(data[9], pathDistance, actor)
         runnerIndex = -1
         var tight = at - actor.impact, stopped = tight >= 0 && tight < 67
         var recover = tight < 67 ? 0 : ease((tight - 67) / 143)
@@ -639,11 +641,11 @@
           stopped: stopped, lightMood: actor.light, dim: dim, speed: speed, road: { sample: road },
           pose: pose, obstacles: obstacles, pickups: pickups,
           wave: wave, seat: seat, hud: { pips: actor.pips, score: actor.score, streak: actor.streak,
-            charge: actor.charge, armed: actor.armed, streakRemainingMs: actor.streakLeft, lesson: title ? '' : data && data[21] ? 'Step back into view' : lesson(data, seat, clock),
+            charge: actor.charge, armed: actor.armed, streakRemainingMs: actor.streakLeft, lesson: title ? '' : data && data[21] ? 'Step back in' : lesson(data, seat, clock),
             result: one || null },
           actor: actor, runnerData: data, boards: boards })
       }
-      var frame = { version: 2, at: at, clock: clock, place: stage, metres: metres, title: title,
+      var frame = { version: 2, at: at, clock: clock, place: stage, metres: metres, title: title, waitCount: picture.waitCount || 0,
         ended: ended, delivered: delivered, endAt: endAt, waveWord: waveWord, retryProgress: clamp(picture.retryProgress || 0, 0, 1), views: views, events: events }
       events = []
       return frame
