@@ -1,5 +1,7 @@
 # Stage media-element comparison
 
+The current marker accepts [playback plans and latency walks](../p30.2e/README.md). This page records the comparison that preceded those controls.
+
 The signed one-shot check compares H.264 through the TV’s media element with two smaller WebRTC video streams. Each phase uses a fresh peer connection so queued data from one phase cannot carry into the next. The check ends within the existing 60-second window and returns to photos. A failed phase logs its result and advances while there is time. The same marker, signed HTTPS exchange, host-only UDP and cleanup rules apply. [Operator commands and firewall details](../p30.2/README.md)
 
 | Path | Size | Requested Mbit/s |
