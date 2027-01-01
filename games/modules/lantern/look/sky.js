@@ -37,7 +37,7 @@ function clouds(seed, { rows, wide, tall, count, flat }) {
       // Inside, two calmer shapes: a shadow belly and a lit shoulder on the side of the sun.
       path(h * 0.34, 0.90, h * 0.10); g.fillStyle = 'rgba(70,0,0,0.60)'; g.fill()
       path(h * 0.62, 0.74, h * 0.12); g.fillStyle = 'rgba(25,0,0,0.55)'; g.fill()
-      g.lineWidth = Math.max(3, h * 0.085); g.strokeStyle = 'rgba(255,255,0,0.85)'
+      g.lineWidth = Math.max(3, h * 0.085); const rim = g.createLinearGradient(0, base - h, 0, base + h * flat * 0.4); rim.addColorStop(0, 'rgba(255,255,0,0.75)'); rim.addColorStop(0.6, 'rgba(255,220,0,0.35)'); rim.addColorStop(1, 'rgba(255,200,0,0)'); g.strokeStyle = rim
       path(0, 1, 0); g.stroke()
       g.restore(); g.restore()
     }

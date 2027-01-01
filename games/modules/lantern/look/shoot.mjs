@@ -16,6 +16,23 @@ async function run({ page }, [job, ...rest]) {
     for (const ms of rest[0].split(',').map(Number).sort((a, b) => a - b)) save(`${rest[1]}-${ms}.png`, await page.run(`until(${ms}, ${JSON.stringify(options)})`))
     console.log(JSON.stringify((await page.run('stats()')).look))
   }
+  if (job === 'profile') { // Which part costs what: the same 2 seconds again with one thing left out.
+    const without = { all: '', mirror: 's.sea.reflect = () => {}', shadow: 's.sun.castShadow = false', far: 's.far.group.visible = false', sea: 's.sea.mesh.visible = false; s.sea.reflect = () => {}',
+      pier: 's.chunks.forEach(one => one.scale.setScalar(0.0001))', finish: 's.picture.finish = () => {}', msaa: 's.picture.main.samples = 0; s.picture.main.dispose()', msaa2: 's.picture.main.samples = 2; s.picture.main.dispose()',
+      last: 's.picture.finish = function (sun) { this.run(this.last, null) }', lastonly: 's.picture.finish = function (sun) { this.run(this.last, null) }; s.scene.visible = false; s.sea.reflect = () => {}; s.sun.castShadow = false', world: 's.scene.children.forEach(one => { one.visible = false; one.scale.setScalar(0) }); s.sea.reflect = () => {}; s.sun.castShadow = false; s.sky.mesh.visible = false; s.scene.visible = false', ...JSON.parse(rest[1] ?? '{}') }
+    for (const name of (rest[0] ?? 'all,mirror,shadow,far,sea,pier').split(',')) {
+      const code = without[name]
+      await page.run(`open2({})`)
+      await page.run('time(4000, 4200)')
+      await page.run(`{ const s = show2().stage; ${code}; 1 }`)
+      const { median, p95 } = await page.run('time(4200, 5000)'), flow = await page.run('flow(5000, 7000)')
+      console.log(name.padEnd(8), median, p95, 'flow', flow, (await page.run('stats()')).look.triangles)
+    }
+  }
+  if (job === 'time') {
+    await page.run(`open2(${rest[0] ?? '{}'})`)
+    console.log(JSON.stringify(await page.run('time(0, 15000)')), JSON.stringify((await page.run('stats()')).look))
+  }
 }
 
 const jobs = [], t = { after: job => jobs.push(job), diagnostic: console.log }

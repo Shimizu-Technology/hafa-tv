@@ -56,12 +56,12 @@ export function create(host, options = {}) {
 
   function happened(events, frame) {
     for (const event of events) {
-      const runner = runners[Math.max(0, event.runner)], { pip } = runner, x = pip.last.x, lamp = () => v.copy(pip.lampAt).add(runner.origin)
+      const me = Math.max(0, event.runner) + 1, runner = runners[me - 1], { pip } = runner, x = pip.last.x, lamp = () => v.copy(pip.lampAt).add(runner.origin)
       const o = runner.origin ?? origin
       if (event.kind === 'landed') bits.puff(o.x + x, o.y + 0.02, o.z, 9, { push: 2.0, size: 0.12 })
-      if (event.kind === 'spark') { bits.sparkle(o.x + x, o.y + 1.2, o.z - 0.6, 22, () => lamp()); bits.add({ kind: KIND.ring, p: [o.x + x, o.y + 0.08, o.z], life: 0.45, size: 0.5, grow: 2.2, tint: [1.6, 1.0, 0.4], drag: 0 }) }
-      if (event.kind === 'cleared') bits.sparkle(o.x + x, o.y + 0.8, o.z - 0.3, 7, () => lamp(), [0.9, 1.7, 1.3])
-      if (event.kind === 'flare') { bits.sparkle(o.x + x, o.y + 2.0, o.z, 30, null); for (const k of [0, 1, 2]) bits.add({ kind: KIND.ring, p: [o.x + x, o.y + 0.10 + k * 0.05, o.z], life: 0.5 + k * 0.16, size: 0.7 + k * 0.3, grow: 4.5, tint: [2.0, 1.15, 0.42], drag: 0 }); runner.arms = clock + 1.0; runner.flash = clock }
+      if (event.kind === 'spark') { bits.sparkle(o.x + x, o.y + 1.2, o.z - 0.6, 16, () => lamp(), undefined, me); bits.add({ kind: KIND.ring, rides: me, p: [o.x + x, o.y + 0.08, o.z], life: 0.45, size: 0.5, grow: 2.2, tint: [1.6, 1.0, 0.4], drag: 0 }) }
+      if (event.kind === 'cleared') bits.sparkle(o.x + x, o.y + 0.8, o.z - 0.3, 5, () => lamp(), [0.9, 1.7, 1.3], me)
+      if (event.kind === 'flare') { bits.sparkle(o.x + x, o.y + 1.95, o.z, 22, null, undefined, me); for (const k of [0, 1, 2]) bits.add({ kind: KIND.ring, rides: me, p: [o.x + x, o.y + 0.10 + k * 0.05, o.z], life: 0.5 + k * 0.16, size: 0.7 + k * 0.3, grow: 4.5, tint: [2.0, 1.15, 0.42], drag: 0 }); runner.arms = clock + 1.0; runner.flash = clock }
       if (event.kind === 'hit') { bits.chips(o.x + x, o.y, o.z - 0.7, 26); bits.puff(o.x + x, o.y + 0.7, o.z - 0.6, 8, { push: 2.6, size: 0.17, up: 2 }) }
       if (event.kind === 'delivered') bits.paper(o.x, o.y, o.z, 90)
     }
@@ -78,7 +78,7 @@ export function create(host, options = {}) {
     runners.forEach(one => { one.place.visible = one.ribbon.mesh.visible = false })
     frame.views.forEach((view, index) => step(view, index, frame, dt))
     happened(frame.events, frame)
-    bits.move(dt)
+    bits.move(dt, runners.map(one => one.shift))
     if (api.stage.skip) return // The studio runs ahead without drawing.
     frame.views.forEach((view, index) => render(view, index, frame))
     stats.frames++; stats.calls = gl.info.render.calls; stats.triangles = gl.info.render.triangles; stats.cpuMs = performance.now() - started
@@ -88,7 +88,10 @@ export function create(host, options = {}) {
   function step(view, index, frame, dt) {
     const runner = runners[index], { pip, place } = runner, { pose } = view, here = view.distance
     place.position.set(0, 0, 0); place.updateMatrixWorld() // Pip moves in the runner's own frame; render() puts it into the world.
+    const before = runner.origin
     runner.origin = new Vector3(World.roadAt(here), World.grade(here), -here)
+    runner.shift = before ? runner.origin.clone().sub(before) : null
+    if (runner.shift?.length() > 6) runner.shift = null
     const gone = runner.last === null ? 0 : here - runner.last
     if (gone < -1 || gone > 6) { pip.reset(); runner.ribbon.clear() }
     const speed = dt > 0 ? clamp(gone / dt, 0, 24) : 0
@@ -119,7 +122,7 @@ export function create(host, options = {}) {
     const here = view.distance
     for (const mesh of chunks) mesh.visible = mesh.userData.from < here + 175 && mesh.userData.from + 30 > here - 8
     far.move(clock, here)
-    things.show(view.obstacles, at, clock)
+    things.show(view.obstacles, view.pickups, at, clock, v.copy(pip.lampAt).add(at).clone())
     const lamp = light.uLamps.value[index]; lamp.set(lamp.x + at.x, lamp.y + at.y, lamp.z + at.z, lamp.w); if (people === 1) light.uLamps.value[1].set(0, -99, 0, 0)
     pip.feet.forEach((foot, k) => { const up = foot.y - view.pose.deck; light.uFeet.value[k].set(at.x + foot.x, at.y + view.pose.deck, at.z + foot.z, 0.15 + clamp(up) * 0.25) })
     light.uFeet.value[2].set(at.x + pip.waist.x, at.y + view.pose.deck, at.z + pip.waist.z, 0.42 + view.pose.hop * 0.12)
@@ -146,7 +149,7 @@ export function create(host, options = {}) {
     const last = picture.last.uniforms
     last.uDim.value = view.dim; last.uGrey.value = options.grey ?? 0
     const flash = Math.max(0, 1 - (clock - (runner.flash ?? -9)) / 0.35) ** 2
-    last.uFlash.value.setRGB(0.22 * flash, 0.13 * flash, 0.05 * flash)
+    last.uFlash.value.setRGB(0.07 * flash, 0.035 * flash, 0.01 * flash)
     picture.finish(people === 1 && sunAt.z < 1 && Math.abs(sunAt.x) < 1.6 ? { x: sunAt.x * 0.5 + 0.5, y: sunAt.y * 0.5 + 0.5 } : null)
   }
 
@@ -165,7 +168,7 @@ export function create(host, options = {}) {
       for (const one of [wood, boards, grain, body, ...runners.map(one => one.pip.mesh.material)]) one.dispose()
       sun.dispose(); picture.close(); mount.remove(); void panel
     },
-    stage: { scene, camera, picture, canvas, runners, skip: false },
+    stage: { scene, camera, picture, canvas, runners, sea, far, sun, sky, things, chunks, skip: false },
   }
   return api
 }

@@ -54,7 +54,7 @@ function running(phase, speed) {
     footL: foot(phase, duty), footR: foot(phase + 0.5, duty),
     armL: [0.50, -0.72, -0.12 - 0.72 * late], foreL: [late < 0 ? 0.02 : 0.30, 0.20 - 0.50 * late, 0.72 - 0.25 * late],
     armR: [0.78, -0.55, 0.02 + 0.30 * late], foreR: [0.58, 0.10 + 0.14 * late, 0.72],
-    ears: [-0.62 - 0.22 * fast, 0.10, -0.62 - 0.22 * fast, 0.10], tail: [0.10 + 0.1 * bob, 0.35 * late],
+    ears: [-0.62 - 0.22 * fast, 0.10, -0.62 - 0.22 * fast, 0.10], tail: [1.15 + 0.16 * bob, 0.55 * late],
   })
 }
 
@@ -364,6 +364,7 @@ export class Pip {
     }
     this.tail.move(goals[0], v1, dt, { pull: 2.5, drag: 5, wind: (i, axis) => axis === 2 ? wind * 0.20 : 0, stiff: 17, goals })
     this.pointBones('tail', this.tail)
+    b.tail0.scale.setScalar(1.28)
 
     // The lantern hangs from the closed paw.
     const hand = b.handR.localToWorld(new Vector3(-0.052, -0.062, 0.020)), s = this.swing

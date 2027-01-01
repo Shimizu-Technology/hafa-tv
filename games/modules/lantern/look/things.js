@@ -117,20 +117,22 @@ const GLOW = {
 export class Things {
   constructor(material) {
     this.group = new Group()
-    this.shapes = { rail: [1, 2, 3].map(rail), boom: [1, 2].map(boom), wall: [3, 4, 5, 2].map(pile), barrel: [barrel()], star: star(), post: mastPost() }
+    this.shapes = { rail: [1, 2, 3].map(rail), boom: [1, 2].map(boom), wall: [3, 4, 5, 2].map(pile), barrel: [barrel()], star: star(), post: mastPost(), plank: [WARN, PALE, DARK.map(one => one * 1.8)].map(tone => { const m = new Mold(); m.add(box(0.72, 0.13, 0.05, { bevel: 0.015 }), tone, { grain: 3 }); return m.pour() }) }
     this.material = material
     this.starPaint = paint({ fx: true, emit: 0.75, gloss: 0.3, key: 'star' })
     this.halo = new PlaneGeometry(1, 1)
     this.haloPaint = new ShaderMaterial({ ...GLOW, transparent: true, depthWrite: false, blending: AdditiveBlending, uniforms: { uTint: { value: new Color('#ffd98a') }, uBright: { value: 0.50 } } })
     this.motePaint = new ShaderMaterial({ ...GLOW, transparent: true, depthWrite: false, blending: AdditiveBlending, uniforms: { uTint: { value: new Color('#b9ffe2') }, uBright: { value: 0.9 } } })
-    this.pool = []; this.posts = []; this.stars = []; this.motes = []
+    this.pool = []; this.posts = []; this.shards = []; this.stars = []; this.motes = []
   }
   take(list, make) { const i = this[`n${list}`]++; if (!this[list][i]) { this[list][i] = make(); this.group.add(this[list][i]) } this[list][i].visible = true; return this[list][i] }
   // obstacles come straight from world.js; `origin` is the place of the runner's course origin.
-  show(obstacles, origin, time) {
+  show(obstacles, pickups, origin, time, lamp) {
+    this.lamp = lamp; this.nshards = 0
     this.npool = this.nposts = this.nstars = this.nmotes = 0
     for (const one of obstacles) {
-      const { kind, lane, id, z } = one, gone = one.vanishing ?? 0
+      const { kind, lane, id, z } = one, gone = one.vanishing ?? 0, broken = one.breakAmount ?? 0
+      if (broken > 0.01) { if (kind !== 'open' && broken < 1) this.shatter(one, broken, origin); continue }
       if (kind !== 'open' && gone < 0.98) {
         const mesh = this.take('pool', () => { const made = new Mesh(this.shapes.rail[0], this.material); made.castShadow = made.receiveShadow = true; return made })
         const shapes = this.shapes[kind]
@@ -140,32 +142,39 @@ export class Things {
         if (kind === 'barrel') { mesh.position.y += 0.70; mesh.rotation.x = -time * 5 }
         if (kind === 'boom') mesh.rotation.z = Math.sin(time * 2.1 + id) * 0.018
         if (kind === 'wall') mesh.rotation.y += (id % 2 ? 0.07 : -0.06)
-        if (gone) { // Left behind, or knocked over.
-          const hit = one.outcome === 2
-          mesh.position.y -= hit ? gone * gone * 2.2 : gone * 0
-          if (hit) { mesh.rotation.x += gone * 1.2; mesh.rotation.z += gone * 0.5 * (lane - 1 || 1) }
-        }
       }
       if (kind === 'boom' && gone < 0.98) for (const s of [-1, 1]) {
         if (obstacles.some(other => other.id === id && other.kind === 'boom' && other.lane === lane + s)) continue
         const post = this.take('posts', () => { const made = new Mesh(this.shapes.post, this.material); made.castShadow = made.receiveShadow = true; return made })
         post.position.set(origin.x + one.x + s * (W / 2 + 0.04), origin.y + one.y, origin.z - z)
       }
-      if (one.pickup) this.pick(one, origin, time)
+      if (one.pickup) this.pick(one.pickup, kind, id, origin, time)
     }
-    for (const list of ['pool', 'posts', 'stars', 'motes']) for (let i = this[`n${list}`]; i < this[list].length; i++) this[list][i].visible = false
+    for (const [i, one] of (pickups ?? []).entries()) this.pick(one, 'open', 50 + i, origin, time)
+    for (const list of ['pool', 'posts', 'shards', 'stars', 'motes']) for (let i = this[`n${list}`]; i < this[list].length; i++) this[list][i].visible = false
   }
-  pick(one, origin, time) {
-    const { kind, x, y, z } = one.pickup, here = one.kind, seed = one.id * 1.3
+  // What was run into flies apart: planks, no splinters, and it is gone before the next one comes.
+  shatter(one, t, origin) {
+    for (let i = 0; i < 9; i++) {
+      const plank = this.take('shards', () => { const made = new Mesh(this.shapes.plank[0], this.material); made.castShadow = true; return made }), a = i * 2.4 + one.id, out = Math.sin(a) * (0.5 + (i % 3) * 0.5)
+      plank.geometry = this.shapes.plank[i % 3]
+      plank.position.set(origin.x + one.x + (i % 3 - 1) * 0.45 + out * t * 1.8, origin.y + one.y + 0.35 + (i % 4) * 0.42 + Math.sin(Math.PI * Math.min(1, t * 1.15)) * (0.5 + (i % 2) * 0.8) - t * t * (i % 4) * 0.4, origin.z - one.z + t * (0.3 + Math.cos(a) * 1.6))
+      plank.rotation.set(a + t * 5, a * 2 + t * 3, a * 3 - t * 6); plank.scale.setScalar(1 - Math.max(0, t - 0.7) * 3.2)
+    }
+  }
+  pick({ kind, x, y, z, flight = 0 }, here, id, origin, time) {
+    const seed = id * 1.3, fly = flight * flight, lamp = this.lamp
     if (kind === 'spark') { // Low for a duck, high for a jump: the star shows the move.
       const star = this.take('stars', () => { const g = new Group(), body = new Mesh(this.shapes.star, this.starPaint), halo = new Mesh(this.halo, this.haloPaint); body.castShadow = true; halo.scale.setScalar(1.75); halo.renderOrder = 4; g.add(body, halo); g.userData.body = body; return g })
-      const high = here === 'rail' ? 1.62 : here === 'boom' ? 0.50 : 1.0, ahead = here === 'boom' ? 0.85 : 0
-      star.position.set(origin.x + x, origin.y + y + high + 0.06 * Math.sin(time * 3.2 + seed), origin.z - z + ahead)
-      star.userData.body.rotation.set(0, time * 2.6 + seed, 0.10 * Math.sin(time * 2)); star.userData.body.scale.setScalar(1.12)
+      star.position.set(origin.x + x, origin.y + y + (here === 'rail' ? 0.34 : here === 'boom' ? 0.10 : 0.45) + 0.06 * Math.sin(time * 3.2 + seed), origin.z - z + 0.5)
+      if (fly) star.position.lerp(lamp, fly)
+      star.scale.setScalar(1 - fly * 0.75)
+      star.userData.body.rotation.set(0, (time * 2.6 + seed) * 1, 0.10 * Math.sin(time * 2) + fly * 4); star.userData.body.scale.setScalar(1.12)
     } else for (let i = 0; i < 3; i++) {
       const mote = this.take('motes', () => { const made = new Mesh(this.halo, this.motePaint); made.renderOrder = 4; return made })
-      mote.position.set(origin.x + x + 0.05 * Math.sin(time * 2 + i * 2), origin.y + y + 0.55 + 0.10 * Math.sin(time * 3 + i * 1.1 + seed), origin.z - z + 0.7 + i * 0.95)
-      mote.scale.setScalar(0.52 + 0.05 * Math.sin(time * 5 + i * 2))
+      mote.position.set(origin.x + x + 0.05 * Math.sin(time * 2 + i * 2), origin.y + y + 0.06 + 0.10 * Math.sin(time * 3 + i * 1.1 + seed), origin.z - z + 0.5 + i * 0.95)
+      if (fly) mote.position.lerp(lamp, Math.min(1, fly * 1.3))
+      mote.scale.setScalar((0.50 + 0.05 * Math.sin(time * 5 + i * 2)) * (1 - fly * 0.7))
     }
   }
   close() { for (const list of Object.values(this.shapes)) for (const one of [list].flat()) one.dispose(); this.halo.dispose(); this.haloPaint.dispose(); this.motePaint.dispose(); this.starPaint.dispose() }

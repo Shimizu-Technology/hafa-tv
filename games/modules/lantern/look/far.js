@@ -40,9 +40,9 @@ function hut(m, random, { wide = 2.6, lit = true } = {}) {
   m.add(box(wide, h, deep, { bevel: 0.05, taper: 1.06 }), (p) => tone.map(one => one * mix(0.7, 1.1, clamp(p[1] / h + 0.5))), { at: [0, h / 2 + 0.05, 0], grain: 4 })
   for (const s of [-1, 1]) for (const k of [-0.25, 0.27]) {
     m.add(box(0.56, 0.62, 0.05, { bevel: 0.02 }), C.dark, { at: [k * wide, 0.95, s * deep * 0.52] })
-    m.add(box(0.44, 0.50, 0.05, { bevel: 0.02 }), lit ? [3.4, 1.9, 0.72] : C.deep, { at: [k * wide, 0.95, s * deep * 0.535] })
+    m.add(box(0.44, 0.50, 0.05, { bevel: 0.02 }), lit ? [2.6, 1.25, 0.34] : C.deep, { at: [k * wide, 0.95, s * deep * 0.535], glow: 1 })
   }
-  for (const s of [-1, 1]) m.add(box(0.05, 0.62, 0.6, { bevel: 0.02 }), lit ? [3.0, 1.6, 0.6] : C.deep, { at: [s * wide * 0.52, 0.95, 0] })
+  for (const s of [-1, 1]) m.add(box(0.05, 0.62, 0.6, { bevel: 0.02 }), lit ? [2.4, 1.15, 0.32] : C.deep, { at: [s * wide * 0.52, 0.95, 0], glow: 1 })
   for (let k = 0; k < 3; k++) { // Thatch in three thick layers.
     const a = 1 - k * 0.30, y = h + 0.02 + k * 0.42
     m.add(sheet((u, v) => { const t = u * TAU, sq = 1 / Math.max(Math.abs(Math.cos(t)), Math.abs(Math.sin(t))) ** 0.72, r = mix(a * 1.02, a * 0.50, v); return [Math.cos(t) * sq * wide * 0.74 * r, y - 0.14 + v * 0.62 + 0.03 * Math.sin(u * 50 + k) * (1 - v), Math.sin(t) * sq * deep * 0.82 * r] }, 24, 3, { flip: true }), (p, n, u, v) => shade(THATCH, C.beam, 0.42 - v * 0.42 + 0.14 * Math.sin(u * 60)))
@@ -137,10 +137,12 @@ export function tower() {
   return m.pour()
 }
 
+const roadAhead = (road, d) => road.roadAt(d)
+
 export class Far {
   constructor(road, material, { to = 330, seed = 23 } = {}) {
     const random = randomFrom(seed), { roadAt } = road
-    this.group = new Group(); this.boats = []; this.shores = []; this.molds = []
+    this.road = road; this.group = new Group(); this.boats = []; this.shores = []; this.molds = []
     const spots = [] // [distance, x, size, height, palms]: chosen one by one, as in a picture.
     spots.push([38, -25, 8.5, 2.6, 4], [66, 27, 10, 4.4, 5], [104, -38, 15, 7.5, 6], [133, 21, 6.5, 2.0, 3], [158, -22, 7.0, 2.4, 3], [178, 40, 15, 6.0, 6], [214, -33, 12, 5.5, 5], [236, 24, 8, 2.8, 4], [268, -46, 16, 8.0, 5], [300, 34, 13, 5.5, 5], [326, -24, 9, 3, 3])
     for (const [d, x, size, tall, palms] of spots) {
@@ -171,6 +173,12 @@ export class Far {
       if (Math.abs(x) < 30) this.shores.push({ x: mesh.position.x, z: mesh.position.z, reach: 3.2, distance: (X, Z) => { const dx = X - mesh.position.x, dz = Z - mesh.position.z, c = Math.cos(turn), s = Math.sin(turn); return (Math.hypot((dx * c - dz * s) / 0.9, (dx * s + dz * c) / 3.0) - 1) * 0.9 + 0.62 } })
       this.boats.push(mesh); this.group.add(mesh)
     }
+    // Seven gulls on their way home.
+    const wings = new Mold()
+    for (const flip of [false, true]) for (const s of [-1, 1]) wings.add(sheet((u, v) => { const a = v * 1.15; return [s * a, 0.34 * Math.sin(a * 2.3) - 0.10 * a * a, (u - 0.5) * 0.34 * (1 - v * 0.82) + v * v * 0.30] }, 3, 8, { flip: s < 0 === flip }), (p) => shade(C.cream, C.plum, smooth(0.75, 1.1, Math.abs(p[0]))))
+    wings.add(lump(0.085, 0.075, 0.34, { round: 8, tall: 6 }), C.cream)
+    const gull = wings.pour()
+    this.gulls = [[-6, 9.5, 60], [-8.2, 10.4, 63], [-4.4, 10.6, 65], [-10.5, 11.6, 68], [13, 7.6, 46], [15, 8.3, 49], [-22, 13, 80]].map(([x, y, z], i) => { const mesh = new Mesh(gull, material); mesh.userData = { x, y, z, i }; mesh.layers.enable(1); mesh.frustumCulled = false; this.group.add(mesh); return mesh })
     this.tower = new Mesh(tower(), material)
     this.tower.layers.enable(1); this.tower.frustumCulled = false
     this.group.add(this.tower)
@@ -182,6 +190,10 @@ export class Far {
       const { seed, turn } = one.userData
       one.position.y = LEVEL + 0.28 + 0.07 * Math.sin(time * 1.1 + seed); one.rotation.set(0.035 * Math.sin(time * 0.9 + seed * 2), turn + 0.05 * Math.sin(time * 0.4 + seed), 0.07 * Math.sin(time * 1.25 + seed))
       one.visible = one.position.z < -here + 12 && one.position.z > -here - 230
+    }
+    for (const one of this.gulls) { // They keep to the sky ahead and drift from left to right.
+      const { x, y, z, i } = one.userData, beat = Math.sin(time * (5.2 + i * 0.23) + i * 1.9) * (0.45 + 0.55 * Math.sin(time * 0.6 + i))
+      one.position.set(roadAhead(this.road, here + z) + x + ((time * 0.8 + i) % 30) * 0.5, y + 0.5 * Math.sin(time * 0.7 + i), -(here + z)); one.scale.set(1.05 - 0.10 * Math.abs(beat), 0.35 + beat, 1); one.rotation.set(0.1, -0.9 + 0.15 * Math.sin(time * 0.4 + i), 0.16 * Math.sin(time * 0.5 + i * 2))
     }
     const left = Math.max(30, this.goal.d - here), shown = Math.min(left, 235 + left * 0.10), size = mix(1, 2.05, smooth(60, 420, left))
     this.tower.position.set(mix(this.goal.x, this.goal.x - 9, smooth(60, 300, left)), LEVEL + 0.4, -(here + shown)); this.tower.scale.setScalar(size)

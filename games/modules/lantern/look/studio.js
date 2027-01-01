@@ -102,5 +102,30 @@ window.until = (ms, { clean = false, quiet = 40 } = {}) => {
   }
   return jpeg('image/png')
 }
+// How long whole pictures take: one pixel is read back after each, so the graphics chip has finished it.
+window.time = (from, to) => {
+  const list = [], gl = show.stage.picture.renderer.getContext(), one = new Uint8Array(4)
+  show.stage.skip = false
+  for (let ms = from; ms < to; ms += 1000 / 60) {
+    const codes = intentsBetween(ms - 1000 / 60, ms)
+    if (codes.length) show.intent(codes, ms, [0])
+    const began = performance.now()
+    show.draw(pictureAt(ms, ms)); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, one)
+    list.push(performance.now() - began)
+  }
+  showed = to
+  const sorted = [...list].sort((a, b) => a - b), at = share => +sorted[Math.floor((sorted.length - 1) * share)].toFixed(2)
+  return { pictures: list.length, median: at(0.5), p95: at(0.95), p99: at(0.99), worst: at(1), worstAfterFirstSecond: +Math.max(...list.slice(60)).toFixed(2) }
+}
+// The same without waiting after each: what one picture costs when the chip is kept busy, as at sixty a second it is not.
+window.flow = (from, to) => {
+  const gl = show.stage.picture.renderer.getContext(), one = new Uint8Array(4), began = performance.now()
+  let n = 0
+  for (let ms = from; ms < to; ms += 1000 / 60, n++) show.draw(pictureAt(ms, ms))
+  gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, one)
+  showed = to
+  return +((performance.now() - began) / n).toFixed(2)
+}
+window.show2 = () => show
 window.stats = () => show.metrics()
 window.ready = true

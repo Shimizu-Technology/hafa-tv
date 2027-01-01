@@ -29,7 +29,7 @@ export class Bits {
         varying vec2 vUv; varying vec4 vLook; varying vec3 vTint;
         void main() {
           float d = length( vUv ), k = vLook.z, left = vLook.w, a = 0.0; vec3 c = vTint; float add = 0.0;
-          if ( k < 0.5 ) { a = smoothstep( 1.0, 0.25, d ) * min( 1.0, left * 1.4 ) * 0.34; c *= mix( 0.74, 1.12, smoothstep( -0.7, 0.7, vUv.y + vUv.x * 0.5 ) ); }
+          if ( k < 0.5 ) { a = smoothstep( 1.0, 0.25, d ) * left * left * 0.20; c *= mix( 0.74, 1.12, smoothstep( -0.7, 0.7, vUv.y + vUv.x * 0.5 ) ); }
           else if ( k < 1.5 ) { vec2 q = abs( vUv ); float s = pow( q.x, 0.5 ) + pow( q.y, 0.5 ); a = smoothstep( 1.0, 0.86, s ); a = max( a, 0.35 * pow( max( 1.0 - d, 0.0 ), 2.0 ) ) * min( 1.0, left * 3.0 ); add = 1.0; }
           else if ( k < 2.5 ) { a = step( max( abs( vUv.x ), abs( vUv.y ) ), 0.92 ) * min( 1.0, left * 4.0 ); }
           else if ( k < 3.5 ) { a = smoothstep( 0.16, 0.0, abs( d - 0.84 ) ) * left; add = 1.0; }
@@ -40,8 +40,8 @@ export class Bits {
     this.list = []; this.random = randomFrom(3)
   }
   add(bit) { if (this.list.length < MOST) this.list.push({ age: 0, life: 0.4, size: 0.1, grow: 0, turn: 0, spin: 0, v: [0, 0, 0], drag: 2, fall: 0, kind: 0, tint: [1, 1, 1], to: null, ...bit }) }
-  // `shift` is how far the world moved towards us, for bits that stay beside the runner.
-  move(dt, shift = 0) {
+  // `shifts` is how far each runner came on, for bits that travel along (`rides` is 1 or 2).
+  move(dt, shifts = []) {
     this.list = this.list.filter(bit => (bit.age += dt) < bit.life)
     this.list.forEach((bit, i) => {
       const k = Math.exp(-bit.drag * dt), t = bit.age / bit.life
@@ -49,7 +49,8 @@ export class Bits {
         const goal = bit.to(), pull = Math.min(1, t * t * 1.15)
         for (let a = 0; a < 3; a++) { bit.p[a] += bit.v[a] * dt; bit.p[a] += (goal.getComponent(a) - bit.p[a]) * pull }
       } else for (let a = 0; a < 3; a++) bit.p[a] += bit.v[a] * dt
-      if (bit.rides) bit.p[2] -= shift
+      const along = bit.rides && shifts[bit.rides - 1]
+      if (along) { bit.p[0] += along.x * 0.93; bit.p[1] += along.y; bit.p[2] += along.z * 0.93 }
       bit.v[0] *= k; bit.v[1] = bit.v[1] * k - bit.fall * dt; bit.v[2] *= k
       bit.turn += bit.spin * dt
       const size = bit.size * (1 + bit.grow * t) * (bit.kind === KIND.star ? Math.sin(Math.PI * Math.min(1, 0.15 + t * 0.85)) + 0.15 : 1)
@@ -63,9 +64,9 @@ export class Bits {
     const r = this.random
     for (let i = 0; i < count; i++) { const a = i / count * 6.28 + r() * 0.8; this.add({ p: [x + Math.cos(a) * 0.08, y + 0.05, z + Math.sin(a) * 0.08], v: [Math.cos(a) * push * r.between(0.7, 1.5) + side, up * r.between(0.4, 1.3), Math.sin(a) * push * 0.7], life: r.between(0.28, 0.52), size: size * r.between(0.7, 1.3), grow: 1.1, drag: 4, tint }) }
   }
-  sparkle(x, y, z, count, to, tint = [2.0, 1.5, 0.7]) {
+  sparkle(x, y, z, count, to, tint = [2.0, 1.5, 0.7], rides = 0) {
     const r = this.random
-    for (let i = 0; i < count; i++) { const a = i / count * 6.28 + r(); this.add({ kind: KIND.star, p: [x, y, z], v: [Math.cos(a) * r.between(1.2, 2.8), Math.sin(a) * r.between(1.2, 2.8) + 0.6, r.between(-1, 1)], life: r.between(0.36, 0.60), size: r.between(0.05, 0.11), drag: 3, spin: r.between(-3, 3), tint, to }) }
+    for (let i = 0; i < count; i++) { const a = i / count * 6.28 + r(); this.add({ kind: KIND.star, p: [x, y, z], v: [Math.cos(a) * r.between(1.2, 2.8), Math.sin(a) * r.between(1.2, 2.8) + 0.6, r.between(-1, 1)], life: r.between(0.36, 0.60), size: r.between(0.05, 0.11), drag: 3, spin: r.between(-3, 3), tint, to, rides }) }
   }
   chips(x, y, z, count) {
     const r = this.random

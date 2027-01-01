@@ -165,15 +165,17 @@ function solids() {
 // Cloth of the scarf and the strap of the bag, which are surfaces rather than solids.
 function cloths() {
   const out = []
-  const tails = [['long', 6, 0.155, 0.88, 0.085, 1.07, 0.11], ['short', 5, 0.145, 0.68, 0.03, 1.055, 0.10]]
-  for (const [name, bones, gap, length, x, y, wide] of tails) {
+  const tails = [['long', 6, 0.155, 0.88, 0.085, 1.07, 0.135, 1], ['short', 5, 0.145, 0.68, 0.03, 1.055, 0.120, -1]]
+  for (const [name, bones, gap, length, x, y, wide, hand] of tails) {
     void gap
     const step = placeOf(`${name}0`)[2] - placeOf(`${name}1`)[2]
     const width = v => wide * (0.55 + 0.55 * smooth(0, 0.35, v) + 0.12 * v) * (v > 0.999 ? 1 : 1)
     const face = sign => sheet((u, v) => {
       const end = 0.055 * (1 - Math.abs(u * 2 - 1) * 2) * smooth(0.8, 1, v) // A notch at the end.
       const thick = 0.010 * Math.sqrt(Math.max(0, 1 - (u * 2 - 1) ** 4)) + 0.002
-      return [x + sign * thick + 0.016 * Math.sin(u * 7 + v * 3) * smooth(0, 0.3, v), y + (u - 0.5) * 2 * width(v) * 0.5, -0.17 - v * length + end]
+      // The cloth twists on its way out, so that from behind one sees its breadth and not its edge.
+      const twist = hand * (0.25 + 0.85 * smooth(0, 0.6, v)), across = (u - 0.5) * width(v), out2 = sign * thick + 0.016 * Math.sin(u * 7 + v * 3) * smooth(0, 0.3, v)
+      return [x + out2 * Math.cos(twist) + across * Math.sin(twist), y + across * Math.cos(twist) - out2 * Math.sin(twist), -0.17 - v * length + end]
     }, 10, 30, { flip: sign < 0 })
     for (const sign of [1, -1]) out.push({ part: PART.scarf, ...face(sign), weigh: p => {
       const k = clamp((-0.185 - p[2]) / step, 0, bones - 1), i = Math.floor(k), f = smooth(0.05, 0.95, k - i)

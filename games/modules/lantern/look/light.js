@@ -15,20 +15,20 @@ export const light = {
   uTime: { value: 0 },
   uSunDir: { value: aim(68, 31) }, // Where the light comes from: more from the side than the disc, so that backs get some.
   uSunSpot: { value: aim(25, 9.5) }, // Where the disc is painted.
-  uSunColor: { value: hex('#ffd9ab').multiplyScalar(1.28) },
-  uCool: { value: hex('#7f74c8').multiplyScalar(0.50) },
-  uWarm: { value: hex('#ffb79a').multiplyScalar(0.40) },
+  uSunColor: { value: hex('#ffdfb4').multiplyScalar(1.34) },
+  uCool: { value: hex('#7a74d0').multiplyScalar(0.50) },
+  uWarm: { value: hex('#f5b0a2').multiplyScalar(0.36) },
   uBounce: { value: hex('#d08a60').multiplyScalar(0.34) },
   uRim: { value: hex('#ffcf8f').multiplyScalar(0.85) },
   uLampColor: { value: hex('#ffa245').multiplyScalar(1.5) },
   uLamps: { value: [new Vector4(0, -99, 0, 0), new Vector4(0, -99, 0, 0)] },
   uFeet: { value: Array.from({ length: 6 }, () => new Vector4(0, -99, 0, 0.1)) },
   uHorizonSun: { value: hex('#ffcf85').multiplyScalar(1.12) },
-  uHorizonFar: { value: hex('#e59a8c') },
+  uHorizonFar: { value: hex('#e8918f') },
   uMiddleSun: { value: hex('#f6a877') },
-  uMiddleFar: { value: hex('#a5668c') },
-  uTopSun: { value: hex('#a9688f') },
-  uTopFar: { value: hex('#43346f') },
+  uMiddleFar: { value: hex('#8d5a93') },
+  uTopSun: { value: hex('#94619a') },
+  uTopFar: { value: hex('#3b3276') },
   uGlow: { value: hex('#ffb65c') },
   uAir: { value: new Vector4(0.0042, 0.84, 22, 0) }, // thickness, most, from
 }
@@ -37,7 +37,7 @@ export const SKY = /* glsl */`
   uniform vec3 uHorizonSun, uHorizonFar, uMiddleSun, uMiddleFar, uTopSun, uTopFar, uGlow, uSunSpot;
   vec3 skyAt( vec3 d ) {
     float side = dot( normalize( d.xz + vec2( 1e-5 ) ), normalize( uSunSpot.xz ) );
-    float w = smoothstep( -0.15, 1.0, side ); w = w * w * 0.55 + w * 0.45;
+    float w = smoothstep( 0.02, 1.0, side ); w = w * w * 0.7 + w * 0.3;
     float h = max( d.y, 0.0 );
     vec3 c = mix( mix( uHorizonFar, uHorizonSun, w ), mix( uMiddleFar, uMiddleSun, w ), smoothstep( 0.0, 0.20, h ) );
     c = mix( c, mix( uTopFar, uTopSun, w ), smoothstep( 0.13, 0.56, h ) );
