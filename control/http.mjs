@@ -519,13 +519,17 @@ export const controlRoutes = new Map(Object.entries({
       ...(acted.available ? { stateAge: acted.stateAge } : acted.outdated && { outdated: true }),
       state: acted.state,
       guestUrl: acted.guestUrl,
-      ...(acted.available ? { passes: acted.passes, seat: acted.seat } : {})
+      ...(acted.available ? { passes: acted.passes, seat: acted.seat, now: acted.now } : {})
     })),
     act: ({ identity, games, recheck }, signal) => games.readState({ signal, recheck }, identity.id)
   },
   '/api/games/choose': gamesCommand('choose'),
   '/api/games/set': gamesCommand('set'),
   '/api/games/start': gamesCommand('start'),
+  '/api/games/play': gamesCommand('play'),
+  '/api/games/stop': gamesCommand('stop'),
+  '/api/games/pause': gamesCommand('pause'),
+  '/api/games/go-on': gamesCommand('go-on'),
   '/api/games/skip': gamesCommand('skip'),
   '/api/games/remove': gamesCommand('remove'),
   '/api/games/end': gamesCommand('end'),

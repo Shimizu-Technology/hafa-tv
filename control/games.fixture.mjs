@@ -52,6 +52,8 @@ export function fakeGames({ now = () => 0, moveMs = 4_000, chosen = 'match', pac
     v: 2,
     chosen,
     room: null,
+    now: null, // { camera, paused, rest } with a game server that can change games and pause one
+    inFront: [], // the games in front of the camera
     list,
     game,
     openRoom(players = [], over = {}) {
@@ -130,6 +132,35 @@ export function fakeGames({ now = () => 0, moveMs = 4_000, chosen = 'match', pac
       Object.assign(room, { status: 'playing', game: body.game, stage: room.stage + 1 })
       room.turnPlayerId = body.game === 'draw' ? room.players[0].id : null
       movedAt = now()
+    },
+    play(body, room) {
+      const wrong = wrongRoom(body, room)
+      if (wrong) return wrong
+      const inFront = fake.now?.camera && fake.inFront?.includes(body.game)
+      if (!inFront && room.players.filter(item => item.connected).length < game(body.game).min) return 'needs-players'
+      fake.chosen = body.game
+      Object.assign(room, { status: 'playing', game: body.game, stage: room.stage + 1, turnPlayerId: null })
+      if (fake.now) Object.assign(fake.now, { paused: null, rest: false })
+      movedAt = now()
+    },
+    stop(body, room) {
+      const wrong = wrongRoom(body, room)
+      if (wrong) return wrong
+      if (room.status !== 'playing' || room.game !== body.game) return 'not-now'
+      Object.assign(room, { status: 'lobby', game: null, stage: room.stage + 1, turnPlayerId: null })
+      Object.assign(fake.now, { paused: null, rest: false })
+    },
+    pause(body, room) {
+      const wrong = wrongRoom(body, room)
+      if (wrong) return wrong
+      if (room.status !== 'playing' || room.game !== body.game) return 'not-now'
+      fake.now.paused = 'asked'
+    },
+    'go-on'(body, room) {
+      const wrong = wrongRoom(body, room)
+      if (wrong) return wrong
+      if (room.status !== 'playing' || room.game !== body.game) return 'not-now'
+      fake.now.paused = null
     },
     skip(body, room) {
       const wrong = wrongRoom(body, room)
@@ -250,10 +281,11 @@ export function fakeFar({ now = () => Date.now(), opensAtOnce = true } = {}) {
 // With `passes` (a list its passes land in) it lets phones in without the letters, and `games.seats` says who sits
 // where. Without, it's one from before the passes, which doesn't know that question. `far` is fakeFar(), or null for a
 // house that isn't set up for it. Without, it's a game server that doesn't know that question either. The same with
-// `shelf`, what it says about each game, and `pictures`, which it has by the game's id.
-export async function createFakeGameServer(gamesDir, { passes, far, shelf, pictures = {}, ...options } = {}) {
+// `remote: true`, which can change games at any time and pause one, and `shelf`, what it says about each game, and `pictures`, which it has by the game's id.
+export async function createFakeGameServer(gamesDir, { passes, far, shelf, remote = false, pictures = {}, ...options } = {}) {
   const sockPath = join(gamesDir, 'control.sock')
   const games = fakeGames(options)
+  if (remote) games.now = { camera: false, paused: null, rest: false }
   const calls = []
   let handler = null
   const server = createHttpServer(async (req, res) => {
@@ -264,10 +296,12 @@ export async function createFakeGameServer(gamesDir, { passes, far, shelf, pictu
     if (!passes && ['/seats', '/pass'].includes(req.url)) return sendJson(res, 400, { error: 'bad-request' })
     if (far === undefined && req.url.startsWith('/far')) return sendJson(res, 400, { error: 'bad-request' })
     if (!shelf && (req.url === '/shelf' || req.url.startsWith('/picture/'))) return sendJson(res, 400, { error: 'bad-request' })
+    if (!remote && ['/now', '/play', '/stop', '/pause', '/go-on'].includes(req.url)) return sendJson(res, 400, { error: 'bad-request' })
     calls.push(entry)
     if (await handler?.(entry, res)) return
     if (req.method === 'GET' && req.url === '/state') return sendJson(res, 200, games.state())
     if (req.url === '/seats') return sendJson(res, 200, { room: games.room?.id ?? null, seats: games.seats ?? {} })
+    if (req.url === '/now') return sendJson(res, 200, { room: games.room?.id ?? null, ...games.now })
     if (req.url === '/shelf') return sendJson(res, 200, { games: shelf })
     if (req.url.startsWith('/picture/')) return sendJson(res, 200, { svg: pictures[req.url.slice('/picture/'.length)] })
     if (req.url === '/pass') {

@@ -11162,7 +11162,7 @@ function gamesPage({ role = 'owner', rights = ['games'], place, configured = tru
     '/api/session': () => ({ id: role, name: 'Test ' + role, role, rights: f.rights, state: 'active', ...(place && { place }), ...(configured && { games: true }) }),
     '/api/games': () => ({
       configured: true, available: true, stateAge: 0, state: games.state(),
-      guestUrl: 'https://games.example.test:8756/'
+      guestUrl: 'https://games.example.test:8756/', now: structuredClone(games.now)
     }),
     '/api/games/tv': () => ({ available: true, stateAge: 0, state: structuredClone(tv) }),
     '/api/games/tv/return': () => ask('return'),
@@ -12357,6 +12357,91 @@ test('with passes, whoever reads the page counts as a player and nobody hears th
   Object.assign(room, { status: 'playing', game: 'canoe' })
   await f.screen.pass(1_000)
   assert.equal(f.get('games-start').textContent, 'Back to the game')
+})
+
+// A game server that can change games at any time, with the house's camera: Canoe Race is played in front of it.
+async function openRemote({ seat = null, ...options } = {}) {
+  const f = await openGames({ ...options, on: (path, data, f, n) => options.on?.(path, data, f, n) ??
+    (path === '/api/games' ? { ...f.answer(path), passes: true, seat: f.games.room ? f.seat : null } : path === '/api/games/pass' ? { pass: 'p'.repeat(32) } : undefined) })
+  f.seat = seat
+  f.games.now = { camera: true, paused: null, rest: false }
+  f.games.inFront = ['canoe']
+  f.games.game('canoe').about = { uses: 'camera', plays: '1 or 2 at a time', alone: true, picture: null }
+  await f.screen.pass(1_000)
+  return f
+}
+
+test('in the middle of a round another game is two taps, and looking at the games stops nothing', async () => {
+  for (const seat of ['p1', null]) {
+    const f = await openRemote({ seat, fake: { moveMs: Infinity } })
+    const room = await inRoom(f, 2, 'match')
+    // Back into the game is a thing of its own, and never what somebody gets who tapped another game.
+    assert.deepEqual([f.get('games-start').hidden, f.get('games-back').textContent], [true, seat ? 'Back to the game' : 'Join the game'])
+    await f.tap(f.get('games-another'))
+    assert.equal(room.status, 'playing')
+    await f.tap(f.get('games-choose:draw'))
+    assert.match(shown(f.screen.dialog), /Stop Picture Match-Up and play Draw and Guess\?/)
+    await f.tap(f.inDialog('games-switch-cancel'))
+    assert.deepEqual([room.status, room.game], ['playing', 'match'])
+    await f.tap(f.get('games-choose:draw'))
+    await f.tap(f.inDialog('games-switch-confirm'))
+    assert.deepEqual([room.status, room.game, room.players.length], ['playing', 'draw', 2], 'everybody comes along')
+    assert.deepEqual(f.writes().at(-1)[0], seat ? 'pass' : 'play', 'only a phone that plays goes into the game')
+  }
+})
+
+test('a game for more phones than there are stops the one that is on and lets them in, and the question says so', async () => {
+  const f = await openRemote({ fake: { moveMs: Infinity } })
+  const room = await inRoom(f, 0)
+  await f.tap(f.get('games-choose:canoe'))
+  await f.tap(f.get('games-start'))
+  assert.deepEqual([room.status, room.game], ['playing', 'canoe'], 'nobody needs a phone in front of the camera')
+  await f.tap(f.get('games-choose:sumo'))
+  assert.match(shown(f.screen.dialog), /Crab Sumo needs 2 players with phones\. The TV shows how to join\./)
+  await f.tap(f.inDialog('games-switch-confirm'))
+  assert.deepEqual([room.status, f.games.chosen, f.writes().at(-1)[0]], ['lobby', 'sumo', 'pass'])
+})
+
+test('for a game in front of the camera this page stays a remote control', async () => {
+  const f = await openRemote({ fake: { moveMs: Infinity, chosen: 'canoe' } })
+  assert.match(f.text(), /Opens on the TV\. Play in front of the camera\./)
+  await f.tap(f.get('games-start'))
+  const room = f.games.openRoom([])
+  await f.screen.pass(1_000)
+  await settle()
+  assert.deepEqual([room.status, room.game], ['playing', 'canoe'], 'Play opens the games on the TV and begins')
+  await f.screen.pass(1_000)
+  assert.equal(f.calls('/api/games/pass').filter(({ data }) => !data.guest).length, 0, 'this phone goes nowhere')
+  assert.match(f.text(), /Playing now/)
+  assert.match(f.text(), /Whoever stands in front of the camera\./)
+  assert.ok(f.screen.main.querySelector('.games-bar').hidden)
+
+  await f.tap(f.get('games-pause'))
+  assert.deepEqual([f.games.now.paused, f.get('games-pause').textContent], ['asked', 'Go on'])
+  await f.screen.pass(1_000)
+  assert.match(f.text(), /Paused/)
+  await f.tap(f.get('games-pause'))
+  assert.deepEqual([f.games.now.paused, f.get('games-pause').textContent], [null, 'Pause'])
+  f.games.now.rest = true
+  await f.screen.pass(1_000)
+  const { stage } = room
+  assert.equal(f.get('games-skip').textContent, 'Next round')
+  await f.tap(f.get('games-skip'))
+  assert.equal(room.stage, stage + 1)
+  await f.tap(f.get('games-stop'))
+  assert.equal(room.status, 'playing')
+  await f.tap(f.inDialog('games-stop-game-confirm'))
+  assert.equal(room.status, 'lobby')
+})
+
+test('after a game: again, another one, or the photos', async () => {
+  const f = await openRemote({ seat: 'p1', fake: { moveMs: Infinity } })
+  const room = await inRoom(f, 1, 'canoe')
+  Object.assign(room, { status: 'results', stage: 9 })
+  await f.screen.pass(1_000)
+  assert.deepEqual(['games-start', 'games-another', 'games-end'].map(key => shown(f.get(key)).trim()), ['Play again', 'Another game', 'Back to photos'])
+  await f.tap(f.get('games-start'))
+  assert.deepEqual([room.status, room.game, f.writes().at(-1)[0]], ['playing', 'canoe', 'play'])
 })
 
 test('away from home Play says that the games are played on the home Wi-Fi', async () => {
