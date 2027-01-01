@@ -235,7 +235,7 @@ export class Mold {
       N[i3] = X / l; N[i3 + 1] = Y / l; N[i3 + 2] = Z / l
       const local = asks ? [x, y, z] : null, tone = many ? color(local, [nx, ny, nz], u, w) : color
       K[i3] = tone[0]; K[i3 + 1] = tone[1]; K[i3 + 2] = tone[2]
-      if (grain === null) { U[i2] = 0.5; U[i2 + 1] = 0.995 } else { U[i2] = u * 0.25 + shift; U[i2 + 1] = (grain + 0.06 + w * 0.88) / 9 }
+      if (grain === null) { U[i2] = shift === 'leaf' ? 0.25 : 0.5; U[i2 + 1] = 0.995 } else { U[i2] = u * 0.25 + shift; U[i2 + 1] = (grain + 0.06 + w * 0.88) / 9 }
       const bright = glows ? glow(local) : glow
       F[i2] = this.waits && bright > 0 ? this.waits + (Math.max(tone[0], tone[1], tone[2]) > 1.25 ? 2 : 0) + Math.min(bright, 1.9) : bright; F[i2 + 1] = sways ? sway(local) : sway
     }

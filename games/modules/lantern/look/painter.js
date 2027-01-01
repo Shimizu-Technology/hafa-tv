@@ -12,6 +12,8 @@ import { Sky } from './sky.js'
 import { Things } from './things.js'
 import { Wall, town } from './storm.js'
 import { Climb, bay, topOf } from './tower.js'
+import { Cut, HIGH, HighRoad } from './grove.js'
+import { LeafLight } from './leaflight.js'
 import { Finish } from './finish.js'
 import { Wave } from './wave.js'
 import { Weather } from './weather.js'
@@ -36,13 +38,13 @@ export function create(host, options = {}) {
   const gl = picture.renderer, scene = new Scene(), camera = new PerspectiveCamera(60, 1, 0.15, 3000)
   const grain = woodGrain()
   const wood = paint({ map: grain, fx: true, rim: 0.9, key: 'wood' }), boards = paint({ map: grain, fx: true, feet: true, rim: 0, key: 'boards' })
-  const grounds = [new Pier(World), new Pier(World, { from: PLACES.grove, to: PLACES.storm - 3, seed: 12 }), new Wall(World), new Climb(World)], hills = town(World), around = bay(World), finish = new Finish(topOf(World), { steady: options.steady })
+  const grounds = [new Pier(World), new Cut(World), new Wall(World), new Climb(World), ...HIGH.map(one => new HighRoad(World, one))], leafLight = new LeafLight(grounds[1].shafts), hills = town(World), around = bay(World), finish = new Finish(topOf(World), { steady: options.steady })
   const far = new Far(World, wood, { more: [...hills.molds, ...around.molds] }), sky = new Sky(), things = new Things(wood), wave = new Wave(), weather = new Weather({ steady: options.steady })
-  const chunks = grounds.flatMap(one => [...one.molds.values()]).flatMap(({ mold, deck, from }) => [[mold, wood], [deck, boards]].filter(([one]) => !one.empty).map(([one, material]) => {
+  const chunks = grounds.flatMap(one => [...one.molds.values()].map(each => ({ ...each, high: one instanceof HighRoad, far: one instanceof Cut ? 96 : 175 }))).flatMap(({ mold, deck, back, from, high, far }) => [[mold, wood, true], [deck, boards, false], [back, wood, false]].filter(([one]) => !one.empty).map(([one, material, whole]) => {
     const mesh = new Mesh(one.pour(), material)
-    mesh.castShadow = material === wood; mesh.receiveShadow = true
-    if (material === wood) mesh.layers.enable(1)
-    mesh.userData.from = from
+    mesh.castShadow = whole; mesh.receiveShadow = true
+    if (whole) mesh.layers.enable(1)
+    mesh.userData.from = from; mesh.userData.high = high; mesh.userData.far = far; mesh.userData.whole = whole
     scene.add(mesh)
     return mesh
   }))
@@ -54,7 +56,7 @@ export function create(host, options = {}) {
   Object.assign(sun.shadow.camera, { left: -27, right: 27, top: 11, bottom: -9, near: 1, far: 90 })
   const bits = new Bits(), body = makeBody()
   const runners = [0, 1].map(which => { const pip = new Pip(which, body), ribbon = new Ribbon(which ? '#4fe0d2' : '#ff9a3c'), place = new Group(); place.add(pip.group); place.visible = false; scene.add(place, ribbon.mesh); return { pip, ribbon, place, last: null, speed: 12, arms: 0 } })
-  scene.add(sky.mesh, sea.mesh, far.group, things.group, wave.group, weather.rain, finish.group, bits.mesh, sun, sun.target)
+  scene.add(sky.mesh, sea.mesh, far.group, things.group, wave.group, weather.rain, leafLight.group, finish.group, bits.mesh, sun, sun.target)
   grounds.forEach(one => one.molds.clear()); far.molds.length = 0
   light.uTop.value.set(...topOf(World)); const plaza = new Vector3(World.roadAt(913), World.grade(913), -913)
   const origin = new Vector3(), v = new Vector3(), sunAt = new Vector3(), snap = new Matrix4()
@@ -154,11 +156,13 @@ export function create(host, options = {}) {
     const here = view.distance
     setMood(here)
     picture.last.uniforms.uGlowing.value = mood.glow; picture.last.uniforms.uShaft.value = mood.shaft
+    leafLight.show(here, camera.position)
     weather.show(index, camera.position, v.set(0, 0, -runner.speed), clock, smooth(PLACES.storm - 6, PLACES.storm + 30, here) * (1 - smooth(PLACES.tower - 40, PLACES.tower + 10, here)))
     wave.show(index, World, here, clock, mood.storm); wave.group.visible = wave.group.visible && here > PLACES.storm - 70 && here < PLACES.tower + 20
     light.uTower.value = mood.storm * clamp((view.wave.depth ?? view.wave.rise) * (1 - view.wave.pushback / 5.4))
     const b0 = World.roadAt(here), b1 = World.roadAt(here + 14), b2 = World.roadAt(here + 28); light.uBend.value.set(b0, (4 * b1 - 3 * b0 - b2) / 28, (b2 - 2 * b1 + b0) / 392, here)
-    for (const mesh of chunks) mesh.visible = mesh.userData.from < here + 175 && mesh.userData.from + 30 > here - 8
+    for (const mesh of chunks) mesh.visible = (!mesh.userData.high || panel.pace !== 'easy') && mesh.userData.from < here + mesh.userData.far && mesh.userData.from + 30 > here - 8
+    for (const mesh of chunks) if (mesh.userData.whole && mesh.userData.far < 150) mesh.userData.from < here + 45 ? mesh.layers.enable(1) : mesh.layers.disable(1) // In the wood only what is near is seen in the water.
     far.move(clock, here)
     light.uKindle.value.x = here + (frame.ended ? 60 : 27); finish.show(index, runner.out === null ? since : clock - runner.out, frame.delivered && runner.out === null, v.copy(pip.lampAt).add(at), plaza, frame.delivered ? since : null)
     const obstacles = sad > 0 ? view.obstacles.map(one => one.z < 3 && one.z > -6 ? { ...one, y: one.y - 5 * sad } : one) : view.obstacles
@@ -218,7 +222,7 @@ export function create(host, options = {}) {
       canvas.removeEventListener('webglcontextlost', lost, false)
       valid = false
       for (const mesh of chunks) mesh.geometry.dispose()
-      for (const one of [far, sky, sea, things, wave, weather, finish, bits, ...runners.map(one => one.ribbon)]) one.close()
+      for (const one of [far, sky, sea, things, wave, weather, leafLight, finish, bits, ...runners.map(one => one.ribbon)]) one.close()
       for (const one of [wood, boards, grain, body, ...runners.map(one => one.pip.mesh.material)]) one.dispose()
       sun.dispose(); picture.close(); mount.remove(); void panel
     },

@@ -131,14 +131,14 @@ export class Far {
     const random = randomFrom(seed), { roadAt } = road
     this.road = road; this.group = new Group(); this.boats = []; this.shores = []; this.molds = [...more]
     const spots = [] // [distance, x, size, height, palms]: chosen one by one, as in a picture.
-    spots.push([38, -25, 8.5, 2.6, 4], [66, 27, 10, 4.4, 5], [104, -38, 15, 7.5, 6], [133, 21, 6.5, 2.0, 3], [158, -22, 7.0, 2.4, 3], [178, 40, 15, 6.0, 6], [214, -33, 12, 5.5, 5], [236, 24, 8, 2.8, 4], [268, -46, 16, 8.0, 5], [300, 34, 13, 5.5, 5], [326, -24, 9, 3, 3])
+    spots.push([38, -25, 8.5, 2.6, 4], [66, 27, 10, 4.4, 5], [104, -38, 15, 7.5, 6], [133, 21, 6.5, 2.0, 3], [158, -22, 7.0, 2.4, 3], [178, 40, 15, 6.0, 6], [214, -33, 12, 5.5, 5])
     for (const [d, x, size, tall, palms] of spots) {
       const m = new Mold()
       this.shores.push(islet(m, roadAt(d) + x, -d, size, tall, random, palms))
       this.molds.push(m)
     }
     // The village on stilts stands left of the pier, where the sky is already dark and its windows count.
-    for (const [d, x, count] of [[84, -19, 4], [122, 30, 3], [196, -17.5, 4], [252, -25, 3]]) {
+    for (const [d, x, count] of [[84, -19, 4], [122, 30, 3]]) {
       const m = new Mold()
       for (let i = 0; i < count; i++) {
         m.push(roadAt(d) + x + random.between(-1, 1) * 2 + (i % 2) * 4 * Math.sign(x), 0.05 + random.between(-0.3, 0.3), -d - i * 5.6, random.between(-0.4, 0.4), 0, 0, random.between(0.95, 1.35)); hut(m, random, { wide: random.between(2.3, 3.1) }); m.pop()
@@ -152,7 +152,7 @@ export class Far {
     }
     const kinds = [boat('sloop', [C.plum, C.gold, C.gold], random), boat('canoe', [C.teal, C.cream, C.gold], random), boat('sloop', [C.indigo, C.cream, C.teal], random), boat('canoe', [C.gold, C.leaf, C.indigo], random), boat('sloop', [C.cream, C.teal, C.plum], random)]
     this.kinds = kinds
-    const berths = [[14, -7.6, 1, 0.3], [27, 9.5, 0, -0.5], [44, -10.5, 2, 0.9], [57, 8.3, 3, 0.2], [73, -8.4, 4, -0.3], [92, 11, 0, 2.6], [110, -9.2, 1, 0.5], [121, 8.8, 2, -0.2], [141, -12, 3, 1.2], [152, 10, 4, 0.1], [170, -8, 0, 0.2], [187, 12, 1, -0.7], [206, -9, 2, 0.3], [224, 9, 3, 0.1], [243, -11, 4, 0.8], [262, 9, 0, -0.2], [285, -9, 1, 0.2], [310, 10, 2, 0.3], [60, -52, 0, 1.1], [95, 62, 4, -0.9], [140, 58, 2, 0.4], [170, -66, 0, 0.9], [230, 70, 4, 0.5],
+    const berths = [[14, -7.6, 1, 0.3], [27, 9.5, 0, -0.5], [44, -10.5, 2, 0.9], [57, 8.3, 3, 0.2], [73, -8.4, 4, -0.3], [92, 11, 0, 2.6], [110, -9.2, 1, 0.5], [121, 8.8, 2, -0.2], [141, -12, 3, 1.2], [152, 10, 4, 0.1], [170, -8, 0, 0.2], [187, 12, 1, -0.7], [226, 7.0, 3, 0.1], [288, -7.2, 1, 0.2], [344, 7.1, 3, -0.15], [60, -52, 0, 1.1], [95, 62, 4, -0.9], [140, 58, 2, 0.4], [170, -66, 0, 0.9],
       [474, -11, 0, 0.3], [505, -14, 2, 2.6], [541, -10.5, 1, 0.5], [574, -13, 4, 0.1], [608, -11, 0, 2.9], [643, -12.5, 2, 0.4], [681, -11, 3, 0.2], [722, -13, 4, 2.7]]
     for (const [d, x, kind, turn] of berths) {
       const mesh = new Mesh(kinds[kind], material)

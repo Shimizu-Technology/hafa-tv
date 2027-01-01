@@ -92,7 +92,7 @@ export class Pier {
 
   mold(d) {
     const k = Math.floor((d - this.from) / CHUNK)
-    if (!this.molds.has(k)) this.molds.set(k, { mold: new Mold(), deck: new Mold(), from: this.from + k * CHUNK })
+    if (!this.molds.has(k)) this.molds.set(k, { mold: new Mold(), deck: new Mold(), back: new Mold(), from: this.from + k * CHUNK })
     return this.molds.get(k)
   }
   // Work in a frame that stands on the boards: x right, y up, -z along the road.
@@ -118,6 +118,7 @@ export class Pier {
     }
     for (let d = Math.max(0, this.from) + 9; d < this.to - 4; d += random.between(10.5, 19)) this.strings.push(d)
   }
+  get woods() { return [C.honey, C.honey2, C.honey3, C.honey5, C.honey, C.honey4, C.honey3, C.honey2] }
   get garland() { return [[C.lamp], [C.lamp, C.rose], [C.lamp, C.rose, C.teal], [C.rose, C.lamp, C.gold], [C.lamp, C.teal]] }
   isStall(d, side, room = 0) { return this.stalls.some(one => one.side === side && Math.abs(one.d - d) < one.long / 2 + room) }
 
@@ -147,13 +148,13 @@ export class Pier {
       for (const w of widths) { const wide = w / sum * (b - a); rows.push([x + wide / 2, wide, false]); x += wide }
     }
     rows.push([-0.86, 0.11, true], [0.86, 0.11, true])
-    const tones = [C.honey, C.honey2, C.honey3, C.honey5, C.honey, C.honey4, C.honey3, C.honey2]
+    const tones = this.woods
     rows.forEach(([x, wide, strip], r) => {
       let d = this.from - random() * 3
       while (d < this.to) {
         const long = strip ? random.between(4, 7) : random.between(2.6, 5.4), end = d + long
         this.near = all.filter(([, , z]) => z < -d + 8 && z > -end - 8)
-        const tone = strip ? shade(C.beam, C.dark, random() * 0.5) : shade(random.pick(tones), C.honey, 0.25).map(one => one * random.between(0.90, 1.08))
+        const tone = strip ? shade(C.beam, C.dark, random() * 0.5) : shade(random.pick(tones), tones[0], 0.25).map(one => one * random.between(0.90, 1.08))
         this.board(this.mold(Math.max(this.from, d)).deck, x, wide, d + 0.012, end - 0.012, tone, { lift: strip ? 0.010 : random.between(-0.005, 0.006), grain: Math.floor(random() * 8), shift: random(), nails: !strip && random() < 0.85 })
         d = end
       }

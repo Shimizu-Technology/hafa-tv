@@ -19,11 +19,11 @@ const MOODS = {
   },
   // Under leaves. Green and gold, and the light falls in through holes.
   grove: {
-    uSunDir: aim(42, 58), uSunSpot: aim(30, 15), uSunColor: c('#ffe69a', 1.50), uCool: c('#2f8f86', 0.46), uWarm: c('#a8b860', 0.34), uBounce: c('#5f8a4a', 0.30), uRim: c('#ffe08a', 0.80), uFill: c('#bfe6a8', 0.38),
-    uHorizonSun: c('#f4d27a', 0.90), uHorizonFar: c('#4fa08a', 0.72), uMiddleSun: c('#a7b560', 0.72), uMiddleFar: c('#2c6f6a', 0.70), uTopSun: c('#3f7a5a', 0.62), uTopFar: c('#163f48', 0.70), uGlow: c('#ffd76a', 0.60),
-    uBellySun: c([0.26, 0.26, 0.10]), uBellyFar: c([0.04, 0.12, 0.13]), uTopsSun: c([0.80, 0.66, 0.26]), uTopsFar: c([0.12, 0.30, 0.26]), uEdge: c([0.9, 0.75, 0.30]),
-    uDeep: c('#0f4a4a'), uNight: c('#0d3440'), uShallow: c('#3c9a72'), uFoam: c('#d8e8b8'),
-    uAir: [0.0120, 0.82, 16, 0], uSky: [0.24, 0.4, 0, 0], uWater: [0, 0.10, 0.25, 0], uWind: [0.3, 0.3, 0, 0.55], uWet: 0.18, glow: 0.26, shaft: 0.20, mirror: 1, lamp: 1.15,
+    uSunDir: aim(42, 58), uSunSpot: aim(30, 15), uSunColor: c('#ffcf78', 1.75), uCool: c('#1c7488', 0.60), uWarm: c('#6fa070', 0.28), uBounce: c('#2f7564', 0.30), uRim: c('#ffd06a', 0.95), uFill: c('#b4e2d2', 0.40),
+    uHorizonSun: c('#ffcb6c', 1.0), uHorizonFar: c('#2c8480', 0.60), uMiddleSun: c('#b9a858', 0.62), uMiddleFar: c('#1b5c68', 0.62), uTopSun: c('#2f7468', 0.56), uTopFar: c('#103a4c', 0.66), uGlow: c('#ffc458', 0.70),
+    uBellySun: c([0.16, 0.24, 0.16]), uBellyFar: c([0.03, 0.12, 0.15]), uTopsSun: c([0.80, 0.56, 0.22]), uTopsFar: c([0.09, 0.28, 0.27]), uEdge: c([0.95, 0.68, 0.24]),
+    uDeep: c('#0d4650'), uNight: c('#0a2f40'), uShallow: c('#1f6f66'), uFoam: c('#6fae98', 0.55),
+    uAir: [0.0125, 0.80, 15, 0], uSky: [0.24, 0.4, 0, 0], uWater: [0, 0.06, 0.16, 0], uWind: [0.3, 0.3, 0, 0.55], uWet: 0.22, glow: 0.28, shaft: 0.16, mirror: 1, lamp: 1.15,
   },
   // The storm: slate and jade, a burning slit of evening under the clouds, and every lamp worth gold. The main light comes over the left shoulder, so that what lies ahead shows its face.
   storm: {

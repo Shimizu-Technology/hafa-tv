@@ -39,7 +39,7 @@ export class Finish {
         vec3 side = normalize( cross( way, uTop - cameraPosition ) ); p += side * position.x * ( 1.1 + position.y * 17.0 );
         vUv = position.xy; vec3 look = normalize( cameraPosition - uTop ); vA = 0.55 + 1.5 * pow( max( dot( way, look ), 0.0 ), 3.0 ); vTint = vec3( 1.0, 0.66, 0.30 );
         gl_Position = projectionMatrix * viewMatrix * vec4( p, 1.0 ); }`,
-    `uniform float uOn; void main() { float w = 1.0 - abs( vUv.x ); gl_FragColor = vec4( vTint * uOn * vA * ( 0.34 * smoothstep( 0.0, 0.9, w ) + 0.30 * smoothstep( 0.55, 1.0, w ) ) * pow( 1.0 - vUv.y, 1.4 ), 1.0 ); }`, { uniforms: { uTurn: { value: 0 }, uOn: { value: 0 } } }, 5)
+    `uniform float uOn; void main() { float w = max( 1.0 - abs( vUv.x ), 0.0 ); gl_FragColor = vec4( vTint * uOn * vA * ( 0.34 * smoothstep( 0.0, 0.9, w ) + 0.30 * smoothstep( 0.55, 1.0, w ) ) * pow( max( 1.0 - vUv.y, 0.0 ), 1.4 ), 1.0 ); }`, { uniforms: { uTurn: { value: 0 }, uOn: { value: 0 } } }, 5)
     // The great lantern's own light in the evening air.
     this.halo = add(squares(1, 2), `uniform vec3 uTop; void main() { float s = smoothstep( ${LANDS}, ${LANDS + 0.35}, uAge ), pop = exp( -pow( ( uAge - ${LANDS + 0.18} ) * 4.0, 2.0 ) ); vA = s * 0.55 + pop * 0.55; vTint = vec3( 1.0, 0.58, 0.24 ); put( uTop, vec2( 13.0 + pop * 9.0 ) ); }`,
       'void main() { float d = length( vUv ); gl_FragColor = vec4( vTint * vA * ( 0.62 * pow( max( 1.0 - d, 0.0 ), 3.0 ) ), 1.0 ); }', {}, 5)
@@ -62,7 +62,7 @@ export class Finish {
         vA = step( 0.0, t ) * smoothstep( 0.0, 0.10, t ) * smoothstep( 2.3, 0.9, t + aOwn.z * 0.6 ); vTint = mod( shot, 3.0 ) < 0.5 ? vec3( 1.7, 1.05, 0.40 ) : mod( shot, 3.0 ) < 1.5 ? vec3( 0.62, 1.35, 1.20 ) : vec3( 1.45, 0.75, 1.25 );
         vec4 e = viewMatrix * vec4( p, 1.0 ), b = viewMatrix * vec4( p - way * ( 9.0 * ( 1.0 - open ) + 4.6 ) + vec3( 0.0, max( t, 0.0 ) * 1.1, 0.0 ), 1.0 ); vec2 along = normalize( e.xy - b.xy + 1e-4 );
         e = mix( b, e, position.y * 0.5 + 0.5 ); e.xy += vec2( -along.y, along.x ) * position.x * 0.95; vUv = position.xy; gl_Position = projectionMatrix * e; }`,
-    'void main() { float w = 1.0 - abs( vUv.x ), t = vUv.y * 0.5 + 0.5; gl_FragColor = vec4( vTint * 1.5 * vA * w * ( t * t * 0.8 + smoothstep( 0.82, 1.0, t ) * 1.2 ), 1.0 ); }', {}, 4)
+    'void main() { float w = max( 1.0 - abs( vUv.x ), 0.0 ), t = clamp( vUv.y * 0.5 + 0.5, 0.0, 1.0 ); gl_FragColor = vec4( vTint * 1.5 * vA * w * ( t * t * 0.8 + smoothstep( 0.82, 1.0, t ) * 1.2 ), 1.0 ); }', {}, 4)
     // Fireflies for a lantern that went out.
     this.flies = add(squares(22, 31), /* glsl */`uniform vec3 uFrom; void main() {
         float start = 0.5 + aOwn.x * 0.11, t = clamp( ( uAge - start ) / 2.0, 0.0, 1.0 ), e = t * t * ( 3.0 - 2.0 * t ), a = aOwn.y * 6.2832 + e * 4.5 + uTime * 0.6, r = mix( 3.4 + 2.5 * aOwn.z, 0.20 + 0.34 * aOwn.w, e );

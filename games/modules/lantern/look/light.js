@@ -137,6 +137,12 @@ export function paint({ map = null, colors = true, color = '#ffffff', gloss = 0,
         vec3 look = normalize( cameraPosition - vSpot );
         vec3 flat3 = diffuseColor.rgb${fx ? ' * vKindle' : ''};
         vec3 glowing = vec3( 0.0 );
+        #ifdef USE_MAP
+          if ( vMapUv.y > 0.99 && vMapUv.x < 0.3 ) { // Leaves: dabs of a broad brush, lighter on top and darker below.
+            vec3 q = vSpot * vec3( 3.1, 4.6, 3.1 ); float dab = sin( q.x + 1.7 * sin( q.z * 0.7 ) + q.y * 0.5 ) * sin( q.y + 1.3 * sin( q.x * 0.8 ) ) + 0.55 * sin( q.z * 1.3 - q.y * 0.9 + 1.1 * sin( q.x * 1.4 ) );
+            flat3 *= 1.0 + 0.34 * smoothstep( 0.30, 0.42, dab ) * smoothstep( -0.3, 0.7, wide.y ) - 0.22 * smoothstep( -0.42, -0.56, dab );
+          }
+        #endif
         float gloss = uGloss.x, rimmed = uGloss.z, hidden = 1.0;
         ${body}
         float sunny = gSun.r;
