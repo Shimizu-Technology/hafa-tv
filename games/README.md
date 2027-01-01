@@ -107,6 +107,24 @@ The camera's page has requests of its own under `/api/camera/`, with a cookie of
 
 In the rules of a game the camera is `house`, no player: see `module-game.mjs`. The older way, a player's seat that is the camera for one game, still works as long as there's no house camera, for pages from before it.
 
+### The people of the house, and the screen before a game
+
+Who plays is a person and not a phone (`who.mjs`). The house keeps up to 12 of them (`people.mjs`): a name, an animal, a colour, and little or not. They're in `people.json` beside the camera's file, and only screens in the house get them. Nobody far away gets a name or is told that there are any, and no name is ever in a log.
+
+- **In or out tonight** is one press on the TV, on the phone that chooses, or on the family's page. After four hours without a change nobody is in, and whoever played last is offered first. A guest is one press and has no name.
+- **A phone** is somebody's, or nobody's. Nobody's phone is a remote: it chooses, starts and can be the camera, and doesn't play. A phone asks whose it is when it comes in.
+- **The screen before a game** is the same on the TV (`screen/before.js`) and the phones (`public/who.js`): what it is, who plays and in which order, at most two choices, the camera, and Start. A game on the phones asks there for the phones that are missing, and Start leaves out whoever has none. When a game is started from the family's page, the how-to is shown instead.
+- **The TV signs a place and never a name**: `In h3`, `Out h3`, `Guest`, `Open <game>`, `Close game`.
+
+| Control socket | |
+|---|---|
+| `GET /people` | The list, who's in and who played last, also without a room |
+| `POST /people/in`, `/out` | `{ person }` |
+| `POST /people/guest` | `{}` |
+| `POST /people/add`, `/change`, `/remove` | `{ name, little }`, `{ person, … }`, `{ person }` |
+
+How a game uses them: "Who plays, and taking turns" in [modules/README.md](modules/README.md).
+
 ### The camera's picture on the TV
 
 The camera phone can send small pictures so that whoever plays sees themselves on the TV. They show a family at home, so `mirror-picture.mjs` holds only the newest one, in memory, in TV mode, and never puts it in a file, a log, a report, the room's state or a view.

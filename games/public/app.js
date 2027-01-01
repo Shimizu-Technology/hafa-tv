@@ -1108,6 +1108,14 @@
     return res
   }
 
+  // Somebody put five people in with five quick taps. The server counts them by the second, so it's asked once more.
+  async function patiently(send) {
+    const res = await send()
+    if (res.status !== 429) return res
+    await pause(A_SECOND_MS)
+    return send()
+  }
+
   // Every picture is on the phone before a question needs it. What failed is asked for again with the next view.
   let artAsked = false
   async function keepArt() {
@@ -1238,7 +1246,7 @@
     cameraRow: (node, view) => { if (houseCamera && view.house !== undefined) houseCamera.row(node) },
     view: () => state.view,
     setup: readSetup,
-    send: sendDo,
+    send: payload => patiently(() => sendDo(payload)),
     setUp: sendSetup,
     start: game => requestStart(game, state.view.stageNumber),
     setOption: (game, key, value) => requestSetOption(game, key, value, state.view.stageNumber),
@@ -2878,11 +2886,7 @@
   function sendSetup(payload) {
     const line = state.connectionId
     const send = () => (fresh && !document.hidden && state.connectionId === line ? sendDo(payload) : { ok: true, forgotten: true })
-    lastSetup = lastSetup.then(send).then(async res => {
-      if (res.status !== 429) return res
-      await pause(A_SECOND_MS) // Somebody put five people in with five quick taps. The server counts them by the second.
-      return send()
-    })
+    lastSetup = lastSetup.then(() => patiently(send))
     return lastSetup
   }
 

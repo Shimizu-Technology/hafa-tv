@@ -26,7 +26,8 @@ export async function openRoom(t, { model = DANCER, ...options } = {}) {
   if (!browser) { t.skip('no Chrome here'); return null }
   const guestAssets = loadGuestAssets({ publicDir: fileURLToPath(new URL('public', import.meta.url)), art: loadContent().art, modules: (await loadModules(moduleDirs)).modules })
   for (const [route, asset] of modelAssets(t, model)) guestAssets.set(route, asset)
-  const server = await startTvServer({ moduleDirs, options: { guestAssets, sharedPeer: '192.0.2.1', ...options } })
+  // Every phone here has the same address, and one address may only open so many connections.
+  const server = await startTvServer({ moduleDirs, options: { guestAssets, sharedPeer: '192.0.2.1', peerLimit: 60, ...options } })
   t.after(() => server.close())
   const { hub, screenOrigin, origin } = server.games
   const tv = await browser.page({ width: 1280, height: 720, url: `${screenOrigin}/` })

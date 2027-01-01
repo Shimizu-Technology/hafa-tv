@@ -60,6 +60,35 @@ One to eight pictures on a square, the last on top. `x` and `y` are the picture'
 
 With reduced motion every picture stands where you put it, so the drawing must make sense like that too.
 
+## Who plays, and taking turns
+
+Who plays is somebody of the house or a guest, and not a phone. They're switched on with one press, on the TV, on a phone or on the family's page, and the screen before a game shows them. **Your game does nothing for that screen.** It comes from `game.json`, with at most two of your rows: `people` first if you have it.
+
+- **A game on the phones** has only people with a phone in it, as before.
+- **A game in front of the camera** has everybody who's in, with or without a phone. `seat.person` is true for them. A seat with `remote: true` is a phone that belongs to nobody: it may be the camera, and never plays, scores or stands in the results.
+- **With nobody in, no seat has a `person`**, and the game goes on as it always did, for whoever stands there.
+
+**A body game gets its turns from `games/body/`.** Turns, names, "Next: …", the best of each and the places are all there. Use the `people` row of the sample as it is: `one` or `two` at once. Two people who come in put it to `two` by themselves, until somebody chooses.
+
+**Any other game with a camera** takes them from `games/turns.mjs`. Pier Run is the example:
+
+```js
+import { newTurns, nextAfter, tookTurn, upNow, withOne, without } from '../../turns.mjs'
+
+// start: `turns` is null while nobody is in.
+turns: seats.some(({ person }) => person) ? newTurns(seats.filter(({ remote }) => !remote).map(({ id }) => id), 1) : null,
+up: upNow(turns)             // whose round begins: one or two ids, the left one first
+turns = tookTurn(turns, up)  // when it's over, and also when it's skipped
+turns = withOne(turns, id)   // `seat`, somebody came
+turns = without(turns, id)   // `seat`, somebody left. null without anybody
+```
+
+- **Everybody gets as many turns as everybody else.** `roundsFor(turns, most)` is how many rounds that makes, and `isLastOf(turns, round, most)` says which is the last.
+- **Your `tv` view has `up` and `next`**, both lists of ids: who plays now, or just has in a rest, and who comes after them. Take `next` from `nextAfter(turns, up, round, most)`: it's empty after the last round and when the same ones go again. The line at the top of the TV says both by itself. Say "Next: …" in your own rest as well, large: that's when they have to get up.
+- **Let the next ones find their place** before their round, as at the beginning. They don't stand where the ones before them stood.
+- **Places at the end:** `standings: placesOf(best)` with what each reached, and `place: null` with the note "No turn this time" for whoever had none. Such a standing has a `score`, also in a game without points.
+- **Little ones** get the same places as everybody. Don't say who was last, and show no list of scores during a round.
+
 ## Rules
 
 Every function gets the state and returns `{ state, points, window, reply, used, keep }`, or `{ refuse }` when a tap isn't allowed. What catches people out:
