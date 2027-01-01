@@ -12387,8 +12387,8 @@ test('in the middle of a round another game is two taps, and looking at the game
     assert.deepEqual([room.status, room.game], ['playing', 'match'])
     await f.tap(f.get('games-choose:draw'))
     await f.tap(f.inDialog('games-switch-confirm'))
-    assert.deepEqual([room.status, room.game, room.players.length], ['playing', 'draw', 2], 'everybody comes along')
-    assert.deepEqual(f.writes().at(-1)[0], seat ? 'pass' : 'play', 'only a phone that plays goes into the game')
+    assert.deepEqual([room.status, room.game, f.games.chosen, room.players.length], ['lobby', null, 'draw', 2], 'everybody comes along, and the TV shows who plays')
+    assert.equal(f.calls('/api/games/pass').filter(({ data }) => !data.guest).length, seat ? 1 : 0, 'only a phone that plays goes into the game')
   }
 })
 
@@ -12481,7 +12481,7 @@ test('somebody else changes the game under the question: it closes and says what
 })
 
 test('the game ends under the question: it asks only about the new one, and yes opens that', async () => {
-  for (const [id, title, end, before] of [['draw', 'Draw and Guess', ['playing', 'draw'], 'play'], ['sumo', 'Crab Sumo', ['results', 'canoe'], 'choose']]) {
+  for (const [id, title, end] of [['draw', 'Draw and Guess', ['playing', 'draw']], ['sumo', 'Crab Sumo', ['results', 'canoe']]]) {
     for (const seen of [true, false]) { // Whether the page has heard of it when somebody taps.
       const f = await openRemote({ fake: { moveMs: Infinity } })
       const room = await inRoom(f, id === 'draw' ? 2 : 1, 'canoe')
@@ -12493,7 +12493,7 @@ test('the game ends under the question: it asks only about the new one, and yes 
       }
       await f.tap(f.inDialog('games-switch-confirm'))
       assert.deepEqual([room.status, room.game, f.games.chosen], [...end, id], title + ', seen: ' + seen)
-      assert.ok(f.writes().some(([command]) => command === before))
+      assert.ok(f.writes().some(([command]) => command === 'play'))
       assert.doesNotMatch(toastWords(f.screen), /can’t/)
     }
   }

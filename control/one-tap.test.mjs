@@ -364,6 +364,13 @@ test('the evening belongs to the living room: the phone goes, the camera game go
   await fits(phone, 'family-question', 'dialog')
   assert.deepEqual([seat().game.kind, seat().pause], [first, null])
   await phone.tap('[data-control="games-switch-confirm"]')
+  // The TV shows who plays first, and the same button as always starts it, here or there.
+  await tv.until(says('playing?'))
+  assert.equal(seat().status, 'lobby')
+  await phone.until(says('Pier Run is next'))
+  await pause(600)
+  await shot(phone, 'family-after-the-question')
+  await phone.tap(PLAY)
   await it(() => seat().game?.kind === 'pier' && step() === 'meet', 'the other game, and the camera with it')
   assert.ok(await phone.run(`location.pathname === '/games'`), 'nobody needs this phone in the game, so it stays the remote')
   await tv.until(says('Run 1 of'))

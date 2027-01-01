@@ -138,9 +138,9 @@ export function fakeGames({ now = () => 0, moveMs = 4_000, chosen = 'match', pac
       const wrong = wrongRoom(body, room)
       if (wrong) return wrong
       const inFront = fake.now?.camera && fake.inFront?.includes(body.game)
-      if (!inFront && room.players.filter(item => item.connected).length < game(body.game).min) return 'needs-players'
       fake.chosen = body.game
-      Object.assign(room, { status: 'playing', game: body.game, stage: room.stage + 1, turnPlayerId: null })
+      if (room.status === 'playing') Object.assign(room, { status: 'lobby', game: null, stage: room.stage + 1, turnPlayerId: null })
+      else if (inFront || room.players.filter(item => item.connected).length >= game(body.game).min) Object.assign(room, { status: 'playing', game: body.game, stage: room.stage + 1, turnPlayerId: null })
       if (fake.now) Object.assign(fake.now, { paused: null, rest: false })
       movedAt = now()
     },

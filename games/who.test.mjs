@@ -39,7 +39,8 @@ function evening({ camera = CAMERA, ...given } = {}) {
     skip: () => must({ type: 'operator-skip', stage: state().stageNumber }),
     over: outcome => must({ type: 'world', stage: state().stageNumber, outcome }),
     toPlay() {
-      if (state().game.state.camera === null) must({ type: 'house-act', stage: state().stageNumber, action: 'camera', fields: { on: 'yes' } })
+      const { camera, step } = state().game.state
+      if (camera === null && !['play', 'run'].includes(step)) must({ type: 'house-act', stage: state().stageNumber, action: 'camera', fields: { on: 'yes' } })
       for (let i = 0; i < 5 && state().status === 'playing' && !['play', 'run'].includes(state().game.state.step); i++) t.skip()
     },
     // One whole round, and the rest after it.
@@ -203,6 +204,8 @@ test('a phone that’s nobody’s chooses, starts, leaves, comes back and change
   t.must({ type: 'connect', tokenHash: 'a' })
   assert.equal(t.phone('a').you.isHost, true)
   t.must({ type: 'play-game', tokenHash: 'a', game: 'bubbles', stage: t.state().stageNumber })
+  assert.deepEqual([t.state().status, t.phone('a').before.game], ['lobby', 'bubbles'], 'first who plays')
+  t.must({ type: 'start-game', tokenHash: 'a', game: 'bubbles', stage: t.state().stageNumber })
   assert.equal(t.state().game.kind, 'bubbles')
   t.must({ type: 'stop-game', tokenHash: 'a', game: 'bubbles', stage: t.state().stageNumber })
   t.must({ type: 'leave', tokenHash: 'a' })
@@ -324,6 +327,149 @@ test('the screen before a game is its how-to, and no other game’s', () => {
   t.open('bubbles')
   plays('match')
   assert.equal(t.state().game.stage, 'how-to', 'nobody has read that one')
+})
+
+test('another game in the middle of one: that one stops, and the screen before the new one is there, from every screen', () => {
+  for (const who of [{ type: 'operator-play' }, { type: 'play-game', tokenHash: 'a' }]) {
+    const t = evening()
+    t.joins('a', { remote: true })
+    t.comes('h0', 'h1')
+    t.start('bubbles')
+    t.toPlay()
+    const seen = t.state().stageNumber
+    t.must({ ...who, game: 'crab', stage: seen })
+    const { status, before } = t.tv()
+    assert.deepEqual([status, before.game, before.turns.map(ids => names(t, ids))], ['lobby', 'crab', [['Kai', 'Lani']]])
+    assert.equal(t.does({ ...who, game: 'splat', stage: seen }).code, 'stage-changed', 'the same tap again, or somebody else’s')
+    assert.equal(t.tv().before.game, 'crab')
+    t.must({ ...who, game: 'crab', stage: t.state().stageNumber })
+    assert.equal(t.state().game.kind, 'crab')
+    // One on the phones, and nobody has one: it asks for them.
+    t.must({ ...who, game: 'canoe', stage: t.state().stageNumber })
+    assert.deepEqual([t.tv().status, names(t, t.tv().before.noPhone)], ['lobby', ['Kai', 'Lani']])
+  }
+})
+
+for (const [game, step] of [['pier', 'run'], ['crab', 'play']]) {
+  test(`${game} with a thumb: everybody has as many turns, on their own phone where they have one, and it ends`, () => {
+    for (const own of [true, false]) {
+      const t = evening({ camera: null })
+      t.joins('a', { person: 'h0' })
+      if (own) t.joins('b', { person: 'h1' })
+      else t.comes('h1')
+      t.must({ type: 'set-up', game, key: game === 'pier' ? 'speed' : 'people', value: game === 'pier' ? 'normal' : 'two' })
+      t.start(game)
+      t.must({ type: 'act', tokenHash: 'a', stage: t.state().stageNumber, action: 'thumb', fields: {} })
+      const ran = []
+      while (t.state().status === 'playing' && ran.length < 12) {
+        assert.equal(t.state().game.state.step, step)
+        const { panel } = t.tv()
+        const [who] = names(t, panel.up)
+        ran.push(who)
+        const [, now, of] = panel.pill.match(/(\d+) of (\d+)$/).map(Number)
+        assert.ok(now <= of, panel.pill)
+        const roles = ['a', ...(own ? ['b'] : [])].filter(phone => { const { role, body } = t.phone(phone).panel; return (role ?? body?.role) === 'thumb' })
+        assert.deepEqual(roles, [own && who === 'Lani' ? 'b' : 'a'], 'the one who plays has it, and else it goes from hand to hand')
+        t.round(3)
+        if (t.state().status !== 'playing') break
+        if (t.tv().panel.last) { t.over({ why: 'enough', quiet: false }); break }
+        t.must({ type: 'act', tokenHash: roles[0], stage: t.state().stageNumber, action: 'again', fields: {} })
+      }
+      assert.deepEqual(ran, ['Kai', 'Lani', 'Kai', 'Lani', 'Kai', 'Lani'])
+      assert.equal(t.state().status, 'results')
+    }
+  })
+}
+
+const EIGHT = [...PEOPLE, person(4, 'Malia'), person(5, 'Sina'), person(6, 'Nalu'), person(7, 'Keoni')]
+test('eight are in without a phone: one that comes may be somebody’s, and isn’t told that it’s full', () => {
+  const t = evening({ people: EIGHT })
+  t.comes(...EIGHT.map(one => one.person))
+  assert.equal(t.phone('new').full, false)
+  assert.equal(t.must({ type: 'room-info', code: t.state().code }).reply.noPhone.length, 8)
+  t.joins('new', { person: 'h3' })
+  t.open('canoe')
+  assert.equal(t.tv().setup.games.find(({ id }) => id === 'canoe').ok, true)
+  EIGHT.filter(one => one.person !== 'h3').forEach((one, i) => t.joins(`p${i}`, { person: one.person }))
+  assert.equal(t.phone('another').full, true, 'everybody has one now')
+})
+
+test('eight for bowling: six have a lane, the screen before it says who watches, and they’re the first next time', () => {
+  const t = evening({ people: EIGHT })
+  t.comes(...EIGHT.map(one => one.person))
+  t.open('bowling')
+  const { before } = t.tv()
+  const lanes = before.turns.flat()
+  assert.deepEqual([before.most, lanes.length, names(t, before.watch)], [6, 6, ['Nalu', 'Keoni']])
+  t.start('bowling')
+  t.toPlay()
+  assert.deepEqual(t.tv().panel.roster, lanes)
+  assert.deepEqual(names(t, t.tv().panel.later), ['Nalu', 'Keoni'])
+
+  // Somebody goes out and leaves the lane, somebody else is told when their turn comes, and who's back has theirs again.
+  t.must({ type: 'operator-out', person: 'h1' })
+  assert.deepEqual(t.state().game.state.out, [1])
+  t.must({ type: 'operator-guest' })
+  assert.deepEqual([t.tv().panel.later.length, t.state().game.state.out], [3, [1]])
+  t.must({ type: 'operator-out', person: 'g0' })
+  t.comes('h1')
+  assert.deepEqual([t.state().game.state.out, t.tv().panel.roster[1]], [[], t.id('h1')])
+
+  const scores = [30, 12, 25, 8, 40, 19]
+  t.over({ why: 'done', quiet: false, result: { score: 40, scores, each: [30, 12], cards: scores.map(() => [[3, 4]]), frames: 5, done: true, rolls: 20, pinfall: 99, bowler: 0, frameNo: 5, mask: 1023, phase: 0 } })
+  t.wait(50_000)
+  if (t.state().status === 'playing') t.over({ why: 'enough', quiet: false })
+  assert.deepEqual(places(t).slice(0, 6).map(([name, place, score]) => [name, place, score]),
+    [['Malia', 1, 40], ['Kai', 2, 30], ['Tano', 3, 25], ['Sina', 4, 19], ['Lani', 5, 12], ['Isa', 6, 8]])
+  assert.deepEqual(places(t).slice(6).map(([name, ...rest]) => [name, ...rest]).sort(), [['Keoni', null, null, 'Bowls in the next game'], ['Nalu', null, null, 'Bowls in the next game']])
+
+  const next = evening({ people: EIGHT })
+  next.comes(...EIGHT.map(one => one.person))
+  next.start('bowling')
+  next.must({ type: 'operator-stop', game: 'bowling', stage: next.state().stageNumber })
+  next.open('bowling')
+  assert.deepEqual(names(next, next.tv().before.turns.flat().slice(0, 3)), ['Nalu', 'Keoni', 'Kai'])
+})
+
+test('bowling: no place without a roll, and who wins is one of those who are still in', () => {
+  const t = evening()
+  t.comes('h0', 'h1', 'h2')
+  t.start('bowling')
+  t.toPlay()
+  t.must({ type: 'operator-out', person: 'h0' })
+  t.over({ why: 'enough', quiet: false, result: { score: 30, scores: [30, 12, 0], each: [30, 12], cards: [[[9, 1]], [[3, 4]], []], frames: 5, done: false, rolls: 4, pinfall: 17, bowler: 2, frameNo: 1, mask: 1023, phase: 0, idleMs: 1e9 } })
+  t.wait(50_000)
+  if (t.state().status === 'playing') t.over({ why: 'enough', quiet: false })
+  assert.deepEqual(places(t), [['Lani', 1, 12, '12 points'], ['Tano', null, null, 'No turn this time']])
+  assert.deepEqual([t.tv().moment.title, names(t, t.tv().moment.ids)], ['Lani wins!', ['Lani']])
+})
+
+for (const game of ['bubbles', 'pier']) {
+  test(`${game}: whoever was playing already has turns too, when somebody of the house comes in`, () => {
+    const t = evening()
+    t.joins('a', { avatar: DEFAULT_AVATARS[9] })
+    t.start(game)
+    t.toPlay()
+    assert.equal(t.tv().panel.up, undefined)
+    t.comes('h1')
+    assert.deepEqual([...t.state().game.state.turns.order].sort(), t.tv().players.map(({ id }) => id).sort())
+  })
+}
+
+test('the ninth phone that’s nobody’s takes the place of one that isn’t needed, and never of the one that chooses', () => {
+  const t = evening()
+  for (let i = 0; i < 9; i++) t.joins(`r${i}`, { remote: true })
+  assert.equal(t.state().remotes.length, 8)
+  assert.equal(t.phone('r0').you.isHost, true)
+  assert.equal(t.phone('r1').status, 'unjoined')
+  // And not of the game's camera.
+  const own = evening({ camera: null })
+  own.joins('r0', { remote: true })
+  own.joins('r1', { remote: true })
+  own.start('bubbles')
+  own.must({ type: 'act', tokenHash: 'r1', stage: own.state().stageNumber, action: 'camera', fields: { on: 'yes' } })
+  for (let i = 2; i < 9; i++) own.joins(`r${i}`, { remote: true })
+  assert.deepEqual(['r0', 'r1', 'r2'].map(phone => own.phone(phone).status === 'unjoined'), [false, false, true])
 })
 
 test('a house that wrote nobody down sees nothing new', () => {
