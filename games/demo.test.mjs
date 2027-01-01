@@ -7,7 +7,7 @@ import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:
 import { request } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import test, { describe } from 'node:test'
+import test, { after, describe } from 'node:test'
 import { createDemo } from './demo.mjs'
 import { loadContent } from './content.mjs'
 import { HOST, call, startTvServer, until } from './live/tv-server.mjs'
@@ -15,8 +15,12 @@ import { MODULES_DIR, loadModules } from './modules.mjs'
 import { demo } from './modules/lantern/pilot.mjs'
 import { stagePlan } from './stage-plan.mjs'
 import { openBrowser } from './test-browser.mjs'
+import { hide } from './test-hidden.mjs'
 
 const PLAN = { show: 'lantern', seconds: 10 }
+// The same games, and the one of the demo is hidden: that's what a demo is for, before a game is ready.
+const hidden = hide('lantern')
+after(hidden.remove)
 
 // What the family's page does, over its real socket.
 const LENGTH = { game: 'match', key: 'length', value: 'short' }
@@ -26,7 +30,7 @@ const familySets = (tv, change) => new Promise((resolve, reject) => {
 })
 
 // The real server and its signed TV, without a browser. `chromes` are what it would have started.
-async function house(t, { plan = PLAN, hasChrome = true, isSigned = true, ...config } = {}) {
+async function house(t, { plan = PLAN, hasChrome = true, isSigned = true, isHidden = false, ...config } = {}) {
   const stateDir = mkdtempSync(join(tmpdir(), 'demo-')), controlDir = mkdtempSync('/tmp/demo-'), lines = [], chromes = []
   const launch = async options => {
     if (!hasChrome) throw new Error('made up')
@@ -39,7 +43,7 @@ async function house(t, { plan = PLAN, hasChrome = true, isSigned = true, ...con
   const arm = given => writeFileSync(join(stateDir, 'tv-stage.once'), JSON.stringify([given]), { mode: 0o600 })
   if (plan) arm(plan)
   chmodSync(controlDir, 0o750)
-  const tv = await startTvServer({ moduleDirs: [MODULES_DIR], config: { stateDir, controlDir, ...config }, report: line => lines.push(line), options: { showOptions: { launch } } })
+  const tv = await startTvServer({ moduleDirs: [isHidden ? hidden.dir : MODULES_DIR], config: { stateDir, controlDir, ...config }, report: line => lines.push(line), options: { showOptions: { launch } } })
   const beats = setInterval(() => { if (isSigned) void tv.sign('pulse').catch(() => {}) }, 2_000) // Or a real page does.
   t.after(async () => { clearInterval(beats); await tv.close(); for (const dir of [stateDir, controlDir]) rmSync(dir, { recursive: true, force: true }) })
   const says = pattern => lines.find(line => pattern.test(line))
@@ -122,7 +126,7 @@ test('whatever breaks while it begins, at any point: stop() takes away all there
 // Mostly waiting, so side by side.
 describe('a demo', { concurrency: 3 }, () => {
   test('the whole demo: title, hello, run and result with a made-up person, nobody can find it, one line says how it went, and then the photos', { timeout: 60_000 }, async t => {
-    const tv = await house(t)
+    const tv = await house(t, { isHidden: true })
     const reply = await tv.open()
     assert.equal(existsSync(join(tv.stateDir, 'tv-stage.once')), false) // Once.
     assert.equal(reply.quiet, true)
@@ -185,8 +189,8 @@ describe('a demo', { concurrency: 3 }, () => {
   })
 
   test('whatever anybody wants of the games ends it at once: a key or an arrow on the TV, or the family\'s page', { timeout: 60_000 }, async t => {
-    for (const ask of ['key', 'page', 'move']) {
-      const tv = await house(t), { stream } = await tv.open(), heard = await tv.listen(stream)
+    for (const [ask, isHidden] of [['key', true], ['page', true], ['move', true], ['key', false]]) {
+      const tv = await house(t, { isHidden }), { stream } = await tv.open(), heard = await tv.listen(stream)
       await until(() => heard.view?.panel?.step === 'ready', 'the title')
       if (ask === 'page') assert.equal(await familySets(tv, LENGTH), 200)
       const reply = await tv.sign({ key: 'Pause lantern', page: 'pulse', move: 'move' }[ask])
@@ -196,7 +200,8 @@ describe('a demo', { concurrency: 3 }, () => {
       assert.equal(tv.games.hub.getRoom().getState().status, 'lobby')
       const games = await tv.listen(reply.data.stream)
       await until(() => games.view?.status === 'lobby', 'the games')
-      assert.equal(JSON.stringify(games.view).includes('lantern'), false)
+      assert.equal(games.view.panel, undefined)
+      assert.equal(JSON.stringify(games.view).includes('lantern'), !isHidden) // On the shelf it's one of the games there, and nothing more.
       assert.equal(tv.says(/^tvFinishSent/), undefined)
       assert.ok(tv.says(/^gamesDemo:lantern:left:/))
       await until(() => tv.chromes.every(chrome => chrome.isGone), 'its Chrome to end')
@@ -231,7 +236,7 @@ describe('a demo', { concurrency: 3 }, () => {
   })
 
   test('the title of a hidden game is for the signed-in TV alone', async t => {
-    const tv = await house(t), title = async () => (await call(tv.games.screenOrigin, '/games/lantern/look/title.jpg', { method: 'GET' })).status
+    const tv = await house(t, { isHidden: true }), title = async () => (await call(tv.games.screenOrigin, '/games/lantern/look/title.jpg', { method: 'GET' })).status
     assert.equal(await title(), 404) // Its page is there, and nobody has signed in.
     assert.equal((await call(tv.games.screenOrigin, '/games/lantern/screen.js', { method: 'GET' })).status, 200) // The page needs this one to begin.
     assert.equal((await tv.sign('focus')).status, 200)
