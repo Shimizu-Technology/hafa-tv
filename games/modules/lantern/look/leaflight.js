@@ -13,11 +13,12 @@ export class LeafLight {
     for (let i = 0; i < shafts.length * 4; i++) { foot.set(all.subarray(i * 6, i * 6 + 3), i * 3); look.set(all.subarray(i * 6 + 3, i * 6 + 6), i * 3) }
     g.setAttribute('aFoot', new BufferAttribute(foot, 3)); g.setAttribute('aLook', new BufferAttribute(look, 3))
     this.on = { value: 0 }
-    this.shafts = new Mesh(g, new ShaderMaterial({ transparent: true, depthWrite: false, side: DoubleSide, blending: AdditiveBlending, uniforms: { uTime: light.uTime, uOn: this.on, uWay: { value: aim(42, 62) } },
-      vertexShader: /* glsl */`attribute vec3 aFoot, aLook; uniform vec3 uWay; uniform float uTime, uOn; varying vec2 vUv; varying float vA;
+    this.shafts = new Mesh(g, new ShaderMaterial({ transparent: true, depthWrite: false, side: DoubleSide, blending: AdditiveBlending, uniforms: { uTime: light.uTime, uOn: this.on, uBend: light.uBend, uWay: { value: aim(42, 62) } },
+      vertexShader: /* glsl */`attribute vec3 aFoot, aLook; uniform vec3 uWay; uniform vec4 uBend; uniform float uTime, uOn; varying vec2 vUv; varying float vA;
         void main() { vec3 a = aFoot - uWay * 2.6, p = a + uWay * position.y * 13.5, eye = cameraPosition - p; vec3 side = normalize( cross( uWay, eye ) );
           p += side * position.x * aLook.x * ( 1.15 - 0.35 * position.y ); vUv = position.xy; float far = length( aFoot.xz - cameraPosition.xz );
-          vA = uOn * aLook.y * ( 0.75 + 0.25 * sin( uTime * 0.5 + aLook.z * 20.0 ) ) * smoothstep( 3.0, 9.0, far ) * smoothstep( 85.0, 45.0, far ); gl_Position = projectionMatrix * viewMatrix * vec4( p, 1.0 ); }`,
+          vA = uOn * aLook.y * ( 0.75 + 0.25 * sin( uTime * 0.5 + aLook.z * 20.0 ) ) * smoothstep( 3.0, 9.0, far ) * smoothstep( 85.0, 45.0, far );
+          float along = -aFoot.z - uBend.w; vA *= mix( 1.0, smoothstep( 1.6, 4.2, abs( aFoot.x - ( uBend.x + uBend.y * along + uBend.z * along * along ) ) ), 0.85 * smoothstep( 60.0, 40.0, far ) ); // Over the boards it stays clear: that is where one has to read what comes. gl_Position = projectionMatrix * viewMatrix * vec4( p, 1.0 ); }`,
       fragmentShader: /* glsl */`varying vec2 vUv; varying float vA; uniform float uTime; void main() { float w = max( 1.0 - abs( vUv.x ), 0.0 ), lines = 0.72 + 0.28 * sin( vUv.x * 9.0 + 2.0 * sin( vUv.x * 4.0 ) + uTime * 0.3 );
           gl_FragColor = vec4( vec3( 1.0, 0.66, 0.20 ) * vA * lines * smoothstep( 0.0, 0.55, w ) * smoothstep( 0.0, 0.25, vUv.y ) * smoothstep( 1.0, 0.35, vUv.y ) * 0.55, 1.0 ); }` }))
     const random = randomFrom(17), [f, seeds] = quads(FLIES, () => [random(), random(), random()], 3)

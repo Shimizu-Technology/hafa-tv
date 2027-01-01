@@ -15,12 +15,15 @@ function rail(seed) {
   const m = new Hazard(), random = randomFrom(seed), half = W / 2 - 0.02
   const bands = (p, n, u, v) => (Math.floor((p[0] + half) / (W / 5)) % 2 ? PALE : WARN).map(one => one * mix(0.80, 1.08, clamp(n[1] * 0.5 + 0.5)))
   m.push(0, 0.455, 0, 0, 0, random.between(-0.012, 0.012))
-  for (let i = 0; i < 5; i++) { const a = -half + i * half * 2 / 5, b = a + half * 2 / 5, tone = i % 2 ? PALE : WARN; m.add(rod([[a, 0, 0], [b, 0, 0]], (t, k) => 0.136 + 0.006 * Math.sin(k * 3 + i), 14, 2), (p, n) => tone.map(one => one * mix(0.72, 1.12, clamp(n[1] * 0.5 + 0.5)))) }
-  for (const x of [-half, half]) m.add(rod([[x - 0.03 * Math.sign(x), 0, 0], [x, 0, 0]], 0.144, 14, 1), C.honey3)
-  for (const x of [-half + 0.30, half - 0.30]) m.add(rod([[x - 0.055, 0, 0], [x + 0.055, 0, 0]], t => 0.158 + 0.010 * Math.sin(t * 19), 12, 6), C.rope)
+  for (let i = 0; i < 5; i++) { const a = -half + i * half * 2 / 5, b = a + half * 2 / 5, tone = i % 2 ? PALE : WARN; m.add(rod([[a, 0, 0], [b, 0, 0]], (t, k) => 0.158 + 0.006 * Math.sin(k * 3 + i), 14, 2), (p, n) => tone.map(one => one * mix(0.72, 1.12, clamp(n[1] * 0.5 + 0.5)))) }
+  for (const x of [-half, half]) m.add(rod([[x - 0.03 * Math.sign(x), 0, 0], [x, 0, 0]], 0.166, 14, 1), C.honey3)
+  for (const x of [-half + 0.30, half - 0.30]) m.add(rod([[x - 0.055, 0, 0], [x + 0.055, 0, 0]], t => 0.180 + 0.010 * Math.sin(t * 19), 12, 6), C.rope)
   m.pop()
   for (const x of [-half + 0.30, half - 0.30]) for (const s of [-1, 1]) m.add(box(0.135, 0.68, 0.10, { bevel: 0.02 }), DARK.map(one => one * 0.9), { at: [x + s * 0.055, 0.285, s * 0.02], turn: [s * 0.66, 0, 0], grain: 2 })
-  m.add(rod([[-half + 0.3, 0.16, 0], [half - 0.3, 0.16, 0]], 0.055, 7, 2), DARK.map(one => one * 0.9))
+  // A short post at each end: from far off it is a bracket lying on its back, and the way over it is between the posts.
+  for (const s of [-1, 1]) { m.add(box(0.13, 0.94, 0.15, { bevel: 0.03 }), DARK.map(one => one * 0.8), { at: [s * (half - 0.03), 0.47, 0], grain: 5, glow: 0 }); m.add(box(0.17, 0.20, 0.19, { bevel: 0.04 }), PALE, { at: [s * (half - 0.03), 0.90, 0] }) }
+  // A dark board below it: in bright haze the dark shows, in the dusk the stripes do.
+  m.add(box(half * 2 - 0.06, 0.20, 0.07, { bevel: 0.02 }), DARK.map(one => one * 0.75), { at: [0, 0.165, 0], grain: 3, glow: 0 })
   void bands
   return m.pour()
 }
@@ -174,6 +177,9 @@ function star() {
   return m.pour()
 }
 
+// Far off a thing in the way is a few pixels high: there its light stripes get brighter and its dark wood darker than any haze or lamp around it.
+const FAR = `float off3 = smoothstep( 9.0, 26.0, distance( cameraPosition, vSpot ) ), pale = smoothstep( 0.35, 0.75, min( flat3.r, flat3.g ) ), deep3 = smoothstep( 0.16, 0.05, max( flat3.r, flat3.g ) );
+  glowing += off3 * ( flat3 * 0.20 + vec3( 1.0, 0.90, 0.74 ) * pale * 0.42 ); flat3 *= 1.0 - 0.75 * off3 * deep3;`
 const turnAt = new Vector3(), smoothly = t => { const k = clamp(t); return k * k * (3 - 2 * k) }
 const GLOW = {
   vertexShader: 'varying vec2 vUv; void main(){ vUv = uv * 2.0 - 1.0; vec4 c = modelViewMatrix * vec4( 0.0, 0.0, 0.0, 1.0 ); float s = length( modelMatrix[ 0 ].xyz ); c.xy += position.xy * s; c.z += 0.2; gl_Position = projectionMatrix * c; }',
@@ -184,8 +190,8 @@ export class Things {
   constructor(material) {
     this.group = new Group()
     this.shapes = { rail: [1, 2, 3].map(rail), boom: [1, 2].map(boom), wall: [3, 4, 5, 2].map(pile), barrel: [barrel()], star: star(), post: mastPost(), gallows: gallows() }; this.parts = pieces()
-    this.material = paint({ map: material.map, fx: true, rim: 0.9, clear: 0.72, emit: 0.10, fill: 0.9, key: 'hazard' }) // Stands clear of the haze, so that it is seen from far off.
-    this.fading = paint({ map: material.map, fx: true, rim: 0.9, clear: 0.72, emit: 0.10, fill: 0.9, lens: 'ahead', key: 'fading' }) // The same, for the moment when it passes the eye.
+    this.material = paint({ map: material.map, fx: true, rim: 0.9, clear: 0.90, emit: 0.10, fill: 0.9, body: FAR, key: 'hazard' }) // Stands clear of the haze, so that it is seen from far off.
+    this.fading = paint({ map: material.map, fx: true, rim: 0.9, clear: 0.90, emit: 0.10, fill: 0.9, body: FAR, lens: 'ahead', key: 'fading' }) // The same, for the moment when it passes the eye.
     this.starPaint = paint({ fx: true, emit: 0.75, gloss: 0.3, key: 'star' })
     this.halo = new PlaneGeometry(1, 1)
     this.haloPaint = new ShaderMaterial({ ...GLOW, transparent: true, depthWrite: false, blending: AdditiveBlending, uniforms: { uTint: { value: new Color('#ffd98a') }, uBright: { value: 0.50 } } })
@@ -270,6 +276,7 @@ export class Things {
       const star = this.take('stars', () => { const g = new Group(), body = new Mesh(this.shapes.star, this.starPaint), halo = new Mesh(this.halo, this.haloPaint); body.castShadow = true; halo.scale.setScalar(1.75); halo.renderOrder = 4; g.add(body, halo); g.userData.body = body; return g })
       star.position.set(origin.x + x, origin.y + y + (here === 'rail' ? 0.34 : here === 'boom' ? 0.10 : 0.45) + 0.06 * Math.sin(time * 3.2 + seed), origin.z - z + 0.5)
       if (fly) star.position.lerp(lamp, fly)
+      star.children[1].scale.setScalar(mix(1.75, 0.75, clamp((z - 9) / 12))) // Far off its glow must not hide what it floats over.
       star.scale.setScalar((flight ? 0.72 : 1) * (1 - fly * 0.75))
       star.userData.body.rotation.set(0, (time * 2.6 + seed) * 1, 0.10 * Math.sin(time * 2) + fly * 4); star.userData.body.scale.setScalar(1.12)
     } else for (let i = 0; i < 3; i++) {

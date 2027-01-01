@@ -126,7 +126,8 @@ export function create(host, options = {}) {
     const bright = mood === 'lost' ? 0.06 + ember * (1 + 0.12 * Math.sin(clock * 9)) : 0.8 + 0.35 * view.lightMood + 0.9 * Math.max(0, 1 - (clock - (runner.flash ?? -9)) / 1.2) + (view.hud.armed ? 0.25 : 0)
     const fresh = pip.mood === null
     weather.step(seat, here, clock); wave.step(seat, view.wave, dt); setMood(here)
-    pip.blow = mood.storm
+    const storm = light.uSky.value.z // How much of the storm's light there is.
+    pip.blow = storm
     pip.lantern.group.visible = mood !== 'delivered'
     // Delivered: with the first jump for joy Pip comes to the middle of the way, where the tower stands behind.
     const stands = runner.stands = mood === 'delivered' ? pose.x * (1 - 0.9 * smooth(0.1, 0.8, (frame.at - frame.endAt) / 1000)) : pose.x
@@ -150,10 +151,10 @@ export function create(host, options = {}) {
     }
     if (pose.dip > 0.15 && mood === 'run' && bits.random() < dt * 46) bits.puff(runner.origin.x + pose.x + bits.random.between(-0.25, 0.25), runner.origin.y + pose.deck, runner.origin.z + 0.25, 1, { push: 0.7, size: 0.10, up: 1.1, tint: [1.0, 0.78, 0.55] })
     const struck = wave.state[seat], beat = struck.wash > 0.55 ? struck.wash > 1.5 ? 2 : 1 : 0
-    if ((beat > (runner.beat ?? 0) || struck.burst) && !options.steady) { runner.drops = clock; runner.seed = ((runner.seed ?? 0) + 1) % 7 }
+    if ((beat > (runner.beat ?? 0) || struck.burst) && storm > 0.5 && !options.steady) { runner.drops = clock; runner.seed = ((runner.seed ?? 0) + 1) % 7 }
     runner.beat = beat
     const wash = struck.wash, inSea = mood === 'run' && pose.hop < 0.1 && pose.x > struck.edge && wash > 0.2
-    if (inSea && bits.random() < dt * 40) bits.add({ kind: KIND.spray, p: [runner.origin.x + pose.x + bits.random.between(-0.3, 0.3), runner.origin.y + 0.08, runner.origin.z + 0.1], v: [bits.random.between(-2, 2), bits.random.between(1.5, 3.6), bits.random.between(-3, 1)], fall: 9, life: 0.5, size: bits.random.between(0.05, 0.13), drag: 0.5, tint: [0.72, 0.90, 0.88] })
+    if (inSea && bits.random() < dt * 40) bits.add({ kind: KIND.spray, p: [runner.origin.x + pose.x + bits.random.between(-0.3, 0.3), runner.origin.y + 0.08, runner.origin.z + 0.1], v: [bits.random.between(-2, 2), bits.random.between(1.5, 3.6), bits.random.between(-3, 1)], fall: 9, life: 0.5, size: bits.random.between(0.07, 0.19), drag: 0.5, tint: [0.72, 0.90, 0.88] })
     const age = clock - (runner.flash ?? -9), halo = light.uWave.value[seat], on = age < 1.1
     runner.glow = on ? (1 - age / 1.1) ** 1.3 * 0.85 : 0
     if (on) halo.set(runner.origin.x + pose.x, runner.origin.y + 1, runner.origin.z, 0.4 + age * 26)
@@ -232,7 +233,7 @@ export function create(host, options = {}) {
     last.uDim.value = view.dim; last.uGrey.value = options.grey ?? 0
     const flash = Math.max(0, 1 - (clock - (runner.flash ?? -9)) / 0.35) ** 2
     last.uFlash.value.setRGB(0.07 * flash, 0.035 * flash, 0.01 * flash)
-    const drops = frame.views.map((each, i) => clock - (runners[seatOf(each, i)].drops ?? -9)).map(age => clamp(1 - (age - 0.12) / 1.9) * (age > 0.12 ? 1 : 0)); last.uLens.value.set(drops[0], drops[1] ?? 0, people, runner.seed ?? 0)
+    const drops = frame.views.map((each, i) => clock - (runners[seatOf(each, i)].drops ?? -9)).map(age => clamp(1 - (age - 0.12) / 1.9) * (age > 0.12 ? 1 : 0)); last.uLens.value.set(drops[0] * smooth(0.3, 0.8, mood.storm), (drops[1] ?? 0) * smooth(0.3, 0.8, mood.storm), people, runner.seed ?? 0)
     picture.finish(people === 1 && sunAt.z < 1 && Math.abs(sunAt.x) < 1.6 ? { x: sunAt.x * 0.5 + 0.5, y: sunAt.y * 0.5 + 0.5 } : null)
   }
 
