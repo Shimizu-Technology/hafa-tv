@@ -8,7 +8,7 @@ import { newCamera, openCamera, playBodyRound, PEOPLE } from '../../test-body.mj
 import { loadModule, MODULES_DIR } from '../../modules.mjs'
 import { begin, cueMotion, isDone, play, result, show } from './run.mjs'
 import { checkCourses, course, distanceAt, randomFor, verifyCourse } from './course.mjs'
-import { advance, start, step, tv, world as bodyWorld } from './rules.mjs'
+import { advance, phone, start, step, tv, world as bodyWorld } from './rules.mjs'
 import { pilot, PROFILES } from './bot.test.mjs'
 import { race } from './replay.test.mjs'
 import world from './world.js'
@@ -66,6 +66,20 @@ test('the distance marker outlives the score history', () => {
   assert.equal(after.results.length, 8)
   assert.equal(tv(after, { seats: [] }).eveningBest, 11420)
   assert.equal(tv(after, { seats: [] }).bestDistance, 907)
+})
+
+test('the phone and the TV say why a runner with every lantern did not light the tower', () => {
+  const { state } = start({ options: { pace: 'easy', course: 'fixed' }, random: () => 0, seats: [], now: 0 })
+  const lineOf = (...runners) => {
+    const { state: rest } = advance({ ...state, step: 'play' }, { now: 0, seats: [], outcome: { result: { score: 0, runners: runners.map(one => ({ score: 0, distance: 0, ...one })) } } })
+    const lines = [tv(rest, { seats: [] }).line, phone(rest, { seats: [], player: { id: 'p1' }, now: 0 }).line]
+    assert.equal(lines[0], lines[1])
+    return lines[0]
+  }
+  assert.equal(lineOf({ almost: true }), 'So close! Step, jump and duck to light the tower.')
+  assert.equal(lineOf({ almost: false }, { almost: true }), 'So close! Step, jump and duck to light the tower.')
+  assert.equal(lineOf({ almost: true }, { delivered: true }), 'Lantern delivered!')
+  assert.equal(lineOf({ almost: false }), 'Lantern out!')
 })
 
 test('a wrist dropout in a held flare cannot arm the server retry', () => {
