@@ -78,7 +78,7 @@ test('a file that is broken, or can’t be written, says so without a name, and 
     writeFileSync(join(dir, 'people.json'), text)
     assert.deepEqual(open().list(), [], text)
   }
-  rmSync(join(dir, 'people.json'))
+  assert.deepEqual(new Set(reports.splice(0)), new Set(['gamesPeopleFileKept']))
   const people = open()
   people.add({ name: NAMES[0] })
   chmodSync(dir, 0o500)
@@ -87,6 +87,30 @@ test('a file that is broken, or can’t be written, says so without a name, and 
   chmodSync(dir, 0o700)
   assert.deepEqual(new Set(reports), new Set(['gamesPeopleFileFailed']))
   assert.ok(!readFileSync(join(dir, 'people.json'), 'utf8').includes(NAMES[1]))
+})
+
+test('a list from a newer version is never written over: it stays beside, whole, and without a place for it nothing is written', t => {
+  const dir = folder(t)
+  const reports = []
+  const open = () => createPeople({ file: createPeopleFile(dir, (...given) => reports.push(...given)), now: () => 1 })
+  const beside = n => join(dir, `people.kept-${n}.json`)
+  const newer = NAMES.map(name => JSON.stringify({ v: 2, people: [{ ...written[0], name, pronouns: 'they' }], tonight: { at: 0, in: [] }, last: [] }))
+  for (const [i, text] of newer.entries()) {
+    writeFileSync(join(dir, 'people.json'), text)
+    const people = open()
+    assert.deepEqual(people.list(), [])
+    people.sat(['g0'], true)
+    assert.equal(people.add({ name: 'Nalu' }).ok, true)
+    for (let n = 0; n <= i; n++) assert.equal(readFileSync(beside(n + 1), 'utf8'), newer[n])
+    assert.deepEqual(open().list().map(({ name }) => name), ['Nalu'])
+  }
+  for (let n = 1; n <= 9; n++) writeFileSync(beside(n), newer[0])
+  writeFileSync(join(dir, 'people.json'), newer[1])
+  const people = open()
+  people.sat(['g0'], true)
+  assert.equal(people.add({ name: 'Nalu' }).code, 'not-saved')
+  assert.equal(readFileSync(join(dir, 'people.json'), 'utf8'), newer[1])
+  assert.deepEqual(reports, ['gamesPeopleFileKept', 'gamesPeopleFileKept', 'gamesPeopleFileKept', 'gamesPeopleFileFailed'])
 })
 
 // A real hub with a room, and phones on made-up streams.
@@ -170,6 +194,14 @@ test('from a phone only the one that chooses and runs games changes the list; th
   assert.equal(t.state().players[0].name, 'Xan')
   assert.equal(edit('mom', again, 'remove', { person: 'h2' }).ok, true)
   assert.deepEqual([t.state().players.length, t.state().remotes.length], [0, 2], 'their phone is nobody’s')
+})
+
+test('somebody leaves with their phone: they aren’t in tonight any more, also in the next room', () => {
+  const t = house()
+  t.comes('dad', { person: 'h1' })
+  assert.deepEqual(t.people.tonight(), ['h1'])
+  assert.equal(t.hub.playerCommand(hashToken('dad'), t.connect('dad'), { type: 'leave' }).ok, true)
+  assert.deepEqual([t.state().players.length, t.people.tonight()], [0, []])
 })
 
 test('with the games closed the family page says who’s in, and the next room has them', () => {

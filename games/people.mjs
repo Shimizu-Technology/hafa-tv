@@ -8,7 +8,7 @@
 // After EVENING_MS without a change nobody is in any more: whoever played last is then offered first, and not put in.
 // A guest is a place as well, `g0` to `g7`, and nothing else is kept of them.
 
-import { chmodSync, constants, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, constants, linkSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
 import { DEFAULT_AVATARS, validateName } from './packs.mjs'
 
@@ -32,12 +32,29 @@ function personFrom({ person, name, avatar, colorSlot, little } = {}) {
   return isRight ? Object.freeze({ person, name: given.name, avatar, colorSlot, little }) : null
 }
 
+const MOST_KEPT = 9
 const EMPTY = { people: [], tonight: { at: 0, in: [] }, last: [] }
 
 // Without a folder they last as long as the server does.
 export function createPeopleFile(dir, report = () => {}) {
   if (typeof dir !== 'string' || !isAbsolute(dir)) return { read: () => EMPTY, write: () => true }
   const path = join(dir, FILE)
+  let isLocked = false
+  // What can't be read may be from a newer version, and is the only list this house has. It stays beside under another
+  // name, which nothing here ever writes to. Without a place for it nothing is written at all.
+  function keepBeside() {
+    for (let n = 1; n <= MOST_KEPT; n++) {
+      try {
+        linkSync(path, join(dir, `people.kept-${n}.json`)) // Never over one that's there.
+        rmSync(path)
+        return report('gamesPeopleFileKept')
+      } catch (error) {
+        if (error?.code !== 'EEXIST') break
+      }
+    }
+    isLocked = true
+    report('gamesPeopleFileFailed')
+  }
   return {
     read() {
       try {
@@ -49,11 +66,12 @@ export function createPeopleFile(dir, report = () => {}) {
         if (!isRight) throw new Error('not people')
         return { people: read, tonight: { at: tonight.at, in: tonight.in }, last }
       } catch (error) {
-        if (error?.code !== 'ENOENT') report('gamesPeopleFileFailed')
+        if (error?.code !== 'ENOENT') keepBeside()
         return EMPTY
       }
     },
     write(all) {
+      if (isLocked) return false
       const next = `${path}.new`
       try {
         writeFileSync(next, JSON.stringify({ v: 1, ...all }), { mode: 0o600 })
