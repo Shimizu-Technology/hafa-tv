@@ -12,6 +12,7 @@ const tvJob = 'com.shimizu.hafa-tv-home'
 const controlJob = 'com.shimizu.hafa-control'
 export const gamesJob = 'com.shimizu.hafa-games'
 export const farJob = 'com.shimizu.hafa-games-far'
+export const radioJob = 'com.shimizu.hafa-games-radio'
 export const gamesGid = 371
 export const gamesControlGid = 372
 export const farGid = 374
@@ -59,6 +60,11 @@ export class GamesMac extends FakeMac {
     this.farKey = this.path('private/var/db/hafa-far/key')
     this.farLog = this.path('private/var/log/hafa-far.log')
     this.farPlist = this.path(`Library/LaunchDaemons/${farJob}.plist`)
+    this.radioCode = this.path('usr/local/lib/hafa-games-radio')
+    this.radioLog = this.path('private/var/log/hafa-games-radio.log')
+    this.radioPlist = this.path(`Library/LaunchDaemons/${radioJob}.plist`)
+    this.radioNote = join(this.gamesInstall, 'radio-off')
+    this.radio = 'on' // awdl0. With `stuckRadio` it stays as it is, and with `ethernet` the games aren't on the Wi-Fi.
     mkdirSync(this.path('private/var/run'), { mode: 0o755 })
     this.firewall = { on: false, rules: '', held: [] } // With `leaks`, a rule that's in holds nobody.
 
@@ -81,6 +87,7 @@ export class GamesMac extends FakeMac {
     this.write('fakes/plutil-input', '#!/bin/bash\ntext=$(cat)\n[ "$(grep -c "<dict>" <<< "$text")" = "$(grep -c "</dict>" <<< "$text")" ]\n', 0o755)
     this.jobs[gamesJob] = { loaded: false }
     this.jobs[farJob] = { loaded: false }
+    this.jobs[radioJob] = { loaded: false }
     mkdirSync(this.gamesInstall, { mode: 0o700 })
     this.configure()
     this.sweep()
@@ -254,15 +261,25 @@ export class GamesMac extends FakeMac {
     return {}
   }
 
+  ifconfig([name, ...more]) {
+    if (name === '-v') return { text: `${more[0]}: flags=8863<UP,BROADCAST> mtu 1500\n\tstatus: active\n\ttype: ${this.ethernet ? 'Ethernet' : 'Wi-Fi'}\n` }
+    if (name !== 'awdl0' || more.length > 1 || (more.length && !['up', 'down'].includes(more[0]))) this.problems.push(`ifconfig ${name} ${more.join(' ')}`)
+    if (this.radio === null) return { code: 1, stream: 'err', text: 'ifconfig: interface awdl0 does not exist\n' }
+    if (!more.length) return { text: `awdl0: flags=8863<${this.radio === 'on' ? 'UP,' : ''}BROADCAST,RUNNING> mtu 1500\n` }
+    if (!this.stuckRadio) this.radio = more[0] === 'up' ? 'on' : 'off'
+    return {}
+  }
+
   ipconfig() { return this.offline ? { code: 1 } : { text: address + '\n' } }
 
   // ---- launchd, processes and ports
 
   launchctl(args) {
     const label = args[0] === 'bootstrap' ? args.at(-1).split('/').at(-1).replace('.plist', '') : args[1].replace('system/', '')
-    if (![gamesJob, farJob].includes(label)) this.problems.push(`The installer ran launchctl ${args.join(' ')}`)
+    if (![gamesJob, farJob, radioJob].includes(label)) this.problems.push(`The installer ran launchctl ${args.join(' ')}`)
     const reply = super.launchctl(args)
     if (label === gamesJob && args[0] === 'print' && this.jobs[label]?.running) reply.text = '\tactive count = 1\n\tpid = 904\n\tstate = running\n'
+    if (label === radioJob && args[0] === 'print' && this.jobs[label]?.running) reply.text = '\tstate = running\n'
     return reply
   }
 
@@ -271,6 +288,10 @@ export class GamesMac extends FakeMac {
     else if (label === farJob) {
       const plist = readFileSync(this.farPlist, 'utf8')
       this.jobs[label] = { loaded: true, env: Object.fromEntries([...plist.matchAll(/<key>(\w+)<\/key><string>([^<]*)<\/string>/g)].map(match => match.slice(1))) }
+    }
+    else if (label === radioJob) { // quiet-radio.test.mjs has the program itself.
+      const plist = readFileSync(this.radioPlist, 'utf8')
+      this.jobs[label] = { loaded: true, running: plist.includes(`<string>${this.radioCode}/quiet-radio.sh</string>`) && existsSync(join(this.radioCode, 'quiet-radio.sh')) }
     }
     else if (label !== gamesJob) super.bootstrap(label)
     else {
@@ -287,7 +308,9 @@ export class GamesMac extends FakeMac {
     }
   }
 
-  stopNow(label) { // With 'lingers', the process outlives its job.
+  stopNow(label) { // With 'killedRadio', its program had no time to turn the radio on.
+    if (label === radioJob && this.jobs[label].running && !this.killedRadio && existsSync(this.radioNote)) { this.radio = 'on'; rmSync(this.radioNote) }
+    // With 'lingers', the process outlives its job.
     if (label === gamesJob && this.jobs[label].running && this.lingers) this.leftover = this.clock + this.lingers
     super.stopNow(label)
   }
@@ -317,7 +340,7 @@ export class GamesMac extends FakeMac {
   }
 
   reboot() {
-    for (const [label, plist] of [[gamesJob, this.plist], [farJob, this.farPlist]]) {
+    for (const [label, plist] of [[gamesJob, this.plist], [farJob, this.farPlist], [radioJob, this.radioPlist]]) {
       this.stopNow(label)
       if (existsSync(plist)) this.bootstrap(label)
     }
@@ -355,20 +378,23 @@ export class GamesMac extends FakeMac {
 
   picture() {
     const { loaded, running, version } = this.jobs[gamesJob]
-    return super.picture() + JSON.stringify({ loaded, running, version, far: this.jobs[farJob].loaded, firewall: this.firewall })
+    return super.picture() + JSON.stringify({ loaded, running, version, far: this.jobs[farJob].loaded, firewall: this.firewall, radioJob: this.jobs[radioJob].loaded, radio: this.radio })
   }
 
   save() {
-    const base = super.save(), { loaded } = this.jobs[gamesJob], isFarOn = this.jobs[farJob].loaded, firewall = { ...this.firewall }
+    const base = super.save(), { loaded } = this.jobs[gamesJob], isFarOn = this.jobs[farJob].loaded, hasRadio = this.jobs[radioJob].loaded, { radio } = this, firewall = { ...this.firewall }
     return {
       remove: base.remove,
       restore: () => {
         this.jobs[gamesJob] = { loaded: false }
         this.jobs[farJob] = { loaded: false }
+        this.jobs[radioJob] = { loaded: false }
+        this.radio = radio
         this.firewall = { ...firewall }
         base.restore()
         if (loaded) this.bootstrap(gamesJob)
         if (isFarOn) this.bootstrap(farJob)
+        if (hasRadio) this.bootstrap(radioJob)
         this.settle()
       }
     }
