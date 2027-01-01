@@ -17,7 +17,7 @@ const { motion, laneOf, waterEdge } = world.HafaLanternWorld
 
 function newRunner(tier, seat) {
   return {
-    tier, seat, joined: false, active: false, retiredAt: null, missingAt: null, gestured: false, health: PIPS, score: 0, streak: 0, bestStreak: 0, sparks: 0, armed: false,
+    tier, seat, joined: false, active: false, retiredAt: null, missingAt: null, moves: [0, 0, 0], health: PIPS, score: 0, streak: 0, bestStreak: 0, sparks: 0, armed: false,
     lane: middle, route: 0, routeAt: -Infinity, joinAt: 0, candidate: middle, candidateAt: -Infinity, changedAt: -Infinity,
     motion: motion.initial(), tucked: false, cue: null, previewJumpAt: -Infinity, armsAt: Infinity, armsUsed: false,
     seenAt: -Infinity, here: false, looks: [], jumps: [], lastJumpAt: -Infinity, jumpCount: 0, slow: false, gaps: [],
@@ -53,11 +53,15 @@ function placeLane(side, lane) {
 
 const isHere = (place, at) => Boolean(place?.here && at - place.seenAt <= MAX_AGE_MS + STEP_MS)
 
+function markMove(runner, at) {
+  if (at >= 0 && at <= RUN_MS) runner.moves[Math.min(2, Math.floor(at * 3 / RUN_MS))]++
+}
+
 function jumpAt(runner, seenAt) {
   runner.jumps.push(seenAt)
   runner.lastJumpAt = seenAt
   runner.jumpCount++
-  runner.gestured = true
+  markMove(runner, seenAt)
 }
 
 function look(runner, place, at) {
@@ -80,26 +84,30 @@ function look(runner, place, at) {
   const moved = runner.looks.some(sample => sample.lane === runner.lane && sample.candidate === runner.lane &&
     seenAt - sample.at <= STEP_HISTORY_MS && Math.abs(side - sample.side) >= REAL_STEP)
   let requested = placeLane(side, runner.lane)
-  if (!place.thumb && moved && Math.abs(side) < SIDE_IN) {
-    requested = runner.lane === middle && Math.abs(side) >= SIDE_OUT ? (side < 0 ? left : right) : middle
+  // A small step across a biased stance can cross the middle without crossing 28.
+  // Returning to middle uses the lower threshold in placeLane.
+  if (!place.thumb && runner.lane === middle && moved && Math.abs(side) >= 25 && Math.abs(side) < SIDE_IN) {
+    requested = side < 0 ? left : right
   }
   const next = runner.route > 0 ? runner.route - 1
     : runner.route < 0 && requested === -runner.route - 1 ? middle : requested
   if (next !== runner.candidate) Object.assign(runner, { candidate: next, candidateAt: seenAt })
   if (next !== runner.lane) {
-    const settle = previous?.candidate === next && seenAt - previous.at <= LOOK_GAP_MS
+    const settle = previous?.requested === next && seenAt - previous.at <= MAX_AGE_MS + STEP_MS
     const placed = next === middle
       ? Math.abs(side) <= SIDE_OUT && Math.abs(previous?.side ?? Infinity) <= SIDE_OUT
       : Math.abs(side) >= 35 && Math.abs(previous?.side ?? 0) >= 35
-    if (place.thumb || settle && (moved || placed || runner.route !== 0)) {
-      if (place.thumb || moved && runner.route === 0) runner.gestured = true
+    const steadyTravel = runner.looks.some(sample => sample.lane === runner.lane &&
+      sample.candidate === runner.lane && Math.abs(side - sample.side) >= REAL_STEP)
+    if (place.thumb || settle && (steadyTravel || placed || runner.route !== 0)) {
+      if (place.thumb || runner.route === 0) markMove(runner, seenAt)
       Object.assign(runner, { lane: next, changedAt: runner.candidateAt })
     }
   }
 
   const gentle = runner.tier === 'easy'
   const tucked = place.crouch >= (gentle ? runner.tucked ? 34 : 47 : runner.tucked ? CROUCH_UP : CROUCH_DOWN)
-  if (tucked) runner.gestured = true
+  if (tucked && !runner.tucked) markMove(runner, seenAt)
   runner.tucked = tucked
 
   const up = Math.min(place.left, place.right)
@@ -116,7 +124,9 @@ function look(runner, place, at) {
     }
   }
 
-  runner.looks.push({ at: seenAt, lane: runner.lane, candidate: next, side, tucked })
+  // Evidence can show a sidestep in progress while the avatar still holds its lane.
+  const candidate = runner.route === 0 && next === runner.lane ? placeLane(side, middle) : next
+  runner.looks.push({ at: seenAt, lane: runner.lane, candidate, requested: next, side, tucked })
   runner.looks = runner.looks.filter(sample => sample.at >= at - LOOK_MEMORY_MS)
   runner.jumps = runner.jumps.filter(time => time >= at - LOOK_MEMORY_MS)
 }
@@ -399,6 +409,10 @@ function updatePresence(round, places, at, wallAt) {
   }
   round.started ||= round.runners.some(runner => runner.joined)
   if (!seen) return
+  // A shared camera wait does not consume either runner's solo absence allowance.
+  if (wallAt - round.visibleAt >= SOLO_WAIT_MS) {
+    for (const runner of round.runners) if (runner.active && runner.missingAt !== null) runner.missingAt = wallAt
+  }
   round.visibleAt = wallAt
   for (const runner of round.runners) {
     if (runner.active && runner.endedAt === null && runner.missingAt !== null && wallAt - runner.missingAt >= SEAT_WAIT_MS) {
@@ -458,7 +472,8 @@ export function result(round) {
     const gates = runner.rows.filter(row => row.wave ? row.wave !== 2 || row.tier !== 'easy' : row.lanes.some(Boolean))
     const passed = gates.filter(row => row.passed && (row.status === clear || row.status === mercy)).length
     const endedAt = runner.endedAt ?? runner.retiredAt ?? round.at
-    const delivered = runner.endedAt === null && runner.retiredAt === null && round.at >= RUN_MS && runner.gestured &&
+    const delivered = runner.endedAt === null && runner.retiredAt === null && round.at >= RUN_MS &&
+      (round.pace === 'easy' ? runner.moves.every(Boolean) && runner.moves.reduce((sum, count) => sum + count, 0) >= 4 : runner.moves.some(Boolean)) &&
       passed * 2 >= gates.length &&
       (runner.missingAt === null || round.presenceAt - runner.missingAt <= CAMERA_BLINK_MS)
     return {
