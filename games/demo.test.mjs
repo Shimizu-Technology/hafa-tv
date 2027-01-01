@@ -271,7 +271,8 @@ test('a video that takes its time still has its demo, with the whole run of 60 s
   t.mock.timers.enable({ apis: ['setInterval', 'setTimeout'] })
   for (const isShown of [true, false]) {
     let time = 0, ended = null
-    const steps = new Map(), run = createDemo({ plan: stagePlan('[{"show":"lantern","seconds":60}]').demo, module, content, now: () => time, random: () => 0.5, report() {}, over: word => { ended = [word, time] }, showOptions: { launch } })
+    const lines = []
+    const steps = new Map(), run = createDemo({ plan: stagePlan('[{"show":"lantern","seconds":60}]').demo, module, content, now: () => time, random: () => 0.5, report: line => lines.push(line), over: word => { ended = [word, time] }, showOptions: { launch } })
     try {
       run.start()
       const room = () => run.hub.getRoom().getState()
@@ -280,7 +281,8 @@ test('a video that takes its time still has its demo, with the whole run of 60 s
         t.mock.timers.tick(5)
         const { step } = room().game?.state ?? {}
         if (!steps.has(step)) steps.set(step, time)
-        if (isShown && time === 19_500) assert.equal(run.show.said({ round: room().stageNumber, word: 'shown' }), true)
+        const word = isShown && { 19_500: 'shown', 40_000: 'still', 43_000: 'shown', 50_000: 'gone', 52_000: 'shown' }[time]
+        if (word) assert.equal(run.show.said({ round: room().stageNumber, word }), true)
         if (time % 500 === 0) await new Promise(resolve => setImmediate(resolve))
       }
       if (!isShown) assert.deepEqual(ended, ['broken', ended[1]])
@@ -288,6 +290,7 @@ test('a video that takes its time still has its demo, with the whole run of 60 s
       if (!isShown) assert.ok(ended[1] >= 20_000 && ended[1] < 20_100, ended[1])
       t.diagnostic(JSON.stringify([ended, ...steps]))
     } finally { await run.stop() }
+    if (isShown) assert.match(lines.find(line => line.startsWith('gamesDemo:lantern:done:')), /:video=19500:told=none:lost=still:lostAt=40000:backAt=43000:score=/) // The first time.
   }
 })
 

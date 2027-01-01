@@ -167,9 +167,9 @@
       if (loop === null && panel && stage !== null && started()) loop = raf(run)
     }
 
-    function take(data) {
+    function take(data, at) {
       if (data.t <= newest.t) return
-      arrived(data, now())
+      arrived(data, at)
       waiting.push(data)
       if (waiting.length > MOST_WAITING) {
         reset()
@@ -218,24 +218,27 @@
         mirror = null // Its picture is a second old at most, and the next one says so itself.
         reset()
       },
-      scene: function scene(data) {
-        if (data && data.r === coming && coming !== stage) held.push(function () { scene(data) })
+      // What's held until the video is at its round has come when it came. Or the first delay of every run would be none.
+      scene: function scene(data, came) {
+        var at = came === undefined ? now() : came
+        if (data && data.r === coming && coming !== stage) held.push(function () { scene(data, at) })
         if (!data || data.r !== stage) return
         if (started()) {
-          take(data)
+          take(data, at)
           return
         }
         newest = data
-        arrivedAt = now()
+        arrivedAt = at
         base = first = arrivedAt - data.t * STEP_MS
         delay = least
         paintedAt = null
         waiting.push(data)
         start()
       },
-      frame: function frame(data) {
-        if (data && data.r === coming && coming !== stage) held.push(function () { frame(data) })
-        if (data && data.r === stage && started()) take(data)
+      frame: function frame(data, came) {
+        var at = came === undefined ? now() : came
+        if (data && data.r === coming && coming !== stage) held.push(function () { frame(data, at) })
+        if (data && data.r === stage && started()) take(data, at)
       },
       intent: function (data) {
         if (!data || data.r !== stage || !panel || !panel.intent) return

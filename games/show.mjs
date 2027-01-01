@@ -33,7 +33,8 @@ const MOST_WAITING_BYTES = 256 * 1024
 const KILL_MS = 1_000 // It's asked to leave first.
 const WARM_MOST_MS = 30_000
 const WARM_VIEW = JSON.stringify({ step: 'ready', people: 1, stageNumber: 0 }) // The title, as every painter has one.
-const NUMBERS = ['pictures', 'fps10', 'gap', 'gapMost', 'late', 'draw', 'draw95', 'drawMost', 'feed', 'feed95', 'feedMost', 'cues', 'cue', 'cueMost', 'behind', 'encode', 'encode95', 'encodeMost', 'filled', 'left', 'full']
+const NUMBERS = ['pictures', 'fps10', 'gap', 'gapMost', 'late', 'draw', 'draw95', 'drawMost', 'feed', 'feed95', 'feedMost', 'cues', 'cue', 'cueMost', 'behind', 'encode', 'encode95', 'encodeMost', 'filled', 'left', 'full',
+  'fullMost', 'refused', 'keyWaits', 'asked', 'keys', 'rate', 'queue95', 'queueMost'] // All about the line to the TV: show-video.js says what each of them is.
 
 const isCount = n => Number.isInteger(n) && n >= 0 && n <= 1_000_000
 
@@ -51,7 +52,11 @@ export function showLine(said) {
 // one to the next. How old they were. How often it ran dry, pictures that were dropped, jumps, catching up. ms between two turns of the page
 // itself. Then what the page can't miss: pictures a second that the TV's player has counted, how often the video really stood, and for how long at most.
 const WORDS = ['shown', 'none', 'still', 'gone']
-export const TV_NUMBERS = ['from', 'pictures', 'fps10', 'gap', 'gap95', 'gapMost', 'delay', 'delay95', 'delayMost', 'dry', 'drops', 'jumps', 'faster', 'turn', 'turn95', 'turnMost', 'played10', 'stops', 'stopMost']
+export const TV_NUMBERS = ['from', 'pictures', 'fps10', 'gap', 'gap95', 'gapMost', 'delay', 'delay95', 'delayMost', 'dry', 'drops', 'jumps', 'faster', 'turn', 'turn95', 'turnMost', 'played10', 'stops', 'stopMost',
+  'asked', 'givenUp', 'missingMost'] // Whole pictures it asked for, pieces it gave up, and the longest wait for one that was missing, in ms.
+// When it lost the video: ms without a new picture, and without a new moment of the game in it. What the player still had to play, in ms. ms since
+// anything came, and a whole piece, and since one has been missing. Whether the player was told to wait. Then as above, since its line began.
+export const TV_LOST = ['picture', 'moment', 'reserve', 'packet', 'whole', 'missing', 'paused', 'asked', 'givenUp']
 // ms from when its page began to ask until it had the offer, the line, the first picture, and the video on the screen.
 const TV_START = ['offer', 'line', 'picture', 'shown']
 const areCounts = (value, names) => Array.isArray(value) && value.length === names.length && value.every(isCount)
@@ -60,7 +65,7 @@ export function tvSaid(said) {
   const [[key, value] = [], more] = Object.entries(one)
   if (!Number.isSafeInteger(round) || more) return null
   const isFine = key === 'delay' ? Number.isInteger(value) && value >= 0 && value <= 400
-    : key === 'still' ? typeof value === 'boolean' : key === 'run' ? areCounts(value, TV_NUMBERS) : key === 'start' ? areCounts(value, TV_START) : key === 'word' && WORDS.includes(value)
+    : key === 'still' ? typeof value === 'boolean' : key === 'run' ? areCounts(value, TV_NUMBERS) : key === 'start' ? areCounts(value, TV_START) : key === 'lost' ? areCounts(value, TV_LOST) : key === 'word' && WORDS.includes(value)
   return isFine ? { round, [key]: value } : null
 }
 
@@ -284,6 +289,12 @@ export function createShow({ modules, height = SHOW_HEIGHTS[0], local = '127.0.0
       if (!said) return false
       if (said.run) {
         report(`gamesShow:${on.game}:tv:run:${said.run.map((n, i) => `${TV_NUMBERS[i]}=${n}`).join(':')}`)
+        return true
+      }
+      if (said.lost) {
+        // Nothing new on the screen for a second, or only ever the same. If it's neither, its line had ended.
+        const [picture, moment] = said.lost, rule = picture >= 1_000 ? 'picture' : moment >= 1_000 ? 'moment' : 'line'
+        report(`gamesShow:${on.game}:tv:lost:rule=${rule}:${said.lost.map((n, i) => `${TV_LOST[i]}=${n}`).join(':')}`)
         return true
       }
       if (said.start) {

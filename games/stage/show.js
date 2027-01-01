@@ -152,7 +152,8 @@
     if (!mine || mine.gaps.length < 60) return
     const gap = share(mine.gaps), cue = share(mine.cues)
     void say({ run: [mine.draws.length, Math.round(10000 * mine.gaps.length / (mine.at - mine.first)), gap[0], gap[2],
-      mine.gaps.filter(ms => ms > LATE_MS).length, ...share(mine.draws), ...share(mine.feeds), mine.cues.length, cue[0], cue[2], mine.behind, ...share(video.stats.encode), video.stats.filled, video.stats.left, video.stats.full] })
+      mine.gaps.filter(ms => ms > LATE_MS).length, ...share(mine.draws), ...share(mine.feeds), mine.cues.length, cue[0], cue[2], mine.behind, ...share(video.stats.encode), video.stats.filled, video.stats.left, video.stats.full,
+      video.stats.fullMost, video.stats.refused, video.stats.keyWaits, video.stats.asked, video.stats.keys, video.stats.rate, ...share(video.stats.queue).slice(1)] })
   }
 
   let feed = null

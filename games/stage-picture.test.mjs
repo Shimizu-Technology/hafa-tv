@@ -29,7 +29,7 @@ async function pretendStage() {
   const canvas = {}, body = { dataset: { painter: 'game/look/painter.js', height: '1080' }, appendChild: node => node }
   const window = {
     HafaLive: { STEP_MS, createPlayer: options => { player = options; return { round() {}, attach: to => { panel = to }, stats: () => ({ behind: 0 }), scene() {}, frame() {} } } },
-    HafaShowVideo: { create: () => ({ picture() {}, answer() {}, begin() {}, stats: { sent: 0, filled: 0, left: 0, encode: [] } }) },
+    HafaShowVideo: { create: () => ({ picture() {}, answer() {}, begin() {}, stats: { sent: 0, filled: 0, left: 0, encode: [], fullMost: 0, refused: 0, keyWaits: 0, asked: 0, keys: 0, rate: 0, queue: [] } }) },
   }
   class EventSource { addEventListener(type, run) { on[type] = run } }
   const text = source('./stage/show.js')

@@ -61,13 +61,13 @@ gamesShow:lantern:end:ms=458
 | From the server to the glass, half / 95 of 100 / longest | `tv:run`, `delay`, `delay95`, `delayMost`. What the screen itself adds isn't in it |
 | Waits, drops, catching up | `tv:run`, `dry`, `drops` and `jumps`, `faster` |
 | Encoding and drawing, half / 95 of 100 | `run`, `encode`, `encode95` and `draw`, `draw95` |
-| Encoder too slow | `run`, `filled` and `left` go up. On a Mac with nothing else to do they should be near 0. `full` is the line to the TV, not the encoder |
+| Encoder too slow | `run`, `filled` and `left` go up. On a Mac with nothing else to do they should be near 0. `full` is the line to the TV, not the encoder: [evidence/p30.6](../p30.6/README.md) |
 | Did it really stutter | `tv:run`, `played10`, `stops` and `stopMost`. See below |
 | Where the time until the video goes | `tv:start` |
 | From a frame until it's drawn | `run`, `feed` |
 | Delay told to the rules | `told`, `toldMost` in the last line |
 | Is the page of the TV itself slow | `tv:run`, `turn95` and `turnMost`. 17 is every turn of the screen |
-| Did the canvas take over, and why | `lost` and `lostAt` in the last line: `still` (the video stood), `gone` (its line ended), `none` (it didn't come evenly in time) |
+| Did the canvas take over, and why | `lost` and `lostAt` in the last line: `still` (the video stood), `gone` (its line ended), `none` (it didn't come evenly in time). `backAt` is when the video was there again, or `never`. `tv:lost` has the reason |
 
 **Stutter, or only a page that doesn't notice?** `pictures`, `fps10` and `gap` are what the TV's page notices. It looks where the video's clock stands, once in each of its own turns. This TV makes 30 turns a second, so it can't notice more than about that, and if its player moves the clock in steps, it notices fewer still. So a low `fps10` alone says nothing. The video is smooth when
 
@@ -129,6 +129,7 @@ Standing still loses with every delay.
 ## Not shown here
 
 - The real TV. That nothing stutters there while the page follows the video, and how it looks when the picture changes, has to be seen on it.
-- After a standstill of a second or more, the video comes back with the next run and not before.
+
+Since p30.6 the video also comes back in the middle of a run, once it has been coming evenly for a second.
 
 The films (`.mp4`) named here are too big for main. They are in the same folder at commit `085e2c9`, on the branch `feature/p30.4c-demo-films`.

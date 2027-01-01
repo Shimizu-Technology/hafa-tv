@@ -34,7 +34,7 @@ const TOKEN = 'de'.repeat(32)
 export function createDemo({ plan, module, content, now, random, report, over, sseHeaders, local, showOptions = {} }) {
   const { show: id, people, pace, height, seconds, kill } = plan
   const began = now(), since = () => Math.round(now() - began)
-  const told = [], seen = { painter: null, video: null, lost: null, lostAt: null }
+  const told = [], seen = { painter: null, video: null, lost: null, lostAt: null, backAt: null }
   const runners = []
   const camera = newCamera({ count: people, age: CAMERA_AGE_MS })
   let behind = 0 // How late the TV says its picture is.
@@ -64,7 +64,7 @@ export function createDemo({ plan, module, content, now, random, report, over, s
     show = { ...mine, said(body) {
       const isHeard = mine.said(body)
       if (isHeard && body.delay !== undefined) told.push(behind = body.delay)
-      if (isHeard && body.word === 'shown') seen.video ??= since()
+      if (isHeard && body.word === 'shown') { seen.video ??= since(); if (seen.lost) seen.backAt ??= since() }
       else if (body?.word && seen.video !== null) { seen.lost ??= body.word; seen.lostAt ??= since() }
       return isHeard
     } }
@@ -137,7 +137,7 @@ export function createDemo({ plan, module, content, now, random, report, over, s
     const score = game()?.results?.at(-1)?.score ?? 0, sorted = told.sort((a, b) => a - b)
     const delay = sorted.length ? `told=${sorted[sorted.length >> 1]}:toldMost=${sorted.at(-1)}` : 'told=none'
     report(`gamesDemo:${id}:${how}:ms=${since()}:people=${people}:height=${height}:painter=${seen.painter ?? 'none'}:video=${seen.video ?? 'none'}:${delay}` +
-      `:lost=${seen.lost ?? 'no'}${seen.lost ? `:lostAt=${seen.lostAt}` : ''}:score=${score}`)
+      `:lost=${seen.lost ?? 'no'}${seen.lost ? `:lostAt=${seen.lostAt}:backAt=${seen.backAt ?? 'never'}` : ''}:score=${score}`)
   }
 
   let stopping = null
