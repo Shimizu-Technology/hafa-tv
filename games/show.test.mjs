@@ -13,6 +13,7 @@ import { configFromEnv, startGames } from './server.mjs'
 import { createShow, showLine, tvSaid } from './show.mjs'
 import { CHROME, launchStageChrome, sweepStageProfiles } from './stage-chrome.mjs'
 import { openCamera, playBodyRound, PEOPLE } from './test-body.mjs'
+import { hide } from './test-hidden.mjs'
 import { playShow } from './test-show.mjs'
 import { startTable } from './table.mjs'
 
@@ -155,21 +156,23 @@ test('warming up ends with the games, and whatever is wrong with it is nothing t
 })
 
 test('the games open on the TV: that warms up once, unless the only game with a painter is hidden, and it ends with them', async t => {
-  for (const showsHidden of [true, false]) {
+  const hidden = hide('lantern')
+  t.after(hidden.remove)
+  for (const [dir, showsHidden, warm] of [[MODULES_DIR, false, 1], [hidden.dir, true, 1], [hidden.dir, false, 0]]) {
     const { chromes, launch } = pretendChrome(), lines = []
-    const house = await startTvServer({ moduleDirs: [MODULES_DIR], config: { stage: '720' }, report: line => lines.push(line), options: { showsHidden, showOptions: { launch } } })
+    const house = await startTvServer({ moduleDirs: [dir], config: { stage: '720' }, report: line => lines.push(line), options: { showsHidden, showOptions: { launch } } })
     t.after(() => house.close())
     assert.equal(chromes.length, 0) // Not when the service starts.
     assert.equal((await house.sign('focus')).status, 200)
     house.matched()
     await until(() => lines.includes('gamesRoomOpened'), 'the games')
-    if (showsHidden) await until(() => chromes[0]?.url, 'the page')
+    if (warm) await until(() => chromes[0]?.url, 'the page')
     await new Promise(resolve => setTimeout(resolve, 50))
-    assert.equal(chromes.length, showsHidden ? 1 : 0)
+    assert.equal(chromes.length, warm)
     await house.sign('End game')
     await until(() => alive(chromes) === 0 && lines.includes('gamesRoomClosed'), 'nothing of it to be left')
     await new Promise(resolve => setTimeout(resolve, 50))
-    assert.equal(chromes.length, showsHidden ? 1 : 0)
+    assert.equal(chromes.length, warm)
   }
 })
 

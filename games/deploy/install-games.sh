@@ -25,6 +25,8 @@ Usage: sudo install-games.sh STEP [--dry-run]
   start      start the game server, or restart it on the installed version
   verify     check accounts and folders, and who can and can't open what
   rollback   go back to the last version that worked, and start it
+  radio      keep the AirDrop and AirPlay radio off while the games are open on the TV
+  radio-off  take that away again, and turn the radio on
 
 --dry-run prints every command that would change something and runs none.
 TEXT
@@ -80,6 +82,14 @@ FAR_ANCHOR=com.apple/000.hafa-far            # These two are far-run.sh's.
 FAR_TOKEN=$ROOT/private/var/run/hafa-far.token
 FAR_FILES=(games/far/messenger/service.mjs games/far/messenger/wall.mjs games/deploy/far-run.sh games/deploy/far-wall.rules
   games/deploy/far-wall.sb "games/deploy/$FAR_JOB.plist.tmpl")
+
+# The program that turns the AirDrop and AirPlay radio off while the games are open on the TV. It stands apart from the
+# versions of the game server, so none of them can take it away while the radio is off.
+RADIO_JOB=com.shimizu.hafa-games-radio
+RADIO_PLIST=$ROOT/Library/LaunchDaemons/$RADIO_JOB.plist
+RADIO_CODE=$ROOT/usr/local/lib/hafa-games-radio
+RADIO_LOG=$ROOT/private/var/log/hafa-games-radio.log
+RADIO_OFF=$INSTALL/radio-off # quiet-radio.sh's note that it's off.
 
 # Other people's folders. 'verify' checks that the game account is kept out of them.
 CONTROL_STATE="$ROOT/Library/Application Support/HafaControl"
@@ -440,6 +450,7 @@ step_verify() {
   fi
   [ -z "$GAMES_PHOTOS" ] || verify_photos
   [ -z "$FAR" ] || verify_far
+  [ ! -e "$RADIO_PLIST" ] || verify_radio
 }
 
 verify_far() { # The relay's account has the one socket and its key. Nobody else has the key, and it has nothing else.
@@ -926,11 +937,79 @@ step_rollback() {
   restart
 }
 
+# --- The radio of AirDrop and AirPlay ----------------------------------------
+# quiet-radio.sh says what it does, and how the radio comes on again.
+
+radio_job() {
+  RADIO_JOB_FILE=$(sed -e "s|@RADIO_CODE@|$RADIO_CODE|" -e "s|@LOG@|$RADIO_LOG|" "$RELEASE/games/deploy/$RADIO_JOB.plist.tmpl")
+  filled_in "$RADIO_JOB_FILE"
+}
+radio_gone() { ! launchctl print "system/$RADIO_JOB" >/dev/null 2>&1; }
+radio_runs() { [[ $(launchctl print "system/$RADIO_JOB" 2>/dev/null) == *'state = running'* ]]; }
+radio_stop() { # It turns the radio on itself before it ends.
+  radio_gone || run launchctl bootout "system/$RADIO_JOB" || true
+  wait_for 45 "The radio's program is still running after 45 seconds." radio_gone
+}
+radio_copy() {
+  cp "$RELEASE/games/deploy/quiet-radio.sh" "$RADIO_CODE/quiet-radio.sh.new"
+  chown 0:0 "$RADIO_CODE/quiet-radio.sh.new"
+  chmod 644 "$RADIO_CODE/quiet-radio.sh.new"
+  mv "$RADIO_CODE/quiet-radio.sh.new" "$RADIO_CODE/quiet-radio.sh"
+}
+
+step_radio() {
+  root_tree "$RELEASE"
+  root_path "${RADIO_PLIST%/*}"
+  [[ $(ifconfig -v "$GAMES_INTERFACE" 2>/dev/null)$'\n' == *$'\n\ttype: Wi-Fi\n'* ]] ||
+    die "$GAMES_INTERFACE isn't this Mac's Wi-Fi, so the radio is nothing to the games. Nothing was changed."
+  ifconfig awdl0 >/dev/null 2>&1 || die "This Mac has no awdl0. Nothing was changed."
+  radio_job
+  log_file "$RADIO_LOG" 0
+  radio_stop
+  folder "$RADIO_CODE" 0 0 755
+  run radio_copy
+  run write_plist "$RADIO_PLIST" "$RADIO_JOB_FILE"
+  run mv "$RADIO_PLIST.new" "$RADIO_PLIST"
+  run launchctl bootstrap system "$RADIO_PLIST"
+  wait_for 15 "The radio's program doesn't run. See why: sudo tail -20 $RADIO_LOG" radio_runs
+  radio_heard
+}
+
+radio_heard() {
+  [ -f "$CODE/games/tv-open.mjs" ] || echo "The installed game server doesn't say yet when it's open on the TV, so the radio stays on. 'code' and then 'start' change that."
+}
+
+step_radio_off() {
+  root_tree "$RELEASE"
+  radio_stop
+  # Also when it was killed and had no time to. What it needs for that stays until it has worked.
+  run /bin/bash "$RELEASE/games/deploy/quiet-radio.sh" up || die "The radio couldn't be turned on. Run 'radio-off' again, or restart this Mac: that turns it on."
+  run rm -f "$RADIO_PLIST" "$RADIO_PLIST.new" "$INSTALL/radio-lock"
+  drop "$RADIO_CODE"
+  echo "Its log stays: $RADIO_LOG"
+}
+
+radio_rests() { [ ! -e "$RADIO_OFF" ]; }
+verify_radio() {
+  local path
+  root_tree "$RADIO_CODE"
+  root_path "$RADIO_PLIST"
+  radio_job
+  [ "$(< "$RADIO_CODE/quiet-radio.sh")" = "$(< "$RELEASE/games/deploy/quiet-radio.sh")" ] && [ "$(< "$RADIO_PLIST")" = "$RADIO_JOB_FILE" ] ||
+    die "The radio's program isn't the one in this release. Run 'radio'."
+  expect_log "$RADIO_LOG" 0
+  for path in "$GAMES_USER" "$OTHER_USER"; do cannot "$path" -w "$RADIO_CODE/quiet-radio.sh"; done
+  radio_runs || die "The radio's program doesn't run. Run 'radio'."
+  radio_heard
+  if as "$GAMES_USER" test -e "$CONTROL_LINK/tv-open"; then echo "The games are open on the TV right now."
+  else wait_for 10 "The games aren't open on the TV, and the radio is still off. See why: sudo tail -20 $RADIO_LOG" radio_rests; fi
+}
+
 # --- Command line -----------------------------------------------------------
 
 STEP=${1:-}
 case "$STEP" in
-  account|folders|code|start|verify|rollback) ;;
+  account|folders|code|start|verify|rollback|radio|radio-off) ;;
   *) usage; exit 2 ;;
 esac
 case "${2:-}" in
@@ -942,9 +1021,9 @@ esac
 trap finish EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM HUP
-for tool in awk dscl dseditgroup find ipconfig launchctl lsof pgrep plutil shasum stat sudo tar; do
+for tool in awk dscl dseditgroup find ifconfig ipconfig launchctl lsof pgrep plutil shasum stat sudo tar; do
   command -v "$tool" >/dev/null || die "$tool isn't on this Mac."
 done
 load_config
-"step_$STEP"
+"step_${STEP//-/_}"
 if [ -n "$DRY" ]; then echo "Dry run of '$STEP'. Nothing was changed."; else echo "OK: $STEP"; fi

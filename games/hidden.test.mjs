@@ -1,4 +1,5 @@
 // A game with `"shelf": false` is in the repo and on the server, and for the family it isn't there: every door, one by one.
+// No game is hidden now, so here Lantern Run is, in a copy of the games (test-hidden.mjs).
 
 import assert from 'node:assert/strict'
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
@@ -12,8 +13,10 @@ import { call, startTvServer, until } from './live/tv-server.mjs'
 import { MODULES_DIR, loadModules, onShelf } from './modules.mjs'
 import { loadPartyAssets } from './party.mjs'
 import { DEFAULT_SCREEN_DIR } from './server.mjs'
+import { hide } from './test-hidden.mjs'
 
-const { modules } = await loadModules([MODULES_DIR])
+const copy = hide('lantern')
+const { modules, rejected } = await loadModules([copy.dir])
 const hidden = modules.filter(module => !onShelf(modules).includes(module)).map(({ manifest }) => manifest.id)
 const has = value => hidden.filter(id => new RegExp(`\\b${id}\\b`).test(typeof value === 'string' ? value : JSON.stringify(value)))
 
@@ -25,7 +28,7 @@ before(async () => {
   chmodSync(controlDir, 0o750)
   // This house has played it, most of all and last: a game that was on the shelf once, or a file from elsewhere.
   writeFileSync(join(dir, 'people.json'), JSON.stringify({ v: 1, people: [], tonight: { at: 0, in: [] }, last: [], played: { lantern: [99, 99], golf: [2, 5] } }))
-  house = await startTvServer({ moduleDirs: [MODULES_DIR], config: { stage: '720', stateDir: dir, controlDir } })
+  house = await startTvServer({ moduleDirs: [copy.dir], config: { stage: '720', stateDir: dir, controlDir } })
   await house.sign('focus')
   house.matched()
   await until(() => house.games.hub.getRoom(), 'the room')
@@ -42,6 +45,7 @@ after(async () => {
   phone?.stream.destroy()
   await house?.close()
   rmSync(dir, { recursive: true, force: true })
+  copy.remove()
 })
 
 const state = () => house.games.hub.getRoom().getState()
@@ -53,8 +57,11 @@ const control = (path, body) => new Promise((resolve, reject) => {
   }).on('error', reject).end(bytes)
 })
 
-test('Lantern Run is the one hidden game, until somebody takes the line out of its game.json', () => {
-  assert.deepEqual(hidden, ['lantern'])
+test('no game of the family is hidden, and in the copy one is', async () => {
+  const { modules: real } = await loadModules([MODULES_DIR])
+  assert.deepEqual(real.filter(module => !onShelf(real).includes(module)).map(({ manifest }) => manifest.id), [])
+  assert.deepEqual([hidden, rejected], [['lantern'], []])
+  assert.deepEqual(modules.map(({ manifest }) => manifest.id), real.map(({ manifest }) => manifest.id))
 })
 
 test('it is in no list, also when it was played most and last: the TV, a phone, the family\'s page and its shelf, party mode, the page far away', async () => {

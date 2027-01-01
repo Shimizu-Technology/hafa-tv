@@ -2,12 +2,11 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
-import { pieceOf } from './piece.mjs'
+import { layered, pieceOf } from './piece.mjs'
 import { room } from './room.mjs'
 
-// What the recordings of the piece are called, whichever one the game has. Not every piece has layers for the lanterns and the streak.
-const { music, files } = pieceOf(), LAYERS = music.run.layers.map(one => one.file), [FIRST, ...OTHERS] = LAYERS, RUN = [...LAYERS].sort(), ALL = files.length + 1, TITLE = music.title.file, KIND = music.nearly.file
-const WARM = music.run.layers.find(one => one.lanterns), GLOW = music.run.layers.find(one => one.streak)
+// What the recordings of the piece are called, whichever one the game has.
+const { music, files } = pieceOf(), RUN = music.run.layers.map(one => one.file).sort(), FIRST = music.run.layers[0].file, ALL = files.length + 1, TITLE = music.title.file, KIND = music.nearly.file
 
 test('the title plays as soon as it is there, and the run takes over on its first beat', async () => {
   const one = await room()
@@ -98,38 +97,37 @@ test('after the last lantern the ending comes, also when its word is late', asyn
 })
 
 test('on a slow TV each part of the music joins in when it has come, in step with the others', async () => {
-  const one = await room({ late: OTHERS }), last = name => one.sources.findLast(source => source.buffer.name === name)
+  const music = layered(), [first, ...others] = music.run.layers.map(one => one.file), one = await room({ music, late: others }), last = name => one.sources.findLast(source => source.buffer.name === name)
   one.pulse.reset(); one.run(3000)
-  assert.deepEqual(one.playing(), [FIRST])
-  for (const name of OTHERS) {
+  assert.deepEqual(one.playing(), [first])
+  for (const name of others) {
     await one.arrive(name); one.run(1500)
     assert.ok(one.playing().includes(name), name)
-    const core = last(FIRST), mine = last(name)
+    const core = last(first), mine = last(name)
     assert.ok(Math.abs((mine.from - mine.at) - (core.from - core.at)) < 0.02, `${name} is ${mine.from - mine.at - core.from + core.at} s off`)
   }
-  assert.equal(one.sources.filter(source => source.buffer.name === FIRST).length, 1, 'and nothing had to begin again')
-  assert.deepEqual(one.playing(), RUN)
+  assert.equal(one.sources.filter(source => source.buffer.name === first).length, 1, 'and nothing had to begin again')
+  assert.deepEqual(one.playing(), [first, ...others].sort())
 })
 
-test('switched off and on again, the title is back, and a run has the lanterns and the streak it had', async t => {
-  const one = await room()
+test('switched off and on again, the title is back, and a run has the lanterns and the streak it had', async () => {
+  const music = layered(), one = await room({ music }), warm = music.run.layers.find(one => one.lanterns), glow = music.run.layers.find(one => one.streak)
   one.pass(300); one.sound(false); one.pass(200)
   assert.deepEqual(one.playing(), [])
   one.sound(true); one.pass(200)
   assert.deepEqual(one.playing(), [TITLE])
   one.player('finish'); one.sound(false); one.pass(400); one.sound(true); one.pass(300)
   assert.deepEqual(one.playing(), [TITLE], 'under the card')
-  if (!WARM || !GLOW) return t.diagnostic('this piece has no layers for them')
   one.pulse.reset(); one.run(3000, { streak: 6, lanterns: 3 }); one.pulse.tick(3000, 0, 6, false, 2); one.player('hit')
-  const loud = () => [WARM, GLOW].map(({ file }) => one.sources.findLast(source => source.buffer.name === file).to.gain.last)
+  const loud = () => [warm, glow].map(({ file }) => one.sources.findLast(source => source.buffer.name === file).to.gain.last)
   one.run(200, { streak: 6 }); one.pulse.tick(3200, 0, 3); one.pulse.tick(3220, 0, 6)
   const before = loud()
   one.sound(false); one.pass(100)
   one.player('hit'); one.pulse.tick(3240, 0, 3, false, 1) // Nobody hears it, and it counts.
   one.sound(true); one.pulse.tick(3260, 0, 3); one.from(3300); one.run(600, { streak: 3 })
   const after = loud()
-  assert.deepEqual(before, [WARM.lanterns[2], GLOW.streak[2]])
-  assert.deepEqual(after, [WARM.lanterns[1], GLOW.streak[1]])
+  assert.deepEqual(before, [warm.lanterns[2], glow.streak[2]])
+  assert.deepEqual(after, [warm.lanterns[1], glow.streak[1]])
 })
 
 test('a title that came while the sound was off, without a word on how loud, is there when it is on', async () => {

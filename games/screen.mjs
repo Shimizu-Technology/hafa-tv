@@ -228,6 +228,9 @@ export function createTvScreenController({
     return Boolean(state && state.status !== 'closed') || Boolean(attempt && !attempt.demo && !attempt.check && !attempt.finishing)
   }
 
+  // They're on the TV right now, and it's signed in. A demo counts, the measurings don't, and photos never do.
+  const isOpen = () => !destroyed && Boolean(attempt?.matched && !attempt.finishing && !attempt.check)
+
   function stopStage(mine) {
     if (!mine.stage) return
     keepUntil(mine.stage.stop().catch(() => report('gamesStage:cleanup-error')))
@@ -843,6 +846,7 @@ export function createTvScreenController({
     handleDaemonMessage,
     handleDaemonDisconnect,
     handleRoomClosed,
+    isOpen,
     familyActs, // For the family's page: whatever somebody does there about the games.
     isPeerAllowed,
     tick,

@@ -2,9 +2,7 @@
 
 Worked out offline from the game's own rules, `world.js`, `audio.js` and sound files, in a muted Chrome. The numbers are from `12eebfd`. Since then the recordings and their loudness are the same, and what changed is when they play: `games/modules/lantern/sound/README.md`, "How it plays". This is the second version. A listening model heard every file of the first one and found that the effects buried the tune. **Nobody has heard this version yet**: what is said here was measured.
 
-**The music is still open.** Four short films to choose from by ear: [`choices/`](choices/README.md).
-
-Film D is already cut for the game, and waits: [`music-D/`](music-D/README.md).
+**The music is another one now.** What follows is about a tune made for this game, which the game had at `090229b`. Then four short films were compared by ear ([`choices/`](choices/README.md)), and the game has the music of film D: `games/modules/lantern/sound/README.md`, "The piece". The effects are still the ones measured here.
 
 The films, recordings and spectrograms (`.mp4`, `.m4a`, `.png`) named here are too big for main. They are in the same folder at commit `5f1c90e`, on the branch `feature/p30.5-sound-films`.
 

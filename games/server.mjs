@@ -47,6 +47,7 @@ import { createRoomHub } from './stream.mjs'
 import { takeTvCheck } from './tv-check.mjs'
 import { takeStagePlan } from './stage-plan.mjs'
 import { RECONNECT_MS, createTvLink } from './tv-link.mjs'
+import { startTvOpen } from './tv-open.mjs'
 
 export const GUEST_DEFAULT_PORT = 8756
 export const TV_SCREEN_DEFAULT_PORT = 8757
@@ -269,6 +270,7 @@ export async function startGames(config, {
   let tvLink = null
   let controlLink = null
   let farLink = null
+  let tvOpen = null
   let watchTimer = null
   let restartTimer = null
   let stopWatchingPhotos = null
@@ -368,6 +370,7 @@ export async function startGames(config, {
         restartTimer = null
       }
       stopWatchingPhotos?.()
+      tvOpen?.close()
       tvLink?.close()
       const stageClosed = screenServer?.controller.destroy()
       farLink?.evening.close()
@@ -491,6 +494,7 @@ export async function startGames(config, {
           report,
           ...(controlOptions ?? {}),
         })
+        tvOpen = startTvOpen({ dir: config.controlDir, isOpen: () => screenServer.controller.isOpen(), report })
       }
       if (hasFarDir) {
         farLink = await farLinkModule.startFarLink({

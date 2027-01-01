@@ -1,6 +1,6 @@
 # Sources of the music in B, C and D
 
-Every page was opened and its licence read on 1 January 2027. A uses the recordings listed in [`games/modules/lantern/sound/SOURCES.md`](../../../games/modules/lantern/sound/SOURCES.md), and so do the sea and the storm in all four.
+Every page was opened and its licence read on 1 January 2027. The sea and the storm in all four are listed in [`games/modules/lantern/sound/SOURCES.md`](../../../games/modules/lantern/sound/SOURCES.md). So were the instruments of A, at `090229b`.
 
 | Film | Recording | By | Page | Licence on the page |
 | --- | --- | --- | --- | --- |

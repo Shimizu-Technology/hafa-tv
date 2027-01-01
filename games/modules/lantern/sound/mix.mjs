@@ -2,16 +2,15 @@
 // the sound out in a hidden Chrome, offline and muted. Nothing is ever played.
 //
 //   node games/modules/lantern/sound/mix.mjs <folder>        all of it: title, whole run and card, the lost run, and the sound for the two films
-import { writeFileSync } from 'node:fs'
+import { readFileSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
-import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import { openBrowser } from '../../../test-browser.mjs'
 import { judged } from '../look/real.mjs'
 import { RATE, loudest, loudness } from './dsp.mjs'
-import { GAME, pieceOf } from './piece.mjs'
+import { GAME } from './piece.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url)), FRAME = 1000 / 60
 const script = name => readFileSync(join(here, '..', name), 'utf8')
@@ -62,15 +61,13 @@ export function cues(run = {}, { title = 0, card = 8, pause = null } = {}) {
   return { cues: all.map(one => one.slice(0, 3)), end: tape.end / 1000, from: first / 1000, to: tape.end / 1000 + card, result: tape.result }
 }
 
-// A page with the real audio.js and the real files. `t` closes it, as in a test. `folder`: with the piece that's there, and not the game's own.
-export async function openSound(t, folder = GAME) {
-  const other = pieceOf(folder)
+// A page with the real audio.js and the real files. `t` closes it, as in a test.
+export async function openSound(t) {
   const server = createServer((request, response) => {
     const name = /^\/games\/lantern\/(sound\/[a-z]+\.m4a|audio\.js|music\.js)$/.exec(request.url)?.[1]
     if (request.url === '/') return response.writeHead(200, { 'content-type': 'text/html' }).end('<!doctype html><script src="/games/lantern/music.js"></script><script src="/games/lantern/audio.js"></script>')
     if (!name) return response.writeHead(404).end()
-    const file = /(\w+)\.m4a$/.exec(name)?.[1], from = other.files.includes(file) ? other.path(file) : join(name === 'music.js' ? folder : GAME, name)
-    response.writeHead(200, { 'content-type': name.endsWith('.js') ? 'text/javascript' : 'audio/mp4' }).end(readFileSync(from))
+    response.writeHead(200, { 'content-type': name.endsWith('.js') ? 'text/javascript' : 'audio/mp4' }).end(readFileSync(join(GAME, name)))
   })
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
   t.after(() => new Promise(resolve => { server.closeAllConnections(); server.close(resolve) }))
