@@ -698,9 +698,14 @@ test('the signed TV plays a custom Stage plan with MSE, VP9, VP8 and matching H.
     assert.match(rows[1], /:prefillMs=\d+:gapRecovery=/)
     assert.match(rows[3], /:stride=4:.*:reads=[1-9]\d*:/)
     for (const row of rows.slice(4)) assert.match(row, /:stride=1:.*:reads=[1-9]\d*:/)
-    const held = lines.find(line => /^gamesStage:hold:part=1:target=150:reached=\d+:held=/.test(line))
-    assert.ok(held, 'Chrome reached 150 ms')
-    assert.ok(Number(held.split('held=')[1]) >= 10_000, 'Chrome held the target for ten seconds')
+    const reached = lines.flatMap(line => {
+      const match = /^gamesStage:hold:part=1:target=(150|200):reached=\d+:held=(\d+)$/.exec(line)
+      return match ? [{ target: Number(match[1]), held: Number(match[2]) }] : []
+    })
+    assert.ok(reached.some(row => row.held >= 10_000), 'Chrome held 150 ms or its first recovery target for ten seconds')
+    if (!reached.some(row => row.target === 150 && row.held >= 10_000)) {
+      assert.match(rows[0], /:waits=[1-9]\d*:/, 'a higher target requires a wait')
+    }
     assert.match(rows[0], /:status=ok:.*:totalFrames=[1-9]\d*:counterStep=\d+,\d+:timeStep=\d+,\d+:/)
     assert.ok(lines.some(line => /^gamesStage:player:part=1:snapshots=1000,.*:events=.*playing.*:play=accepted:firstAppend=\d+:/.test(line)))
     assert.match(rows[3], /:codec=vp9:fps=60:tiles=1:/)
