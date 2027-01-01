@@ -1,6 +1,11 @@
 /*
  * Lantern Run painter contract, version 2.
  *
+ * Round 5 chase framing is higher and further back with a steeper pitch.
+ * The chase camera follows 21% of the lane shift and uses a shallower duck
+ * dip. Each obstacle carries lensFade (0–1 visibility) as it approaches
+ * the lens. Painters should dissolve it, and can omit it at zero.
+ *
  * Version 2 keeps the version 1 signatures and fields. Obstacles stay at
  * their course position (z + distance), including during hitstop. Obstacle
  * open means the solid has opened, and breakAmount animates from visual
@@ -534,22 +539,22 @@
         actor.visualDistance = distance
         visualClock = clock - (tight < 210 ? (1 - recover) * Math.max(0, tight) : 0)
         var shake = motion && tight < 280 ? Math.sin(tight / 21) * (1 - tight / 280) * 0.18 : 0
-        var drift = motion && !title ? actor.aim * 0.36 : 0
+        var drift = motion && !title ? actor.aim * 0.21 : 0
         var landing = at - (actor.landingAt || -1e6)
         var load = landing < 165 ? Math.sin(Math.PI * landing / 165) * 0.16 : 0
         var brush = motion ? Math.max(0, 1 - (at - actor.brush) / 230) : 0
         var speed = ease(Math.max(0, clock) / 60000)
         var bend = roadAt(distance + 14) - roadAt(distance)
         var gradeAhead = grade(distance + 11) - grade(distance)
-        var height = title ? 2.20 : persons === 2 ? 2.35 : 1.91
+        var height = title ? 2.20 : persons === 2 ? 2.98 : 2.66
         var launch = motion && clock >= 0 && clock < 440 ? Math.sin(Math.PI * clock / 440) : 0
         var camera = {
           x: (title ? 0.53 : drift + bend * 0.15) + shake + brush * actor.lean * 0.24,
-          y: height + (motion ? actor.deck * 0.59 - actor.tuck * 0.25 + (actor.body ? actor.body.hop * 0.14 : 0) - load : 0) + shake * 0.40,
-          z: title ? -3.9 : persons === 2 ? -6.3 : -3.86 + brush * 0.29,
+          y: height + (motion ? actor.deck * 0.59 - actor.tuck * 0.15 + (actor.body ? actor.body.hop * 0.14 : 0) - load : 0) + shake * 0.40,
+          z: title ? -3.9 : persons === 2 ? -6.3 : -4.45 + brush * 0.15,
           yaw: title ? -0.095 : drift * 0.107 + bend * 0.048,
-          pitch: title ? 0.20 : 0.15 - gradeAhead * 0.044 + (motion ?
-            actor.tuck * 0.057 - (actor.body ? actor.body.hop * 0.045 : 0) : 0),
+          pitch: title ? 0.20 : 0.29 - gradeAhead * 0.035 + (motion ?
+            actor.tuck * 0.036 - (actor.body ? actor.body.hop * 0.045 : 0) : 0),
           fov: (persons === 2 ? 0.92 : 58 * Math.PI / 180) + (motion && !title ?
             (10 * speed + 3 * actor.light + (actor.route > 0 ? 2 * actor.deck : 0)) * Math.PI / 180 + launch * 0.035 : 0)
         }
@@ -569,6 +574,9 @@
         var boards = data && data[12]
         var dim = tight < 420 ? ease(1 - tight / 420) * 0.43 : 0
         var obstacles = data ? placeObstacles(data[9], distance, visualClock, boards, actor) : []
+        for (var obstacle = 0; obstacle < obstacles.length; obstacle++) {
+          obstacles[obstacle].lensFade = ease((obstacles[obstacle].z - camera.z - 0.4) / 2.25)
+        }
         animTime = stopped ? visualClock : animTime
         var pose = poseOf(actor, animTime, title)
         if (stopped && actor.lastPose) {
