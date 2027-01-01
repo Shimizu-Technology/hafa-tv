@@ -134,6 +134,7 @@ export function loadTvScreenAssets({ screenDir, art, modules = [] }) {
     const stageHtml = assets.get('/').bytes.toString('utf8')
       .replace('</head>', '  <link rel="stylesheet" href="/screen/stage-receiver.css">\n</head>')
       .replace('  <script src="/screen/tv.js"', '  <script src="/screen/stage-wire.js" defer></script>\n' +
+        '  <script src="/screen/stage-catch-up.js" defer></script>\n' +
         '  <script src="/screen/stage-media.js" defer></script>\n' +
         '  <script src="/screen/stage-tiles.js" defer></script>\n' +
         '  <script src="/screen/stage-receiver.js" defer></script>\n  <script src="/screen/tv.js"')

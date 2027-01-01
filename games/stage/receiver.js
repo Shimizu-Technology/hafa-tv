@@ -56,12 +56,27 @@
       var pendingVideo = null, mosaic, tracked = [], observed = tiled ? null : video
       var origin = performance.now(), events = [], snapshots = [], timers = []
       var play = 'idle', playing = false, firstAppend = null, serial = 0, posting = false
+      var clock = 'sampled', callbackSeen = false, clockTimer, polledFrames = null, shownFrames = 0, waits = 0
+      var motion = 0
+      var pixelStep = -1, pixels = 'unknown', pixelId = null, pixelAt = null
+      var pixelPendingStep = -1, pixelPendingAt
       var eventNames = ['loadedmetadata', 'loadeddata', 'canplay', 'playing', 'waiting', 'stalled', 'seeking', 'seeked', 'error']
       function ms(value) { return Math.max(0, Math.min(60000, Math.round(value))) }
       function watch(element) {
         eventNames.forEach(function (name) {
           element.addEventListener(name, function () {
-            if (name === 'playing') playing = true
+            if (name === 'playing' && !playing) {
+              playing = true
+              if (mse) {
+                polledFrames = displayed(quality())
+                if (video.requestVideoFrameCallback) clockTimer = setTimeout(fallbackClock, 300)
+              }
+            }
+            if (name === 'waiting') {
+              if (!mse || playing) waits++
+              var q = quality()
+              wire.send(control, ['quality', waits, q ? q.droppedVideoFrames : null])
+            }
             if (!ended && events.length < 10) {
               events.push([name, ms(performance.now() - origin), name === 'error' && element.error ? element.error.code : 0])
               diagnose()
@@ -89,11 +104,12 @@
       }
       function close() {
         ended = true
+        clearTimeout(clockTimer)
         clearInterval(decoderTimer)
         timers.forEach(clearTimeout)
         if (mosaic) mosaic.close()
         if (!tiled) {
-          if (video.cancelVideoFrameCallback) video.cancelVideoFrameCallback(frameId)
+          if (clock !== 'polled' && video.cancelVideoFrameCallback) video.cancelVideoFrameCallback(frameId)
           else cancelAnimationFrame(frameId)
           if (pipeline) pipeline.close()
           video.pause()
@@ -107,21 +123,68 @@
       function quality() {
         return observed && observed.getVideoPlaybackQuality && observed.getVideoPlaybackQuality()
       }
+      function displayed(q) {
+        return q && typeof q.totalVideoFrames === 'number' && typeof q.droppedVideoFrames === 'number'
+          ? Math.max(0, q.totalVideoFrames - q.droppedVideoFrames) : null
+      }
+      function fallbackClock() {
+        if (ended || callbackSeen) return
+        if (video.cancelVideoFrameCallback) video.cancelVideoFrameCallback(frameId)
+        clock = 'polled'
+        askFrame()
+      }
+      function crossCheck(step, video, shown) {
+        if (pixelStep === step) return
+        pixelStep = step
+        pixelAt = shown
+        try {
+          pixelId = wire.readBand(context, video)
+          pixels = pixelId < 0 ? 'black' : 'yes'
+        } catch (_) {
+          pixelId = null
+          pixels = 'error'
+        }
+      }
       function film(now, meta) {
         if (ended) return
         if (video.readyState >= 2 && video.videoWidth > 0) {
-          var total = meta ? meta.presentedFrames : (quality() || {}).totalVideoFrames
+          var q = quality()
+          var total = meta ? meta.presentedFrames : (q || {}).totalVideoFrames
           var distinct = !!meta || (typeof total === 'number' && total > lastTotal)
           var id = -1, read = null, stat = null, newTag = false
+          var count = 1
           var shown = meta && typeof meta.presentationTime === 'number' ? meta.presentationTime : now
           if (mse) {
+            if (playing && clock === 'polled') {
+              var current = displayed(q)
+              count = current === null || polledFrames === null ? 0 : Math.max(0, current - polledFrames)
+              polledFrames = current
+              distinct = count > 0
+            }
             if (pipeline && distinct && firstAppend === null) {
               var appendAt = pipeline.state().appendAt
               if (appendAt !== null) firstAppend = ms(shown - appendAt)
             }
             if (!playing) { askFrame(); return }
-            if (pipeline && distinct) stat = pipeline.timing(meta ? meta.mediaTime : video.currentTime, shown, lastShown)
-            if (stat) id = stat.id
+            if (meta && clock !== 'polled') {
+              callbackSeen = true
+              clearTimeout(clockTimer)
+              clock = 'presented'
+            }
+            if (pipeline && distinct) {
+              stat = pipeline.timing(meta ? meta.mediaTime : video.currentTime, shown, lastShown, clock === 'polled')
+              if (stat) {
+                id = stat.id
+                if (stat.step !== pixelPendingStep) {
+                  pixelPendingStep = stat.step
+                  pixelPendingAt = shown
+                  pixels = 'unknown'
+                  pixelId = pixelAt = null
+                }
+                if (settings.walk !== 'on' || Math.abs(stat.head - stat.target) <= wire.targetSlop(stat.target, settings.fps) ||
+                    shown - pixelPendingAt >= 2000) crossCheck(stat.step, video, shown)
+              }
+            }
           } else if (!meta || picture - lastRead >= stride) {
             var before = performance.now()
             var tag = wire.readBand(context, video)
@@ -135,21 +198,25 @@
           }
           if (distinct || newTag) {
             picture++
+            shownFrames += count
             if (typeof total === 'number') lastTotal = total
             sawPicture = true
-            progressAt = performance.now()
+            if (!mse || !pipeline) progressAt = performance.now()
             lastShown = shown
             card.hidden = true
             wire.send(control, ['frame', id, shown, stat ? stat.received : (meta && meta.receiveTime || 0),
               meta && typeof meta.processingDuration === 'number' ? meta.processingDuration : null,
-              video.videoWidth, video.videoHeight, read, stat ? shown - stat.appended : null,
-              stat ? stat.head : null, stat ? stat.freeze : null, stat ? stat.step : null])
+              video.videoWidth, video.videoHeight, read, stat && stat.appended !== null ? shown - stat.appended : null,
+              stat ? stat.head : null, stat ? stat.freeze : null, stat ? stat.step : null,
+              !mse && meta ? 'presented' : clock, shownFrames, waits, q ? q.droppedVideoFrames : null,
+              pixels, pixelId, pixelAt, stat ? stat.reached : null])
           }
         }
         askFrame()
       }
       function askFrame() {
-        frameId = video.requestVideoFrameCallback ? video.requestVideoFrameCallback(film) : requestAnimationFrame(film)
+        frameId = clock !== 'polled' && video.requestVideoFrameCallback
+          ? video.requestVideoFrameCallback(film) : requestAnimationFrame(film)
       }
 
       function decoder() {
@@ -157,7 +224,12 @@
         var playback = quality()
         var dropped = !tiled && playback ? playback.droppedVideoFrames : -1
         if (mse) {
-          if (pipeline) pipeline.report()
+          if (pipeline) {
+            var progress = pipeline.report(waits)
+            if (progress > motion) progressAt = performance.now()
+            motion = progress
+          }
+          wire.send(control, ['quality', waits, playback ? playback.droppedVideoFrames : null])
           return wire.send(control, ['decode', -1, -1, dropped, 'unknown'])
         }
         pc.getStats().then(function (rows) {
@@ -206,7 +278,7 @@
           if (Array.isArray(data) && data[0] === 'clock' && typeof data[1] === 'number') {
             wire.send(control, ['clock', data[1], performance.now()])
           }
-          if (Array.isArray(data) && data[0] === 'target' && pipeline) pipeline.target(data[1])
+          if (Array.isArray(data) && data[0] === 'target' && pipeline) pipeline.target(data[1], data[2], data[3] === true)
         }
         function ready() {
           wire.send(control, ['tv', navigator.hardwareConcurrency || 0, !tiled && !!video.requestVideoFrameCallback])
@@ -238,12 +310,15 @@
             if (slot === 0) { observed = element; watch(element) }
           })
         }
-      } else if (!mse) {
+      } else {
         var canvas = document.createElement('canvas')
         canvas.width = wire.cells
         canvas.height = 1
         context = canvas.getContext('2d', { willReadFrequently: true })
         context.imageSmoothingEnabled = false
+      }
+      if (mse && !video.requestVideoFrameCallback) clock = 'polled'
+      if (!tiled && !mse) {
         pc.ontrack = function (event) {
           if ('playoutDelayHint' in event.receiver) {
             try { event.receiver.playoutDelayHint = 0 } catch (_) {}

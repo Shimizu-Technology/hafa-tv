@@ -11,11 +11,13 @@ const fields = {
   height: height => widths.has(height), rate: n => int(n, 1, 20), fps: oneOf(30, 60),
   behind: n => int(n, 20, 1500), start: n => int(n, 1, 60), jump: onOff, steer: onOff,
   duration: oneOf('live', 'long'), group: n => int(n, 1, 8), tiles: oneOf(1, 2, 4),
-  seconds: n => int(n, 2, 10), walk: onOff,
+  seconds: n => int(n, 2, 50), walk: onOff,
+  pace: n => Number.isFinite(n) && n >= 1.1 && n <= 2, floor: n => int(n, 20, 1500),
+  catch: oneOf('rate', 'jump', 'prefill'), gap: n => int(n, 0, 500),
 }
 const defaults = {
   path: 'mse', codec: 'baseline', height: 720, rate: 6, fps: 60, behind: 1000, start: 30,
-  jump: 'on', steer: 'off', duration: 'live', group: 1, tiles: 1, seconds: 3, walk: 'off',
+  jump: 'on', steer: 'off', duration: 'live', group: 1, tiles: 1, seconds: 3, walk: 'off', catch: null, gap: 0, pace: 2,
 }
 
 export function stagePlan(text) {
@@ -30,23 +32,23 @@ export function stagePlan(text) {
     if (!item || Object.getPrototypeOf(item) !== Object.prototype ||
         !Object.entries(item).every(([key, value]) => Object.hasOwn(fields, key) && fields[key](value))) return null
     const part = { ...defaults, ...item }
+    part.floor ??= Math.min(35, part.behind)
+    if (part.floor > part.behind || (part.walk === 'on' && part.floor > 35)) return null
     const { path, codec, height, tiles, walk, group } = part
     const width = widths.get(height)
     if (path === 'mse' && (tiles > 1 || codec === 'vp8' || codec === 'vp9')) return null
-    if (path === 'rtc' && (walk === 'on' || group !== 1 || (tiles > 1 && width % 4 !== 0))) return null
+    if (path === 'rtc' && (walk === 'on' || group !== 1 || part.catch || part.gap || (tiles > 1 && width % 4 !== 0))) return null
     parts.push({ ...part, mode: path, width })
   }
-  return parts
+  return parts.filter(part => part.gap > 0).length <= 1 ? parts : null
 }
 
 const parse = items => stagePlan(JSON.stringify(items))
 export const DEFAULT_STAGE_PLAN = parse([
-  { walk: 'on' },
-  { walk: 'on', duration: 'long' },
-  { walk: 'on', duration: 'long', height: 1080, rate: 10 },
-  { path: 'rtc', codec: 'vp9', rate: 5, seconds: 2 },
-  { path: 'rtc', tiles: 4, rate: 8, seconds: 2 },
-  { path: 'rtc', codec: 'vp8', height: 540, rate: 4, seconds: 2 },
+  { catch: 'rate', behind: 150, floor: 60, seconds: 12 },
+  { catch: 'rate', behind: 150, floor: 60, pace: 1.25, seconds: 10 },
+  { catch: 'rate', behind: 150, floor: 60, pace: 1.5, seconds: 10 },
+  { catch: 'rate', behind: 90, floor: 45, seconds: 12, height: 1080, rate: 10 },
 ])
 export const STAGE_PROBE_PLAN = parse([{ start: 4, behind: 120, steer: 'on' }])
 

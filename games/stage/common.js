@@ -65,12 +65,12 @@
     return [rounded(median), rounded(values[Math.ceil(values.length * 0.95) - 1]), rounded(values[values.length - 1])]
   }
 
-  function phaseTiming(phase, fps) {
+  function phaseTiming(phase, fps, mse) {
     var span = phase.lastSent - phase.firstSent + 1000 / (fps || 60)
     var gaps = phase.gaps.slice(), freezes = phase.freezes, worst = phase.worst
     var edges = phase.firstSeen === undefined ? [[span, phase.firstSent]] :
       [[phase.firstSeen - phase.firstSent, phase.firstSent], [phase.lastSent - phase.lastSeen, phase.lastSeen]]
-    edges.forEach(function (edge) {
+    if (!mse) edges.forEach(function (edge) {
       if (edge[0] <= 100) return
       gaps.push(edge[0])
       freezes++
@@ -95,9 +95,13 @@
     return { width: width, height: height, x: (index % columns) * width, y: Math.floor(index / columns) * height }
   }
 
+  function targetSlop(target, fps) {
+    return Math.max(16, 1000 / fps, target * 0.08)
+  }
+
   root.HafaStageWire = {
     cells: CELLS, band: band, readBand: readBand, json: json, send: send,
     hardware: hardware, jitterSource: jitterSource, phaseTiming: phaseTiming, bounds: bounds,
-    startFast: startFast, tileBox: tileBox, walkTargets: [1000, 700, 450, 300, 200, 130, 80, 50]
+    startFast: startFast, tileBox: tileBox, targetSlop: targetSlop, walkTargets: [1000, 700, 450, 300, 200, 130, 80, 50, 35]
   }
 }(window))
