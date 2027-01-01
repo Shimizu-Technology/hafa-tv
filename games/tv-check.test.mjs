@@ -156,14 +156,41 @@ const THROW_APIS = `
 `
 const PAUSE = `
   const later = window.setTimeout;
-  const stalled = () => document.querySelector('.tv-check-step')?.textContent === '3D · 720p · Light';
   window.setTimeout = (run, ms) => {
-    if (ms > 56000 && ms < 60000) window.checkDeadline = run;
-    return later(run, ms === 4400 && stalled() ? 60 : ms);
+    if (ms > 55000 && ms <= 57000) window.checkDeadline = run;
+    return later(run, ms);
   };
-  const raf = window.requestAnimationFrame;
-  window.requestAnimationFrame = run => stalled() ? 0 : raf(run);
 `
+function slowWebGL(method, delay) {
+  return `
+    for (const Context of [window.WebGLRenderingContext, window.WebGL2RenderingContext]) {
+      if (!Context) continue;
+      const call = Context.prototype.${method};
+      Context.prototype.${method} = function (...args) {
+        if (!window.delayedGL) {
+          window.delayedGL = true;
+          const end = performance.now() + ${delay};
+          while (performance.now() < end) {}
+        }
+        return call.apply(this, args);
+      };
+    }
+  `
+}
+
+const BLOCK_SCENE = `
+  const realContext = HTMLCanvasElement.prototype.getContext;
+  HTMLCanvasElement.prototype.getContext = function (...args) {
+    const phase = document.querySelector('.tv-check-step')?.textContent;
+    if (!window.delayedGL && phase?.startsWith('3D ·')) {
+      window.delayedGL = true;
+      const end = performance.now() + 10000;
+      while (performance.now() < end) {}
+    }
+    return realContext.apply(this, args);
+  };
+`
+const SCENES = ['light720', 'game720', 'bloom720', 'light1080', 'game1080', 'bloom1080']
 const GL1 = `
   const realContext = HTMLCanvasElement.prototype.getContext;
   HTMLCanvasElement.prototype.getContext = function (kind) {
@@ -171,7 +198,7 @@ const GL1 = `
   };
 `
 
-test('Chromium runs the signed check and recovers from missing, throwing and stalled APIs', { timeout: 120_000 }, async t => {
+test('Chromium runs the signed check and recovers from missing, throwing and stalled APIs', { timeout: 150_000 }, async t => {
   const browser = await openBrowser(t, { gpu: true, args: [
     '--ignore-certificate-errors', '--autoplay-policy=no-user-gesture-required', '--disable-backgrounding-occluded-windows',
     `--host-resolver-rules=MAP ${HOST} 127.0.0.1`, ...GPU_ARGS,
@@ -218,9 +245,15 @@ test('Chromium runs the signed check and recovers from missing, throwing and sta
     assert.match(by('engine'), /:ok:family=chromium:major=\d+:width=1280:height=720:.*:simd=1:.*:modules=1:async=1:fields=1/)
     assert.match(by('gl1'), /:ok:/)
     assert.match(by('gl2'), /:ok:/)
-    for (const mode of ['light', 'game', 'bloom']) {
-      for (const height of [720, 1080]) assert.match(by(mode + height), /:ok:frames=[1-9]\d*:median=\d+:p95=\d+:gl=2/)
+    let stoppedClimbing = false
+    for (const scene of SCENES) {
+      const line = by(scene)
+      if (stoppedClimbing) assert.equal(line, `gamesTvCan:${scene}:skipped`)
+      else if (/:slow:phase=(setup|draw):ms=\d+|:timeout$/.test(line)) stoppedClimbing = true
+      else assert.match(line, /:ok:frames=[1-9]\d*:median=\d+:p95=\d+:drawMedian=\d+:drawP95=\d+:gl=2/)
     }
+    if (process.env.HAFA_TV_CHECK_GL === 'metal') assert.equal(stoppedClimbing, false)
+    assert.ok(lines.indexOf(by('canvas')) < lines.indexOf(by('light720')), 'quick facts precede the 3D workloads')
     assert.match(by('canvas'), /:ok:frames=[1-9]/)
     assert.match(by('rtc'), /:ok:present=1:/)
     assert.match(by('loopback'), /:ok:firstMs=\d+:clock=(presented|decoded):codec=/)
@@ -251,27 +284,57 @@ test('Chromium runs the signed check and recovers from missing, throwing and sta
     })
   }
 
-  await t.test('WebGL 1 renders the effects run; Back sends the normal finish', async t => {
-    const tv = await open(t, GL1)
-    await tv.page.until(`${CARD}?.querySelector('.tv-check-step').textContent.includes('Effects')`, 'WebGL 1 effects')
-    if (process.env.HAFA_TV_CHECK_PICTURE) {
-      await tv.page.until(`!!${CARD}?.querySelector('canvas')`, 'effects visible')
-      await tv.page.shot(process.env.HAFA_TV_CHECK_PICTURE)
-    }
-    await until(() => tv.by('bloom720'), 'effects result')
-    assert.match(tv.by('bloom720'), /:ok:.*:gl=1:aa=edge/)
+  await t.test('Back sends the normal finish', async t => {
+    const tv = await open(t, NO_APIS)
     await tv.page.key('Escape')
     await tv.finished()
     assert.match(tv.by('end'), /:back:ms=/)
   })
 
+  await t.test('WebGL 1 follows the same scene limits and renders the effects when it can', async t => {
+    const tv = await open(t, GL1)
+    await until(() => tv.by('light720'), 'WebGL 1 workload')
+    if (process.env.HAFA_TV_CHECK_PICTURE) {
+      await tv.page.until(`${CARD}?.querySelector('.tv-check-step').textContent.includes('Effects') && !!${CARD}?.querySelector('canvas')`, 'effects visible')
+      await tv.page.shot(process.env.HAFA_TV_CHECK_PICTURE)
+    }
+    await until(() => tv.by('bloom720'), 'effects result')
+    if (process.env.HAFA_TV_CHECK_GL === 'metal') assert.match(tv.by('bloom720'), /:ok:.*:gl=1:aa=edge/)
+    else assert.match(tv.by('bloom720'), /:ok:.*:gl=1:aa=edge|:slow:|:skipped$|:timeout$/)
+    await tv.finished()
+  })
+
   await t.test('the browser deadline cancels a stalled task and returns to photos', async t => {
     const tv = await open(t, PAUSE)
-    await until(() => tv.by('light720'), 'the individual 3D deadline')
-    assert.equal(tv.by('light720'), 'gamesTvCan:light720:timeout')
-    await tv.page.until(`typeof window.checkDeadline === "function" && ${CARD}?.querySelector('.tv-check-step').textContent === '3D · 720p · Game'`, 'the next task')
+    await tv.page.until('typeof window.checkDeadline === "function"', 'the check deadline')
     await tv.page.run('window.checkDeadline()')
     await tv.finished()
     assert.match(tv.by('end'), /:timeout:ms=/)
   })
+
+  for (const [method, delay, phase] of [['readPixels', 450, 'draw'], ['linkProgram', 1600, 'setup']]) {
+    await t.test('slow ' + phase + ' stops climbing after the first scene', async t => {
+      const tv = await open(t, slowWebGL(method, delay))
+      await tv.finished()
+      const line = tv.by('light720')
+      // Cold software GL may already exceed the setup budget before the injected slow draw.
+      if (phase === 'draw' && process.env.HAFA_TV_CHECK_GL !== 'metal' && line.includes(':phase=setup:')) {
+        assert.ok(Number(line.split(':ms=')[1]) >= 1500)
+      } else {
+        assert.match(line, new RegExp(':slow:phase=' + phase + ':ms='))
+      }
+      for (const scene of SCENES.slice(1)) assert.equal(tv.by(scene), `gamesTvCan:${scene}:skipped`)
+      assert.match(tv.by('end'), /:ok:/)
+    })
+  }
+
+  await t.test('server sends finish while a scene blocks the main thread for ten seconds', async t => {
+    const tv = await open(t, BLOCK_SCENE)
+    await until(() => tv.house.said.some(msg => msg.type === 'finish'), 'server finish on lost heartbeat', 40_000)
+    assert.equal(tv.house.said.filter(msg => msg.type === 'finish').length, 1)
+    assert.ok(tv.lines.includes('tvFinishSent:check-silent'), tv.lines.at(-1))
+    assert.match(tv.by('end'), /:timeout:ms=/)
+    await tv.page.until('window.delayedGL && !' + CARD, 'the page to leave the check')
+  })
+
 })

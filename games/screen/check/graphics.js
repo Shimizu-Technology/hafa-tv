@@ -10,11 +10,8 @@
       : canvas.getContext('webgl', options) || canvas.getContext('experimental-webgl', options)
   }
 
-  function release(task, gl) {
-    task.clean(function () {
-      var lose = gl.getExtension('WEBGL_lose_context')
-      if (lose) lose.loseContext()
-    })
+  function shrink(task, canvas) {
+    task.clean(function () { canvas.width = canvas.height = 1 })
   }
 
   function renderer(gl) {
@@ -59,19 +56,23 @@
   }
 
   function probe(task, version) {
-    var gl = context(document.createElement('canvas'), version)
+    var canvas = document.createElement('canvas')
+    shrink(task, canvas)
+    var gl = context(canvas, version)
     if (!gl) return null
-    release(task, gl)
     var ext = version === 1 && gl.getExtension('WEBGL_draw_buffers')
-    return renderer(gl).concat([
-      gl.getParameter(gl.MAX_TEXTURE_SIZE), version === 2 ? gl.getParameter(gl.MAX_SAMPLES) : 0,
+    var facts = renderer(gl).concat([
+      check.whole(gl.getParameter(gl.MAX_TEXTURE_SIZE), 65536),
+      version === 2 ? check.whole(gl.getParameter(gl.MAX_SAMPLES), 256) : 0,
       bit(gl.getExtension('WEBGL_compressed_texture_astc')),
       bit(gl.getExtension('WEBGL_compressed_texture_etc')),
       bit(gl.getExtension('WEBGL_compressed_texture_s3tc') || gl.getExtension('WEBKIT_WEBGL_compressed_texture_s3tc')),
       renderable(gl, version, false), renderable(gl, version, true),
       bit(version === 2 || gl.getExtension('ANGLE_instanced_arrays')),
-      version === 2 ? gl.getParameter(gl.MAX_DRAW_BUFFERS) : ext ? gl.getParameter(ext.MAX_DRAW_BUFFERS_WEBGL) : 1
+      check.whole(version === 2 ? gl.getParameter(gl.MAX_DRAW_BUFFERS) : ext ? gl.getParameter(ext.MAX_DRAW_BUFFERS_WEBGL) : 1, 64)
     ])
+    if (gl.isContextLost()) throw new Error('lost context')
+    return facts
   }
 
   // Each tile is a tessellated moving surface. The last tile can have fewer triangles.
@@ -151,23 +152,28 @@
         .replace(/\btexture2D\b/g, 'texture').replace(/\bgl_FragColor\b/g, 'color')
   }
 
-  function program(gl, version, vertex, fragment, uniforms) {
-    var p = gl.createProgram()
-    var pair = [gl.VERTEX_SHADER, gl.FRAGMENT_SHADER]
-    var source = [vertex, fragment]
-    pair.forEach(function (type, index) {
-      var s = gl.createShader(type)
-      gl.shaderSource(s, shaderSource(version, index === 1, source[index]))
-      gl.compileShader(s)
-      gl.attachShader(p, s)
-      gl.deleteShader(s)
+  function program(gl, steps, own, version, vertex, fragment, uniforms) {
+    var result = { id: null, u: {} }
+    var shaders = []
+    ;[vertex, fragment].forEach(function (source, index) {
+      steps.push(function () {
+        var shader = own('Shader', gl.createShader(index ? gl.FRAGMENT_SHADER : gl.VERTEX_SHADER))
+        gl.shaderSource(shader, shaderSource(version, index === 1, source))
+        gl.compileShader(shader)
+        shaders.push(shader)
+      })
     })
-    gl.bindAttribLocation(p, 0, 'point')
-    gl.linkProgram(p)
-    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error('link')
-    var locations = {}
-    uniforms.forEach(function (name) { locations[name] = gl.getUniformLocation(p, name) })
-    return { id: p, u: locations }
+    steps.push(function () {
+      var p = result.id = own('Program', gl.createProgram())
+      shaders.forEach(function (shader) { gl.attachShader(p, shader) })
+      gl.bindAttribLocation(p, 0, 'point')
+      gl.linkProgram(p)
+    })
+    steps.push(function () {
+      if (!gl.getProgramParameter(result.id, gl.LINK_STATUS)) throw new Error('link')
+      uniforms.forEach(function (name) { result.u[name] = gl.getUniformLocation(result.id, name) })
+    })
+    return result
   }
 
   var TERRAIN = [
@@ -244,12 +250,12 @@
     '}'
   ].join('\n')
 
-  function target(gl, w, h, depth, samples) {
-    var fb = gl.createFramebuffer()
+  function target(gl, own, w, h, depth, samples) {
+    var fb = own('Framebuffer', gl.createFramebuffer())
     gl.bindFramebuffer(gl.FRAMEBUFFER, fb)
     var tex
     function renderbuffer(format, attachment) {
-      var buffer = gl.createRenderbuffer()
+      var buffer = own('Renderbuffer', gl.createRenderbuffer())
       gl.bindRenderbuffer(gl.RENDERBUFFER, buffer)
       if (samples) gl.renderbufferStorageMultisample(gl.RENDERBUFFER, samples, format, w, h)
       else gl.renderbufferStorage(gl.RENDERBUFFER, format, w, h)
@@ -257,7 +263,7 @@
     }
     if (samples) renderbuffer(gl.RGBA8, gl.COLOR_ATTACHMENT0)
     else {
-      tex = gl.createTexture()
+      tex = own('Texture', gl.createTexture())
       gl.bindTexture(gl.TEXTURE_2D, tex)
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null)
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR)
@@ -271,43 +277,59 @@
     return { fb: fb, tex: tex, w: w, h: h }
   }
 
-  function workload(gl, version, width, height, kind) {
+  function workload(gl, steps, own, version, width, height, kind) {
     var game = kind !== 'light'
     var effects = kind === 'bloom'
     var rows = game ? 10 : 6
     var cols = game ? 15 : 10
     var draws = rows * cols
-    var triangles = game ? 200000 : 50000
     var each = game ? 1334 : 834
-    var skinMesh = game && figure()
     var tileDraws = game ? draws - 1 : draws
-    var tileTriangles = triangles - (skinMesh ? skinMesh.length / 9 : 0)
-    var last = tileTriangles - each * (tileDraws - 1)
     // Game: 148 × 1334 + 1228 terrain triangles + one 1340-triangle figure.
-    var terrain = program(gl, version, VIEW + TERRAIN, (game ? GAME : SIMPLE) + LIT, ['tile', 't', 'tone', 'shadow'])
-    var skin = game && program(gl, version, VIEW + SKIN, GAME + LIT, ['bone[0]', 'tone', 'shadow'])
-    var shadowTiles = game && program(gl, version, LIGHT_VIEW + TERRAIN, DEPTH, ['tile', 't'])
-    var shadowSkin = game && program(gl, version, LIGHT_VIEW + SKIN, DEPTH, ['bone[0]'])
-    var shadow = game && target(gl, 1024, 1024, true, 0)
+    var last = game ? 1228 : 794
+    var terrain = program(gl, steps, own, version, VIEW + TERRAIN, (game ? GAME : SIMPLE) + LIT, ['tile', 't', 'tone', 'shadow'])
+    var skin = game && program(gl, steps, own, version, VIEW + SKIN, GAME + LIT, ['bone[0]', 'tone', 'shadow'])
+    var shadowTiles = game && program(gl, steps, own, version, LIGHT_VIEW + TERRAIN, DEPTH, ['tile', 't'])
+    var shadowSkin = game && program(gl, steps, own, version, LIGHT_VIEW + SKIN, DEPTH, ['bone[0]'])
+    var blurring = effects && program(gl, steps, own, version, QUAD, BLUR, ['picture', 'stepSize', 'threshold'])
+    var merge = effects && program(gl, steps, own, version, QUAD, COMPOSITE, ['picture', 'glow', 'pixel'])
     var full = { fb: null, w: width, h: height }
-    var sampleCount = effects && version === 2 ? Math.min(gl.getParameter(gl.MAX_SAMPLES), 4) : 0
-    var scene = effects && target(gl, width, height, !sampleCount, 0)
-    var msaa = sampleCount && target(gl, width, height, true, sampleCount)
-    var bright = effects && target(gl, width / 2, height / 2, false, 0)
-    var blur = effects && target(gl, width / 2, height / 2, false, 0)
-    var blurring = effects && program(gl, version, QUAD, BLUR, ['picture', 'stepSize', 'threshold'])
-    var merge = effects && program(gl, version, QUAD, COMPOSITE, ['picture', 'glow', 'pixel'])
+    var shadow, scene, msaa, bright, blur, ground, actor, quad
+    var skinVertices
+    var sampleCount = 0
+    var pixel = new Uint8Array(4)
+    if (game) steps.push(function () { shadow = target(gl, own, 1024, 1024, true, 0) })
+    if (effects) {
+      steps.push(function () {
+        sampleCount = version === 2 ? Math.min(gl.getParameter(gl.MAX_SAMPLES), 4) : 0
+        scene = target(gl, own, width, height, !sampleCount, 0)
+      })
+      steps.push(function () { if (sampleCount) msaa = target(gl, own, width, height, true, sampleCount) })
+      steps.push(function () { bright = target(gl, own, width / 2, height / 2, false, 0) })
+      steps.push(function () { blur = target(gl, own, width / 2, height / 2, false, 0) })
+    }
     function mesh(data) {
-      var buffer = gl.createBuffer()
+      var buffer = own('Buffer', gl.createBuffer())
       gl.bindBuffer(gl.ARRAY_BUFFER, buffer)
       gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW)
       return buffer
     }
-    var ground = mesh(tiles(each))
-    var actor = game && mesh(skinMesh)
-    var first = true
-    var quad = effects && mesh(new Float32Array([-1,-1,0, 1,-1,0, -1,1,0, -1,1,0, 1,-1,0, 1,1,0]))
-    gl.enableVertexAttribArray(0)
+    steps.push(function () {
+      ground = mesh(tiles(each))
+      gl.enableVertexAttribArray(0)
+    })
+    if (game) {
+      steps.push(function () {
+        var data = figure()
+        skinVertices = data.length / 3
+        actor = mesh(data)
+      })
+    }
+    if (effects) {
+      steps.push(function () {
+        quad = mesh(new Float32Array([-1,-1,0, 1,-1,0, -1,1,0, -1,1,0, 1,-1,0, 1,1,0]))
+      })
+    }
 
     function use(p, buffer) {
       gl.useProgram(p.id)
@@ -350,7 +372,7 @@
         gl.uniform3f(u.tone, 1, 0.58, 0.23)
       }
       gl.uniform4fv(u['bone[0]'], pose)
-      gl.drawArrays(gl.TRIANGLES, 0, skinMesh.length / 3)
+      gl.drawArrays(gl.TRIANGLES, 0, skinVertices)
     }
 
     function glow(to, from, dx, dy, threshold) {
@@ -363,7 +385,7 @@
     }
 
     return {
-      aa: sampleCount ? 'msaa' : 'edge',
+      aa: function () { return sampleCount ? 'msaa' : 'edge' },
       draw: function (t) {
         if (gl.isContextLost()) throw new Error('context')
         var pose = game && bones(t)
@@ -390,10 +412,8 @@
           gl.uniform2f(merge.u.pixel, sampleCount ? 0 : 1 / width, 1 / height)
           gl.drawArrays(gl.TRIANGLES, 0, 6)
         }
-        if (first) {
-          first = false
-          if (gl.getError() !== gl.NO_ERROR) throw new Error('draw')
-        }
+        gl.readPixels(width >> 1, height >> 1, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel)
+        if (gl.getError() !== gl.NO_ERROR) throw new Error('draw')
       }
     }
   }
@@ -403,6 +423,7 @@
     var width = height * 16 / 9
     canvas.width = width
     canvas.height = height
+    var start = performance.now()
     var threw = false
     function tryContext(version) {
       try { return context(canvas, version) } catch (_) { threw = true; return null }
@@ -411,21 +432,57 @@
     var version = gl ? 2 : 1
     if (!gl) gl = tryContext(1)
     if (!gl) {
+      shrink(task, canvas)
       if (threw) throw new Error('context')
       return null
     }
-    release(task, gl)
+    var steps = []
+    var owned = []
+    function own(type, object) {
+      owned.push([type, object])
+      return object
+    }
+    task.clean(function () {
+      gl.useProgram(null)
+      owned.reverse().forEach(function (item) { gl['delete' + item[0]](item[1]) })
+    })
+    shrink(task, canvas)
     if (gl.drawingBufferWidth !== width || gl.drawingBufferHeight !== height) throw new Error('buffer size')
-    var picture = workload(gl, version, width, height, kind)
-    task.show(canvas)
-    return check.frames(task, picture.draw).then(function (numbers) {
-      return numbers.concat(version, kind === 'bloom' ? [picture.aa] : [])
+    var elapsed = performance.now() - start
+    if (elapsed > 1500) throw check.slow('setup', elapsed)
+    var picture = workload(gl, steps, own, version, width, height, kind)
+    return new Promise(function (resolve, reject) {
+      var id
+      task.clean(function () { clearTimeout(id) })
+      function prepare(index) {
+        if (task.stopped()) return
+        if (index === steps.length) return resolve()
+        try {
+          var start = performance.now()
+          steps[index]()
+          var ms = performance.now() - start
+          if (ms > 1500) throw check.slow('setup', ms)
+          if (gl.isContextLost()) throw new Error('lost context')
+        } catch (error) {
+          reject(error)
+          return
+        }
+        id = setTimeout(function () { prepare(index + 1) }, 0)
+      }
+      id = setTimeout(function () { prepare(0) }, 0)
+    }).then(function () {
+      task.show(canvas)
+      return check.frames(task, picture.draw, true)
+    }).then(function (numbers) {
+      return numbers.concat(version, kind === 'bloom' ? [picture.aa()] : [])
     })
   }
 
   function canvas(task) {
     var canvas = document.createElement('canvas')
     var image = document.createElement('canvas')
+    shrink(task, canvas)
+    shrink(task, image)
     canvas.width = image.width = 1920
     canvas.height = image.height = 1080
     var g = canvas.getContext('2d')

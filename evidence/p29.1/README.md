@@ -8,6 +8,8 @@ On a Mac with Chromium installed, run the signed-TV fixture with Metal and print
 HAFA_TV_CHECK_GL=metal HAFA_TV_CHECK_NUMBERS=1 nice -n 5 node --test games/tv-check.test.mjs
 ```
 
+The six 3D runs record animation-frame gaps and synchronous draw times separately. Draw time includes a one-pixel GPU readback. The first three frames are excluded. A setup turn over 1.5 seconds or a synced frame over 400 ms ends that workload and skips the remaining 3D workloads. The browser, video and connection checks run first.
+
 The H.264 source ships as a fragmented MP4 so the check can append it with Media Source Extensions. It has 90 frames at 1920 × 1080 and 60 fps. To regenerate it from the synthetic pattern:
 
 ```sh

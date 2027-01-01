@@ -20,26 +20,41 @@
     return [whole((at(0.5) + gaps[Math.floor(gaps.length * 0.5)]) / 2, MAX_MS), whole(at(0.95), MAX_MS)]
   }
 
-  // Count actual presentation-clock gaps between callbacks, including slow frames.
-  function frames(task, draw) {
+  // Measure presentation-clock gaps and, for GL, CPU time through the synchronous readback.
+  function frames(task, draw, sync) {
     return new Promise(function (resolve, reject) {
       var previous, first, id
+      var warm = sync ? 3 : 0
       var gaps = []
+      var drawing = []
       task.clean(function () { cancelAnimationFrame(id) })
       function frame(time) {
         if (task.stopped()) return
-        if (first === undefined) first = time
-        if (previous !== undefined && time > previous) gaps.push(time - previous)
-        previous = time
-        if (time - first >= 3000) {
-          try { resolve([gaps.length].concat(stats(gaps))) } catch (error) { reject(error) }
+        if (first !== undefined && time - first >= 3000 && gaps.length) {
+          resolve([gaps.length].concat(stats(gaps), sync ? stats(drawing) : []))
           return
         }
-        try { draw((time - first) / 1000) } catch (error) { reject(error); return }
+        var start = clock()
+        try { draw(first === undefined ? 0 : (time - first) / 1000) } catch (error) { reject(error); return }
+        var ms = clock() - start
+        if (sync && ms > 400) return reject(slow('draw', ms))
+        if (warm) warm--
+        else {
+          if (first === undefined) first = time
+          if (previous !== undefined && time > previous) gaps.push(time - previous)
+          if (sync) drawing.push(ms)
+          previous = time
+        }
         id = requestAnimationFrame(frame)
       }
       id = requestAnimationFrame(frame)
     })
+  }
+
+  function slow(phase, ms) {
+    var error = new Error('slow graphics')
+    error.slow = [phase, whole(ms, MAX_MS)]
+    return error
   }
 
   function request(task, url, method, body, binary, ms) {
@@ -115,7 +130,10 @@
     var Audio = root.AudioContext || root.webkitAudioContext
     var audio = safe(function () { return Audio ? new Audio() : null }, null)
     if (audio) task.clean(function () { Promise.resolve(audio.close()).catch(function () {}) })
-    var output = safe(function () { return whole(audio && audio.outputLatency * 1000, MAX_MS) }, 0)
+    var output = safe(function () {
+      return audio && audio.state === 'running' && typeof audio.outputLatency === 'number'
+        ? whole(audio.outputLatency * 1000, MAX_MS) : 'unknown'
+    }, 'unknown')
     root.HafaTvSyntax = {}
     return Promise.all([syntax(task, 'module'), syntax(task, 'async'), syntax(task, 'fields')]).then(function (js) {
       return ua.concat([
@@ -170,7 +188,7 @@
   function start(key, remaining, photos) {
     var begin = clock()
     // Give the signed End game and last log line a head start on the independent server deadline.
-    var allowed = Math.max(1, Math.min(59500, remaining - 500))
+    var allowed = Math.max(1, Math.min(57000, remaining - 3000))
     var card = panel()
     var path = '/tv-check/' + key + '/'
     var stopped = false
@@ -212,31 +230,36 @@
     endTimer = setTimeout(function () { finish('timeout') }, allowed)
 
     var jobs = []
-    function add(name, label, limit, work) { jobs.push([name, label, limit, work]) }
+    function add(name, label, limit, work, scene) { jobs.push([name, label, limit, work, scene]) }
     add('engine', 'Browser', 1400, engine)
     add('gl1', 'WebGL 1', 1100, function (task) { return check.graphics.probe(task, 1) })
     add('gl2', 'WebGL 2', 1100, function (task) { return check.graphics.probe(task, 2) })
-    ;[720, 1080].forEach(function (height) {
-      ;['light', 'game', 'bloom'].forEach(function (scene) {
-        add(scene + height, '3D · ' + height + 'p · ' + { light: 'Light', game: 'Game', bloom: 'Effects' }[scene],
-          4400, function (task) { return check.graphics.scene(task, height, scene) })
-      })
-    })
-    add('canvas', 'Canvas picture', 4000, function (task) { return check.graphics.canvas(task) })
     add('video', 'Video features', 450, function () { return check.video.features() })
     ;['baseline', 'main', 'high', 'hevc', 'vp9', 'av1'].forEach(function (codec) {
       add(codec, 'Video formats', 900, function () { return check.video.codec(codec) })
     })
     add('rtc', 'Video call features', 900, function (task) { return check.video.rtc(task) })
-    add('loopback', 'Video call picture', 4100, function (task) { return check.video.loopback(task) })
-    add('clip', 'Video playback', 5000, function (task) { return check.video.clip(task, path + 'clip') })
     add('ping', 'Connection delay', 3800, function (task) { return ping(task, path + 'ping') })
     add('bulk', 'Download speed', 5000, function (task) { return bulk(task, path + 'bulk') })
+    add('clip', 'Video playback', 5000, function (task) { return check.video.clip(task, path + 'clip') })
+    add('loopback', 'Video call picture', 4100, function (task) { return check.video.loopback(task) })
+    add('canvas', 'Canvas picture', 4000, function (task) { return check.graphics.canvas(task) })
+    var skipScenes = false
+    ;[720, 1080].forEach(function (height) {
+      ;['light', 'game', 'bloom'].forEach(function (scene) {
+        add(scene + height, '3D · ' + height + 'p · ' + { light: 'Light', game: 'Game', bloom: 'Effects' }[scene],
+          7000, function (task) { return check.graphics.scene(task, height, scene) }, true)
+      })
+    })
 
     function next(index) {
       if (stopped) return
       if (index === jobs.length) return finish('ok')
       var job = jobs[index]
+      if (job[4] && skipScenes) {
+        say([job[0], 'skipped']).then(function () { next(index + 1) })
+        return
+      }
       var cleaners = []
       var settled = false
       var timer
@@ -250,8 +273,10 @@
       function settle(status, fields) {
         if (settled || stopped) return
         clear()
-        say([job[0], status].concat(fields || []))
-        setTimeout(function () { next(index + 1) }, 0)
+        if (job[4] && (status === 'slow' || status === 'timeout')) skipScenes = true
+        var sent = say([job[0], status].concat(fields || []))
+        if (skipScenes) sent.then(function () { next(index + 1) })
+        else setTimeout(function () { next(index + 1) }, 0)
       }
       current = clear
       timer = setTimeout(function () { settle('timeout') }, job[2])
@@ -263,7 +288,10 @@
       Promise.resolve().then(function () { return job[3](task) }).then(function (fields) {
         if (fields === null) settle('missing')
         else settle('ok', fields)
-      }, function () { settle('error') })
+      }, function (error) {
+        if (job[4] && error && error.slow) settle('slow', error.slow)
+        else settle('error')
+      })
     }
     setTimeout(function () { next(0) }, 0)
     return { stop: stop, back: function () { finish('back') } }
@@ -271,6 +299,7 @@
 
   check.start = start
   check.frames = frames
+  check.slow = slow
   check.request = request
   check.whole = whole
   check.bit = bit

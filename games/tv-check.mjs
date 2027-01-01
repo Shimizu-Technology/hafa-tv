@@ -60,7 +60,7 @@ const gl = {
   instance: bit, buffers: 64,
 }
 const frame = { frames: 12_000, median: time, p95: time }
-const scene = { ...frame, gl: 2 }
+const scene = { ...frame, drawMedian: time, drawP95: time, gl: 2 }
 const effects = { ...scene, aa: mode('msaa', 'edge') }
 const schema = new Map(Object.entries({
   engine: {
@@ -68,7 +68,7 @@ const schema = new Map(Object.entries({
     width: 32_768, height: 32_768, dpr100: 6400, cores: 4096, memoryMiB: 1_048_576,
     wasm: bit, simd: bit, isolated: bit, sab: bit, threads: bit,
     modules: bit, async: bit, fields: bit, offscreen: bit, webgpu: bit,
-    audio: bit, outputMs: time, gamepad: bit,
+    audio: bit, outputMs: n => n === 'unknown' || (Number.isInteger(n) && n >= 0 && n <= time), gamepad: bit,
   },
   gl1: gl,
   gl2: gl,
@@ -95,6 +95,7 @@ const schema = new Map(Object.entries({
   bulk: { bytes: TV_CHECK_DOWNLOAD_BYTES, ms: time },
   end: { ms: time },
 }))
+const scenes = new Set(['light720', 'game720', 'bloom720', 'light1080', 'game1080', 'bloom1080'])
 const failures = new Set(['missing', 'error', 'timeout', 'back'])
 
 // Fixed fields, fixed words, nonnegative bounded integers, one line per named check.
@@ -104,12 +105,20 @@ export function createTvCheckReport(report) {
     if (!Array.isArray(packet) || typeof packet[0] !== 'string' || !schema.has(packet[0])) return false
     const [kind, status, ...numbers] = packet
     if (seen.has(kind)) return false
-    const fields = Object.entries(schema.get(kind))
-    const ok = status === 'ok' ||
+    if (scenes.has(kind) && status === 'skipped' && numbers.length === 0) {
+      seen.add(kind)
+      report(`gamesTvCan:${kind}:skipped`)
+      return true
+    }
+    const fields = scenes.has(kind) && status === 'slow'
+      ? [['phase', ['setup', 'draw']], ['ms', time]]
+      : Object.entries(schema.get(kind))
+    const ok = status === 'ok' || (scenes.has(kind) && status === 'slow') ||
       (kind === 'end' && (status === 'back' || status === 'timeout'))
     if (ok) {
       if (numbers.length !== fields.length || !fields.every(([, limit], i) => {
         const n = numbers[i]
+        if (typeof limit === 'function') return limit(n)
         return Array.isArray(limit) ? limit.includes(n) : Number.isInteger(n) && n >= 0 && n <= limit
       })) return false
     } else if (!failures.has(status) || status === 'back' || numbers.length) return false
@@ -121,8 +130,6 @@ export function createTvCheckReport(report) {
 }
 
 // No repeating or compressible test pattern: measure an actual 8 MiB transfer.
-let bulk
 export function tvCheckDownload() {
-  bulk ??= randomBytes(TV_CHECK_DOWNLOAD_BYTES)
-  return bulk
+  return randomBytes(TV_CHECK_DOWNLOAD_BYTES)
 }

@@ -140,21 +140,22 @@
   function clip(task, url) {
     var Source = Media()
     if (!Source || (Source.isTypeSupported && !Source.isTypeSupported(CLIP))) return null
-    var begin = performance.now()
     var source = new Source()
     var el = video(task)
     var object = root.URL.createObjectURL(source)
     task.clean(function () { root.URL.revokeObjectURL(object) })
-    var first = firstFrame(task, el, begin)
     var opened = new Promise(function (resolve) { source.addEventListener('sourceopen', resolve) })
-    var ready = Promise.all([opened, check.request(task, url, 'GET', null, true, 2500)])
+    var bytes = check.request(task, url, 'GET', null, true, 2500).then(function (data) {
+      return { data: data, at: performance.now() }
+    })
     var ended = new Promise(function (resolve, reject) {
       el.addEventListener('ended', resolve)
       el.addEventListener('error', function () { reject(new Error('video')) })
     })
     el.src = object
-    var playing = ready.then(function (values) {
+    var playing = Promise.all([opened, bytes]).then(function (values) {
       if (task.stopped()) return
+      var first = firstFrame(task, el, values[1].at)
       var buffer = source.addSourceBuffer(CLIP)
       return new Promise(function (resolve, reject) {
         buffer.addEventListener('error', function () { reject(new Error('source buffer')) })
@@ -162,18 +163,18 @@
           if (task.stopped()) return
           try {
             source.endOfStream()
-            resolve(el.play())
+            resolve(Promise.resolve(el.play()).then(function () { return first }))
           } catch (error) { reject(error) }
         })
-        buffer.appendBuffer(values[1])
+        buffer.appendBuffer(values[1].data)
       })
     })
-    return Promise.all([playing, first, ended]).then(function (values) {
+    return Promise.all([playing, ended]).then(function (values) {
       var quality = el.getVideoPlaybackQuality ? el.getVideoPlaybackQuality() : null
       var dropped = quality ? quality.droppedVideoFrames : el.webkitDroppedFrameCount
       var total = quality ? quality.totalVideoFrames : el.webkitDecodedFrameCount
       var have = typeof dropped === 'number' && typeof total === 'number'
-      return values[1].concat(bit(have), whole(dropped, 120), whole(total, 120))
+      return values[0].concat(bit(have), whole(dropped, 120), whole(total, 120))
     })
   }
 

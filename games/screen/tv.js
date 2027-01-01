@@ -133,6 +133,7 @@
   var streamKey = null
   var stream = null
   var check = null
+  var checkDeadline = null
   var streamSilenceTimer = null
   var streamReconnectTimer = null
   var streamReconnectAttempt = 0
@@ -375,6 +376,7 @@
   function stopCheck() {
     if (check) check.stop()
     check = null
+    checkDeadline = null
   }
 
   function enterEnded() {
@@ -697,6 +699,7 @@
       return
     }
     var wait = beatIntervalMs(active, closing)
+    if (checkDeadline !== null) wait = checkDeadline - performance.now() <= 6000 ? CLOSING_BEAT_MS : 1000
     pulseTimer = setTimeout(function () {
       pulseTimer = null
       if (ended) return
@@ -754,6 +757,7 @@
             } else if (takesOver) {
               immediatePulse = true
             } else if (typeof reply.check === 'string' && STREAM_KEY_RE.test(reply.check)) {
+              checkDeadline = performance.now() + reply.checkMs - 3000
               if (!check) {
                 // Keep this signed controller running beside the bounded measurement.
                 try { check = root.HafaTvCheck.start(reply.check, reply.checkMs, goToPhotos) }

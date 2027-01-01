@@ -208,6 +208,10 @@ export function createTvScreenController({
       finish('check-timeout')
     }
     if (attempt.trial && !attempt.trial.live()) {
+      if (attempt.check && attempt.matched && !attempt.finishing) {
+        attempt.check.log(['end', 'timeout', Math.floor(t - attempt.openedAt)])
+        finish('check-silent')
+      }
       report('tvSessionExpired')
       teardownAttempt('tv-silent')
     }
