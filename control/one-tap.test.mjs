@@ -97,6 +97,9 @@ test('a family phone taps a game and Play, is in it on the TV, looks at Hafa TV 
   assert.equal(seat().hostId, player.id)
 
   await phone.tap('Play Canoe Race')
+  await phone.until(says('Who’s playing?'))
+  await pause(300) // With the 300 in tap(): a second tap on Play isn't one on Start.
+  await phone.tap('Start')
   await phone.until(`document.querySelector('#app').dataset.screen === 'panel'`) // Straight to its own first screen.
   assert.equal(seat().game.kind, 'canoe')
   assert.deepEqual([seat().hostId, seat().players.map(({ id, connected }) => [id, connected])], [player.id, [[player.id, true]]])
