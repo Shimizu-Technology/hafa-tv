@@ -1,13 +1,67 @@
 # The TV shows the picture of Lantern Run that the Mac draws
 
-`tv-page.mp4` (61 s, no sound) is the whole page of the TV, as Chrome shows it: the real server, the signed TV page, a pretend camera and a made-up person. `moments.jpg` has twelve moments of it.
+`tv-page.mp4` (48 s, no sound) is the whole page of the TV, as Chrome shows it, in a demo with two made-up people. `moments.jpg` has moments of it.
 
-1. Under the title the video already runs, hidden. The camera and the hello look as before.
-2. At the first step of 3-2-1 the video takes the place of the grey scene.
-3. The first run is lost by standing still. The card with the result comes after the fall has been seen. Arms up, and the next run is in the same video.
-4. 18 s into that run the Mac's Chrome is killed. 1.1 s later the grey scene is there, in the same place of the run, and the run goes on with all three lanterns.
+1. The title is the Mac's picture from the start: a still of it until the video comes, then the video. So is the hello, with a small camera picture in the corner.
+2. The run begins in the same video.
+3. 18 s into it the Mac's Chrome is killed. About a second later the grey scene is there, in the same place of the run, with all lanterns, and the run goes on.
+4. After 30 s they run into things on purpose, and the card with the result comes after the fall.
 
-`node games/test-show.mjs --out folder --journey --kill 18 --for 28 --watch` makes it, and then `--cut`.
+`node games/test-show.mjs --out folder --watch --demo '[{"show":"lantern","seconds":30,"people":2,"kill":18}]'` makes it, and then `--cut`.
+
+## The demo on the real TV
+
+The installed version must have this change. An older one doesn't know the plan, logs `gamesStage:plan:invalid` and runs its measuring. The demo doesn't need `GAMES_STAGE`, but it needs Google Chrome in `/Applications`, and the same firewall rule as the measuring of the Stage.
+
+Write the marker on the Mac that runs the games, one of these plans at a time:
+
+```sh
+sudo -u _hafagames /bin/sh -c 'umask 077; set -C; cat > /private/var/db/hafa-games-state/tv-stage.once' <<'EOF_PLAN'
+[{"show":"lantern","seconds":60,"people":1,"pace":"standard"}]
+EOF_PLAN
+```
+
+| For | The line between the two `EOF_PLAN` |
+|---|---|
+| One person, a whole run | `[{"show":"lantern","seconds":60,"people":1,"pace":"standard"}]` |
+| Two people | `[{"show":"lantern","seconds":60,"people":2,"pace":"standard"}]` |
+| The stage is killed at 18 s | `[{"show":"lantern","seconds":30,"people":1,"pace":"standard","kill":18}]` |
+| 720p, to compare | `[{"show":"lantern","seconds":60,"people":1,"pace":"standard","height":720}]` |
+| Short, with a fall | `[{"show":"lantern","seconds":15,"people":1,"pace":"standard"}]` |
+| With sound, by day | `[{"show":"lantern","seconds":60,"people":1,"pace":"standard","sound":true}]` |
+
+Then open **Games** on the TV. The marker is used up at once, whatever happens, and the photos are back by themselves after 75 s at most. Back on the remote ends it earlier, and any other key of the games opens the games as usual. `set -C` refuses to write over a marker that's still there. To take one back: `sudo -u _hafagames rm /private/var/db/hafa-games-state/tv-stage.once`.
+
+### What to read in the log
+
+A whole run with one person in Chrome on this Mac, both browsers at 1080p and the Mac busy (load 40):
+
+```
+gamesDemo:start
+gamesShow:lantern:start
+gamesShow:lantern:ready:painter=2497:ms=5710
+gamesShow:lantern:tv:shown
+gamesShow:lantern:run:pictures=3513:fps10=600:gap=17:gapMost=17:late=0:draw=1:draw95=2:drawMost=7:feed=17:feed95=30:feedMost=69:cues=23:cue=11:cueMost=18:behind=175:encode=58:encode95=164:encodeMost=327:filled=1443:left=1455
+gamesShow:lantern:tv:run:from=0:pictures=2215:fps10=360:gap=19:gap95=63:gapMost=283:delay=347:delay95=483:delayMost=597:dry=12:drops=48:jumps=4:faster=27:turn=17:turn95=17:turnMost=19
+gamesDemo:lantern:done:ms=74870:people=1:height=1080:painter=5730:video=7777:told=335:toldMost=400:lost=no:score=4780
+tvFinishSent:demo-done
+gamesShow:lantern:end:ms=458
+```
+
+| Question | Where |
+|---|---|
+| First picture, and the video on the screen | `painter` and `video` in the last line, ms since the demo began |
+| Pictures a second that the TV noticed | `tv:run`, `fps10`: 360 is 36 |
+| From the server to the glass, half / 95 of 100 / longest | `tv:run`, `delay`, `delay95`, `delayMost`. What the screen itself adds isn't in it |
+| Waits, drops, catching up | `tv:run`, `dry`, `drops` and `jumps`, `faster` |
+| Encoding and drawing, half / 95 of 100 | `run`, `encode`, `encode95` and `draw`, `draw95` |
+| Encoder too slow | `run`, `filled` and `left` go up. On a Mac with nothing else to do they should be near 0 |
+| From a frame until it's drawn | `run`, `feed` |
+| Delay told to the rules | `told`, `toldMost` in the last line |
+| Is the page of the TV itself slow | `tv:run`, `turn95` and `turnMost`. 17 is every turn of the screen |
+| Did the canvas take over, and why | `lost` and `lostAt` in the last line: `still` (the video stood), `gone` (its line ended), `none` (it didn't come evenly in time) |
+
+Good on the TV is `lost=no`, `delay95` below 400 and `dry` near 0. Delays above 400 ms aren't told to the rules, so from there on people are judged unfairly.
 
 ## How long a picture takes
 
@@ -23,7 +77,18 @@ Both browsers were on one Mac, 30 or 40 s of a run each, once while it was fairl
 | New pictures a second that the TV's page noticed | 57 | 41 | 55 | 42 |
 | Longest time without a new one | 116 ms | 350 ms | 284 ms | 617 ms |
 
-The encoder is the slow part here: it runs on the processor, which others were using. In each of these runs the video ran dry once or twice in the first seconds after "go", and was then 200 to 300 ms behind for some seconds instead of 150. On the TV itself, with the Mac that will really draw, the stream alone was measured before at 212 to 250 ms (720p) and 290 ms (1080p), without a stop.
+The encoder is the slow part here: it runs on the processor, which others were using. On the TV itself, with the Mac that will really draw, the stream alone was measured before at 212 to 250 ms (720p) and 290 ms (1080p), without a stop.
+
+## Why it ran dry after "go"
+
+These runs ran dry once or twice in the first seconds after "go". The drawing wasn't the reason: it stayed at 60 a second. When everything starts to move, a picture costs the encoder about twice as much, and then it was behind. Each hole was filled by encoding the same picture two or three times more, which put it further behind. Now one picture simply stays longer, and no more than three are on their way through the encoder. And because the video runs from the title on, the TV's player and the encoder are long at work when "go" comes.
+
+At 1080p on the busy Mac (load 90 to 130), before and after:
+
+| | Before | After |
+|---|---|---|
+| Server to TV, half / 95 of 100 | 535 / 988 ms | 374 / 421 ms |
+| Ran dry in a run | 14 times | 4 or 5 times |
 
 ## Is it fair?
 
@@ -49,5 +114,4 @@ Standing still loses with every delay.
 ## Not shown here
 
 - The real TV. That nothing stutters there while the page follows the video, and how it looks when the picture changes, has to be seen on it.
-- The words at the bottom ("OK Next round") come with the room's state, so they're there about a quarter of a second before the fall is seen.
 - After a standstill of a second or more, the video comes back with the next run and not before.

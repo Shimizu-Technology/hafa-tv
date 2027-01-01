@@ -813,6 +813,7 @@ const page = file => readFileSync(join(MODULE_DIR, 'live', file))
 export const PAGES = [page('tap.js'), page('tap.css')]
 export const BODY = ['art.js', 'screen.js', 'phone.js', 'screen.css', 'phone.css'].map(file => readFileSync(join(MODULE_DIR, 'body', file)))
 export const STORYBOOK = ['paint.js', 'figure.js', 'stage.js', 'page.css'].map(file => readFileSync(join(MODULE_DIR, 'storybook', file)))
+export const onShelf = modules => modules
 export async function loadModules() {
   const rejected = []
   for (const id of readdirSync(MODULES_DIR).filter(name => !name.includes('.'))) {
