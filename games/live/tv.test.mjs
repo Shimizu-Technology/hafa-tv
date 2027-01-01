@@ -378,9 +378,9 @@ test('with a video on the screen every frame, cue, view and the next round wait 
 // The video of a game on the TV, with a made-up line and decoder, and a clock moved by hand.
 // `room` is the moment the game is at, as the TV's own line says: as far as the picture, if nobody gives one.
 function showTv() {
-  let time = 0, tick = null, picture = null, room = null
+  let time = 0, tick = null, picture = null, room = null, frames = 0
   const said = [], changes = [], closed = []
-  const node = () => ({ style: {}, setAttribute() {}, addEventListener(name, run) { this[name] = run } })
+  const node = () => ({ style: {}, currentTime: 0, getVideoPlaybackQuality: () => ({ totalVideoFrames: frames, droppedVideoFrames: 0 }), setAttribute() {}, addEventListener(name, run) { this[name] = run } })
   const made = [], lines = []
   const window = { HafaStageMedia: { open: () => ({ part() {}, close: () => closed.push('player'), timing: () => picture, state: () => ({ waits: 0, drops: 0, jumps: 0, faster: 0 }) }) } }
   class Line {
@@ -413,9 +413,15 @@ function showTv() {
     pass(ms, moment = null) {
       for (const end = time + ms; time < end;) {
         time += 50
-        if (moment) picture = { id: (picture?.id ?? 0) + 3, moment: typeof moment === 'function' ? moment() : moment }
+        if (moment) this.play(50, typeof moment === 'function' ? moment() : moment)
         tick()
       }
+    },
+    // The player's clock and its count of pictures go on by this much, with this on the screen.
+    play(ms, moment) {
+      made[0].currentTime += ms / 1000
+      frames += Math.round(ms * 60 / 1000)
+      picture = { id: (picture?.id ?? 0) + 3, moment }
     },
   }
 }
@@ -514,10 +520,12 @@ test('the title and the hello are the video as soon as it comes evenly, over a s
   assert.deepEqual([s.video.isShown(), s.video.glass(), s.said], [false, null, []])
   assert.match(curtain.style.background, /title\.jpg/)
   await s.connect()
-  s.pass(900, [1, 0])
-  assert.equal(s.video.isShown(), false)
   s.pass(300, [1, 0])
-  assert.deepEqual([s.video.isShown(), s.video.glass(), s.said], [true, [1, 0], [{ round: 1, word: 'shown' }]])
+  assert.equal(s.video.isShown(), false)
+  s.pass(200, [1, 0])
+  assert.deepEqual([s.video.isShown(), s.video.glass()], [true, [1, 0]])
+  assert.deepEqual(s.said, [{ round: 1, start: [3_000, 3_000, 3_050, 3_450] }, { round: 1, word: 'shown' }]) // How long each part of it took.
+  assert.ok(tvSaid(s.said[0]))
   s.video.wait(2)
   s.pass(500, [2, 4])
   s.room([2, 90])
@@ -546,6 +554,31 @@ test('how a run went on this TV is said once, when the next step comes, in whole
   assert.deepEqual([run.gap, run.gapMost, run.delay, run.pictures >= 99, run.fps10], [50, 50, 250, true, 200], JSON.stringify(run))
   s.video.follow(4)
   assert.equal(s.said.filter(one => 'run' in one).length, 1)
+})
+
+test('a page that notices few pictures because the player\'s clock goes in steps isn\'t a video that stands, and the log tells them apart', async () => {
+  const numbers = []
+  for (const isReal of [false, true]) {
+    const s = showTv()
+    await s.connect()
+    s.pass(1_500, [1, 0])
+    s.video.take(2)
+    s.pass(100, [2, 0])
+    s.video.glass()
+    for (let n = 1; n <= 40; n++) { // 200 ms with nothing new for the page. Either it was there all the same, or it wasn't.
+      s.pass(150)
+      s.play(isReal ? 50 : 200, [2, n * 6])
+      s.pass(50)
+    }
+    s.video.follow(3)
+    const said = s.said.find(one => 'run' in one)
+    assert.ok(tvSaid(said), JSON.stringify(said))
+    numbers.push(Object.fromEntries(TV_NUMBERS.map((name, i) => [name, said.run[i]])))
+  }
+  const [steps, real] = numbers
+  assert.deepEqual([steps.fps10, steps.gap, steps.dry], [real.fps10, real.gap, real.dry]) // All that it said before.
+  assert.deepEqual([steps.played10 > 590, steps.stops, steps.stopMost], [true, 0, 0], JSON.stringify(steps))
+  assert.deepEqual([real.played10 < 160, real.stops, real.stopMost], [true, 39, 150], JSON.stringify(real))
 })
 
 test('without a panel the list is emptied and nobody asks for a fresh start, until a panel comes that has nothing to start from', () => {

@@ -122,7 +122,7 @@ test('whatever breaks while it begins, at any point: stop() takes away all there
 // Mostly waiting, so side by side.
 describe('a demo', { concurrency: 3 }, () => {
   test('the whole demo: title, hello, run and result with a made-up person, nobody can find it, one line says how it went, and then the photos', { timeout: 60_000 }, async t => {
-    const tv = await house(t), began = performance.now()
+    const tv = await house(t)
     const reply = await tv.open()
     assert.equal(existsSync(join(tv.stateDir, 'tv-stage.once')), false) // Once.
     assert.equal(reply.quiet, true)
@@ -138,7 +138,6 @@ describe('a demo', { concurrency: 3 }, () => {
     const headers = { Cookie: session.headers['set-cookie'][0].split(';')[0] }
     assert.deepEqual([session.data.open, (await call(tv.games.origin, '/api/join', { headers, body: { code: heard.view.code, avatar: 'fox' } })).status], [false, 410])
     await until(() => tv.said.some(({ type }) => type === 'finish'), 'the photos', 50_000)
-    assert.ok(performance.now() - began < 75_000)
     assert.deepEqual(heard.steps.filter(one => one !== 'camera'), [ // A very slow computer may be late for the title.
       'ready', 'meet', 'play', 'rest'])
     assert.ok(heard.frames > 300, heard.frames)
@@ -161,7 +160,7 @@ describe('a demo', { concurrency: 3 }, () => {
     assert.match(tv.says(/^gamesDemo:lantern/), /^gamesDemo:lantern:left:/)
   })
 
-  test('without a video on the TV there is no demo: none at all, or a stage that was ready and is gone before', { timeout: 60_000 }, async t => {
+  test('without a video on the TV there is no demo: none at all, or a stage that was ready and is gone before', { timeout: 90_000 }, async t => {
     for (const isGone of [true, false]) {
       const tv = await house(t), began = performance.now(), { stream } = await tv.open(), heard = await tv.listen(stream)
       await until(() => tv.chromes.length === 1 && tv.chromes[0].url, 'the stage')
@@ -170,9 +169,9 @@ describe('a demo', { concurrency: 3 }, () => {
       await new Promise((resolve, reject) => request(`${url}said`, { method: 'POST', headers: { Origin: new URL(url).origin, 'Content-Type': 'application/json' } }, res => { res.resume(); resolve() }).on('error', reject).end('{"ready":5}'))
       await until(() => tv.says(/^gamesShow:lantern:ready/), 'its first picture')
       if (isGone) tv.chromes[0].child.kill()
-      await until(() => tv.says(/^tvFinishSent/), 'the photos')
+      await until(() => tv.says(/^tvFinishSent/), 'the photos', 30_000)
       assert.equal(tv.says(/^tvFinishSent/), 'tvFinishSent:demo-broken')
-      assert.ok(performance.now() - began < (isGone ? 5_000 : 20_000))
+      assert.ok(performance.now() - began < (isGone ? 5_000 : 30_000))
       assert.equal(heard.steps.includes('play'), false) // No run began without it.
       await until(() => tv.chromes[0].isGone, 'its Chrome to end')
     }
@@ -260,6 +259,36 @@ describe('a demo', { concurrency: 3 }, () => {
       assert.deepEqual([tv.says(/^gamesDemo:/), existsSync(join(tv.stateDir, 'tv-stage.once')), tv.chromes.length], ['gamesDemo:busy', false, 0])
     }
   })
+})
+
+// On a clock of its own, so that it's the same however busy the computer is: a cold Chrome, and the video as late as it may be.
+test('a video that takes its time still has its demo, with the whole run of 60 s and its card, and the end is a hard one', { timeout: 60_000 }, async t => {
+  const content = await loadContent(), { modules } = await loadModules([MODULES_DIR], { packs: content.packsById }), module = modules.find(({ manifest }) => manifest.id === 'lantern')
+  const launch = async () => {
+    const child = Object.assign(new EventEmitter(), { kill: () => child.emit('gone') })
+    return { child, exited: new Promise(resolve => child.once('gone', resolve)), pipe: { open: async () => {}, close: async () => child.emit('gone') } }
+  }
+  t.mock.timers.enable({ apis: ['setInterval', 'setTimeout'] })
+  for (const isShown of [true, false]) {
+    let time = 0, ended = null
+    const steps = new Map(), run = createDemo({ plan: stagePlan('[{"show":"lantern","seconds":60}]').demo, module, content, now: () => time, random: () => 0.5, report() {}, over: word => { ended = [word, time] }, showOptions: { launch } })
+    try {
+      run.start()
+      const room = () => run.hub.getRoom().getState()
+      while (!ended && time < 200_000) {
+        time += 5
+        t.mock.timers.tick(5)
+        const { step } = room().game?.state ?? {}
+        if (!steps.has(step)) steps.set(step, time)
+        if (isShown && time === 19_500) assert.equal(run.show.said({ round: room().stageNumber, word: 'shown' }), true)
+        if (time % 500 === 0) await new Promise(resolve => setImmediate(resolve))
+      }
+      if (!isShown) assert.deepEqual(ended, ['broken', ended[1]])
+      else assert.ok(ended[0] === 'done' && ended[1] < 104_000 && ended[1] - steps.get('rest') >= 5_000 && steps.get('rest') - steps.get('play') > 60_000, JSON.stringify([ended, ...steps]))
+      if (!isShown) assert.ok(ended[1] >= 20_000 && ended[1] < 20_100, ended[1])
+      t.diagnostic(JSON.stringify([ended, ...steps]))
+    } finally { await run.stop() }
+  }
 })
 
 // Alone, because it breaks the made-up person for everybody.

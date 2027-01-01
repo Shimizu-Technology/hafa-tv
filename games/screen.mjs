@@ -197,10 +197,11 @@ export function createTvScreenController({
     keepUntil(run.stop().catch(() => report('gamesDemo:cleanup-error')))
   }
 
-  function openRoom() {
+  function openRoom({ isWarm = false } = {}) {
     const created = createRoomForAttempt()
     hub.setRoom(created.room, created.meta)
     report('gamesRoomOpened')
+    if (!isWarm) show?.warm?.()
   }
 
   // Somebody of the family wants the games: the demo is gone, and here they are. One that hasn't begun never does.
@@ -211,7 +212,7 @@ export function createTvScreenController({
     mine.demo = null
     if (!mine.matched) return report('gamesDemo:cancelled')
     mine.streamKey = nextStreamKey()
-    openRoom()
+    openRoom({ isWarm: true }) // By the demo's own Chrome, which may still be on its way out.
   }
 
   // Also one that's only armed: its marker is used up, so it doesn't come some other evening.

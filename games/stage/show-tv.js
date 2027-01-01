@@ -22,10 +22,13 @@
   var CALM_MS = 4000
   var SETTINGS = { most: MOST_BEHIND_MS, calm: CALM_MS, fps: 60, behind: BEHIND_MS, floor: FLOOR_MS, pace: 2, start: 30, jump: 'on', steer: 'off', duration: 'live', group: 1, catch: 'rate' }
   var ASK_MS = 300
+  var ASK_SOON_MS = 100 // While the title waits for it.
   var OPEN_MS = 8000
   var STEADY_MS = 1000 // It came evenly for this long before a count-in, which is 3 s long itself.
+  var TITLE_STEADY_MS = 400 // Over the title, where a still of the same is behind it and nobody runs for seconds.
   var EVEN_MS = 300 // Longer than this without a new picture: nobody is hit from here on.
   var LOST_MS = 1000 // And this long: the canvas.
+  var STOP_MS = 100 // The video's own clock lost more than this between two pictures: it really stood.
   var AHEAD_MS = 100 // The game went on by more than this, and the picture didn't.
   var SAY_MS = 1000
   var MOST_DELAY_MS = 400
@@ -45,6 +48,7 @@
     var takenAt = 0
     var waits = false // Something else is there that looks the same, so it may take its time.
     var run = null // What's counted of the run that's on.
+    var startMs = null // [offer, line, picture] of the newest line, in ms since this began: said once it's shown.
     var isShown = false
     var isStill = false
     var saidAt = 0
@@ -63,6 +67,8 @@
     parent.insertBefore(video, curtain)
 
     function now() { return performance.now() }
+    var openedAt = now()
+    function mark(i) { if (startMs && startMs[i] === undefined) startMs[i] = Math.round(now() - openedAt) }
     function say(body) { options.ask('said', body).catch(function () {}) }
 
     function drop() {
@@ -96,6 +102,11 @@
 
     // --- How a run went on this TV, in whole numbers for the log: TV_NUMBERS in games/show.mjs has their names ---
 
+    function played() {
+      var seen = video.getVideoPlaybackQuality && video.getVideoPlaybackQuality()
+      return seen ? seen.totalVideoFrames - seen.droppedVideoFrames : 0
+    }
+
     function count() { return line && line.pipeline ? line.pipeline.state() : { waits: 0, drops: 0, jumps: 0, faster: 0 } }
 
     function share(list, part) {
@@ -103,7 +114,9 @@
       return Math.max(0, Math.round(sorted[Math.max(0, Math.ceil(sorted.length * part) - 1)] || 0))
     }
 
-    function begin() { run = { from: null, since: 0, pictures: 0, gaps: [], delays: [], turns: [], turnAt: null, before: count() } }
+    // The page may miss a picture, because it looks at most once a turn, and the clock of a TV's player may go in steps. What the
+    // player has counted and how far its clock went are what people saw.
+    function begin() { run = { from: null, head: 0, stops: 0, stopMost: 0, counted: null, since: 0, pictures: 0, gaps: [], delays: [], turns: [], turnAt: null, before: count() } }
 
     function tell() {
       var mine = run
@@ -113,7 +126,8 @@
       function since(key) { return Math.max(0, after[key] - mine.before[key]) }
       say({ round: taken, run: [mine.from, mine.pictures, Math.round(10000 * mine.gaps.length / (changedAt - mine.since)),
         share(mine.gaps, 0.5), share(mine.gaps, 0.95), Math.round(most), share(mine.delays, 0.5), share(mine.delays, 0.95), share(mine.delays, 1),
-        since('waits'), since('drops'), since('jumps'), since('faster'), share(mine.turns, 0.5), share(mine.turns, 0.95), share(mine.turns, 1)] })
+        since('waits'), since('drops'), since('jumps'), since('faster'), share(mine.turns, 0.5), share(mine.turns, 0.95), share(mine.turns, 1),
+        Math.round(10000 * Math.max(0, played() - mine.counted) / Math.max(1, now() - mine.since)), mine.stops, Math.round(mine.stopMost)] })
     }
 
     function look() {
@@ -124,9 +138,16 @@
         id = seen.id
         if (!at || at[0] !== seen.moment[0] || at[1] !== seen.moment[1]) movedAt = now()
         at = seen.moment
+        mark(2)
         if (run && isShown && at[0] === taken) {
-          if (run.from === null) { run.from = Math.round(at[1]); run.since = now() }
-          else run.gaps.push(now() - changedAt)
+          if (run.from === null) { run.from = Math.round(at[1]); run.since = now(); run.counted = played() }
+          else {
+            var gap = now() - changedAt, stood = gap - (video.currentTime - run.head) * 1000
+            run.gaps.push(gap)
+            if (stood > STOP_MS) run.stops++
+            run.stopMost = Math.max(run.stopMost, stood)
+          }
+          run.head = video.currentTime
           run.pictures++
         }
       }
@@ -135,11 +156,13 @@
     }
 
     function goneBy() { return now() - Math.min(changedAt, movedAt) }
-    function isEven() { return evenSince !== null && now() - evenSince >= STEADY_MS && goneBy() < EVEN_MS }
+    function isEven(ms) { return evenSince !== null && now() - evenSince >= ms && goneBy() < EVEN_MS }
 
     function appear() {
-      if (isShown || !at || at[0] < taken || (waits && !isEven())) return
+      if (isShown || !at || at[0] < taken || (waits && !isEven(TITLE_STEADY_MS))) return
       show(true)
+      if (startMs && startMs.length === 3) say({ round: taken, start: startMs.concat(Math.round(now() - openedAt)) })
+      startMs = null
       say({ round: taken, word: 'shown' })
     }
 
@@ -176,9 +199,11 @@
       var pc = new RTCPeerConnection({ iceServers: [] })
       var mine = line = { n: offer.n, pc: pc, control: null, data: null, pipeline: null, isPlaying: false, began: now() }
       answered = offer.n
+      startMs = [Math.round(now() - openedAt)]
       function gone() { if (line === mine) { if (taken !== null) back('gone'); drop() } }
       function begin() {
         if (line !== mine || mine.pipeline || !mine.data || !mine.control || mine.control.readyState !== 'open') return
+        mark(1)
         mine.data.binaryType = 'arraybuffer'
         mine.pipeline = media.open(video, mine.control, gone, SETTINGS)
         mine.data.onmessage = function (ev) { if (line === mine) mine.pipeline.part(ev.data) }
@@ -208,13 +233,14 @@
     function ask() {
       timer = null
       if (closed) return
+      var soon = waits && !isShown ? ASK_SOON_MS : ASK_MS
       if (line) { timer = setTimeout(ask, ASK_MS); return }
       options.ask('offer').then(function (reply) {
         if (closed || reply.off) return // This server draws no games.
         if (!line && typeof reply.sdp === 'string' && reply.n !== answered) {
           try { answer(reply) } catch (_) { drop(); return } // This browser can't.
         }
-        timer = setTimeout(ask, ASK_MS)
+        timer = setTimeout(ask, soon)
       }, function () { if (!closed) timer = setTimeout(ask, ASK_MS * 5) })
     }
 
@@ -232,7 +258,7 @@
       take: function (round) {
         tell()
         waits = false
-        if (!isShown && !isEven()) { taken = null; say({ round: round, word: 'none' }); return }
+        if (!isShown && !isEven(STEADY_MS)) { taken = null; say({ round: round, word: 'none' }); return }
         taken = round
         takenAt = now()
         begin()
@@ -265,7 +291,7 @@
       },
       isShown: function () { return isShown },
       // For a test and the log: how the player does.
-      state: function () { return { id: id, at: at, isShown: isShown, isEven: isEven(), head: video.currentTime, line: line && line.pipeline ? line.pipeline.state() : null } },
+      state: function () { return { id: id, at: at, isShown: isShown, isEven: isEven(STEADY_MS), head: video.currentTime, line: line && line.pipeline ? line.pipeline.state() : null } },
       close: function () {
         tell()
         closed = true

@@ -14,6 +14,7 @@
   const LEAST_DELAY_MS = STEP_MS + 2 // Frames come from this computer, so only their timers are a little uneven.
   const CALM_MS = 20 // So after a stall the picture is soon as close behind the game as before.
   const LATE_MS = 25
+  const OFFER_MS = 500
   const WAITS = { at: 0, ms: -3000, mix: 0, isStill: true } // Before the first frame of a run: as it stands at "3".
   const { painter: file, height } = document.body.dataset
   const api = root.HafaShow = { canvas: () => (isThere ? canvas : null), onPicture: null }
@@ -151,7 +152,7 @@
     if (!mine || mine.gaps.length < 60) return
     const gap = share(mine.gaps), cue = share(mine.cues)
     void say({ run: [mine.draws.length, Math.round(10000 * mine.gaps.length / (mine.at - mine.first)), gap[0], gap[2],
-      mine.gaps.filter(ms => ms > LATE_MS).length, ...share(mine.draws), ...share(mine.feeds), mine.cues.length, cue[0], cue[2], mine.behind, ...share(video.stats.encode), video.stats.filled, video.stats.left] })
+      mine.gaps.filter(ms => ms > LATE_MS).length, ...share(mine.draws), ...share(mine.feeds), mine.cues.length, cue[0], cue[2], mine.behind, ...share(video.stats.encode), video.stats.filled, video.stats.left, video.stats.full] })
   }
 
   let feed = null
@@ -168,17 +169,20 @@
 
   async function start() {
     connect()
-    const { create } = await import(new URL(file, document.baseURI).href)
-    const host = document.body.appendChild(document.createElement('div'))
     const width = Math.round(height * 16 / 9)
-    painter = create(host, { width, height: Number(height) })
-    if (!painter.isReady()) throw new Error('no WebGL 2')
-    canvas = host.querySelector('canvas')
-    // Without the video there's nothing to draw for, so that ends the page too, and the TV has its own canvas.
+    // Before the painter, which is busy for seconds: the line to the TV can be there by its first picture. Without the video there's
+    // nothing to draw for, so that ends the page too, and the TV has its own canvas.
     video = root.HafaShowVideo.create({
       width, height: Number(height), broke: word => broke(new Error(word)),
       offer: (n, sdp) => { void fetch('offer', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ n, sdp }) }).catch(broke) }
     })
+    // Once the painter has begun, nothing else here gets a turn for a second or two.
+    await Promise.race([video.offered, new Promise(resolve => { setTimeout(resolve, OFFER_MS) })])
+    const { create } = await import(new URL(file, document.baseURI).href)
+    const host = document.body.appendChild(document.createElement('div'))
+    painter = create(host, { width, height: Number(height) })
+    if (!painter.isReady()) throw new Error('no WebGL 2')
+    canvas = host.querySelector('canvas')
     if (view) painter.view(view)
     live.attach(panel)
     requestAnimationFrame(tick)

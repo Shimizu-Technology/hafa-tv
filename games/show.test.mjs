@@ -95,6 +95,84 @@ test('closed in the very moment it starts, it lets go, and the next one comes', 
   assert.equal(chromes.filter(chrome => !chrome.isGone).length, 1)
 })
 
+// The page of that Chrome has drawn its first picture.
+const firstPicture = ({ url }) => fetch(url + 'said', { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: new URL(url).origin }, body: '{"ready":5}' }).then(res => res.status)
+const alive = chromes => chromes.filter(chrome => !chrome.isGone).length
+
+test('warming up is one Chrome until its first picture, with no game and nothing for the TV, and the next game has its own', async t => {
+  const { lines, chromes, show } = setUp(t)
+  show.published(room(null), tvView(1))
+  show.warm()
+  show.warm()
+  await until(() => chromes[0]?.url, 'the page')
+  const events = await listen(t, chromes[0].url + 'feed')
+  await until(() => events.length, 'a title to draw')
+  assert.equal(events[0].data.step, 'ready')
+  assert.deepEqual([show.watching(), show.offer(), show.said({ round: 1, delay: 5 })], [false, {}, false])
+  show.published(room(null), tvView(2)) // They choose, and it goes on.
+  assert.equal(alive(chromes), 1)
+  assert.equal(await firstPicture(chromes[0]), 204)
+  await until(() => chromes[0].isGone, 'the end of it')
+  assert.deepEqual(lines.map(line => line.replace(/\d+$/, 'N')), ['gamesShow:warm:start', 'gamesShow:warm:ready:painter=5:ms=N', 'gamesShow:warm:end:ms=N'])
+  show.published(room('lantern'), tvView(3, 'ready'))
+  await until(() => chromes[1]?.url, 'the page of the game')
+  assert.equal(await firstPicture(chromes[1]), 204)
+  assert.deepEqual([chromes.length, alive(chromes)], [2, 1])
+})
+
+test('a game that is opened while it warms up has that Chrome, and keeps it', async t => {
+  const { lines, chromes, show } = setUp(t)
+  show.warm()
+  await until(() => chromes[0]?.url, 'the page')
+  const events = await listen(t, chromes[0].url + 'feed')
+  show.published(room('lantern'), tvView(7, 'ready'))
+  await until(() => events.at(-1)?.data.stageNumber === 7, 'the title of the game')
+  assert.equal(await firstPicture(chromes[0]), 204)
+  show.published(room('lantern'), tvView(8, 'play'))
+  await until(() => events.at(-1)?.data.stageNumber === 8, 'the run')
+  assert.deepEqual([show.watching(), chromes.length, alive(chromes)], [true, 1, 1])
+  assert.ok(lines.includes('gamesShow:lantern:start') && lines.some(line => line.startsWith('gamesShow:lantern:ready:')))
+})
+
+test('warming up ends with the games, and whatever is wrong with it is nothing to the next game', async t => {
+  for (const how of ['closed', 'nobody', 'broken', 'leaving']) {
+    const { chromes, show } = setUp(t, { leaves: how !== 'leaving' })
+    show.warm()
+    await until(() => chromes[0]?.url, 'the page')
+    if (how === 'closed') show.published({ status: 'closed', game: null }, { viewer: 'tv', status: 'closed' })
+    else if (how === 'nobody') show.published(null, {})
+    else if (how === 'broken') { chromes[0].options.onGone(); chromes[0].child.emit('gone') }
+    else await firstPicture(chromes[0])
+    const began = performance.now()
+    if (how !== 'leaving') await until(() => chromes[0].isGone, how)
+    show.published(room('lantern'), tvView(1, 'ready'))
+    await until(() => chromes[1]?.url, 'the page of the game')
+    assert.deepEqual([chromes.length, alive(chromes)], [2, 1], how)
+    assert.ok(performance.now() - began < 900, 'a game doesn\'t wait until the other one has left by itself')
+    await show.close()
+    assert.equal(alive(chromes), 0)
+  }
+})
+
+test('the games open on the TV: that warms up once, unless the only game with a painter is hidden, and it ends with them', async t => {
+  for (const showsHidden of [true, false]) {
+    const { chromes, launch } = pretendChrome(), lines = []
+    const house = await startTvServer({ moduleDirs: [MODULES_DIR], config: { stage: '720' }, report: line => lines.push(line), options: { showsHidden, showOptions: { launch } } })
+    t.after(() => house.close())
+    assert.equal(chromes.length, 0) // Not when the service starts.
+    assert.equal((await house.sign('focus')).status, 200)
+    house.matched()
+    await until(() => lines.includes('gamesRoomOpened'), 'the games')
+    if (showsHidden) await until(() => chromes[0]?.url, 'the page')
+    await new Promise(resolve => setTimeout(resolve, 50))
+    assert.equal(chromes.length, showsHidden ? 1 : 0)
+    await house.sign('End game')
+    await until(() => alive(chromes) === 0 && lines.includes('gamesRoomClosed'), 'nothing of it to be left')
+    await new Promise(resolve => setTimeout(resolve, 50))
+    assert.equal(chromes.length, showsHidden ? 1 : 0)
+  }
+})
+
 test('a Chrome that stays is killed', async t => {
   const { chromes, show } = setUp(t, { leaves: false })
   show.published(room('lantern'), tvView(1, 'ready'))
@@ -163,8 +241,8 @@ test('the painter is told the pace in its first view and it never changes, also 
 
 test('what the page says is a line of whole numbers or nothing, and a painter that breaks is closed until the game is opened again', async t => {
   assert.equal(showLine({ ready: 2100 }), 'ready:painter=2100')
-  assert.match(showLine({ run: Array.from({ length: 20 }, (_, i) => i) }), /^run:pictures=0:fps10=1:.*:behind=14:encode=15:encode95=16:encodeMost=17:filled=18:left=19$/)
-  for (const said of [null, {}, { ready: 'soon' }, { ready: -1 }, { ready: 1.5 }, { run: [1] }, { run: Array(20).fill('x') }]) assert.equal(showLine(said), null)
+  assert.match(showLine({ run: Array.from({ length: 21 }, (_, i) => i) }), /^run:pictures=0:fps10=1:.*:behind=14:encode=15:encode95=16:encodeMost=17:filled=18:left=19:full=20$/)
+  for (const said of [null, {}, { ready: 'soon' }, { ready: -1 }, { ready: 1.5 }, { run: [1] }, { run: Array(21).fill('x') }]) assert.equal(showLine(said), null)
 
   const { lines, chromes, show } = setUp(t)
   show.published(room('lantern'), tvView(1, 'ready'))

@@ -328,7 +328,7 @@ export async function playShow({ out = null, count = 1, height = 1080, pace = 's
     }
     await until(() => game()?.step === 'camera', 'the camera to be asked for')
     await command({ type: 'act', action: 'camera', fields: { on: 'yes' } })
-    const marks = { ready: lines.find(([, line]) => line.includes(':ready:'))[0] - opened }
+    const marks = { ready: lines.find(([, line]) => line.includes('lantern:ready:'))[0] - opened }
     await until(() => game()?.step === 'meet', 'the hello'); marks.hello = since() - opened
     await until(() => game()?.step === 'play', 'the run', 30_000); marks.play = since() - opened
     runs = 1

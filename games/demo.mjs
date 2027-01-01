@@ -22,11 +22,12 @@ import { createShow } from './show.mjs'
 import { launchStageChrome } from './stage-chrome.mjs'
 import { createRoomHub } from './stream.mjs'
 
-export const MOST_MS = 75_000
+// With a video only at the last moment there's still time for all of it: about 80 s from there to the end of the card.
+export const MOST_MS = 105_000
 const TITLE_MS = 4_500 // Long enough to see the still become the video. Without one they begin a moment before the title is over by itself.
 const TITLE_MOST_MS = 5_000
 const CARD_MS = 5_000
-const VIDEO_MS = 10_000 // The TV has said by then that it shows the video, or there's no demo.
+const VIDEO_MS = 20_000 // The TV has said by then that it shows the video, or there's no demo. The first Chrome in hours needs ten of them.
 const CAMERA_AGE_MS = 150 // How old a body is when a camera's page has sent it.
 const TOKEN = 'de'.repeat(32)
 
@@ -92,7 +93,7 @@ export function createDemo({ plan, module, content, now, random, report, over, s
   // What a camera's page does thirty times a second.
   function look() {
     const state = game(), round = room()?.stageNumber
-    if (since() >= MOST_MS) return end(state?.step === 'rest' ? 'done' : 'late') // A whole run leaves its card a little less than its time.
+    if (since() >= MOST_MS) return end(state?.step === 'rest' ? 'done' : 'late') // Only a computer that is far behind gets here.
     if (seen.video === null && since() >= VIDEO_MS) return end('broken')
     if (!state) return end('broken') // The game is gone from its room.
     if (now() - hereAt > 2_000) { hereAt = now(); hub.here(TOKEN, connectionId) }

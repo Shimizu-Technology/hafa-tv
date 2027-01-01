@@ -4,8 +4,9 @@
  *   const video = HafaShowVideo.create({ width, height, offer(n, sdp), broke(word) })
  *   video.picture(canvas, at, [round, step])   right after each picture, with its moment of the game
  *   video.answer(n, sdp)                       what the TV said to offer n
+ *   video.offered                              a promise: the first offer is out, or it won't be
  *   video.stats, video.begin()                 how the encoder did since then: pictures that went out, ones that stood for more than
- *                                              their own time, ones there was no time for, and ms in the encoder for each
+ *                                              their own time, ones the encoder (`left`) or the line (`full`) had no room for, and ms in the encoder for each
  *
  * A line that ends gives a new offer at once, so a TV that loads its page again, or that gave the video up, can have another.
  */
@@ -36,7 +37,7 @@
     let isOver = false
     const moments = new Map()
     const stats = {}
-    function begin() { Object.assign(stats, { sent: 0, filled: 0, left: 0, encode: [] }) }
+    function begin() { Object.assign(stats, { sent: 0, filled: 0, left: 0, full: 0, encode: [] }) }
     begin()
 
     function fail(word) {
@@ -62,14 +63,15 @@
         const sample = new Uint8Array(chunk.byteLength)
         chunk.copyTo(sample)
         const picture = mp4.lowDelaySample(sample)
-        if (!peer?.isOpen || !init || (peer.isFresh && !picture.idr)) return
+        if (!peer?.isOpen || !init) return
+        if (peer.isFresh && !picture.idr) { stats.full++; return }
         const piece = mp4.fragment(peer.pieces + 1, picture.data, picture.idr, FPS, long)
         if (media.send(peer.data, peer.pieces + 1, number, piece, picture.idr ? init : null, codec, moment, long)) {
           peer.pieces += long
           peer.isFresh = false
           stats.sent++
         } else {
-          stats.left++
+          stats.full++
           needsKey = peer.isFresh = true // What comes next would build on a picture the TV never got.
         }
       } catch (error) {
@@ -153,8 +155,8 @@
       peer = null
     }
 
-    warm().catch(() => fail('line'))
-    return { picture, answer, close, stats, begin, isOn: () => Boolean(peer?.isOpen) }
+    const offered = warm().catch(() => fail('line'))
+    return { picture, answer, close, stats, begin, offered, isOn: () => Boolean(peer?.isOpen) }
   }
 
   root.HafaShowVideo = { create }
