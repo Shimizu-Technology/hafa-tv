@@ -25,7 +25,7 @@ const PARTS = [
   { mode: 'rtc', width: 854, height: 480, rate: 3 },
 ]
 const PROBE = [{ mode: 'mse', width: 1280, height: 720, rate: 6 }]
-const PHASE_STATUS = new Set(['ok', 'timeout', 'h264', 'stage', 'no-picture', 'slow', 'stall', 'media'])
+const PHASE_STATUS = new Set(['ok', 'timeout', 'h264', 'encoder', 'stage', 'no-picture', 'slow', 'stall', 'media'])
 
 const own = file => readFileSync(new URL('./stage/' + file, import.meta.url))
 export function loadStageAssets() {
