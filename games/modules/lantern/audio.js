@@ -28,13 +28,24 @@
     ready: [['triangle', 294, 294, 0, 0.09, 0.08]],
     go: [['triangle', 392, 392, 0, 0.13, 0.12], ['sine', 587, 587, 0.08, 0.24, 0.09]],
     out: [['triangle', 196, 76, 0, 0.56, 0.12], ['air', 360, 180, 0.03, 0.30, 0.075]],
-    finish: [['triangle', 392, 392, 0, 0.43, 0.088], ['sine', 494, 494, 0.15, 0.47, 0.1], ['triangle', 587, 587, 0.24, 0.58, 0.105]]
+    finish: [['triangle', 392, 392, 0, 1.0, 0.088], ['sine', 494, 494, 0.23, 1.1, 0.1],
+      ['triangle', 587, 587, 0.51, 1.21, 0.10], ['sine', 784, 784, 0.86, 1.68, 0.091], ['sine', 131, 131, 0.85, 1.78, 0.12]],
+    surge: [['air', 290, 1180, 0, 1.33, 0.23], ['air', 2400, 630, 0.23, 1.10, 0.11], ['sine', 77, 39, 0.18, 1.21, 0.16]],
+    wash: [['air', 1700, 320, 0, 0.72, 0.15], ['sine', 86, 51, 0.04, 0.51, 0.095]]
   }
   var IN_BEATS = [60 / 110, 60 / 122, 60 / 134, 60 / 142]
 
   function synth(context, output) {
     var bed = context.createGain()
-    bed.connect(output)
+    var master = context.createGain(), compressor = context.createDynamicsCompressor()
+    master.gain.value = 4.2
+    compressor.threshold.value = -14
+    compressor.knee.value = 13
+    compressor.ratio.value = 7
+    compressor.attack.value = 0.002
+    master.connect(compressor)
+    compressor.connect(output)
+    bed.connect(master)
     var music = { kick: true, rim: true, tick: true, lift: true, glow: true }
     var noise = null
     function air() {
@@ -47,7 +58,7 @@
       }
       return noise
     }
-    function voiceAt(name, start) {
+    function voiceAt(name, start, level) {
       if (name === 'musicDip') {
         bed.gain.cancelScheduledValues(start)
         bed.gain.setValueAtTime(0.045, start)
@@ -57,13 +68,18 @@
       }
       var voice = VOICES[name]
       if (!voice) return
-      voice.forEach(function (part) {
+      voice.forEach(function (part, index) {
         var at = start + part[3], end = at + part[4]
-        var gain = context.createGain(), source, pitch, filter
+        var gain = context.createGain(), source, pitch, filter, pan
         gain.gain.setValueAtTime(0.0001, at)
-        gain.gain.linearRampToValueAtTime(part[5], at + 0.008)
+        gain.gain.linearRampToValueAtTime(part[5] * (level || 1), at + 0.008)
         gain.gain.exponentialRampToValueAtTime(0.0001, end)
-        gain.connect(music[name] ? bed : output)
+        var channel = music[name] ? bed : master
+        if (typeof context.createStereoPanner === 'function') {
+          pan = context.createStereoPanner()
+          pan.pan.value = name === 'wave' || name === 'surge' ? (index % 2 ? -0.30 : 0.52) : index % 2 ? 0.18 : -0.14
+          gain.connect(pan); pan.connect(channel)
+        } else gain.connect(channel)
         if (part[0] === 'air') {
           source = context.createBufferSource()
           source.buffer = air()
@@ -84,18 +100,19 @@
           source.disconnect()
           if (filter) filter.disconnect()
           gain.disconnect()
+          if (pan) pan.disconnect()
         }
         source.start(at)
         source.stop(end)
       })
     }
-    voiceAt.close = function () { bed.disconnect() }
+    voiceAt.close = function () { bed.disconnect(); master.disconnect(); compressor.disconnect() }
     return voiceAt
   }
 
   function player() {
     var last = null, play = null
-    function makeSound(name) {
+    function makeSound(name, level) {
       var bus = root.HafaSound && root.HafaSound.bus && root.HafaSound.bus()
       if (!bus) return
       if (last !== bus.audio) {
@@ -103,7 +120,7 @@
         last = bus.audio
         play = synth(bus.audio, bus.out)
       }
-      play(name, last.currentTime + 0.018)
+      play(name, last.currentTime + 0.018, level)
     }
     makeSound.close = function () {
       if (play) play.close()
@@ -116,13 +133,18 @@
     var next = 0, n = 0
     return {
       reset: function () { next = n = 0 },
-      tick: function (ms, stage, streak) {
+      tick: function (ms, stage, streak, breath) {
         if (ms < next) return
         var gap = IN_BEATS[stage] * 500
         // After a long pause, begin on the next live beat rather than playing a backlog.
         if (ms - next > gap * 2) next = ms
         next += gap
         var beat = n++ % 8
+        if (breath) {
+          if (beat === 0) emit('wind', 0.65)
+          if (beat === 4) emit('lift', 0.45)
+          return
+        }
         if (beat === 0 || beat === 4) emit('kick')
         else if ((beat === 2 || beat === 6) && stage > 0) emit('rim')
         else emit('tick')

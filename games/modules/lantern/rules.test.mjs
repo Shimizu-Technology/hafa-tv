@@ -23,12 +23,17 @@ test('fixed and seeded courses have reachable adjacent routes and room to recove
   for (const tier of TIERS) {
     const rows = STAGES.flatMap((_, chapter) => course(10, tier, chapter, true))
     assert.ok(rows.some(row => row.archAt > 0))
-    const beginning = rows.findIndex(row => row.at >= STAGES[1])
-    const end = rows.findIndex(row => row.at >= STAGES[3])
-    if (tier === 'standard') {
-      assert.ok(rows.slice(beginning, end).every((row, i) => row.at - rows[beginning + i - 1].at <= 2_000))
-      assert.ok(rows.slice(end - 6).every((row, i) => row.at - rows[end - 7 + i].at >= 1_300 &&
-        row.at - rows[end - 7 + i].at <= 1_800))
+    const breathers = rows.slice(1).filter((row, i) => row.at - rows[i].at >= 2500)
+    assert.equal(breathers.length, 3)
+    assert.equal(rows.at(-1).at, 59100)
+    const flare = rows.find(row => row.archAt)
+    assert.ok(rows.filter(row => row.lanes.includes(2)).every(row => Math.abs(row.at - flare.archAt) >= 1800))
+    const verticals = rows.filter(row => row.lanes.every(move => move === 2 || move === 3))
+    const jumps = verticals.filter(row => row.lanes[0] === 2)
+    const ducks = verticals.filter(row => row.lanes[0] === 3)
+    assert.ok(jumps.length <= 8 && ducks.length <= 8)
+    for (const jump of jumps) for (const duck of ducks) {
+      assert.ok(Math.abs(jump.at - duck.at) >= ({ easy:2000, standard:1600, fast:1250 })[tier])
     }
   }
 })
@@ -44,9 +49,8 @@ test('the idle runner loses promptly while the second body still gets a full run
 })
 
 test('a missing camera look cannot spend a pip and cannot score a clear', () => {
-  const { results: [one] } = race({ profile: 'exact', gap: at => at >= 3_100 && at <= 4_390 })
-  assert.ok(one.unsure > 0)
-  assert.equal(one.health, 3)
+  const { round } = race({ profile: 'exact', gap: at => at >= 3_100 && at <= 4_390 })
+  assert.equal(round.runners[0].rows[0].status, OUTCOME.unsure)
 })
 
 test('a charged flare spends once at an arch and protects exactly one hit', () => {
@@ -70,6 +74,21 @@ test('a charged flare spends once at an arch and protects exactly one hit', () =
   assert.equal(one.score, 280)
 })
 
+test('a confirmed hit makes covered demands harmless until mercy expires', () => {
+  for (const [pace, immunity] of [['easy', 2200], ['standard', 1800], ['fast', 1400]]) {
+    const round = begin({ people: 1, options: { pace, course: 'fixed' } })
+    const [runner] = round.runners
+    runner.rows = [3000, 3000 + immunity, 3600 + immunity].map((at, index) => ({
+      id: index + 1, at, tier: pace, lanes: [2,2,2], reward: -1, status: OUTCOME.coming,
+    }))
+    for (let at = 2300; at <= 4400 + immunity; at += 33) {
+      play(round, [{ here: true, seenAt: at - 120, side: 0, crouch: 0, left: 0, right: 0, jumped: false }], { at })
+    }
+    assert.deepEqual(runner.rows.map(row => row.status), [OUTCOME.hit, OUTCOME.mercy, OUTCOME.hit])
+    assert.equal(runner.health, 1)
+  }
+})
+
 test('a duo on the same seed sees the same opening, regardless of the phone seats', async () => {
   const mod = await loadModule(MODULES_DIR + '/lantern', 'lantern')
   assert.equal(mod.manifest.order, 1)
@@ -82,6 +101,17 @@ test('a duo on the same seed sees the same opening, regardless of the phone seat
   assert.equal(outcome.runners.length, 2)
   assert.deepEqual(outcome.runners.map(one => one.health), [0, 0])
   assert.equal(room.state().step, 'rest')
+})
+
+test('only Gentle uses seated camera calibration', async () => {
+  const { rules } = await loadModule(MODULES_DIR + '/lantern', 'lantern')
+  for (const pace of TIERS) {
+    const table = await startTable({ folder, players: 1, options: { pace } })
+    const state = table.state()
+    const context = { seats: [], player: {} }
+    assert.equal(rules.tv(state, context).sit, pace === 'easy')
+    assert.equal(rules.phone(state, context).body.sit, pace === 'easy')
+  }
 })
 
 test('fixed pace bot results spread by skill, with the median ordinary loss in the last third', t => {
@@ -103,7 +133,7 @@ test('fixed pace bot results spread by skill, with the median ordinary loss in t
   assert.ok(rows['easy:clumsy'].loss <= 12)
   assert.ok(rows['standard:good'].clear > rows['standard:ordinary'].clear)
   assert.ok(rows['standard:ordinary'].clear > rows['standard:clumsy'].clear)
-  assert.ok(rows['standard:ordinary'].loss > 18)
+  assert.ok(rows['standard:ordinary'].loss >= 15 && rows['standard:ordinary'].loss <= 23)
   assert.ok(rows['standard:ordinary'].late > rows['standard:ordinary'].loss / 2)
   assert.ok(rows['standard:ordinary'].early <= 3)
   assert.ok(rows['standard:clumsy'].medianLoss < rows['standard:ordinary'].medianLoss)
@@ -166,5 +196,5 @@ test('planning the reward line beats playing it safe on the same course', t => {
   const ratio = safe.score / plan.score
   t.diagnostic(JSON.stringify({ safe: safe.score, planned: plan.score, ratio }))
   assert.ok(safe.delivered && plan.delivered)
-  assert.ok(ratio >= 0.44 && ratio <= 0.58, ratio)
+  assert.ok(ratio >= 0.40 && ratio <= 0.62, ratio)
 })

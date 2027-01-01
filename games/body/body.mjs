@@ -59,7 +59,8 @@ const clean = value => JSON.parse(JSON.stringify(value))
 
 // Returns everything a rules.mjs must export. The game's own part:
 //
-//   sit       true when somebody on a chair can play all of it. The same as "body": { "sit" } in game.json
+//   sit       true when somebody on a chair can play. The same as "body": { "sit" } in game.json.
+//   seated    optional state predicate for games whose seated calibration depends on a setting
 //   seconds   how long a round is, 30 to 90
 //   unit      ['bubble', 'bubbles'], what the score counts
 //   thumb     true when it can be played with a thumb too
@@ -73,7 +74,8 @@ const clean = value => JSON.parse(JSON.stringify(value))
 //   result(round)                                        -> { score, each: [a, b], ... } plain data for `line` and the TV
 //   line(results)                                        -> one friendly, true line about the last one of them
 //   tv(state)                                            optional: more for the TV's view, such as an option
-export function bodyGame({ sit, seconds, unit, thumb = false, begin, play, show, isDone = () => false, lastRound = state => state.round >= ROUNDS, settling = () => false, continuous = false, result, line, retry = null, tv: own = () => ({}) }) {
+export function bodyGame({ sit, seated = () => true, seconds, unit, thumb = false, begin, play, show, isDone = () => false, lastRound = state => state.round >= ROUNDS, settling = () => false, continuous = false, result, line, retry = null, tv: own = () => ({}) }) {
+  const canSit = state => sit && Boolean(seated(state))
   if (typeof sit !== 'boolean' || !(seconds >= 30 && seconds <= MOST_SECONDS)) throw new TypeError(`a body game needs sit and 30 to ${MOST_SECONDS} seconds`)
   const PLAY_STEPS = seconds * 30
 
@@ -295,7 +297,7 @@ export function bodyGame({ sit, seconds, unit, thumb = false, begin, play, show,
       turning: state.turning,
       byThumb: state.thumb !== null,
       people: peopleOf(state),
-      sit,
+      sit: canSit(state),
       thumb,
       breath: steps(state.breathMs),
     }
@@ -309,7 +311,7 @@ export function bodyGame({ sit, seconds, unit, thumb = false, begin, play, show,
     const step = isChoosing ? 'camera' : state.step
     return {
       step,
-      body: { step, role, people: peopleOf(state), sit, ...(retry ? { retry } : {}) },
+      body: { step, role, people: peopleOf(state), sit: canSit(state), ...(retry ? { retry } : {}) },
       ...common(state, seats, house),
       thumb,
       camera: state.camera !== null && state.on,
@@ -325,7 +327,7 @@ export function bodyGame({ sit, seconds, unit, thumb = false, begin, play, show,
     const who = state.camera ?? state.thumb
     const by = state.camera === null ? 'thumb' : 'camera'
     const count = peopleOf(state)
-    const base = { kind: state.step, who, step: 0, crowd: newCrowd({ by, count, sit, middles: state.middles }), end: null }
+    const base = { kind: state.step, who, step: 0, crowd: newCrowd({ by, count, sit: canSit(state), middles: state.middles }), end: null }
     if (state.step === 'meet') return { ...base, part: 0, inPart: 0, first: 0, asked: Array(count).fill(0), middles: null }
     if (state.step === 'rest') return { ...base, hold: 0, breath: steps(state.breathMs), last: isLast(state), neutral: Array(count).fill(!retry?.neutral) }
     const little = by === 'thumb' ? state.little : seats.some(player => player.little)

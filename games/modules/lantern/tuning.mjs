@@ -15,11 +15,12 @@ export const PACE = {
   standard: { lead: 2_550, late: 240, opening: [3_800, 6_450, 8_950, 11_450, 14_100], gaps: [1_800, 1_550, 1_600], recovery: 1_300 },
   fast: { lead: 2_100, late: 200, opening: [3_500, 5_850, 8_000, 10_100, 12_100, 14_400], gaps: [1_450, 1_300, 1_350], recovery: 1_200 },
 }
-export const LAST_GATE_MS = 55_900
+export const LAST_GATE_MS = 59_400
 export const SHOW_AHEAD_MS = 6_400
 export const SWITCH_AHEAD_MS = SHOW_AHEAD_MS
 export const PIPS = 3
-export const HIT_IMMUNE_MS = 1_000
+export const MERCY_MS = { easy: 2200, standard: 1800, fast: 1400 }
+export const BREATHS = [[13_350,16_400],[30_500,33_500],[45_400,48_500]]
 export const MAX_AGE_MS = 250
 export const LOOK_GAP_MS = 195
 export const LOOK_MEMORY_MS = 1_400
@@ -32,8 +33,8 @@ export const LOW_RATE_LOOKS = 8
 export const SAMPLE_MS = 20
 export const JUMP_EARLY_MS = 560
 export const FAST_STORM_AT = 40_000
-export const REGULAR_STORM_JUMP_EARLY_MS = 300
-export const FAST_STORM_JUMP_EARLY_MS = 242
+export const REGULAR_STORM_JUMP_EARLY_MS = 265
+export const FAST_STORM_JUMP_EARLY_MS = 225
 export const JUDGE_WAIT_MS = 520
 export const STEP_EARLY_MS = 220
 export const DUCK_EARLY_MS = 220
@@ -55,4 +56,4 @@ export const SPARKS_PER_FLARE = 2
 export const POINTS = { clear: 100, lights: 30, spark: 1480, brush: 60, flare: 180 }
 export const LANE = { left: 0, middle: 1, right: 2 }
 export const MOVE = { open: 0, block: 1, jump: 2, duck: 3 }
-export const OUTCOME = { coming: 0, clear: 1, hit: 2, unsure: 3, shield: 4 }
+export const OUTCOME = { coming: 0, clear: 1, hit: 2, unsure: 3, shield: 4, mercy: 5 }

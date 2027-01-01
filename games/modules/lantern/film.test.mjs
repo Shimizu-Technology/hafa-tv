@@ -53,7 +53,7 @@ const BROWSER = `(() => {
   window.prepare = (quality, people) => {
     if (run) run.close();
     notes = []; ending=false; lastAt=-1;
-    run = HafaLanternScene.create(mounted, { quality, sound(name) { notes.push([when, name]); } });
+    run = HafaLanternScene.create(mounted, { quality, sound(name, level) { notes.push([when, name, level || 1]); } });
     run.view({ step: 'play', stageNumber: 1, courseLength: 907, people });
     return run.isReady();
   };
@@ -83,18 +83,22 @@ const BROWSER = `(() => {
   window.summary = () => ({ notes, counts:run.metrics() });
   window.wave = async ms => {
     const Ctx = window.OfflineAudioContext || window.webkitOfflineAudioContext;
-    const sampleRate = 32000;
-    const offline = new Ctx(1, Math.ceil((ms + 240) * sampleRate / 1000), sampleRate);
+    const sampleRate = 48000;
+    const offline = new Ctx(2, Math.ceil((ms + 240) * sampleRate / 1000), sampleRate);
     const audio = HafaLanternAudio.synth(offline, offline.destination);
-    notes.forEach(([time,name])=>audio(name, Math.max(0,time/1000)));
-    const data = (await offline.startRendering()).getChannelData(0);
-    const wave = new ArrayBuffer(44+data.length*2), v = new DataView(wave);
+    notes.forEach(([time,name,level])=>audio(name, Math.max(0,time/1000),level));
+    const rendered = await offline.startRendering();
+    const left = rendered.getChannelData(0), right = rendered.getChannelData(1);
+    const wave = new ArrayBuffer(44+left.length*4), v = new DataView(wave);
     const str = (offset, value) => { for (let i=0;i<value.length;i++) v.setUint8(offset+i,value.charCodeAt(i)); };
     str(0,'RIFF'); v.setUint32(4,wave.byteLength-8,true); str(8,'WAVE'); str(12,'fmt ');
-    v.setUint32(16,16,true); v.setUint16(20,1,true); v.setUint16(22,1,true);
-    v.setUint32(24,sampleRate,true); v.setUint32(28,2*sampleRate,true);
-    v.setUint16(32,2,true); v.setUint16(34,16,true); str(36,'data'); v.setUint32(40,2*data.length,true);
-    for(let i=0;i<data.length;i++) v.setInt16(44+2*i,Math.max(-32767,Math.min(32767,data[i]*32767)),true);
+    v.setUint32(16,16,true); v.setUint16(20,1,true); v.setUint16(22,2,true);
+    v.setUint32(24,sampleRate,true); v.setUint32(28,4*sampleRate,true);
+    v.setUint16(32,4,true); v.setUint16(34,16,true); str(36,'data'); v.setUint32(40,4*left.length,true);
+    for(let i=0;i<left.length;i++) {
+      v.setInt16(44+4*i,Math.max(-32767,Math.min(32767,left[i]*32767)),true);
+      v.setInt16(46+4*i,Math.max(-32767,Math.min(32767,right[i]*32767)),true);
+    }
     const bytes = new Uint8Array(wave);
     let chunks = [];
     for(let i=0;i<bytes.length;i+=8192) chunks.push(String.fromCharCode(...bytes.subarray(i,i+8192)));
@@ -153,11 +157,11 @@ test('Lantern Run draws the production scene in a complete course or selected re
 
   mkdirSync(out, { recursive: true })
   const path = join(out, `${target}-silent.mp4`)
-  const windows = [1500, Math.min(14_400, last * 0.58), Math.min(35_000, last * 0.76), last - 2_800]
+  const windows = [2500, Math.min(17_100, last * 0.52), Math.min(34_300, last * 0.83), last - 700]
   const partLength = 3600
-  const length = clipAt !== null ? 5000 : cut ? partLength * windows.length : last + 2100
+  const length = clipAt !== null ? 5000 : cut ? partLength * windows.length : last + 3200
   if (clipAt !== null) {
-    assert.ok(!cut && Number.isFinite(clipAt) && clipAt >= 0 && clipAt + length <= last + 2100)
+    assert.ok(!cut && Number.isFinite(clipAt) && clipAt >= 0 && clipAt + length <= last + 3200)
     for (let time = 0; time < clipAt; time += 400) {
       const pictures = []
       for (let j = 0; j < 12 && time + j * 1000 / 30 < clipAt; j++) {
@@ -172,7 +176,7 @@ test('Lantern Run draws the production scene in a complete course or selected re
     '-i', 'pipe:0', '-an', '-threads', '3', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', cut ? '26' : master ? '16' : '23',
     ...(master ? [] : ['-maxrate', '1550k', '-bufsize', '1100k']), '-pix_fmt', 'yuv420p', path])
   claim(ff.pid, 'Lantern Run film encoder')
-  t.after(() => { if (ff.exitCode === null) ff.kill('SIGTERM') })
+  t.after(() => { ff.stdin.destroy(); if (ff.exitCode === null) ff.kill('SIGKILL') })
   const total = Math.ceil(length * fps / 1000)
   for (let first = 0; first < total; first += 8) {
     const packets = []
@@ -192,7 +196,7 @@ test('Lantern Run draws the production scene in a complete course or selected re
   const wav = join(out, `${target}.wav`)
   writeFileSync(wav, Buffer.from(await page.run(`wave(${length})`), 'base64'))
   const video = join(out, `${target}.mp4`)
-  const mux = runFfmpeg(['-i', path, '-i', wav, '-c:v', 'copy', '-c:a', 'aac', '-b:a', '96k', '-shortest', '-movflags', '+faststart', video])
+  const mux = runFfmpeg(['-i', path, '-i', wav, '-c:v', 'copy', '-c:a', 'aac', '-b:a', '128k', '-af', 'loudnorm=I=-18:TP=-1.5:LRA=10', '-ar', '48000', '-shortest', '-movflags', '+faststart', video])
   claim(mux.ff.pid, 'Lantern Run film soundtrack mux')
   await mux.done
   const summary = await page.run('summary()')
