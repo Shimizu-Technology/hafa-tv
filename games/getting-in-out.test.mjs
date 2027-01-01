@@ -162,11 +162,14 @@ test('choosing: only what can be played, one ring that goes where the phone is, 
   assert.deepEqual(await table.tv.run(`(tile => [tile.classList.contains('is-unavailable'), ...[...tile.querySelectorAll('.tv-wall-count, .tv-wall-reason')].filter(node => !node.hidden).map(node => node.textContent)])(document.querySelector('[data-game-id="draw"]'))`), [true, '2 to 8'])
 
   await walkTo(table, 'draw')
-  // It opens all the same, and there it says who's missing. Start does nothing yet.
+  // It opens all the same, and there it says who's missing. Start can't be reached yet.
   await table.press('Enter')
   await table.at('before')
   assert.match(await table.text('.before-join'), /It needs one more phone. Point its camera at the code./)
-  assert.equal(await table.ring(), 'before:start')
+  // So the ring is on what can be done there, and never on Start.
+  assert.equal(await table.ring(), 'set:length:once')
+  await table.press('ArrowDown', 'ArrowDown', 'ArrowRight', 'ArrowRight', 'ArrowRight')
+  assert.notEqual(await table.ring(), 'before:start')
   await pause(GUARD)
   await table.press('Enter')
   await pause(300)
