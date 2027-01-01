@@ -18,7 +18,7 @@
 // who was seen not doing the move. When the pictures that would have shown it are missing, it goes away, and a move
 // that's told late still counts then.
 
-import { isLastOf, newTurns, nextAfter, placesOf, roundsFor, tookTurn, upNow, withOne, without } from '../../turns.mjs'
+import { isLastOf, lateTurns, newTurns, nextAfter, placesOf, roundsFor, tookTurn, upNow, withOne, withThumb, without } from '../../turns.mjs'
 
 export const RUNS = 6
 export const RUN_STEPS = 75 * 30
@@ -167,12 +167,15 @@ const toMeet = (state, meets = 1) => ({ ...state, step: 'meet', on: true, off: f
 const toEnd = state => ({ ...state, step: 'over', dueAt: null })
 const isLast = state => (state.turns ? isLastOf(state.turns, state.run, RUNS) : state.run >= RUNS)
 // The only way into a run, so there's never one too many.
-const toRun = state => (isLast(state) ? toEnd(state) : { ...state, step: 'run', run: state.run + 1, up: runsNext(state), shown: false, dueAt: null })
-// A thumb runs for whoever has it, or for whoever's turn it is when that phone is nobody's.
-const runsNext = ({ turns, thumb }) => (!turns ? [] : turns.order.includes(thumb) ? [thumb] : upNow(turns))
+const toRun = (state, seats, took) => (isLast(state) ? toEnd(state) : { ...state, step: 'run', run: state.run + 1, ...runsNext(state, seats, took), shown: false, dueAt: null })
+function runsNext({ turns, thumb, little }, seats, took) {
+  if (!turns || thumb === null) return { up: turns ? upNow(turns) : [] }
+  const now = withThumb(turns, seats, thumb, took)
+  return { ...now, little: seats.find(({ id }) => id === now.up[0])?.little ?? little }
+}
 const hadTurn = ({ turns, up }) => (turns ? { turns: tookTurn(turns, up) } : {})
 // Somebody else finds their place first.
-const toNext = state => (state.turns && state.camera !== null && !isLast(state) && upNow(state.turns).join() !== state.up.join() ? toMeet(state) : toRun(state))
+const toNext = (state, seats) => (state.turns && state.camera !== null && !isLast(state) && upNow(state.turns).join() !== state.up.join() ? toMeet(state) : toRun(state, seats))
 const toRest = (state, now, breathMs = state.camera ? CAMERA_BREATH_MS : THUMB_BREATH_MS) => ({ ...state, step: 'rest', breathAt: now + breathMs, breathMs, dueAt: null })
 // After the last run nobody needs a camera any more, so the rest just goes on without one.
 const withoutCamera = (state, now) => toRest({ ...state, camera: null, on: false }, now, Math.max(1_000, state.breathAt - now))
@@ -192,7 +195,7 @@ export function advance(state, { seats, now, outcome, house = null }) {
   const gone = state.camera !== null && (outcome.quiet || state.closed || !isHere(room, state.camera))
   if (state.step === 'meet') {
     if (gone) return { state: toCamera(state, now, true), window: true }
-    if (outcome.why === 'done') return { state: toRun(state), window: true }
+    if (outcome.why === 'done') return { state: toRun(state, seats), window: true }
     return { state: state.meets < 2 ? toMeet(state, state.meets + 1) : toEnd(state), window: true }
   }
   if (state.step === 'run') {
@@ -205,7 +208,7 @@ export function advance(state, { seats, now, outcome, house = null }) {
   }
   if (gone && !isLast(state)) return { state: toCamera(state, now, true), window: true }
   if (outcome.why === 'gone') return { state: withoutCamera(state, now), window: true }
-  return { state: outcome.why === 'again' ? toNext(state) : toEnd(state), window: true }
+  return { state: outcome.why === 'again' ? toNext(state, seats) : toEnd(state), window: true }
 }
 
 // A player's own device that becomes the camera lies under the TV, and isn't somebody who's waiting for a turn.
@@ -243,21 +246,21 @@ export function act(before, { seats, player, action, now, house = null }) {
     const waits = isHouse(house, state.camera) && (isChoosing || state.step === 'meet') // The house's camera stands there for everybody.
     if (!isChoosing && !isNext && !waits) return { refuse: 'not-now' }
     if (state.camera !== null && state.camera !== player.id && !lost && !waits) return { refuse: 'already' } // Somebody is just setting it up.
-    return { state: toRun({ ...state, camera: null, on: false, off: false, thumb: player.id, little: player.little, slot: player.colorSlot ?? state.slot }), window: true }
+    return { state: toRun({ ...state, camera: null, on: false, off: false, thumb: player.id, little: player.little, slot: player.colorSlot ?? state.slot }, seats, true), window: true }
   }
   if (action.type === 'again') {
     const isReady = state.step === 'rest' && !isLast(state) && now >= state.breathAt && hasRunner(state, { seats, house })
-    return isReady ? { state: toNext(state), window: true } : { refuse: 'not-now' }
+    return isReady ? { state: toNext(state, seats), window: true } : { refuse: 'not-now' }
   }
   return { refuse: 'unknown' }
 }
 
-export function seat(before, { player, change, now }) {
+export function seat(before, { seats, player, change, now }) {
   let state = before
   if (state.turns && isPlayer(player) && player.id !== HOUSE) {
     if (change === 'joined') state = { ...state, turns: withOne(state.turns, player.id) }
     if (change === 'left' || change === 'removed') state = { ...state, turns: without(state.turns, player.id) }
-  } else if (change === 'joined' && player.person) state = { ...state, turns: newTurns([player.id], 1) }
+  } else if (change === 'joined' && player.person) state = { ...state, turns: lateTurns(seats, player, state.camera, 1) }
   if (!['left', 'removed', 'away'].includes(change)) return { state }
   if (state.step === 'ready' && state.camera === player.id) return { state: { ...state, camera: null, on: false } }
   // The house's one is only called away when its page had time to come back. It says nothing more, so nobody waits.
@@ -274,10 +277,10 @@ export function seat(before, { player, change, now }) {
 export function skip(state, { seats, by, now, house = null }) {
   // The first screen goes by with OK on the remote. A phone has its buttons there.
   if (state.step === 'ready') return by === 'crown' ? { refuse: 'not-now' } : { state: pastReady(state, now), window: true }
-  if (state.step === 'meet') return { state: toRun(state), window: true }
+  if (state.step === 'meet') return { state: toRun(state, seats), window: true }
   if (state.step === 'run') return { state: toRest({ ...state, ...hadTurn(state) }, now), window: true }
   // With nobody to run, the phones have "My turn!".
-  if (state.step === 'rest' && (isLast(state) || hasRunner(state, { seats, house }))) return { state: toNext(state), window: true }
+  if (state.step === 'rest' && (isLast(state) || hasRunner(state, { seats, house }))) return { state: toNext(state, seats), window: true }
   return { refuse: 'not-now' }
 }
 
@@ -347,7 +350,8 @@ function common(state, seats, house) {
   return {
     slot: slotOf(seats, upIn(state)[0]) ?? slotOf(seats, state.camera ?? state.thumb) ?? state.slot,
     ...turnsView(state),
-    actorId: seats.some(seat => seat.id === state.thumb && isPlayer(seat)) ? state.thumb : null,
+    // Who runs with a thumb. The phone may be somebody else's.
+    actorId: state.thumb !== null && upIn(state).length > 0 ? upIn(state)[0] : seats.some(seat => seat.id === state.thumb && isPlayer(seat)) ? state.thumb : null,
     run: state.run,
     cleared: last?.cleared ?? null,
     best: bestOf(state.runs),
@@ -356,7 +360,7 @@ function common(state, seats, house) {
     off: state.off,
     lost: isLost(state, { seats, house }),
     house: house && { rev: house.rev, name: house.name, doing: house.doing, ...(house.isNew ? { isNew: true } : {}) },
-    pill: ['run', 'rest'].includes(state.step) ? `Run ${state.run} of ${state.turns ? roundsFor(state.turns, RUNS) : RUNS}` : '',
+    pill: ['run', 'rest'].includes(state.step) ? `Run ${state.run} of ${state.turns ? Math.max(state.run, roundsFor(state.turns, RUNS)) : RUNS}` : '',
   }
 }
 
