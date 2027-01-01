@@ -76,7 +76,12 @@ export function create(host, options = {}) {
       if (event.kind === 'cleared') bits.sparkle(o.x + x, o.y + 0.8, o.z - 0.3, 5, () => lamp(), [0.9, 1.7, 1.3], me)
       if (event.kind === 'flare') { bits.sparkle(o.x + x, o.y + 1.95, o.z, 22, null, undefined, me); for (const k of [0, 1, 2]) bits.add({ kind: KIND.ring, rides: me, p: [o.x + x, o.y + 0.10 + k * 0.05, o.z], life: 0.5 + k * 0.16, size: 0.7 + k * 0.3, grow: 4.5, tint: [2.0, 1.15, 0.42], drag: 0 }); runner.arms = clock + 1.0; runner.flash = clock }
       if (event.kind === 'contact') { bits.sparkle(o.x + x, o.y + 0.75 + (pip.last.hop ?? 0), o.z - 0.45, 13, null, [2.3, 1.15, 0.28], me); bits.puff(o.x + x, o.y + 0.25, o.z - 0.35, 5, { push: 1.5, size: 0.09, up: 1.0, tint: [1.0, 0.80, 0.55] }) } // It scraped. Whether it counts, the camera says up to 300 ms later.
-      if (event.kind === 'hit' || event.kind === 'shieldHit') { bits.chips(o.x + x, o.y, o.z - 0.7, 26); bits.puff(o.x + x, o.y + 0.7, o.z - 0.6, 8, { push: 2.6, size: 0.17, up: 2 }) }
+      if (event.kind === 'hit' || event.kind === 'shieldHit') { // It bursts where it is: before Pip.
+        const shield = event.kind === 'shieldHit'
+        bits.chips(o.x + x, o.y + 0.1, o.z - 0.9, 22); bits.puff(o.x + x, o.y + 0.6, o.z - 0.9, 9, { push: 3.0, size: 0.20, up: 2 })
+        bits.add({ kind: KIND.star, rides: me, p: [o.x + x, o.y + 0.95, o.z - 0.55], life: 0.20, size: 1.15, turn: 0.3, drag: 0, tint: shield ? [1.3, 2.2, 1.9] : [2.6, 1.7, 0.8] })
+        if (shield) for (const k of [0, 1]) bits.add({ kind: KIND.ring, rides: me, p: [o.x + x, o.y + 0.3 + k * 0.5, o.z - 0.3], life: 0.45, size: 0.6, grow: 3.5, tint: [0.7, 1.9, 1.6], drag: 0 })
+      }
       if (event.kind === 'delivered') bits.paper(o.x, o.y, o.z, 90)
     }
   }
@@ -125,7 +130,9 @@ export function create(host, options = {}) {
     pip.lantern.group.visible = mood !== 'delivered'
     // Delivered: with the first jump for joy Pip comes to the middle of the way, where the tower stands behind.
     const stands = runner.stands = mood === 'delivered' ? pose.x * (1 - 0.9 * smooth(0.1, 0.8, (frame.at - frame.endAt) / 1000)) : pose.x
-    pip.update({ x: stands, deck: pose.deck, hop: pose.hop, speed: mood === 'run' ? Math.max(4, runner.speed) : 0, tuck: clamp(pose.dip / 0.29), knock: pose.knock, hurt: view.actor?.effect === 2 ? frame.at - view.actor.verdictAt : 9e3, arms: arms && mood === 'run', mood, bright, facing: frame.title ? -0.30 : undefined, face: options.face ?? (ember > 0.3 ? 'wonder' : undefined) }, dt)
+    // What was touched last. Until the camera's word Pip leans against it; then it breaks or flies aside, and Pip is thrown back or only stumbles.
+    const touch = view.obstacles.reduce((last, one) => one.touch && (!last || one.touch.age < last.age) ? one.touch : last, null), settled = touch?.answered ? touch : null
+    pip.update({ x: stands, deck: pose.deck, hop: pose.hop, speed: mood === 'run' ? Math.max(4, runner.speed) : 0, tuck: clamp(pose.dip / 0.29), knock: settled ? settled.after : 9e3, hurt: settled?.answered === 2 ? settled.after : 9e3, brace: Boolean(touch && !touch.answered), still: options.steady, arms: arms && mood === 'run', mood, bright, facing: frame.title ? -0.30 : undefined, face: options.face ?? (ember > 0.3 ? 'wonder' : undefined) }, dt)
     if (fresh && mood !== 'run') { pip.snapLook = true; pip.update({ x: stands, deck: pose.deck, hop: 0, speed: 0, tuck: 0, knock: 9e3, mood, bright, facing: frame.title ? -0.30 : undefined }, 1 / 60) }
     if (frame.title) { // Before the run both of them stand there, when two are playing.
       const two = (panel.people ?? 1) > 1, other = runners[1]
@@ -135,6 +142,11 @@ export function create(host, options = {}) {
     for (const what of pip.events) {
       const foot = pip.feet[what === 'stepR' ? 1 : 0]
       if (what !== 'land') bits.puff(runner.origin.x + foot.x, runner.origin.y + pose.deck, runner.origin.z + foot.z, 2, { push: 0.5, size: 0.052, up: 0.7 })
+    }
+    if (touch && !touch.answered && touch.age > 20 && !options.steady) { // It scrapes over the boards: sparks at both its corners, dust between them.
+      const held = view.obstacles.find(one => one.touch === touch), foot = held.kind === 'boom' ? 1.55 : 0.07
+      if (bits.random() < dt * 110) { const s = bits.random() < 0.5 ? -1 : 1; bits.add({ kind: KIND.star, p: [runner.origin.x + held.x + s * 0.66, runner.origin.y + held.y + foot, runner.origin.z - held.z - 0.3], v: [s * bits.random.between(0.8, 3.4), bits.random.between(0.8, 3.0), bits.random.between(-runner.speed, -runner.speed * 0.4)], fall: 9, life: bits.random.between(0.18, 0.40), size: bits.random.between(0.035, 0.085), drag: 1, tint: [2.4, 1.25, 0.35] }) }
+      if (bits.random() < dt * 60) bits.puff(runner.origin.x + held.x + bits.random.between(-0.5, 0.5), runner.origin.y + held.y, runner.origin.z - held.z - 0.2, 1, { push: 1.2, size: 0.11, up: 1.2, tint: [1.0, 0.80, 0.58] })
     }
     if (pose.dip > 0.15 && mood === 'run' && bits.random() < dt * 46) bits.puff(runner.origin.x + pose.x + bits.random.between(-0.25, 0.25), runner.origin.y + pose.deck, runner.origin.z + 0.25, 1, { push: 0.7, size: 0.10, up: 1.1, tint: [1.0, 0.78, 0.55] })
     const struck = wave.state[seat], beat = struck.wash > 0.55 ? struck.wash > 1.5 ? 2 : 1 : 0
@@ -188,13 +200,14 @@ export function create(host, options = {}) {
     far.move(clock, here)
     light.uKindle.value.x = here + (frame.ended ? 60 : 27); finish.show(seat, runner.out === null ? since : clock - runner.out, frame.delivered && runner.out === null, v.copy(pip.lampAt).add(at), plaza, frame.delivered ? since : null)
     spots.show(frame.title ? 1 + Number(runners[1].waits) : 0, flag, at, here, clock, view.pose.x)
-    const obstacles = sad > 0 ? view.obstacles.map(one => one.z < 3 && one.z > -6 ? { ...one, y: one.y - 5 * sad } : one) : view.obstacles
+    const obstacles = sad > 0 ? view.obstacles.map(one => one.z < 0.3 && one.z > -4.5 && !one.touch ? { ...one, y: one.y - 5 * sad } : one) : view.obstacles
+    things.stays = runner.out !== null && runner.out !== undefined
     things.show(obstacles, view.pickups, at, clock, v.copy(pip.lampAt).add(at).clone(), view.pose.x)
     pip.feet.forEach((foot, k) => { const up = foot.y - view.pose.deck; light.uFeet.value[k].set(at.x + foot.x, at.y + view.pose.deck, at.z + foot.z, 0.15 + clamp(up) * 0.25) })
     light.uFeet.value[2].set(at.x + pip.waist.x, at.y + view.pose.deck, at.z + pip.waist.z, 0.42 + view.pose.hop * 0.12)
-    const ahead = isRunning(frame, runner) ? obstacles.find(one => (one.kind === 'wall' || one.kind === 'barrel') && one.state === 'approaching' && one.z > 0.3 && one.z < 17 && Math.abs(one.x - view.road.sample(one.z).x - view.pose.x) < 0.9) : null
+    const ahead = isRunning(frame, runner) ? obstacles.find(one => (one.kind === 'wall' || one.kind === 'barrel') && one.state === 'approaching' && !one.touch && one.z > 0.3 && one.z < 17 && Math.abs(one.x - view.road.sample(one.z).x - view.pose.x) < 0.9) : null
     light.uWarn.value.set(ahead ? ahead.x - view.road.sample(ahead.z).x : 0, ahead?.z ?? 0, ahead ? smooth(17, 11, ahead.z) : 0, 0)
-    const close = obstacles.filter(one => one.kind !== 'open' && one.z > -1.5 && one.z < 30).slice(0, 3)
+    const close = obstacles.filter(one => one.kind !== 'open' && !one.breakAmount && !one.touch?.answered && one.z > -1.5 && one.z < 30).slice(0, 3)
     for (let k = 0; k < 3; k++) { const one = close[k]; one && one.kind !== 'boom' ? light.uFeet.value[3 + k].set(at.x + one.x, at.y + one.y, at.z - one.z, one.kind === 'wall' ? 0.85 : 0.55) : light.uFeet.value[3 + k].set(0, -99, 0, 0.1) }
     // The shadow window moves in whole steps of its own grain, so edges don't crawl.
     const eye = sun.shadow.camera, grainSize = 54 / 4096

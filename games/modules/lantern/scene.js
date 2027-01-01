@@ -265,7 +265,7 @@
     function track(rows, distance, now, boards, obstacles, pose) {
       var center = roadAt(distance), base = grade(distance)
       for (var i = 0; i < obstacles.length; i++) {
-          var item = obstacles[i], row = rows.find(function (one) { return one[0] === item.id })
+          var item = obstacles[i], row = item.row
           var lane = item.lane, move = item.move, x = item.x, y = item.y, z = item.z
           var pitch = item.heading, offset = item.offset, age = item.ageMs
           if (item.lensFade <= 0) continue
