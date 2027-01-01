@@ -1,15 +1,17 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { createLiveClock, MAX_FRAME_BYTES, openRound, STEP_MS } from '../../live/world.mjs'
+import { follow, newCrowd, placeOf } from '../../body/people.mjs'
+import { createIntent } from '../../camera/intent.mjs'
+import { createLiveClock, createSlots, MAX_FRAME_BYTES, openRound, STEP_MS } from '../../live/world.mjs'
 import { startTable } from '../../table.mjs'
 import { newCamera, openCamera, playBodyRound, PEOPLE } from '../../test-body.mjs'
 import { loadModule, MODULES_DIR } from '../../modules.mjs'
-import { begin, isDone, play, result, show } from './run.mjs'
-import { checkCourses, course, distanceAt } from './course.mjs'
+import { begin, cueMotion, isDone, play, result, show } from './run.mjs'
+import { checkCourses, course, distanceAt, randomFor } from './course.mjs'
 import { pilot, PROFILES } from './bot.test.mjs'
 import { race } from './replay.test.mjs'
 import world from './world.js'
-import { LAST_GATE_MS, MOVE, OUTCOME, RUN_MS, STAGES, TIERS } from './tuning.mjs'
+import { LAST_GATE_MS, LANE, MOVE, OUTCOME, RUN_MS, STAGES, TIERS } from './tuning.mjs'
 
 const folder = new URL('.', import.meta.url)
 
@@ -173,8 +175,10 @@ test('a lone camera player keeps either seat after hello and only they earn a me
     const one = runnerCamera(seat, pace)
     const { result: outcome } = playBodyRound(table, {
       a: seat === 0 ? one : PEOPLE.gone, b: seat === 1 ? one : PEOPLE.gone, camera,
-      onStep([kind, [clock], , , data]) {
-        if (kind === 2 && clock > 1) assert.deepEqual(data[2].map(runner => runner[20]), [seat])
+      onStep([kind, [clock], , mirror, data]) {
+        if (kind !== 2 || clock <= 1) return
+        assert.deepEqual(data[2].map(runner => runner[20]), [seat])
+        assert.equal(mirror[seat + 1].length, 26, 'the solo outline uses the same camera seat')
       },
     })
     assert.deepEqual(outcome.runners.map(one => [one.seat, one.delivered]), [[seat, true]])
@@ -182,7 +186,7 @@ test('a lone camera player keeps either seat after hello and only they earn a me
   }
 })
 
-test('a camera dropout gives the other runner a short wait and a solo finish', async () => {
+test('a camera dropout gives the runner eight seconds and keeps their result if they leave', async () => {
   const pace = 'easy'
   const table = await startTable({ folder, options: { people: 'two', course: 'fixed', pace } })
   openCamera(table)
@@ -192,20 +196,68 @@ test('a camera dropout gives the other runner a short wait and a solo finish', a
   const b = runnerCamera(1, pace)
   const gone = now => {
     const ms = now.clock * STEP_MS
-    return ms >= 8_000 && ms < 8_600 || ms >= 18_000 ? null : a(now)
+    return now.ms >= 3_000 && now.ms < 3_165 || ms >= 8_000 && ms < 11_000 || ms >= 18_000 ? null : a(now)
   }
   const seen = []
+  const score = []
   const { result: outcome } = playBodyRound(table, {
     a: gone, b, camera,
     onStep([kind, [clock], , , data]) {
-      if (kind === 2 && clock >= 0) seen[clock] = data[2].map(runner => [runner[20], runner[21]])
+      if (kind !== 2 || clock < 0) return
+      seen[clock] = data[2].map(runner => [runner[20], runner[21]])
+      score[clock] = data[2].find(runner => runner[20] === 0)?.slice(0, 2)
     },
   })
-  assert.deepEqual(seen[250], [[0, 1], [1, 0]], 'lost briefly')
-  assert.deepEqual(seen[285], [[0, 0], [1, 0]], 'both back')
-  assert.deepEqual(seen[550], [[0, 1], [1, 0]], 'waiting for the first runner')
-  assert.deepEqual(seen[580], [[1, 0]], 'the remaining runner has the full view')
-  assert.deepEqual(outcome.runners.map(one => [one.seat, one.delivered]), [[1, true]])
+  assert.deepEqual(seen[10], [[0, 0], [1, 0]], 'a bad look at Go does not remove the runner')
+  assert.deepEqual(seen[250], [[0, 1], [1, 0]], 'waiting for the first runner')
+  assert.deepEqual(score[320], score[250], 'pips and points are held during the gap')
+  assert.deepEqual(seen[350], [[0, 0], [1, 0]], 'both back after three seconds')
+  assert.deepEqual(seen[770], [[0, 1], [1, 0]], 'still waiting just before eight seconds')
+  assert.deepEqual(seen[790], [[1, 0]], 'the remaining runner has the full view')
+  assert.deepEqual(outcome.runners.map(one => [one.seat, one.delivered, one.left]), [[0, false, true], [1, true, false]])
+  assert.equal(outcome.runners[0].score, score[770][1])
+})
+
+test('a solo loss pauses after 1.5 seconds and resumes after three fresh seconds', async () => {
+  const pace = 'easy'
+  const table = await startTable({ folder, options: { people: 'one', course: 'fixed', pace } })
+  openCamera(table)
+  const camera = newCamera({ age: 120 })
+  playBodyRound(table, { a: PEOPLE.stand, camera })
+  const a = runnerCamera(0, pace)
+  const waits = new Map()
+  const resume = []
+  const { result: outcome } = playBodyRound(table, {
+    a: now => now.ms >= 9_000 && now.ms < 13_000 ? null : a(now), camera,
+    onStep([kind, [clock, , , , count]], tick) {
+      if (kind === 2 && count) {
+        if (!waits.has(count)) waits.set(count, 0)
+        waits.set(count, waits.get(count) + 1)
+        resume.push([clock, tick])
+      }
+    },
+  })
+  assert.deepEqual([...waits.keys()], [-1, 3, 2, 1])
+  assert.ok(Math.abs(waits.get(3) + waits.get(2) + waits.get(1) - 90) <= 1)
+  assert.ok(Math.abs(resume[0][1] * STEP_MS - 10_500) < 130)
+  assert.equal(new Set(resume.map(([clock]) => clock)).size, 1)
+  assert.ok(outcome.runners[0].delivered)
+})
+
+test('the last picture can be missing or stale without taking away a delivery', () => {
+  for (const people of [1, 2]) {
+    const round = begin({ people, options: { pace: 'easy' } })
+    const place = { here: true, side: 0, crouch: 0, left: 0, right: 0, seenAt: 0 }
+    play(round, Array(people).fill(place), { at: STEP_MS })
+    for (const runner of round.runners) {
+      runner.rows = []
+      runner.nextStage = STAGES.length
+      runner.score = 345
+    }
+    const last = { ...place, seenAt: RUN_MS - 300 }
+    play(round, [last, null], { at: RUN_MS })
+    assert.deepEqual(result(round).runners.map(one => [one.delivered, one.score]), Array.from({ length: people }, () => [true, 345]))
+  }
 })
 
 function isolatedGesture({ pace, gate, start, delay, jitter, stepHop = false }) {
@@ -260,6 +312,97 @@ test('sidesteps, small hop-steps, ducks and jumps survive capture delays across 
     assert.equal(isolatedGesture({ pace, gate: MOVE.jump, start: -1100, delay: 120, jitter: 30 }), OUTCOME.hit)
     assert.equal(isolatedGesture({ pace, gate: MOVE.jump, start: 300, delay: 120, jitter: 30 }), OUTCOME.hit)
   }
+})
+
+const ramp = (at, start, length) => Math.max(0, Math.min(1, (at - start) / length))
+const stepFrom = (from, to) => (at, start) => from + (to - from) * ramp(at, start - 60, 160)
+const pulse = (amount, length) => (at, start) =>
+  amount * (ramp(at, start - 60, 100) - ramp(at, start + length - 40, 100))
+
+function cameraGate({ pace, at: gateAt = 48_000, lanes, from = LANE.middle, side, bend, hop, wave = 0, roller = 0,
+  start, delay, jitter, fps, phase, seed, noise = 0 }) {
+  const round = begin({ people: 1, options: { pace, course: 'fixed' } })
+  const [runner] = round.runners
+  runner.rows = [{ id: 1, at: gateAt, cm: Math.round(distanceAt(gateAt, pace) * 100), tier: pace,
+    lanes: [...lanes], reward: -1, status: OUTCOME.coming, wave, roller }]
+  runner.nextStage = STAGES.length
+  runner.lane = runner.candidate = from
+  runner.motion[0] = runner.motion[1] = world.HafaLanternWorld.laneOf(from)
+  const crowd = newCrowd({ by: 'camera', count: 1, sit: false, middles: null })
+  const slots = createSlots()
+  const camera = newCamera()
+  const preview = createIntent()
+  const random = randomFor(seed)
+  const pictures = []
+  const gap = 1000 / fps
+  const until = wave === 1 ? 39_150 : wave === 2 ? 41_500 : gateAt + 650
+  for (let capture = gateAt - 2000 + phase * gap; capture <= until; capture += gap) {
+    const clock = capture - gateAt
+    const x = (side?.(clock, start) ?? (from - 1) * 0.75) + (random() * 2 - 1) * noise
+    const duck = bend?.(clock, start) ?? 0
+    const jumping = hop !== undefined && clock >= start + hop && clock < start + hop + 180
+    const more = camera({ side: x, duck, jump: jumping ? 0.4 : 0 })
+    const arrives = capture + delay + random() * jitter
+    more[1] = Math.round(arrives - capture)
+    pictures.push({ capture, arrives, more, cue: preview({ sign: 0, side: x * 100, crouch: duck * 100,
+      lifting: jumping, jump: false, left: 0, right: 0 }, capture) })
+  }
+  pictures.sort((a, b) => a.arrives - b.arrives)
+  let newest = -Infinity, n = 0
+  for (let tick = Math.ceil((gateAt - 1600) / STEP_MS); tick * STEP_MS <= until + 10; tick++) {
+    const at = tick * STEP_MS
+    while (pictures[0]?.arrives <= at) {
+      const picture = pictures.shift()
+      if (picture.capture <= newest) continue
+      newest = picture.capture
+      const { arrives, more, cue } = picture
+      slots.put('camera', 'phone', { n: ++n, x: cue, y: 0, button: 0, more }, arrives, arrives)
+      cueMotion(round, 0, cue)
+    }
+    const inputs = slots.read([{ id: 'camera', away: false }], at)
+    follow(crowd, inputs.camera, at, false)
+    play(round, [placeOf(crowd, crowd.people[0], at)], { at })
+  }
+  return runner.rows[0].status
+}
+
+test('the actual camera capture path judges alternate lanes, combined moves and brief gestures', t => {
+  const scenarios = [
+    { name: 'rail to open', lanes: [0, 2, 0], side: stepFrom(0, 0.75) },
+    { name: 'rail from left', lanes: [2, 0, 0], from: LANE.left, side: stepFrom(-0.75, 0) },
+    { name: 'beam to open', lanes: [0, 3, 0], side: stepFrom(0, 0.75) },
+    { name: 'beam from right', lanes: [0, 0, 3], from: LANE.right, side: stepFrom(0.75, 0) },
+    { name: 'step and duck', lanes: [0, 3, 1], from: LANE.right, side: stepFrom(0.75, 0), bend: stepFrom(0, 0.95) },
+    { name: 'step and jump', lanes: [2, 1, 3], side: stepFrom(0, -0.75), hop: 40 },
+    { name: 'duck briefly', lanes: [3, 3, 3], bend: pulse(0.95, 200), starts: [-250, -200, -150] },
+    { name: 'dodge and return', lanes: [0, 1, 0], side: pulse(0.75, 220), starts: [-300, -250, -200, -150] },
+    { name: 'barrel', lanes: [1, 0, 0], roller: 1, side: stepFrom(0, 0.75) },
+    { name: 'water on the outside', at: 36_800, lanes: [0, 0, 1], wave: 1, from: LANE.right,
+      side: stepFrom(0.75, 0), starts: [-300, -200, -150, -100] },
+    { name: 'water in the middle', at: 39_300, lanes: [0, 1, 1], wave: 2, side: stepFrom(0, -0.75), starts: [-300, -250, -200, -150, -100] },
+    { name: 'too little evidence', lanes: [0, 1, 0], side: () => 0.23, noise: 0.085, reject: true },
+    { name: 'step without duck', lanes: [0, 3, 1], from: LANE.right, side: stepFrom(0.75, 0), reject: true },
+    { name: 'step without jump', lanes: [2, 1, 3], side: stepFrom(0, -0.75), reject: true },
+    { name: 'duck under rail', lanes: [2, 2, 2], bend: pulse(0.95, 400), reject: true },
+  ]
+  const failures = []
+  for (const scenario of scenarios) {
+    const counts = Array(6).fill(0)
+    let seed = 0
+    for (const pace of TIERS) {
+      for (const start of scenario.starts ?? [-350, -250, -200, -150, -100, -50]) {
+        for (const delay of [60, 130, 200]) for (const jitter of [0, 20, 40]) {
+          for (const fps of [12, 20, 30]) for (const phase of [0, 0.5]) {
+            counts[cameraGate({ pace, start, delay, jitter, fps, phase, seed: ++seed, ...scenario })]++
+          }
+        }
+      }
+    }
+    const [, clears, hits, uncertain] = counts
+    t.diagnostic(JSON.stringify({ scenario: scenario.name, trials: seed, clears, hits, uncertain }))
+    if (scenario.reject ? clears !== 0 : hits / seed > 0.08 || clears / seed < 0.85) failures.push(scenario.name)
+  }
+  assert.deepEqual(failures, [])
 })
 
 test('a one-time takeoff inside the pose sampling interval still counts', () => {

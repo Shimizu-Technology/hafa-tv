@@ -4,9 +4,9 @@ import { course, distanceAt, stageOf } from './course.mjs'
 import world from './world.js'
 import {
   BREATHS, ARCH_EARLY_MS, ARCH_LATE_MS, ARMS_DOWN, ARMS_HOLD_MS, ARMS_UP, BRUSH_MS, CROUCH_DOWN, CROUCH_UP, MERCY_MS,
-  FRAME_TAIL_MS, HOP_GRACE_MS, JUDGE_TAIL_MS, JUDGE_WAIT_MS, LANE, LANE_HOLD_MS, LOOK_GAP_MS,
-  LOOK_MEMORY_MS, LOST_MS, LOW_RATE_GAP_MS, LOW_RATE_LOOKS, MAX_AGE_MS,
-  MOVE, OUTCOME, PACE, PIPS, POINTS, RUN_MS, SAMPLE_MS, SIDE_IN, SIDE_OUT, SPARKS_PER_FLARE, STAGES,
+  DODGE_GRACE_MS, FRAME_TAIL_MS, HOP_GRACE_MS, JOIN_GRACE_MS, JUDGE_TAIL_MS, JUDGE_WAIT_MS, LANE, LANE_HOLD_MS, LOOK_GAP_MS,
+  LOOK_MEMORY_MS, LOOK_TAIL_MS, LOW_RATE_GAP_MS, LOW_RATE_LOOKS, MAX_AGE_MS,
+  MOVE, OUTCOME, PACE, PIPS, POINTS, REAL_STEP, RESUME_MS, RUN_MS, SAMPLE_MS, SEAT_WAIT_MS, SIDE_IN, SIDE_OUT, SOLO_WAIT_MS, SPARKS_PER_FLARE, STAGES,
   SHOW_AHEAD_MS, SWITCH_AHEAD_MS, TIERS,
 } from './tuning.mjs'
 
@@ -17,7 +17,7 @@ const { motion, laneOf, waterEdge } = world.HafaLanternWorld
 
 function newRunner(tier, seat) {
   return {
-    tier, seat, active: false, missingAt: null, health: PIPS, score: 0, streak: 0, bestStreak: 0, sparks: 0, armed: false,
+    tier, seat, joined: false, active: false, retiredAt: null, missingAt: null, health: PIPS, score: 0, streak: 0, bestStreak: 0, sparks: 0, armed: false,
     lane: middle, route: 0, routeAt: -Infinity, joinAt: 0, candidate: middle, candidateAt: -Infinity, changedAt: -Infinity,
     motion: motion.initial(), tucked: false, cue: null, previewJumpAt: -Infinity, armsAt: Infinity, armsUsed: false,
     seenAt: -Infinity, here: false, looks: [], jumps: [], lastJumpAt: -Infinity, jumpCount: 0, slow: false, gaps: [],
@@ -30,7 +30,7 @@ function newRunner(tier, seat) {
 export function begin({ people, options }) {
   const tier = TIERS.includes(options.pace) ? options.pace : 'standard'
   const round = {
-    at: 0, started: false, pace: tier, seed: options.seed ?? 0, fixed: options.course === 'fixed',
+    at: 0, started: false, holding: false, backAt: null, pace: tier, seed: options.seed ?? 0, fixed: options.course === 'fixed',
     runners: Array.from({ length: people }, (_, seat) => newRunner(tier, seat)),
   }
   for (const runner of round.runners) appendStage(round, runner)
@@ -79,9 +79,15 @@ function look(runner, place, at) {
   const next = runner.route > 0 ? runner.route - 1
     : runner.route < 0 && requested === -runner.route - 1 ? middle : requested
   if (next !== runner.candidate) Object.assign(runner, { candidate: next, candidateAt: seenAt })
-  // Already discrete in thumb play; with a camera the second look confirms a crossing.
-  if (next !== runner.lane && (place.thumb || seenAt - runner.candidateAt >= LANE_HOLD_MS)) {
-    Object.assign(runner, { lane: next, changedAt: runner.candidateAt })
+  if (next !== runner.lane) {
+    // Holding near the boundary can still produce a streak of noisy looks.
+    const farEnough = next === middle || Math.abs(place.side) >= REAL_STEP
+    const moved = farEnough || runner.route !== 0 || runner.looks.some(sample =>
+      sample.candidate === runner.lane && seenAt - sample.at <= HOP_GRACE_MS &&
+      Math.abs(place.side - sample.side) >= REAL_STEP)
+    if (place.thumb || moved && seenAt - runner.candidateAt >= LANE_HOLD_MS) {
+      Object.assign(runner, { lane: next, changedAt: runner.candidateAt })
+    }
   }
 
   const gentle = runner.tier === 'easy'
@@ -102,7 +108,8 @@ function look(runner, place, at) {
     }
   }
 
-  runner.looks.push({ at: seenAt, lane: runner.lane, candidate: next, tucked })
+  const laneAtCapture = runner.route === 0 ? placeLane(place.side, middle) : next
+  runner.looks.push({ at: seenAt, lane: runner.lane, candidate: laneAtCapture, side: place.side, tucked })
   runner.looks = runner.looks.filter(sample => sample.at >= at - LOOK_MEMORY_MS)
   runner.jumps = runner.jumps.filter(time => time >= at - LOOK_MEMORY_MS)
 }
@@ -171,6 +178,37 @@ function missed(runner, row, at) {
   if (runner.health === 0) runner.endedAt = at
 }
 
+// A fast, substantial crossing can show in one look. For a smaller crossing,
+// require consecutive looks beyond the lane boundary. A lone wobble earns nothing.
+function crossed(looks, index, from) {
+  const next = looks[index]
+  const before = looks.slice(0, index).filter(sample => sample.candidate === from)
+  if (before.some(sample => next.at - sample.at <= HOP_GRACE_MS && Math.abs(next.side - sample.side) >= REAL_STEP)) return true
+  const last = before.at(-1)
+  if (!last) return false
+  const after = looks[index + 1]
+  const previous = looks[index - 1]
+  return [previous, after].some(sample => sample?.candidate === next.candidate &&
+    Math.abs(sample.at - next.at) <= LOOK_GAP_MS && Math.abs(sample.side - last.side) >= SIDE_OUT)
+}
+
+function madeTheMove(runner, row, contact, lane, move) {
+  const hopped = runner.jumps.some(time => time >= contact - HOP_GRACE_MS && time <= contact + 55)
+  if (!row.wave && move === jump && hopped) return true
+  const edge = row.wave ? waterEdge(contact, null, row.tier === 'easy') : null
+  return runner.looks.some((sample, index, looks) => {
+    if (sample.at < contact - DODGE_GRACE_MS || sample.at > contact + LOOK_TAIL_MS) return false
+    const into = sample.candidate
+    if (row.wave) {
+      const wet = looks.slice(0, index).findLast(previous => laneOf(previous.candidate) >= edge)
+      return laneOf(into) < edge && wet && crossed(looks, index, wet.candidate)
+    }
+    if (into !== lane && !crossed(looks, index, lane)) return false
+    const required = row.lanes[into]
+    return required === open || required === duck && sample.tucked || required === jump && hopped
+  })
+}
+
 function judge(runner, row, at, distance, pose) {
   if (row.archAt && !row.usedFlare && !runner.armed && runner.sparks >= SPARKS_PER_FLARE &&
       runner.here && !runner.armsUsed && runner.seenAt >= row.archAt - ARCH_EARLY_MS && runner.seenAt <= row.archAt + ARCH_LATE_MS &&
@@ -225,21 +263,14 @@ function judge(runner, row, at, distance, pose) {
     }
   }
   const [contact, lane, move] = row.contact
-  const look = runner.looks.findLast(sample => sample.at <= contact + 65 && sample.at >= contact - 120)
-  const waited = at >= contact + JUDGE_WAIT_MS
-  if (!waited && runner.seenAt < contact + 65) return
-
-  // Adjudicate against capture time. An early sidestep or held duck can still be
-  // valid while the avatar is catching up. The same hop window applies at every pace.
-  const clearInTime = row.wave ? look && laneOf(look.lane) < waterEdge(contact, null, row.tier === 'easy')
-    : move === jump ? runner.jumps.some(time => time >= contact - HOP_GRACE_MS && time <= contact + 55)
-    : move === duck ? look?.tucked
-    : look && look.candidate !== lane && row.lanes[look.candidate] === open
-  if (clearInTime) {
+  const look = runner.looks.findLast(sample => sample.at <= contact + LOOK_TAIL_MS && sample.at >= contact - 120)
+  const enough = runner.seenAt >= contact + LOOK_TAIL_MS
+  if (!enough && at < contact + JUDGE_WAIT_MS) return
+  if (madeTheMove(runner, row, contact, lane, move)) {
     row.status = clear
     row.effect = 1
     runner.score += POINTS.brush
-  } else if (look && runner.seenAt >= contact + 65) {
+  } else if (look && enough) {
     missed(runner, row, at)
   } else {
     row.status = unsure
@@ -248,17 +279,18 @@ function judge(runner, row, at, distance, pose) {
   }
 }
 
-export function play(round, places, { at }) {
+export function play(round, places, { at, wallAt = at }) {
   const elapsed = at - round.at
   const distance = distanceAt(at, round.pace)
   const travelled = distance - distanceAt(round.at, round.pace)
   round.at = at
-  if (!round.started) {
-    for (const runner of round.runners) runner.active = isHere(places[runner.seat], at)
-    round.started = round.runners.some(runner => runner.active)
-    if (!round.started) return
+  if (!round.started || at <= JOIN_GRACE_MS) {
+    for (const runner of round.runners) {
+      if (!runner.joined && isHere(places[runner.seat], at)) runner.joined = runner.active = true
+    }
+    round.started ||= round.runners.some(runner => runner.joined)
   }
-  const anyoneHere = round.runners.some(runner => runner.active && isHere(places[runner.seat], at))
+  const anyoneHere = round.runners.some(runner => runner.active && runner.endedAt === null && isHere(places[runner.seat], at))
   for (const runner of round.runners) {
     if (!runner.active || runner.endedAt !== null) continue
     const place = places[runner.seat]
@@ -266,17 +298,19 @@ export function play(round, places, { at }) {
     look(runner, place, at)
     if (runner.here) runner.missingAt = null
     else {
-      runner.missingAt ??= at
-      if (at - runner.missingAt >= LOST_MS) {
+      runner.missingAt ??= wallAt
+      if (anyoneHere && wallAt - runner.missingAt >= SEAT_WAIT_MS) {
+        runner.active = false
         runner.interrupted = true
-        if (anyoneHere) runner.active = false
+        runner.retiredAt = at
+        continue
       }
     }
     const cue = runner.here && runner.cue && at - runner.cue.at <= 120 ? runner.cue.code : INTENT.none
     runner.cue = null
     const jumped = cue === INTENT.jump || runner.jumpCount !== jumps && at - runner.previewJumpAt >= 300
     if (cue === INTENT.jump && !motion.at(runner.motion, at).airborne) runner.previewJumpAt = at
-    const ducked = runner.tucked || cue === INTENT.duck
+    const ducked = runner.here && (runner.tucked || cue === INTENT.duck)
     if (runner.nextStage < STAGES.length && at >= STAGES[runner.nextStage] - SWITCH_AHEAD_MS) appendStage(round, runner)
     const beam = runner.rows.find(row => row.at >= at && row.at <= at + 1400 &&
       row.lanes[runner.lane] === duck)
@@ -296,7 +330,7 @@ export function play(round, places, { at }) {
       }
       if (row.wave ? at < 36500 || at > 41700 : row.at > at + ARMS_HOLD_MS || row.at < at - JUDGE_TAIL_MS) continue
       if (runner.here) judge(runner, row, at, runner.viewDistance, pose)
-      else if (row.status === coming && !row.wave && at >= (row.contact?.[0] ?? row.at) + JUDGE_WAIT_MS) {
+      else if (row.status === coming && !row.wave && (row.contact || row.cm / 100 - runner.viewDistance <= motion.contactZ)) {
         row.status = unsure
         runner.uncertain++
       }
@@ -310,12 +344,31 @@ export function play(round, places, { at }) {
         runner.lastClear = Math.round(at)
       }
     }
-    if (runner.streak && runner.rows.some(row => row.status === coming && row.at > at && row.at - at < 2200 &&
+    if (runner.here && runner.streak && runner.rows.some(row => row.status === coming && row.at > at && row.at - at < 2200 &&
       (row.reward >= 0 || row.lanes.some(move => move !== open)) && !row.wave)) {
       runner.streakLeft = Math.max(0, runner.streakLeft - elapsed)
     }
     if (runner.here) runner.distance += travelled
   }
+}
+
+export function waitForRunner(round, places, at, wallAt) {
+  const runners = round.runners.filter(runner => runner.active && runner.endedAt === null)
+  const seen = runners.some(runner => isHere(places[runner.seat], at))
+  if (!seen) {
+    round.backAt = null
+    const longEnough = runners.length > 0 &&
+      runners.every(runner => runner.missingAt !== null && wallAt - runner.missingAt >= SOLO_WAIT_MS)
+    round.holding ||= longEnough
+    return round.holding ? -1 : 0
+  }
+  if (!round.holding) return 0
+  round.backAt ??= wallAt
+  const left = RESUME_MS - (wallAt - round.backAt)
+  if (left > 0) return Math.ceil(left / 1000)
+  round.holding = false
+  round.backAt = null
+  return 0
 }
 
 export function isDone(round) {
@@ -344,15 +397,13 @@ export function show(round) {
 }
 
 export function result(round) {
-  const someoneStayed = round.runners.some(runner => runner.active && runner.missingAt === null)
-  const runners = round.runners.filter(runner => runner.active &&
-    (runner.missingAt === null || !someoneStayed)).map(runner => {
+  const runners = round.runners.filter(runner => runner.joined).map(runner => {
     const gates = runner.judged + runner.uncertain
-    const endedAt = runner.endedAt ?? round.at
-    const delivered = runner.endedAt === null && runner.here && round.at >= RUN_MS
+    const endedAt = runner.endedAt ?? runner.retiredAt ?? round.at
+    const delivered = runner.endedAt === null && runner.retiredAt === null && round.at >= RUN_MS
     return {
       seat: runner.seat, score: runner.score, distance: Math.round(runner.distance), health: runner.health, streak: runner.bestStreak,
-      sparks: runner.collected, delivered, medal: delivered ? runner.health === PIPS && runner.cleared / gates >= 0.8 && runner.recent.every(n => n > 0) ? 3 : 2 : endedAt >= STAGES[2] ? 1 : 0,
+      sparks: runner.collected, delivered, left: runner.retiredAt !== null, medal: delivered ? runner.health === PIPS && runner.cleared / gates >= 0.8 && runner.recent.every(n => n > 0) ? 3 : 2 : runner.retiredAt === null && endedAt >= STAGES[2] ? 1 : 0,
       cleared: runner.cleared, judged: runner.judged, unsure: runner.uncertain, interrupted: runner.interrupted,
       endedAt: Math.round(endedAt), byMove: runner.byMove, late: runner.missesMs, profile: runner.profile,
     }

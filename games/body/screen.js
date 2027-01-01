@@ -809,7 +809,7 @@
         var clock = from[0] === 2 ? mix(from[1][0], to[1][0], mixed) : to[1][0]
         game.draw(g, {
           from: from[0] === 2 ? from[4] : to[4], to: to[4], mix: mixed, newest: fresh[4],
-          ms: clock * STEP_MS, at: at, view: view, isStill: fresh[1][1] !== 0
+          ms: clock * STEP_MS, at: at, view: view, isStill: fresh[1][1] !== 0, waitCount: fresh[1][4] || 0
         })
       }
       return
