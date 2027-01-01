@@ -34,7 +34,7 @@ const game = bodyGame({
   },
 })
 
-export const { body, actions, deadline, act, seat, skip, tv, finished, world, scene, over } = game
+export const { body, actions, deadline, seat, tv, finished, world, scene, over } = game
 
 export function phone(state, context) {
   const view = game.phone(state, context)
@@ -92,12 +92,28 @@ export function intent(world, id, input, now) {
 export function start(context) {
   const opening = game.start(context)
   const seed = context.kept?.seed ?? Math.floor(context.random() * 2 ** 32)
+  const nextRun = context.kept?.nextRun ?? 0
   const people = participants(context.options)
-  return { ...opening, state: { ...opening.state, people, options: { ...opening.state.options, seed } }, keep: { seed } }
+  return { ...opening, state: { ...opening.state, people, eveningSeed: seed, nextRun,
+    options: { ...opening.state.options, seed } }, keep: { seed, nextRun } }
 }
 
+function enterPlay(state, next) {
+  if (state.step === 'play' || next.state?.step !== 'play' || state.options.course === 'fixed') return next
+  const eveningSeed = state.eveningSeed ?? state.options.seed
+  const nextRun = state.nextRun ?? 0
+  return {
+    ...next,
+    state: { ...next.state, eveningSeed, nextRun: nextRun + 1, options: { ...next.state.options, seed: eveningSeed + nextRun } },
+    keep: { seed: eveningSeed, nextRun: nextRun + 1 },
+  }
+}
+
+export const act = (state, context) => enterPlay(state, game.act(state, context))
+export const skip = (state, context) => enterPlay(state, game.skip(state, context))
+
 export function advance(state, context) {
-  const next = game.advance(state, context)
+  const next = enterPlay(state, game.advance(state, context))
   // A session can retry until the room is done. Keep a bounded recent history and the best result.
   if (next.state.results.length > 8) {
     const results = next.state.results
