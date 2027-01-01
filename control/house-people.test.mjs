@@ -106,8 +106,10 @@ test('written down once, one tap is in, and the phone that started it is nobodyâ
   await phone.until(tap('person:h1'))
   await pause(200)
   assert.equal(await phone.run('held.length'), 1, 'the second waits for the first')
-  await phone.run(LET_GO)
-  await until(() => !list()[1].in, 'out first')
+  // Looked at as what it sends: being out is over before anybody could ask for it.
+  await phone.run(`window.sent = []; window.fetch = (path, options) => { if (String(path).includes('/games/people/')) sent.push(String(path).split('/').at(-1)); return real(path, options) }; held.splice(0).forEach(go => go())`)
+  await phone.until('sent.length === 1')
+  assert.equal(await phone.run('window.fetch = real; sent[0]'), 'in')
   await until(() => list()[1].in, 'and in again')
   await phone.until(isOn('h1'))
 

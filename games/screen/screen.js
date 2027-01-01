@@ -3777,6 +3777,8 @@
         endGameBtn.hidden = (screen === 'replaced' || screen === 'ended')
       }
 
+      // In front of the drawing: names and the wall are measured in the look they're shown in. Results are painted on first.
+      if (screen !== 'results') dress()
       if (screen === 'ended') {
         timerSync = null
         if (onClosedRender) onClosedRender()

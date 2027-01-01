@@ -1920,6 +1920,12 @@ test('tv-mode 1920x1080 renders all 18+ states with 8 max-length players >= 24 p
   for (const [name, script] of cases) {
     await evalJs(script)
     await delay(40)
+    if (name === 'match-countdown-8') {
+      // Right after the lobby, which has other letters and the whole width: the names are measured for the screen they're on.
+      const names = `JSON.stringify([...document.querySelectorAll('.strip-name')].map(el => [el.className, el.style.fontSize]))`
+      const first = await evalJs(names)
+      assert.equal(first, await evalJs(`window.__r.render(); ${names}`), `${name}: names fit as well the first time`)
+    }
     const audit = await evalJs(`(() => {
       const smallFonts = [];
       const outOfBounds = [];
