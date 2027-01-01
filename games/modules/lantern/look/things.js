@@ -15,12 +15,12 @@ function rail(seed) {
   const m = new Hazard(), random = randomFrom(seed), half = W / 2 - 0.02
   const bands = (p, n, u, v) => (Math.floor((p[0] + half) / (W / 5)) % 2 ? PALE : WARN).map(one => one * mix(0.80, 1.08, clamp(n[1] * 0.5 + 0.5)))
   m.push(0, 0.455, 0, 0, 0, random.between(-0.012, 0.012))
-  for (let i = 0; i < 5; i++) { const a = -half + i * half * 2 / 5, b = a + half * 2 / 5, tone = i % 2 ? PALE : WARN; m.add(rod([[a, 0, 0], [b, 0, 0]], (t, k) => 0.118 + 0.006 * Math.sin(k * 3 + i), 14, 2), (p, n) => tone.map(one => one * mix(0.72, 1.12, clamp(n[1] * 0.5 + 0.5)))) }
-  for (const x of [-half, half]) m.add(rod([[x - 0.03 * Math.sign(x), 0, 0], [x, 0, 0]], 0.126, 14, 1), C.honey3)
-  for (const x of [-half + 0.30, half - 0.30]) m.add(rod([[x - 0.055, 0, 0], [x + 0.055, 0, 0]], t => 0.140 + 0.010 * Math.sin(t * 19), 12, 6), C.rope)
+  for (let i = 0; i < 5; i++) { const a = -half + i * half * 2 / 5, b = a + half * 2 / 5, tone = i % 2 ? PALE : WARN; m.add(rod([[a, 0, 0], [b, 0, 0]], (t, k) => 0.136 + 0.006 * Math.sin(k * 3 + i), 14, 2), (p, n) => tone.map(one => one * mix(0.72, 1.12, clamp(n[1] * 0.5 + 0.5)))) }
+  for (const x of [-half, half]) m.add(rod([[x - 0.03 * Math.sign(x), 0, 0], [x, 0, 0]], 0.144, 14, 1), C.honey3)
+  for (const x of [-half + 0.30, half - 0.30]) m.add(rod([[x - 0.055, 0, 0], [x + 0.055, 0, 0]], t => 0.158 + 0.010 * Math.sin(t * 19), 12, 6), C.rope)
   m.pop()
-  for (const x of [-half + 0.30, half - 0.30]) for (const s of [-1, 1]) m.add(box(0.105, 0.68, 0.085, { bevel: 0.02 }), DARK.map(one => one * 1.5), { at: [x + s * 0.055, 0.285, s * 0.02], turn: [s * 0.66, 0, 0], grain: 2 })
-  m.add(rod([[-half + 0.3, 0.16, 0], [half - 0.3, 0.16, 0]], 0.035, 7, 2), DARK.map(one => one * 1.4))
+  for (const x of [-half + 0.30, half - 0.30]) for (const s of [-1, 1]) m.add(box(0.135, 0.68, 0.10, { bevel: 0.02 }), DARK.map(one => one * 0.9), { at: [x + s * 0.055, 0.285, s * 0.02], turn: [s * 0.66, 0, 0], grain: 2 })
+  m.add(rod([[-half + 0.3, 0.16, 0], [half - 0.3, 0.16, 0]], 0.055, 7, 2), DARK.map(one => one * 0.9))
   void bands
   return m.pour()
 }
@@ -28,15 +28,15 @@ function rail(seed) {
 // A heavy beam on ropes with a valance of cloth points: 1.36 m of air below it.
 function boom(seed) {
   const m = new Hazard(), half = W / 2 - 0.02, random = randomFrom(seed)
-  for (let i = 0; i < 5; i++) { const wide = half * 2 / 5, tone = i % 2 ? PALE : WARN; m.add(box(wide, 0.36, 0.30, { bevel: 0.035 }), (p, n) => tone.map(one => one * mix(0.66, 1.10, clamp(n[1] * 0.5 + 0.5 + p[1] * 0.6))), { at: [-half + (i + 0.5) * wide, 1.80, 0] }) }
-  for (const y of [1.62, 1.985]) m.add(box(half * 2 + 0.02, 0.055, 0.34, { bevel: 0.02 }), DARK.map(one => one * 1.5), { at: [0, y, 0], grain: 3 })
+  for (let i = 0; i < 5; i++) { const wide = half * 2 / 5, tone = i % 2 ? PALE : WARN; m.add(box(wide, 0.34, 0.30, { bevel: 0.03 }), (p, n) => tone.map(one => one * mix(0.66, 1.10, clamp(n[1] * 0.5 + 0.5 + p[1] * 0.6))), { at: [-half + (i + 0.5) * wide, 1.80, 0] }) }
+  for (const [y, h] of [[1.625, 0.085], [2.065, 0.21]]) m.add(box(half * 2 + 0.05, h, 0.38, { bevel: 0.025 }), DARK.map(one => one * 0.8), { at: [0, y, 0], grain: 3, glow: 0 }) // The heavy dark line that says: duck.
   const points = 4, w = half * 2 / points
   for (let i = 0; i < points; i++) for (const flip of [false, true]) m.add(sheet((u, v) => [-half + (i + 0.5) * w + (u - 0.5) * w * (1 - v * 0.96), 1.60 - v * 0.235, 0.06 * (flip ? -1 : 1) * 0.12 + 0.02 * Math.sin(u * 6 + i)], 4, 4, { flip: !flip }), i % 2 ? PALE : WARN, { sway: p => (1.6 - p[1]) * 0.07 })
   for (let i = 0; i <= points; i++) m.add(lump(0.030, 0.038, 0.030, { round: 7, tall: 5 }), C.gold, { at: [-half + i * w, 1.56, 0] })
   for (const x of [-half + 0.26, half - 0.26]) {
     m.add(rod([[x, 1.95, 0], [x * 1.02, 3.35, 0]], 0.030, 7, 4), (p, n, u) => shade(C.ropeDark, C.rope, 0.5 + 0.5 * Math.sin(u * 50)))
     m.add(rod([[x - 0.06, 1.80, 0], [x + 0.06, 1.80, 0]], 0.0, 4, 1), C.rope)
-    for (const k of [-0.045, 0, 0.045]) m.add(box(0.040, 0.44, 0.385, { bevel: 0.018 }), C.rope, { at: [x + k, 1.80, 0] })
+    for (const k of [-0.045, 0, 0.045]) m.add(box(0.040, 0.58, 0.42, { bevel: 0.018 }), C.rope, { at: [x + k, 1.87, 0] })
   }
   m.add(rod([[-half - 0.05, 3.36, 0], [half + 0.05, 3.36, 0]], 0.075, 8, 3), DARK.map(one => one * 1.5), { grain: 2 })
   void random
@@ -81,7 +81,7 @@ function pile(seed) {
 // The frame a beam hangs from stands only where a row of beams ends.
 function mastPost() {
   const m = new Mold()
-  m.add(rod([[0, -0.1, 0], [0, 1.8, 0], [0, 3.52, 0]], t => 0.105 - 0.025 * t, 9, 8), DARK.map(one => one * 1.6), { grain: 5 })
+  m.add(rod([[0, -0.1, 0], [0, 1.8, 0], [0, 3.52, 0]], t => 0.125 - 0.025 * t, 12, 8), DARK.map(one => one * 0.9), { grain: 5 })
   for (const y of [1.72, 1.80, 1.88, 3.28, 3.36]) m.add(turned([[0.08, y - 0.03], [0.118, y - 0.015], [0.118, y + 0.015], [0.08, y + 0.03]], 10), C.rope)
   m.add(box(0.34, 0.10, 0.5, { bevel: 0.03 }), DARK.map(one => one * 1.5), { at: [0, 0.05, 0] })
   m.add(lump(0.10, 0.09, 0.10, { round: 9, tall: 6 }), C.gold, { at: [0, 3.58, 0] })
@@ -119,7 +119,7 @@ export class Things {
   constructor(material) {
     this.group = new Group()
     this.shapes = { rail: [1, 2, 3].map(rail), boom: [1, 2].map(boom), wall: [3, 4, 5, 2].map(pile), barrel: [barrel()], star: star(), post: mastPost(), plank: [WARN, PALE, DARK.map(one => one * 1.8)].map(tone => { const m = new Mold(); m.add(box(0.72, 0.13, 0.05, { bevel: 0.015 }), tone, { grain: 3 }); return m.pour() }) }
-    this.material = material
+    this.material = paint({ map: material.map, fx: true, rim: 0.9, clear: 0.72, emit: 0.10, key: 'hazard' }) // Stands clear of the haze, so that it is seen from far off.
     this.starPaint = paint({ fx: true, emit: 0.75, gloss: 0.3, key: 'star' })
     this.halo = new PlaneGeometry(1, 1)
     this.haloPaint = new ShaderMaterial({ ...GLOW, transparent: true, depthWrite: false, blending: AdditiveBlending, uniforms: { uTint: { value: new Color('#ffd98a') }, uBright: { value: 0.50 } } })
@@ -181,6 +181,6 @@ export class Things {
       mote.scale.setScalar((0.50 + 0.05 * Math.sin(time * 5 + i * 2)) * (1 - fly * 0.7))
     }
   }
-  close() { for (const list of Object.values(this.shapes)) for (const one of [list].flat()) one.dispose(); this.halo.dispose(); this.haloPaint.dispose(); this.motePaint.dispose(); this.starPaint.dispose() }
+  close() { for (const list of Object.values(this.shapes)) for (const one of [list].flat()) one.dispose(); this.halo.dispose(); this.material.dispose(); this.haloPaint.dispose(); this.motePaint.dispose(); this.starPaint.dispose() }
 }
 void light

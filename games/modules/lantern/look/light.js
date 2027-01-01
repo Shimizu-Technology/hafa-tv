@@ -74,7 +74,7 @@ const SHADE = /* glsl */`
 
 // One material for everything solid. `fx` geometry has the attribute aFx: [glow of a lamp nearby, sway in the wind].
 export function paint({ map = null, colors = true, color = '#ffffff', gloss = 0, shine = 24, rim = 1, side = FrontSide, fx = false, feet = false,
-  emit = 0, head = '', body = '', vertexHead = '', vertexBody = '', uniforms = {}, air = true, key = '' } = {}) {
+  emit = 0, head = '', body = '', vertexHead = '', vertexBody = '', uniforms = {}, air = true, clear = 0, key = '' } = {}) {
   const material = new MeshLambertMaterial({ color, map, vertexColors: colors, side })
   const own = { uGloss: { value: new Vector3(gloss, shine, rim) }, uEmit: { value: emit }, ...uniforms }
   material.userData.uniforms = own
@@ -147,7 +147,7 @@ export function paint({ map = null, colors = true, color = '#ffffff', gloss = 0,
           outgoingLight += uSunColor * gloss * ( pow( max( dot( wide, halfway ), 0.0 ), uGloss.y ) * sunny + 0.05 * edge );
           outgoingLight += skyAt( reflect( -look, wide ) ) * gloss * ( 0.05 + 0.55 * edge );
         }`)
-      .replace('#include <opaque_fragment>', `${air ? 'outgoingLight = throughAir( outgoingLight, vSpot );' : ''}
+      .replace('#include <opaque_fragment>', `${air ? `outgoingLight = mix( throughAir( outgoingLight, vSpot ), outgoingLight, ${clear.toFixed(2)} );` : ''}
         #include <opaque_fragment>`)
   }
   material.customProgramCacheKey = () => [key, fx, feet, air, head.length, body.length, vertexBody.length, Boolean(map)].join()

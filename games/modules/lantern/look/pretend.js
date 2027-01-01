@@ -21,11 +21,11 @@ const LANES = [[0, 1], [3.45, 0], [6.75, 1], [9.9, 1]], JUMPS = [2.08, 12.98], D
 const INTENTS = [[2.07, 3], [3.40, 1], [5.26, 4], [6.70, 2], [8.90, 5], [12.97, 3], [14.68, 4]]
 const last = (list, t) => list.reduce((found, one) => t >= one[0] ? one : found, list[0])
 
-export function frameAt(ms, { clean = false, people = 1 } = {}) {
+export function frameAt(ms, { clean = false, people = 1, only = null } = {}) {
   const t = ms / 1000, hurt = !clean && t >= HIT + 0.03
   const cleared = ROWS.filter(row => row.at + 110 < ms).length, sparks = Math.min(2, ROWS.filter(row => row.spark && row.at + 110 < ms).length), flared = t > FLARE[0] + 0.3
   const streak = hurt ? ROWS.filter(row => row.at + 110 < ms && row.at > HIT * 1000).length : cleared
-  const rows = ROWS.filter(row => row.at > ms - 840 && row.at < ms + 6400).slice(0, 5).map(row => {
+  const rows = (only ? [{ id: 1, at: 4400, lanes: { rail: [jump, jump, jump], beam: [duck, duck, duck], stack: [open, block, open] }[only], reward: 0, spark: 1 }] : ROWS).filter(row => row.at > ms - 840 && row.at < ms + 6400).slice(0, 5).map(row => {
     const done = row.at + 110 < ms, miss = !clean && Math.abs(row.at / 1000 - HIT) < 0.01 && ms > row.at + 25
     return [row.id, row.at, ...row.lanes, row.reward, row.spark, 0, miss ? 2 : done ? 1 : 0, done && row.spark ? 2 : 0, Math.round(distanceAt(row.at / 1000) * 100), row.id, 0, 0]
   })

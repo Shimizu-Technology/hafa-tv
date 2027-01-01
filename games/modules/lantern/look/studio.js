@@ -93,7 +93,7 @@ window.open2 = options => {
 const jpeg = (type, quality) => show.stage.canvas.toDataURL(type, quality).split(',')[1]
 // Runs on from where it was to `ms`, sixty pictures a second, drawing only the last ones, and gives back the picture.
 // `end: [when, delivered]` lets the run stop there, with the lantern delivered or out.
-window.until = (ms, { clean = false, people = 1, quiet = 40, end = null, type = 'image/png' } = {}) => {
+window.until = (ms, { clean = false, people = 1, only = null, quiet = 40, end = null, type = 'image/png' } = {}) => {
   while (showed < ms - 0.01) {
     const next = Math.min(ms, showed + 1000 / 60)
     if (end && next >= end[0]) {
@@ -103,10 +103,10 @@ window.until = (ms, { clean = false, people = 1, quiet = 40, end = null, type = 
       showed = next
       continue
     }
-    const codes = intentsBetween(showed, next)
+    const codes = only ? [] : intentsBetween(showed, next)
     if (codes.length) show.intent(codes, next, people > 1 ? [0, 0] : [0])
     show.stage.skip = ms - next > quiet
-    show.draw(pictureAt(next, next, { clean, people }))
+    show.draw(pictureAt(next, next, { clean, people, only }))
     showed = next
   }
   return jpeg(type, 0.96)
