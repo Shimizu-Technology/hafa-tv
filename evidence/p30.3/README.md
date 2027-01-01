@@ -19,7 +19,7 @@ All are 1080p at 60 pictures a second and real speed, with the game's own sound.
 
 `whole.mp4` is AV1, because H.264 under 15 MB turned the wood to blocks. Fast moments are still softer there than in the other films, so look at the hits in those. It plays in Chrome. QuickTime on an M1 may not open it. The other films are H.264.
 
-The films were made at `0190231`, `spots.mp4` at `523b924`. Later commits only change a line on the result card for two.
+The films were made at `0190231`, `spots.mp4` at `523b924`. Later commits change a line on the result card for two, and where the high roads end: 1.8 m earlier in the wood and 24 m earlier before the tower, where the course has them.
 
 ## Strips
 
@@ -45,6 +45,7 @@ Pictures taken from the films in order, for the places the review named. "Every 
 | `storm-1.jpg` to `-3.jpg` | Storm Wall: the wave comes, stands over the lanes, and has gone |
 | `finish-1.jpg` to `-3.jpg` | The climb, the delivery and the dance, without words |
 | `card-one.jpg`, `card-two.jpg`, `card-lost.jpg` | The result for one, for two, and for a lantern that went out |
+| `finish-easy.jpg` | The end of an easy run, at the lit tower |
 | `left-alone.jpg` | One of two walks out of view: the sign, then the other one alone in the whole picture, and a card for each |
 | `far-30m.jpg` | Rail, beam, stack and barrel 30 m ahead in every lane and all four places, in colour and in grey |
 | `pip-sheet.jpg` | Pip from all sides, the second runner, faces and moves |
@@ -60,6 +61,10 @@ Pictures taken from the films in order, for the places the review named. "Every 
 - **The first and last seconds.** Pip looks round and waits, crouches on the count and jumps off at "Go!", and the lamps light up along the pier ahead. At the end the tower lights up, and the bay answers with lanterns and fireworks.
 - **Hints.** A hint no longer flashes up for two pictures before "Close!", and "Step back in" waits until somebody has been out of view for 0.4 s. Before, every gap in the camera's sight showed it.
 
+## Every pace has its four places
+
+The scenery used to stand at the metres of the normal run. An easy run is shorter: its wave came in the mangroves, and it ended in the storm. A fast one ran past the tower and into a house. Now the places are built where the course reaches them at that pace. `look.test.mjs` runs all three and looks at the ground, the sky and the tower, and `presentation.test.mjs` holds the metres against the course.
+
 ## Numbers
 
 M1 Max, Chrome with Metal, headless, 1920x1080, **two runners**, words on. "Busy" is the cost of a picture while the chip has no pause. Round 2 was measured again right next to it, on the same machine and with the same settings.
@@ -71,6 +76,8 @@ M1 Max, Chrome with Metal, headless, 1920x1080, **two runners**, words on. "Busy
 | The wave | 2.7 | 2.9 |
 | The climb | 3.5 | 3.7 |
 | The finish | 2.5 | 2.6 |
+
+The other two paces, measured later on a busier machine with the normal one next to them: easy 2.5 to 3.9 ms, fast 2.6 to 4.2, normal 2.7 to 4.3.
 
 What each new effect costs, measured by leaving it out:
 

@@ -2,7 +2,7 @@
 // All lamps here are dark at first. They catch one after the other just ahead of the runner; the bay waits until the lantern hangs (light.js, uKindle).
 import { Mold, box, clamp, lump, mix, randomFrom, rgb, rod, shade, sheet, smooth, turned } from './mold.js'
 import { HALF, PAINT as C, hangLantern } from './pier.js'
-import { LEVEL, PLACES } from './mood.js'
+import { LEVEL, PLACES, real } from './mood.js'
 import { FOLK, folk } from './folk.js'
 import { palm } from './far.js'
 import { Wall, house } from './storm.js'
@@ -12,8 +12,8 @@ const PALE = ['#b9a9c9', '#a898be', '#c6b4c8', '#9d90b8', '#cbbccb', '#b0a0c2'].
 const CLOTHS = [C.teal, C.gold, C.indigo, C.plum, C.leaf]
 
 // Where the tower stands, and its lamp: out in the bay on the left, so that it is free to see all the way up and at the end.
-export const TOWER = { d: 950, x: -35, size: 1.15 }
-export const topOf = road => [road.roadAt(907) + TOWER.x, LEVEL + 0.4 + 27.6 * TOWER.size, -TOWER.d]
+export const TOWER = { get d() { return PLACES.goal + 43 }, x: -35, size: 1.15 }
+export const topOf = road => [road.roadAt(PLACES.goal) + TOWER.x, LEVEL + 0.4 + 27.6 * TOWER.size, -TOWER.d]
 
 const lampOn = (m, x, y, z, size = 1) => { // A paper lantern that stands on a post.
   m.add(box(0.30 * size, 0.06 * size, 0.30 * size, { bevel: 0.015 }), C.dark, { at: [x, y + 0.03 * size, z] })
@@ -23,7 +23,7 @@ const lampOn = (m, x, y, z, size = 1) => { // A paper lantern that stands on a p
 }
 
 export class Climb extends Wall {
-  constructor(road, { from = PLACES.tower, to = 926, seed = 52 } = {}) { super(road, { from, to, seed }) }
+  constructor(road, { from = PLACES.tower, to = PLACES.goal + 19, seed = 52 } = {}) { super(road, { from, to, seed }) }
   get stone() { return PALE }
   mold(d) { const one = super.mold(d); one.mold.waits = one.deck.waits = d > this.from + 6 ? PATH : 0; return one }
   get garland() { return [[C.lamp], [C.lamp, C.teal], [C.lamp, C.gold, C.rose], [C.gold, C.lamp]] }
@@ -31,10 +31,10 @@ export class Climb extends Wall {
   plan(random) {
     this.bastions = []; this.pillars = []; this.strings = []
     for (let d = this.from + 2; d < this.to - 1; d += 2.35) this.pillars.push(d)
-    for (let d = this.from + 15; d < 897; d += random.between(13, 18)) this.strings.push(d)
+    for (let d = this.from + 15; d < PLACES.goal - 10; d += random.between(13, 18)) this.strings.push(d)
   }
   // How high the terraces stand, and where the bay opens on the left.
-  climb(d, side) { return smooth(this.from + 4, 868, d) * (side < 0 ? 1 - smooth(866, 882, d) : 1) }
+  climb(d, side) { return smooth(this.from + 4, real(868), d) * (side < 0 ? 1 - smooth(real(866), real(882), d) : 1) }
 
   sides(random) {
     const { roadAt, grade } = this.road
@@ -57,11 +57,11 @@ export class Climb extends Wall {
     // The wall down to the sea, where there are no terraces.
     for (const side of [-1, 1]) for (let d = this.from; d < this.to; d += 2.6) this.mold(d).mold.add(sheet((u, v) => { const e = d + u * 2.6, x = HALF + 0.56 + 0.9 * v * v; return [roadAt(e) + side * x, grade(e) + mix(0.02, LEVEL - 1.2 - grade(e), v), -e] }, 2, 4, { flip: side > 0 }), (p, n, u, v) => shade(PALE[3], ROCK, 0.35 + v * 0.6).map(one => one * 0.72))
     // Gold laid into the stone under every garland: a band across, and a star in each lane.
-    for (const d of [...this.strings, 905]) { const m = this.mold(d).deck
+    for (const d of [...this.strings, PLACES.goal - 2]) { const m = this.mold(d).deck
       for (const k of [-0.55, 0.55]) m.add(sheet((u, v) => { const x = (u - 0.5) * 5.1, e = d + k + (v - 0.5) * 0.09; return [roadAt(e) + x, grade(e) + 0.008, -e] }, 6, 1), GOLD, { glow: 0.25 })
       for (const x of [-1.7675, 0, 1.7675]) { const p = [], n = [], uv = [], i = [0]; i.pop(); p.push(roadAt(d) + x, grade(d) + 0.009, -d); n.push(0, 1, 0); uv.push(0, 0); for (let k = 0; k < 16; k++) { const a = k / 16 * TAU, r = k % 2 ? 0.14 : k % 4 ? 0.30 : 0.42, e = d + Math.sin(a) * r; p.push(roadAt(e) + x + Math.cos(a) * r, grade(e) + 0.009, -e); n.push(0, 1, 0); uv.push(0, 0); i.push(0, 1 + k, 1 + (k + 1) % 16) } m.add({ p, n, uv, i }, GOLD, { glow: 0.25 }) }
     }
-    this.gate(899.5, random)
+    this.gate(PLACES.goal - 7.5, random)
     this.plaza(random)
   }
   rail(m, a, b, x, y, w, h, tone) {
@@ -115,7 +115,7 @@ export class Climb extends Wall {
 
   // The end of the way: a round place over the water with a sun laid into it.
   plaza(random) {
-    const { roadAt, grade } = this.road, d0 = 913, x0 = roadAt(d0), y0 = grade(d0), m = this.mold(d0).deck, t = this.mold(d0).mold, R = 8.4
+    const { roadAt, grade } = this.road, d0 = PLACES.goal + 6, x0 = roadAt(d0), y0 = grade(d0), m = this.mold(d0).deck, t = this.mold(d0).mold, R = 8.4
     this.center = [x0, y0, -d0]
     const floor = (x, z) => grade(-z) // It follows the road, so that nobody trips.
     for (let ring = 0; ring < 6; ring++) { // Only outside the road, which is laid already.
@@ -174,7 +174,7 @@ export function lanternTower() {
 
 // Around the bay: hills with a town on each, a village on stilts, boats and lanterns on the water. All of it dark until the tower shines.
 export function bay(road) {
-  const random = randomFrom(61), molds = [], shores = [], roofs = [C.plum, C.teal, C.indigo, rgb('#7a4f74')], x0 = road.roadAt(907), z0 = -907
+  const random = randomFrom(61), molds = [], shores = [], roofs = [C.plum, C.teal, C.indigo, rgb('#7a4f74')], x0 = road.roadAt(PLACES.goal), z0 = -PLACES.goal
   const houses = Array.from({ length: 6 }, (_, i) => house(random, random.between(1.9, 2.8), [2.2, 3.4, 2.6, 4.6, 3.2, 2.0][i], random.between(2.0, 3.0), roofs[i % 4], { waits: BAY, pale: 0.62 }))
   const palms = [0, 1].map(i => { const m = new Mold(); palm(m, 5.4 + i, 0.3, 0.4, randomFrom(40 + i), 8); return m })
   const hill = (side, far, wide, deep, tall, count) => {
@@ -190,7 +190,7 @@ export function bay(road) {
   const m = new Mold({ waits: BAY }) // Lanterns on the water, thick near the plaza and thinner further out, and never in the tower's rock.
   for (let i = 0; i < 230; i++) {
     const a = random.between(-100, 42) * Math.PI / 180, far = 13 + 105 * random() ** 1.5, X = x0 + Math.sin(a) * far, Z = z0 - 4 - Math.cos(a) * far, s = random.between(0.60, 0.95) * (1 + far / 70)
-    if (Math.hypot(X - x0 - TOWER.x, Z + TOWER.d) < 19 || Math.abs(X - road.roadAt(-Z)) < 12 && -Z < 926) continue
+    if (Math.hypot(X - x0 - TOWER.x, Z + TOWER.d) < 19 || Math.abs(X - road.roadAt(-Z)) < 12 && -Z < PLACES.goal + 19) continue
     m.add(box(0.34, 0.34, 0.34, { bevel: 0.05 }), p => [3.2, mix(1.35, 2.3, clamp(0.6 - p[1] * 2)), mix(0.42, 1.25, clamp(0.6 - p[1] * 2))], { at: [X, LEVEL + 0.24 * s, Z], turn: [0, random() * 3, 0], size: s, glow: 1 })
     m.add(box(0.5, 0.06, 0.5, { bevel: 0.02 }), C.dark, { at: [X, LEVEL + 0.04 * s, Z], size: s })
   }

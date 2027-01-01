@@ -10,7 +10,7 @@ import * as pretend from './pretend.js'
 const stage = document.getElementById('stage')
 // A recorded run through the real rules (real.mjs), or the pretend data of the first studio.
 let tape = null
-window.load = given => { tape = given; return tape.frames.length }
+window.load = given => { tape = given; PLAY.pace = given.pace; PLAY.courseLength = given.courseLength; return tape.frames.length }
 let lag = [0, 0] // How old a gesture is when the camera tells of it.
 const intentsBetween = (a, b) => tape?.judged ? (one => { if (!one || !one[1].some(Boolean)) return []; lag = one[1].map(() => one[2]); return one[1] })(tape.codes.find(([at]) => at > a && at <= b)) : tape ? (list => list.length ? [0, 1].slice(0, tape.frames[0][2].length).map(i => list.find(one => one[1] === i)?.[2] ?? 0) : [])(tape.codes.filter(([at]) => at > a && at <= b)) : pretend.intentsBetween(a, b)
 const pictureAt = (ms, at, options) => {
@@ -112,7 +112,7 @@ window.open2 = options => {
   show = create(stage, { ...options, sound: note, beat: pulse.tick, resetBeat: pulse.reset }); showed = options.from ?? 0
   shown.play = { ...PLAY, ...options.panel, people: options.people ?? 1 }; show.view({ ...shown.play, step: options.step ?? 'play' })
   if (options.probe) { // "probe":["rail","wall","boom"]: one of each, 30 m ahead, left to right, and a spark in front of each. Can it be told apart from there?
-    const things = show.stage.things, own = things.show, { roadAt, grade, laneOf } = window.HafaLanternWorld
+    const things = show.stage.things, own = things.show, { roadAt, laneOf, course } = window.HafaLanternWorld, { grade } = course(PLAY.pace)
     things.show = (list, picks, origin, ...rest) => { const here = -origin.z, x = d => roadAt(d) - roadAt(here), y = d => grade(d) - grade(here); own.call(things, options.probe.map((kind, lane) => ({ kind, lane, id: 1, z: 30, x: x(here + 30) + laneOf(lane), barrelX: x(here + 30) + laneOf(lane), y: y(here + 30), heading: 0, pickup: null })),
       [0, 1, 2].map(lane => ({ kind: 'spark', x: x(here + 24) + laneOf(lane), y: y(here + 24) + 0.5, z: 24 })), origin, ...rest) }
   }

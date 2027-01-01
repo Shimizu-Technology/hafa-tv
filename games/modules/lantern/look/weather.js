@@ -1,7 +1,7 @@
 // Rain and lightning. Rain is a few long streaks: fine rain is only noise once the picture has been through a video.
 import { BufferAttribute, BufferGeometry, DoubleSide, Mesh, ShaderMaterial, Vector3 } from './three.js'
 import { aim, light } from './light.js'
-import { PLACES } from './mood.js'
+import { PLACES, standard } from './mood.js'
 import { clamp, randomFrom, smooth } from './mold.js'
 
 const DROPS = 150
@@ -33,7 +33,7 @@ export class Weather {
   }
   // Two beats and a fade: bright enough to throw light on everything, short of a flash over the whole picture, and never more than two beats in a second.
   step(index, here, time) {
-    const last = this.struck[index], due = this.bolts.findLast(one => one.d <= here && one.d > here - 12)
+    const spot = standard(here), last = this.struck[index], due = this.bolts.findLast(one => one.d <= spot && one.d > spot - 12)
     if (due && last?.one !== due) this.struck[index] = { one: due, at: time }
     if (here < PLACES.storm - 40) this.struck[index] = null
   }
