@@ -838,8 +838,10 @@ export const riddles = ['reef', 'sources'].flatMap(name => {
 })
 `,
       'riddles/reef.json': '["reef"]', 'riddles/sources.json': '[]',
-      'modules/boat/game.json': game({ server: ['data/words.json'] }),
-      'modules/boat/rules.mjs': "import { later } from '../../boat-part.mjs'\nimport '../../riddles/riddles.mjs'\nexport const start = later",
+      'modules/boat/game.json': game({ tv: ['screen.js', 'sound/drum.m4a'], server: ['data/words.json'] }),
+      // What makes the sounds stays behind, but not what the rules need, now or in the middle of a game.
+      'modules/boat/rules.mjs': "import { later } from '../../boat-part.mjs'\nimport '../../riddles/riddles.mjs'\nimport './sound/beat.mjs'\nexport const start = later, end = () => import('./sound/last.mjs')",
+      'modules/boat/sound/drum.m4a': 'drum', 'modules/boat/sound/beat.mjs': '', 'modules/boat/sound/last.mjs': '',
       'modules/boat/icon.svg': '<svg/>', 'modules/boat/phone.js': 'var boat', 'modules/boat/screen.js': 'var boat',
       'modules/boat/data/words.json': '["net"]',
       'modules/kite/game.json': game(), 'modules/kite/rules.mjs': '', 'modules/kite/icon.svg': '<svg/>',
@@ -877,7 +879,7 @@ export const riddles = ['reef', 'sources'].flatMap(name => {
     const list = lstatSync(join(mac.gamesCode, 'files.sha256'))
     assert.equal(list.mode & 0o777, 0o600, 'root alone reads the list')
     const added = ['modules.mjs', 'live/tap.js', 'live/tap.css', 'riddles/riddles.mjs', 'riddles/reef.json', 'riddles/sources.json', 'boat-part.mjs',
-      ...['game.json', 'rules.mjs', 'icon.svg', 'phone.js', 'screen.js', 'data/words.json'].map(name => 'modules/boat/' + name),
+      ...['game.json', 'rules.mjs', 'icon.svg', 'phone.js', 'screen.js', 'data/words.json', 'sound/drum.m4a', 'sound/beat.mjs', 'sound/last.mjs'].map(name => 'modules/boat/' + name),
       ...['game.json', 'rules.mjs', 'icon.svg', 'phone.js', 'screen.js'].map(name => 'modules/kite/' + name)].map(name => 'games/' + name)
     assert.deepEqual(files, [...new Set([...without, ...added, 'worked'])].sort())
     for (const name of Object.keys(neverInstalled)) assert.ok(!files.includes('games/' + name), name)
@@ -922,9 +924,13 @@ export const riddles = ['reef', 'sources'].flatMap(name => {
     await refused(lost('riddles/riddles.mjs'), /Cannot find module '[^']*\/games\/riddles\/riddles\.mjs'/)
     await refused(lost('live/tap.js'), /games\/live\/tap\.js is missing/)
     await refused(lost('modules/boat/data/words.json'), /a game is damaged[^]*boat[^]*data\/words\.json/)
+    await refused(lost('modules/boat/sound/drum.m4a'), /a game is damaged[^]*boat[^]*sound\/drum\.m4a/)
+    await refused(lost('modules/boat/sound/last.mjs'), /games\/modules\/boat\/sound\/last\.mjs is missing/)
     await refused(lost('modules/kite/game.json'), /games\/modules\/kite\/game\.json is missing/)
     // Nobody reads these yet. Maybe the server does later, in the middle of a game.
-    for (const name of ['sounds/tick.wav', 'live/late.js', 'riddles/late.json', 'public/late.css', 'late-part.mjs', 'modules/boat/data/look/late.js']) { // Only look/ right under a game is its painter.
+    for (const name of ['sounds/tick.wav', 'live/late.js', 'riddles/late.json', 'public/late.css', 'late-part.mjs', 'modules/boat/data/look/late.js', // Only look/ right under a game is its painter,
+      // and only the scripts and the list of recordings right in its sound/ are what its sounds are made with. A sound that game.json forgot isn't.
+      'modules/boat/sound/late.m4a', 'modules/boat/sound/late.json', 'modules/boat/sound/deep/late.mjs', 'modules/boat/data/sound/late.mjs']) {
       await refused(at => mac.write(at(name), ''), new RegExp(`games/${name} isn't read when the game server loads`))
     }
     await refused(() => mac.edit('games/modules.mjs', text => text + "export const icon = id => readFileSync(join(MODULE_DIR, 'look', id))\n"),

@@ -20,7 +20,7 @@ The films, recordings and spectrograms (`.mp4`, `.m4a`, `.png`) named here are t
 
 The runs are those of the films, found again by their points: good bot, seed 2, 7,020 points, and clumsy bot, seed 5, 6,540. In the cues the touch is at 21.467 s and the hit at 21.667 s, as in the film. The start of `lost.mp4` (56.8 s) was read off the moment its card appears, so it may be a picture or two off.
 
-To make them again: `node games/modules/lantern/sound/mix.mjs <folder>`.
+`node games/modules/lantern/sound/mix.mjs <folder>` makes their sound again, as WAV files with the lists of cues. ffmpeg made the films, the `.m4a` and the spectrograms from those.
 
 ## The music leads
 

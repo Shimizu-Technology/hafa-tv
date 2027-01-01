@@ -18,7 +18,7 @@ const level = power => -0.691 + 10 * Math.log10(power + 1e-12)
 const silence = (data, low = -50) => { let now = 0, most = 0; for (const one of powers(data, 0.05)) { now = level(one) < low ? now + 1 : 0; most = Math.max(most, now) } return most * 0.05 }
 
 for (const folder of [GAME, D]) test(`the piece of ${basename(folder)}`, { timeout: 120_000, concurrency: true }, async t => {
-  const { music, files, path } = pieceOf(folder), { title, run, places, home, nearly } = music
+  const { music, files, path } = pieceOf(folder), isOurs = music.name === 'Carry the light', { title, run, places, home, nearly } = music
 
   await t.test('has its places on its bars, and eight notes for the effects in each', () => {
     for (const one of places) assert.ok(Math.abs(one.from - one.bar * run.bar) < 0.01, JSON.stringify(one))
@@ -67,7 +67,7 @@ for (const folder of [GAME, D]) test(`the piece of ${basename(folder)}`, { timeo
     const all = await balance(page), pier = all[0].all
     for (const { name, all: loud, music: band, routine, big } of all) {
       assert.ok(band - routine > (name.endsWith('breath') ? 1.5 : 2.5), `${name}: music ${band.toFixed(1)}, all the small effects ${routine.toFixed(1)}`)
-      assert.ok(Math.abs(loud - pier) <= (folder === GAME ? 1 : 1.4), `${name} ${loud.toFixed(1)}, pier ${pier.toFixed(1)}`)
+      assert.ok(Math.abs(loud - pier) <= (isOurs ? 1 : 1.4), `${name} ${loud.toFixed(1)}, pier ${pier.toFixed(1)}`)
       for (const [what, one] of big) assert.ok(one - band > (what === 'finish' ? 2 : 3), `${name}: ${what} ${one.toFixed(1)}, music ${band.toFixed(1)}`)
     }
     for (const [name, which, before] of [['delivered', WHOLE, 9], ['lost', LOST, 0]]) {
@@ -86,10 +86,11 @@ test('another piece is only music.js, its recordings and their names, and film D
   t.after(() => rmSync(root, { recursive: true }))
   for (const name of readdirSync(games)) if (name !== 'modules') symlinkSync(join(games, name), join(root, name)) // What its rules import.
   cpSync(GAME, game, { recursive: true })
+  const same = (a, b) => readFileSync(a).equals(readFileSync(b)), isIn = same(join(GAME, 'music.js'), join(D, 'music.js')) // Once D is the game's own, nothing changes.
   putIn(D, game)
-  const same = (a, b) => readFileSync(a).equals(readFileSync(b)), mine = pieceOf(GAME).files, theirs = pieceOf(D).files
+  const mine = pieceOf(GAME).files, theirs = pieceOf(D).files
   const changed = readdirSync(GAME, { recursive: true }).filter(name => statSync(join(GAME, name)).isFile() && !(existsSync(join(game, name)) && same(join(GAME, name), join(game, name))))
-  assert.deepEqual(changed.sort(), ['game.json', 'music.js', ...mine.map(name => `sound/${name}.m4a`)].sort())
+  assert.deepEqual(changed.sort(), isIn ? [] : ['game.json', 'music.js', ...mine.map(name => `sound/${name}.m4a`)].sort())
   const [before, after] = [GAME, game].map(one => JSON.parse(readFileSync(join(one, 'game.json'))))
   assert.deepEqual({ ...after, tv: before.tv }, before)
   assert.deepEqual(after.tv.filter(name => name.endsWith('.m4a')), ['effects', ...theirs].map(name => `sound/${name}.m4a`))

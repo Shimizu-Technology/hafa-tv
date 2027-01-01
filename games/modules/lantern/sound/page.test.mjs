@@ -1,5 +1,6 @@
 // The sound on the real TV page, from the real server, under the page's strict policy. The browser is muted, and its audio never starts.
 import assert from 'node:assert/strict'
+import { statSync } from 'node:fs'
 import test from 'node:test'
 import { startFixtureServer } from '../../../fixture-server.mjs'
 import { MODULES_DIR } from '../../../modules.mjs'
@@ -20,8 +21,10 @@ test('the TV gets every file of the sound, and opens it', { timeout: 60_000 }, a
   const state = server.getRoom().getState()
   assert.equal(server.hub.dispatch({ type: 'start-game', game: 'lantern', tokenHash: state.players[0].tokenHash, stage: state.stageNumber }).ok, true)
   await tv.until('window.HafaLanternAudio', 'the game')
-  const got = await tv.run("HafaLanternAudio.load().then(bank => [Object.keys(bank), performance.getEntriesByType('resource').filter(one => one.name.includes('/sound/')).length])")
-  assert.equal(got[1], FILES.length, 'each one asked for once')
-  if (!got[0].length) return t.skip('this Chrome has no AAC')
-  assert.deepEqual(got[0].sort(), [...FILES].sort())
+  const [open, got, hasAac] = await tv.run(`HafaLanternAudio.load().then(bank => [Object.keys(bank),
+    performance.getEntriesByType('resource').filter(one => one.name.includes('/sound/')).map(one => [one.name.split('/').pop(), one.responseStatus, one.decodedBodySize]),
+    document.createElement('audio').canPlayType('audio/mp4; codecs="mp4a.40.2"') !== ''])`)
+  assert.deepEqual(got.sort(), FILES.map(name => [`${name}.m4a`, 200, statSync(new URL(`${name}.m4a`, import.meta.url)).size]).sort(), 'each one asked for once, and all of it came')
+  if (!hasAac) return t.skip('this Chrome has no AAC')
+  assert.deepEqual(open.sort(), [...FILES].sort())
 })

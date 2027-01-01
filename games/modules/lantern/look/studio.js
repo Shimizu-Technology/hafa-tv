@@ -99,6 +99,7 @@ let asked = {}
 let notes = [], when = 0
 const note = (name, level) => { notes.push([when, name, level || 1]) }
 window.song = async (from, to) => {
+  await window.HafaLanternAudio.load('/sound/')
   const rate = 48000, offline = new OfflineAudioContext(2, Math.ceil((to - from) * rate / 1000), rate), play = window.HafaLanternAudio.synth(offline, offline.destination)
   for (const [at, name, level] of notes) if (at >= from && at < to) play(name, (at - from) / 1000, level)
   const made = await offline.startRendering(), sides = [0, 1].map(i => made.getChannelData(i)), all = new Float32Array(sides[0].length * 2)

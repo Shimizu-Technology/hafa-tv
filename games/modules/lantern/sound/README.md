@@ -17,6 +17,12 @@
 
 To make it again: `make.mjs fetch <folder>`, then `make.mjs all <folder>`. The packs of OpenGameArt and FreePats are unpacked by hand, and `fetch` says what goes where. It needs ffmpeg. The files here were encoded with Apple's AAC (`aac_at`); elsewhere ffmpeg's own is used.
 
+Three things in `score.mjs` and `play.mjs` aren't as they were meant. The recordings here were made and chosen with them, so they stay until the music is made again:
+
+- `'Lo'` finds both slit drums, because their names begin with `Log`. The low strokes of the Mangrove Cut go back and forth between the two.
+- A background like the sea doesn't get the `starts` of its piece. In `home` it begins 0.8 s earlier than written, already half faded in.
+- `beat()` always plays its last bar to the end. The shaker of the Mangrove Cut goes on softly until 31.9 s, into the second breath.
+
 ## The tune
 
 In C, 120 to the minute, lengths in eighths:
@@ -47,7 +53,7 @@ A bar is 2 s, so the places of the course begin on bars 0, 8, 17 and 26, and the
 | Lantern Tower | In D, a step higher than the pier: guitar, marimba and violins, then trumpet and bells, and everybody else |
 | The three breaths | The beat stops. One voice and the place are left |
 
-The run is four recordings that play together: `core` always, `lead` has the tune, `warm` (strings, horns) gets less with each lantern that is lost, and `glow` (harp, bells) comes with a streak of 3 and again with 6. The effects with a note take it from five notes that fit every chord of the place, and each cleared row is one step higher while the streak lasts.
+The run is four recordings that play together: `core` always, `lead` has the tune, `warm` (strings, horns) gets less with each lantern that is lost (two runners carry them together), and `glow` (harp, bells) comes with a streak of 3 and again with 6. The effects with a note take it from five notes that fit every chord of the place, and each cleared row is one step higher while the streak lasts.
 
 ## The music leads
 

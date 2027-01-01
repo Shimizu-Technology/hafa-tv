@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
 import { mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs'
+import { createServer } from 'node:http'
 import { once } from 'node:events'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -9,6 +10,7 @@ import { openBrowser } from '../../test-browser.mjs'
 import { createIntent } from '../../camera/intent.mjs'
 import { race } from './replay.test.mjs'
 import { show } from './run.mjs'
+import { pieceOf } from './sound/piece.mjs'
 
 const out = process.env.LANTERN_FILM
 const enabled = process.env.LANTERN_RENDER === '1' || out
@@ -123,6 +125,20 @@ const BROWSER = `(() => {
   };
 })()`
 
+// An empty page, and the recordings beside it: without them the film would be silent.
+async function serveRecordings(t) {
+  const files = ['effects', ...pieceOf().files]
+  const server = createServer((request, response) => {
+    if (request.url === '/') return response.writeHead(200, { 'content-type': 'text/html' }).end('<!doctype html>')
+    const name = files.find(one => request.url === `/${one}.m4a`)
+    if (!name) return response.writeHead(404).end()
+    response.writeHead(200, { 'content-type': 'audio/mp4' }).end(readFileSync(new URL(`sound/${name}.m4a`, import.meta.url)))
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  t.after(() => new Promise(resolve => { server.closeAllConnections(); server.close(resolve) }))
+  return { files, url: `http://127.0.0.1:${server.address().port}/` }
+}
+
 function runFfmpeg(args) {
   const ff = spawn('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', ...args], { stdio: ['pipe', 'ignore', 'pipe'] })
   let errors = ''
@@ -153,7 +169,7 @@ test('Lantern Run draws the production scene in a complete course or selected re
   const browser = await openBrowser(t, { gpu, args })
   assert.ok(browser, 'headless Chromium required for film')
   claim(browser.pid, 'Lantern Run WebGL Chromium')
-  const page = await browser.page({ width, height, url: 'about:blank' })
+  const { files, url } = await serveRecordings(t), page = await browser.page({ width, height, url })
   for (const file of ['mesh.js','music.js','audio.js','world.js','scene.js']) await page.run(readFileSync(new URL(file, import.meta.url), 'utf8'))
   await page.run(BROWSER)
   const quality = Number(process.env.LANTERN_QUALITY ?? (cut ? 0 : 1))
@@ -172,6 +188,7 @@ test('Lantern Run draws the production scene in a complete course or selected re
     return
   }
 
+  assert.deepEqual((await page.run("HafaLanternAudio.load('/').then(bank => Object.keys(bank))")).sort(), files.sort(), 'the recordings are open')
   mkdirSync(out, { recursive: true })
   const path = join(out, `${target}-silent.mp4`)
   const windows = [2500, Math.min(17_100, last * 0.52), Math.min(34_300, last * 0.83), last - 700]
@@ -212,7 +229,11 @@ test('Lantern Run draws the production scene in a complete course or selected re
   ff.stdin.end()
   await done
   const wav = join(out, `${target}.wav`)
-  writeFileSync(wav, Buffer.from(await page.run(`wave(${length})`), 'base64'))
+  const wave = Buffer.from(await page.run(`wave(${length})`), 'base64')
+  let loudest = 0
+  for (let at = 44; at < wave.length; at += 2) loudest = Math.max(loudest, Math.abs(wave.readInt16LE(at)))
+  assert.ok(loudest > 1_000, `the film has its sound: ${loudest}`)
+  writeFileSync(wav, wave)
   const video = join(out, `${target}.mp4`)
   const mux = runFfmpeg(['-i', path, '-i', wav, '-c:v', 'copy', '-c:a', 'aac', '-b:a', '128k', '-af', 'loudnorm=I=-18:TP=-1.5:LRA=10', '-ar', '48000', '-shortest', '-movflags', '+faststart', video])
   claim(mux.ff.pid, 'Lantern Run film soundtrack mux')

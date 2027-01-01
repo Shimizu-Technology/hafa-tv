@@ -180,7 +180,7 @@ test('swipe and the try-out keyboard send cues before the next server step, then
   assert.equal(state().game.state.step, 'rest')
   assert.equal(state().game.state.results.at(-1).runners[0].health, 0)
   await tv.until('lantern.went.length > 1', 'the rendered round and its sound reached the service')
-  const [[status, numbers], [heard, { sound }]] = await tv.run('lantern.went')
+  const went = await tv.run('lantern.went'), [status, numbers] = went.find(([, one]) => Array.isArray(one)), [heard, { sound }] = went.find(([, one]) => one.sound) // Either answer may come first.
   assert.deepEqual([heard, sound.length], [200, 12])
   assert.equal(status, 200)
   assert.equal(numbers.length, 11)

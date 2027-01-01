@@ -28,7 +28,9 @@ async function run({ page }, [job, ...rest]) {
     const began = Date.now(); await page.run(`open2(${JSON.stringify(options)})`)
     for (let i = 0; i < all; i += 120) writeSync(file, Buffer.from(await page.run(`film(${+from + (i + 1) * 1000 / 60}, ${Math.min(120, all - i)}, ${JSON.stringify({ ...options, last: i + 120 >= all })})`), 'base64'))
     closeSync(file); const drawn = Date.now(); if (options.raw) return console.log(`${all} pictures in ${master}`) // For packing by hand.
-    const song = `${out}.f32`; writeFileSync(song, Buffer.from(await page.run(`song(${from}, ${to})`), 'base64')) // The game's own sound, made offline by its own synth.
+    const song = `${out}.f32`, data = Buffer.from(await page.run(`song(${from}, ${to})`), 'base64') // The game's own sound, made offline by its own synth.
+    if (data.every(one => one === 0)) throw new Error('the film would have no sound')
+    writeFileSync(song, data)
     const pack = options.av1 ? ['-c:v', 'libsvtav1', '-preset', '5', '-b:v', `${Math.round(rate - 130)}k`, '-g', '300'] // For a whole run: a minute and more in 15 MB.
       : ['-c:v', 'libx264', '-preset', options.preset ?? 'faster', '-b:v', `${Math.round(rate - 130)}k`, '-maxrate', `${Math.round(rate * 1.8)}k`, '-bufsize', `${Math.round(rate * 2)}k`]
     execFileSync('ffmpeg', ['-v', 'error', '-y', '-r', '60', '-i', master, '-f', 'f32le', '-ar', '48000', '-ac', '2', '-i', song, ...pack, '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '128k', '-af', 'loudnorm=I=-18:TP=-1.5:LRA=10', '-ar', '48000', '-shortest', '-movflags', '+faststart', out], { stdio: ['ignore', 'inherit', 'ignore'] })
