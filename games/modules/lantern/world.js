@@ -201,8 +201,8 @@
         rowId: rowId === undefined ? null : rowId, lane: lane === undefined ? null : lane })
     }
     function emit(name, level) { if (options.sound) options.sound(name, level) }
-    var pulse = { reset: function () {}, tick: function (ms, stage, streak) {
-      if (options.beat) options.beat(ms, stage, streak, breaths.some(function (range) { return ms > range[0] && ms < range[1] }))
+    var pulse = { reset: function () {}, tick: function (ms, stage, streak, lanterns) {
+      if (options.beat) options.beat(ms, stage, streak, breaths.some(function (range) { return ms > range[0] && ms < range[1] }), lanterns)
     } }
     var actors = [makeActor(), makeActor()]
     var at = 0, last = null, clock = 0, metres = 0, stage = 0
@@ -326,6 +326,7 @@
       if (runner[2] !== actor.streak && (runner[2] === 3 || runner[2] === 6)) {
         actor.streakAt = at
         actor.multiplier = runner[2] === 3 ? 2 : 3
+        emit('@reached', runner[2] + 1) // Which one it is: the pulse tells of a streak only after this, and only the longest one.
         emit('streak')
       }
       actor.streak = runner[2]
@@ -665,7 +666,11 @@
           animate(actors[seat], runnerData[i], dt, clock)
         }
         runnerIndex = -1
-        if (!picture.isStill && clock >= 0) pulse.tick(clock, stage, runnerData.reduce(function (streak, data) { return Math.max(streak, data[2]) }, 0))
+        if (!picture.isStill && clock >= 0) {
+          pulse.tick(clock, stage, runnerData.reduce(function (streak, data) { return Math.max(streak, data[2]) }, 0),
+            // For the music they carry the light together: one less for each that anybody lost. The last one is never taken from it while it plays.
+            Math.max(1, 3 - runnerData.reduce(function (lost, data) { return lost + 3 - data[0] }, 0)))
+        }
       } else if (title) {
         if (titleAt === null) titleAt = at
         metres = 0

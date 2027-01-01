@@ -42,7 +42,7 @@
       wasVideo = wasVideo || yes
       scene.away(yes)
     },
-    intent: function (codes, at, ages) { scene.intent(codes, at, ages) },
+    intent: function (codes, at, ages, goesOn) { scene.intent(codes, at, ages, goesOn) },
     draw: function (g, picture) {
       if (!scene.isReady()) kit.write('Lantern Run needs WebGL', 480, 180, 40)
       else {

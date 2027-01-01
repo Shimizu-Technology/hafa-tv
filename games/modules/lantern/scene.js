@@ -674,7 +674,10 @@
         mount.style.visibility = yes ? 'hidden' : ''
       },
       view: sceneView,
-      intent: play.intent,
+      intent: function (codes, now, ages, goesOn) {
+        if (goesOn !== undefined && emit.skip) emit.skip(goesOn) // It may say at once what it sounds like, before the picture that it waited for.
+        play.intent(codes, now, ages)
+      },
       draw: paint,
       said: function () { return emit.said ? emit.said() : null }, // How its sound went, for the log.
       metrics: function () {

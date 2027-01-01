@@ -112,6 +112,8 @@
         from = waiting[0]
         head = told = from.t
       }
+      if (!seen) head = told // The video is gone: the canvas goes on from where the panel is, also when that was a little ahead for the sound.
+      var before = told
       var passed = paintedAt === null ? 0 : Math.min(at - paintedAt, 1000)
       paintedAt = at
       paints.push(passed)
@@ -131,7 +133,7 @@
       head = Math.max(head, Math.min(next, newest.t))
       told = Math.max(told, head, seen && seen[0] === stage && options.early ? Math.min(head + options.early() / STEP_MS, newest.t) : 0)
       // The page that draws the video shows a cue at once, and its picture is up to a step behind what it was told.
-      while (cues.length && (!seen || cues[0].t <= told + 1.1)) say(cues.shift(), at)
+      while (cues.length && (!seen || cues[0].t <= told + 1.1)) say(cues.shift(), at, (told - before) * STEP_MS)
 
       var due = 0
       var skip = 0
@@ -143,7 +145,8 @@
       loop = raf(run)
     }
 
-    function say(data, at) { panel.intent(data.i, at, [data.a || 0, data.a || 0]) }
+    // `goesOn`: for one that waited for its picture, how many ms the picture goes on now. More than a moment: nobody sees what was in between.
+    function say(data, at, goesOn) { panel.intent(data.i, at, [data.a || 0, data.a || 0], goesOn) }
 
     function run() {
       try {

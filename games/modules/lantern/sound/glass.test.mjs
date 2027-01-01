@@ -12,7 +12,7 @@ import { room } from './room.mjs'
 const STEP = 1000 / 30, TURN = 30 // ms from one turn of the TV's page to the next, about.
 const tape = judged({ seed: 2, profile: 'good' }), script = path => readFileSync(join(GAME, path), 'utf8')
 const window = {}
-runInNewContext(script('world.js'), { window }); runInNewContext(script('../../live/tv.js'), { window, document: {} })
+for (const file of ['world.js', 'music.js']) runInNewContext(script(file), { window }); runInNewContext(script('../../live/tv.js'), { window, document: {} })
 
 // `glass(ms)`: which ms of the run the video shows then, or null while the canvas does. `each(one, ms)`: after each turn of the page.
 async function home({ glass, seconds = 30, early = 0, each = () => {}, silent = [] }) {
@@ -27,7 +27,7 @@ async function home({ glass, seconds = 30, early = 0, each = () => {}, silent = 
     one.player.clock(at) // As scene.js does it.
     world.draw({ from: from.show, to: to.show, newest: newest.show, mix, ms: at, at: one.now() * 1000, isStill: false })
   }
-  player.attach({ scene() {}, glass: () => shown === null ? null : [1, shown / STEP + BEFORE], draw, intent: codes => world.intent(codes, one.now() * 1000, [0, 0]) })
+  player.attach({ scene() {}, glass: () => shown === null ? null : [1, shown / STEP + BEFORE], draw, intent: (codes, now, ages, goesOn) => { if (goesOn !== undefined) one.player.skip(goesOn); world.intent(codes, now, ages) } }) // As scene.js does it too.
   const BEFORE = 30, frame = k => ({ r: 1, t: k + BEFORE, f: { k, show: tape.frames[Math.max(0, k)] } }) // From the last second of the count-in on.
   world.view({ stageNumber: 1, step: 'play', people: 1, courseLength: 907, pace: 'standard' })
   player.round(1)
@@ -42,7 +42,7 @@ async function home({ glass, seconds = 30, early = 0, each = () => {}, silent = 
     shown = video === null ? null : Math.max(-1000, Math.floor(video / (1000 / 60)) * 1000 / 60) // Its own 60 pictures a second.
     turn++
     const run = next; next = null; run?.()
-    log.push({ ms, glass: shown ?? at, music: one.heard(), begins: one.sources.filter(source => source.buffer.name === 'core').length })
+    log.push({ ms, glass: shown ?? at, music: one.heard(), begins: one.sources.filter(source => source.buffer.name === window.HafaLanternMusic.run.layers[0].file).length })
     each(one, ms)
   }
   const off = (from, to) => log.filter(row => row.ms >= from && row.ms < to).map(row => row.music === null ? Infinity : Math.abs(row.music * 1000 - row.glass - early))
@@ -90,6 +90,77 @@ test('the canvas takes over a second later in the run: what happened in between 
     assert.ok(made <= 1 || now.some(([, name]) => ['hit', 'shield', 'flare'].includes(name)), `${made} sounds at once at ${to}: ${now.map(([, name]) => name)}`)
   }
   assert.ok(said >= 12 && heard <= said / 2, `world.js says ${said} things in those moments, and ${heard} are heard`)
+})
+
+test('a jump or a step that waited for a picture nobody saw isn\'t heard when the canvas takes over', async () => {
+  const clips = (await room()).audio.clips(), small = ['jump', 'duck', 'swish', 'stepWood', 'stepWet', 'stepStone'].flatMap(name => clips[name].map(([at]) => at))
+  const moves = tape.codes.filter(([when, codes]) => when > 5_000 && when < 40_000 && codes[0] > 0 && codes[0] < 5).map(([when]) => when).filter((_, i) => i % 2 === 0)
+  let waited = 0
+  for (const when of moves) {
+    const lost = Math.ceil((when - 300) / TURN) * TURN, to = lost + 900, run = await home({ glass: ms => ms < lost ? ms - BEHIND : ms < to ? lost - BEHIND : null, seconds: to / 1000 + 0.3 })
+    const made = run.one.sources.filter(source => source.buffer.name === 'effects' && Math.abs(source.at * 1000 - 11_018 - to) < TURN && small.some(at => Math.abs(source.from - 0.25 - at) < 0.002))
+    waited += run.cues.filter(([ms, name]) => Math.abs(ms - to) < TURN && ['rise', 'duck', 'step'].includes(name)).length
+    assert.equal(made.length, 0, `${made.length} at ${to}`)
+  }
+  assert.ok(waited >= 8, `${waited} moves waited in ${moves.length} runs`)
+})
+
+test('scene.js tells the sound how far the picture goes on before a gesture that waited, and nothing for one that comes at once', () => {
+  const said = [], sound = name => { if (name[0] !== '@') said.push(name) }, element = () => ({ style: {}, setAttribute() {}, appendChild() {}, addEventListener() {}, getContext: () => ({}) })
+  sound.skip = ms => said.push(ms)
+  const scope = { window: { HafaLanternWorld: window.HafaLanternWorld, HafaLanternMesh: { create: () => null }, HafaLanternAudio: { pulse: () => ({ tick() {}, reset() {} }) }, HafaBody: { add: (_, panel) => { scope.panel = panel } } }, document: { createElement: element } }
+  for (const file of ['scene.js', 'screen.js']) runInNewContext(script(file), scope)
+  const { create } = scope.window.HafaLanternScene
+  scope.window.HafaLanternScene = { create: (host, options) => create(host, { ...options, sound }) }
+  scope.panel.mount({ stage: element() })
+  scope.panel.view({ stageNumber: 1, step: 'play', people: 1, courseLength: 907, pace: 'standard' })
+  scope.panel.intent([3, 0], 1_000, [0, 0], 700); scope.panel.intent([4, 0], 2_000, [0, 0])
+  assert.deepEqual(said, [700, 'rise', 'duck'])
+})
+
+const warm = window.HafaLanternMusic.run.layers.find(one => one.lanterns) // Not in every piece.
+// A picture of the run with other numbers for its runners: [lanterns, streak] of each.
+const picture = (k, ...runners) => [tape.frames[k][0], tape.frames[k][1], runners.map(([lanterns, streak], seat) => Object.assign([...tape.frames[k][2][0]], { 0: lanterns, 2: streak, 20: seat }))]
+const show = (world, k, frame, at = k * STEP) => world.draw({ from: frame, to: frame, newest: frame, mix: 0, ms: k * STEP, at, isStill: false })
+
+test('a streak of six has higher notes than one of three, and each runner hears their own', async () => {
+  const notes = async (...steps) => {
+    const one = await room(), pulse = one.window.HafaLanternAudio.pulse(one.player), world = window.HafaLanternWorld.create({ sound: one.player, beat: pulse.tick, resetBeat: pulse.reset })
+    const string = one.audio.clips().string[0][0], made = []
+    world.view({ stageNumber: 1, step: 'play', people: steps[0].length, courseLength: 907, pace: 'standard' })
+    steps.forEach((runners, i) => {
+      const before = one.sources.length
+      show(world, 60 + i, picture(60 + i, ...runners)); one.pass(200)
+      made.push(one.sources.slice(before).filter(source => source.buffer.name === 'effects' && Math.abs(source.from - 0.25 - string) < 0.01).map(source => Math.round(74 + 12 * Math.log2(source.playbackRate.value))))
+    })
+    return made
+  }
+  const pier = Array.from(window.HafaLanternMusic.places[0].notes), three = pier.slice(2, 5), six = pier.slice(4, 7)
+  assert.deepEqual(await notes([[3, 2]], [[3, 3]], [[3, 4]], [[3, 5]], [[3, 6]]), [[], three, [], [], six])
+  assert.deepEqual(await notes([[3, 7], [3, 2]], [[3, 7], [3, 3]], [[3, 7], [3, 5]], [[3, 7], [3, 6]]), [[], three, [], six])
+})
+
+test('a page that comes in the middle of a run has the music of the lanterns that are left', { skip: !warm }, async () => {
+  for (const [runners, left] of [[[[3, 0]], 3], [[[1, 0]], 1], [[[2, 0], [3, 0]], 2], [[[2, 0], [2, 0]], 1], [[[0, 0], [3, 0]], 1]]) {
+    const one = await room(), pulse = one.window.HafaLanternAudio.pulse(one.player), world = window.HafaLanternWorld.create({ sound: one.player, beat: pulse.tick, resetBeat: pulse.reset })
+    world.view({ stageNumber: 1, step: 'play', people: runners.length, courseLength: 907, pace: 'standard' })
+    for (let k = 600; k < 630; k++) { show(world, k, picture(k, ...runners)); one.pass(30) }
+    const { gain } = one.sources.findLast(source => source.buffer.name === warm.file).to
+    assert.deepEqual([gain.steps[0][1], gain.last], [warm.lanterns[left], warm.lanterns[left]], `${JSON.stringify(runners)}: from its first moment on`)
+  }
+})
+
+test('a hit takes one lantern from the music, not two', { skip: !warm }, async () => {
+  const lost = judged({ seed: 5, profile: 'clumsy', centre: null }), one = await room(), heard = []
+  const emit = (name, level) => { heard.push([name, level]); one.player(name, level) }, pulse = one.window.HafaLanternAudio.pulse(emit), world = window.HafaLanternWorld.create({ sound: emit, beat: pulse.tick, resetBeat: pulse.reset })
+  const levels = new Set()
+  world.view({ stageNumber: 1, step: 'play', people: 1, courseLength: 907, pace: 'standard' })
+  lost.frames.slice(0, -1).forEach((frame, k) => {
+    show(world, k, frame); one.pass(30)
+    const now = one.sources.findLast(source => source.buffer.name === warm.file)
+    if (now && frame[2][0][0]) { levels.add(frame[2][0][0]); assert.equal(now.to.gain.last, warm.lanterns[frame[2][0][0]], `${frame[2][0][0]} left at ${Math.round(k * STEP)} ms`) }
+  })
+  assert.deepEqual([...levels], [3, 2, 1])
 })
 
 test('switched off and on, also while the picture changes sides: it goes on where the picture is', async () => {

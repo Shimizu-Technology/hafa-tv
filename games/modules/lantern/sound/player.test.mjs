@@ -2,17 +2,20 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
+import { pieceOf } from './piece.mjs'
 import { room } from './room.mjs'
 
-const RUN = ['core', 'glow', 'lead', 'warm']
+// What the recordings of the piece are called, whichever one the game has. Not every piece has layers for the lanterns and the streak.
+const { music, files } = pieceOf(), LAYERS = music.run.layers.map(one => one.file), [FIRST, ...OTHERS] = LAYERS, RUN = [...LAYERS].sort(), ALL = files.length + 1, TITLE = music.title.file, KIND = music.nearly.file
+const WARM = music.run.layers.find(one => one.lanterns), GLOW = music.run.layers.find(one => one.streak)
 
 test('the title plays as soon as it is there, and the run takes over on its first beat', async () => {
   const one = await room()
-  assert.equal(one.asked.length, 8)
+  assert.equal(one.asked.length, ALL)
   one.pass(200)
-  assert.deepEqual(one.playing(), ['title'])
+  assert.deepEqual(one.playing(), [TITLE])
   one.pulse.reset(); one.pass(1000)
-  assert.deepEqual(one.playing(), ['title'], 'softly under the counting')
+  assert.deepEqual(one.playing(), [TITLE], 'softly under the counting')
   one.run(1000)
   assert.deepEqual(one.playing(), RUN)
 })
@@ -26,12 +29,12 @@ test('a pause stops the music at once, and it goes on where the course is', asyn
   assert.deepEqual(one.playing(), [], 'and it stays quiet')
   one.run(100)
   assert.deepEqual(one.playing(), RUN)
-  const again = one.sources.findLast(source => source.buffer.name === 'lead')
+  const again = one.sources.findLast(source => source.buffer.name === FIRST)
   assert.ok(Math.abs(again.from - 0.25 - 5) < 0.05, `from ${again.from}`)
 })
 
 test('it follows the clock of the course, and begins again only when it is really off', async () => {
-  const one = await room(), starts = () => one.sources.filter(source => source.buffer.name === 'core').length
+  const one = await room(), starts = () => one.sources.filter(source => source.buffer.name === FIRST).length
   one.pulse.reset(); one.run(3000)
   assert.equal(starts(), 1)
   one.from(3040); one.run(1000)
@@ -52,7 +55,7 @@ test('leaving stops everything and gives the memory back', async () => {
   one.player('hit'); one.pass(100)
   assert.deepEqual(one.playing(), [])
   await one.audio.load() // Only because nothing was kept.
-  assert.equal(one.asked.length, 16)
+  assert.equal(one.asked.length, 2 * ALL)
 })
 
 test('another game ends the last ending at once', async () => {
@@ -61,7 +64,7 @@ test('another game ends the last ending at once', async () => {
     one.pulse.reset(); one.run(2000); one.player(end); one.pass(3000)
     assert.ok(one.playing().length > 0, end)
     one.pulse.reset(); one.pass(450)
-    assert.deepEqual(one.playing(), ['title'], end)
+    assert.deepEqual(one.playing(), [TITLE], end)
     assert.equal(one.sources.filter(source => source.at > one.now() && source.end > source.at).length, 0, `${end}: no fireworks from before`)
   }
 })
@@ -75,9 +78,9 @@ test('while anybody still runs there is nothing of an ending, not even in a paus
     assert.deepEqual(one.playing(), [], `paused ${paused} ms after it`)
     one.run(300)
     assert.deepEqual(one.playing(), RUN)
-    assert.ok(!one.sources.some(source => source.buffer.name === 'lost'), 'it was never even begun')
+    assert.ok(!one.sources.some(source => source.buffer.name === KIND), 'it was never even begun')
     one.player('out'); one.pass(900)
-    assert.ok(one.playing().includes('lost'), 'until the other one is out as well')
+    assert.ok(one.playing().includes(KIND), 'until the other one is out as well')
   }
 })
 
@@ -87,45 +90,55 @@ test('after the last lantern the ending comes, also when its word is late', asyn
     one.pulse.reset(); one.run(5000); one.pass(late)
     const out = one.now()
     one.player('out'); one.pass(900)
-    assert.deepEqual(one.playing().filter(name => name !== 'effects'), ['lost'], `${late} ms later`)
-    assert.ok(Math.abs(one.sources.find(source => source.buffer.name === 'lost').at - out - 0.57) < 0.03, 'with the picture')
+    assert.deepEqual(one.playing().filter(name => name !== 'effects'), [KIND], `${late} ms later`)
+    assert.ok(Math.abs(one.sources.find(source => source.buffer.name === KIND).at - out - 0.57) < 0.03, 'with the picture')
     one.pass(8000)
-    assert.ok(one.playing().includes('title'), 'and then the title again, until somebody runs')
+    assert.ok(one.playing().includes(TITLE), 'and then the title again, until somebody runs')
   }
 })
 
 test('on a slow TV each part of the music joins in when it has come, in step with the others', async () => {
-  const one = await room({ late: ['lead', 'warm', 'glow'] }), last = name => one.sources.findLast(source => source.buffer.name === name)
+  const one = await room({ late: OTHERS }), last = name => one.sources.findLast(source => source.buffer.name === name)
   one.pulse.reset(); one.run(3000)
-  assert.deepEqual(one.playing(), ['core'])
-  for (const name of ['lead', 'warm', 'glow']) {
+  assert.deepEqual(one.playing(), [FIRST])
+  for (const name of OTHERS) {
     await one.arrive(name); one.run(1500)
     assert.ok(one.playing().includes(name), name)
-    const core = last('core'), mine = last(name)
+    const core = last(FIRST), mine = last(name)
     assert.ok(Math.abs((mine.from - mine.at) - (core.from - core.at)) < 0.02, `${name} is ${mine.from - mine.at - core.from + core.at} s off`)
   }
-  assert.equal(one.sources.filter(source => source.buffer.name === 'core').length, 1, 'and nothing had to begin again')
+  assert.equal(one.sources.filter(source => source.buffer.name === FIRST).length, 1, 'and nothing had to begin again')
   assert.deepEqual(one.playing(), RUN)
 })
 
-test('switched off and on again, the title is back, and a run has the lanterns and the streak it had', async () => {
+test('switched off and on again, the title is back, and a run has the lanterns and the streak it had', async t => {
   const one = await room()
   one.pass(300); one.sound(false); one.pass(200)
   assert.deepEqual(one.playing(), [])
   one.sound(true); one.pass(200)
-  assert.deepEqual(one.playing(), ['title'])
-  one.pulse.reset(); one.run(3000, { streak: 6 }); one.player('hit')
-  const loud = () => Object.fromEntries(['warm', 'glow'].map(name => [name, one.sources.findLast(source => source.buffer.name === name).to.gain.last]))
+  assert.deepEqual(one.playing(), [TITLE])
+  one.player('finish'); one.sound(false); one.pass(400); one.sound(true); one.pass(300)
+  assert.deepEqual(one.playing(), [TITLE], 'under the card')
+  if (!WARM || !GLOW) return t.diagnostic('this piece has no layers for them')
+  one.pulse.reset(); one.run(3000, { streak: 6, lanterns: 3 }); one.pulse.tick(3000, 0, 6, false, 2); one.player('hit')
+  const loud = () => [WARM, GLOW].map(({ file }) => one.sources.findLast(source => source.buffer.name === file).to.gain.last)
   one.run(200, { streak: 6 }); one.pulse.tick(3200, 0, 3); one.pulse.tick(3220, 0, 6)
   const before = loud()
   one.sound(false); one.pass(100)
-  one.player('hit') // Nobody hears it, and it counts.
-  one.pulse.tick(3240, 0, 3); one.sound(true); one.pulse.tick(3260, 0, 3); one.from(3300); one.run(600, { streak: 3 })
+  one.player('hit'); one.pulse.tick(3240, 0, 3, false, 1) // Nobody hears it, and it counts.
+  one.sound(true); one.pulse.tick(3260, 0, 3); one.from(3300); one.run(600, { streak: 3 })
   const after = loud()
-  assert.ok(before.warm === 0.7 && before.glow === 1.5, JSON.stringify(before))
-  assert.ok(after.warm === 0 && after.glow === 0.95, JSON.stringify(after))
-  one.player('finish'); one.sound(false); one.pass(400); one.sound(true); one.pass(300)
-  assert.deepEqual(one.playing(), ['title'], 'under the card')
+  assert.deepEqual(before, [WARM.lanterns[2], GLOW.streak[2]])
+  assert.deepEqual(after, [WARM.lanterns[1], GLOW.streak[1]])
+})
+
+test('a title that came while the sound was off, without a word on how loud, is there when it is on', async () => {
+  const one = await room()
+  one.pulse.reset(); one.run(2000); one.sound(false); one.pass(100)
+  one.player('@title') // As world.js says it when somebody stops in the middle.
+  one.pass(500); one.sound(true); one.pass(800)
+  assert.deepEqual(one.playing(), [TITLE])
+  assert.equal(one.sources.findLast(source => source.buffer.name === TITLE).to.gain.last, one.window.HafaLanternMusic.title.level)
 })
 
 test('an ending that is over leaves nothing behind', async () => {
@@ -182,11 +195,11 @@ test('a run that ends with a lantern and no light in the tower has its kind endi
     one.pulse.reset(); one.run(5000); one.player('@medals', medal + 1); one.player('over')
     const over = one.now(), before = one.sources.length
     one.pass(900)
-    const song = one.sources.find(source => source.buffer.name === 'lost')
+    const song = one.sources.find(source => source.buffer.name === KIND)
     assert.ok(song && Math.abs(song.at - over - 0.57) < 0.03, 'with the picture')
     assert.equal(one.sources.slice(before).filter(source => source.buffer.name === 'effects' && Math.abs(source.from - 0.25 - bell) < 0.01).length, notes)
     one.pass(8000)
-    assert.ok(one.playing().includes('title'))
+    assert.ok(one.playing().includes(TITLE))
   }
 })
 
@@ -222,8 +235,8 @@ test('how the sound went, for the log: what the browser says about it, and -1 fo
   const one = await room({ early: 80, says: { sampleRate: 48000, baseLatency: 0.0107, outputLatency: 0.19, getOutputTimestamp: () => ({ contextTime: one.now() - 0.21, performanceTime: one.now() * 1000 }) } })
   one.pulse.reset(); one.run(5000)
   const [on, files, open, rate, base, output, stamp, coarse, early, begins, off, off95] = one.player.said()
-  assert.deepEqual([on, files, rate, base, output, stamp, early, begins], [1, 8, 48000, 11, 190, 210, 80, 1])
+  assert.deepEqual([on, files, rate, base, output, stamp, early, begins], [1, ALL, 48000, 11, 190, 210, 80, 1])
   assert.ok([open, coarse, off, off95].every(n => Number.isInteger(n) && n >= 0) && off95 < 40)
   assert.deepEqual(Array.from((await room({ says: { sampleRate: 44100 } })).player.said()).slice(3, 7), [44100, -1, -1, -1])
-  assert.deepEqual(Array.from((await room({ bus: false })).player.said()).slice(0, 7), [0, 8, 0, -1, -1, -1, -1])
+  assert.deepEqual(Array.from((await room({ bus: false })).player.said()).slice(0, 7), [0, ALL, 0, -1, -1, -1, -1])
 })

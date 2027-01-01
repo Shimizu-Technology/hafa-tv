@@ -2,13 +2,13 @@
  *
  *   HafaLanternAudio.load()          gets and decodes the files -> a promise. player() does it by itself.
  *   HafaLanternAudio.player()        what the scene plays its cues on: emit(name, level), and emit.close()
- *   HafaLanternAudio.pulse(emit)     follows the course's clock: tick(ms, stage, streak, breath, lanterns) and reset()
+ *   HafaLanternAudio.pulse(emit)     follows the course's clock: tick(ms, stage, streak, breath, lanterns) and reset(). `lanterns`: 1 to 3, all runners together
  *   HafaLanternAudio.synth(audio, out)  the sound itself: play(name, when, level), and play.close(). Live and offline alike.
  *                                       `state` in its options is how the run stands, for one that begins in the middle.
  *
  * Which music, and how it lies under the course, is in music.js. It follows the moment that's on the screen: with a video that
  * is later than the game, and jumps when the video is lost or back. So nothing here asks what the time is, only where the picture is.
- * Cues that begin with @ aren't effects: @title, @reset, @run (seconds + 1), @lanterns, @streak and @medals (number + 1), @leap, @hold, @stand.
+ * Cues that begin with @ aren't effects: @title, @reset, @run (seconds + 1), @lanterns, @streak, @reached (by the one with the next 'streak') and @medals (number + 1), @leap, @hold, @stand.
  * Without its files the game is silent and everything else goes on.
  */
 (function (root) {
@@ -69,7 +69,7 @@
 
   // How a run stands as far as the sound cares. It is kept up to date while the sound is off, too.
   // `title`: how loud the title plays when nobody runs, and 0 during a run.
-  function standing() { return { lanterns: 3, streak: 0, medals: -1, title: 1 } }
+  function standing() { return { lanterns: 3, streak: 0, reached: 0, medals: -1, title: 1 } }
   function remember(state, name, level) {
     if (name === '@reset') { state.lanterns = 3; state.streak = 0; state.medals = -1; state.title = 0.55 } // Softly, under the counting.
     else if (name === '@run') state.title = 0
@@ -77,8 +77,9 @@
     else if (name === 'finish' || name === 'out' || name === 'over') state.title = 1
     else if (name === '@lanterns') state.lanterns = Math.max(0, Math.min(3, level - 1))
     else if (name === '@streak') state.streak = level - 1
+    else if (name === '@reached') state.reached = level - 1
     else if (name === '@medals') state.medals = level - 1
-    else if (name === 'hit') { state.lanterns = Math.max(1, state.lanterns - 1); state.streak = 0 }
+    else if (name === 'hit') state.streak = 0 // How many lanterns are left comes with the pulse, also for a page that wasn't there.
   }
 
   function synth(audio, out, options) {
@@ -349,7 +350,7 @@
       surge: function (at, level) { clip('wave', at, 1.15 * level, { take: 0, rank: 3 }); clip('wash', at + 0.45, 0.7 * level, { rank: 2 }); dip(at, -3, 0.9, 1) },
       wash: function (at, level) { varied('wash', at, level, { rank: 2 }) },
       streak: function (at, level) {
-        var first = state.streak >= 6 ? 4 : 2
+        var first = state.reached >= 6 ? 4 : 2
         for (var i = 0; i < 3; i++) note('string', fives(at, first + i), at + i * 0.09, 0.9 * level, { rank: 2 })
         note('bell', fives(at, first + 3), at + 0.27, level, { rank: 2 })
       },
@@ -375,6 +376,7 @@
       '@lanterns': function (at) { layers(at, 0.5) },
       '@streak': function (at) { layers(at, state.streak ? 0.35 : 0.9) },
       '@medals': function () {},
+      '@reached': function () {},
       '@leap': function () { jumps = true }, // The picture jumped just now, so the music may too.
       '@stand': function (at) { stopRun(at, 0.25) }, // They run, but the picture hasn't gone on for long.
       '@hold': function (at) { // Nobody runs: a pause, or the last lantern of the last one.
@@ -432,6 +434,7 @@
       return false
     }
     function makeSound(name, level) {
+      if (level === undefined) level = 1
       if (name === '@reset') { moment = clock = null; isLeap = false; seen.begins = coarse = 0; seen.off = [] }
       if (name === '@run' && !(options && options.isAhead && options.isAhead())) level += early()
       if (name === 'out' || name === 'over') { ticked = now(); running = again = true } // Was it the last one? The next picture tells, or none comes.
@@ -444,6 +447,8 @@
       isLeap = ms - (clock === null ? 0 : clock) > LEAP_MS
       clock = ms
     }
+    // Gestures that waited for their picture come before it: by how many ms the picture goes on now.
+    makeSound.skip = function (ms) { isLeap = ms > LEAP_MS }
     // Every picture of a run that goes on, and its moment. When they stop, so does the music. True when it goes on again.
     makeSound.tick = function (ms) {
       var was = again, at = now()
@@ -491,10 +496,11 @@
       reset: function () { next = streakWas = 0; lanternsWas = 3; was = -1; emit('@reset') },
       tick: function (ms, stage, streak, breath, lanterns) {
         var again = emit.tick && emit.tick(ms)
-        if (again || ms >= next || ms < was - 250) { emit('@run', 1 + ms / 1000); next = (Math.floor(ms / 250) + 1) * 250 }
-        was = ms
+        // First how the run stands: then music that begins here begins right.
         if (streak !== streakWas) { streakWas = streak; emit('@streak', (streak || 0) + 1) }
         if (lanterns !== undefined && lanterns !== lanternsWas) { lanternsWas = lanterns; emit('@lanterns', lanterns + 1) }
+        if (again || ms >= next || ms < was - 250) { emit('@run', 1 + ms / 1000); next = (Math.floor(ms / 250) + 1) * 250 }
+        was = ms
       }
     }
   }

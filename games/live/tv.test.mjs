@@ -397,6 +397,35 @@ test('with a speaker that is late, what happens comes that much before its pictu
   assert.equal(own.picture(), plain.picture())
 })
 
+test('a gesture that waited for its picture says how far the picture goes on with it, and one on the canvas says nothing', () => {
+  let glass = [1, 10]
+  const told = [], s = screen({ panel: { glass: () => glass, intent: (codes, _, ages, goesOn) => told.push([codes[0], goesOn === undefined ? null : Math.round(goesOn)]) } })
+  s.player.round(1); s.player.scene(scene(1, 0))
+  for (let t = 1; t <= 60; t++) s.player.frame(at(1, t))
+  s.paint(); s.paint()
+  for (const t of [12, 40]) s.player.intent({ r: 1, t, i: [t, 0] })
+  glass = [1, 12]; s.paint()
+  assert.deepEqual(told, [[12, 67]])
+  glass = [1, 42]; s.paint()
+  assert.deepEqual(told.slice(1), [[40, 1_000]])
+  const own = screen({ panel: { glass: () => null, intent: (codes, _, ages, goesOn) => told.push([codes[0], goesOn]) } })
+  own.player.round(1); own.player.scene(scene(1, 0)); own.paint(); own.player.intent({ r: 1, t: 1, i: [3, 0] })
+  assert.deepEqual(told.at(-1), [3, undefined])
+})
+
+test('when the video is lost the canvas goes on at once, also when what happens came earlier than the picture', () => {
+  let glass = [1, 0]
+  const s = screen({ panel: { glass: () => glass }, options: { early: () => 300 } })
+  s.player.round(1); s.player.scene(scene(1, 0))
+  for (let t = 1; t <= 90; t++) {
+    s.wait(STEP); s.player.frame(at(1, t))
+    glass = t < 60 ? [1, Math.max(0, t - 5)] : null
+    const before = t > 1 ? s.picture() : 0
+    s.paint(0)
+    assert.ok(t < 62 || s.picture() > before, `${s.picture()} after ${before}, at ${t}`)
+  }
+})
+
 test('what waited for the video came when it came, so a run\'s first delay is how late its picture is', () => {
   let glass = [1, 0]
   const s = screen({ panel: { glass: () => glass } })
