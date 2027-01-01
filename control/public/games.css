@@ -14,6 +14,8 @@
 .games-end { flex: none; margin-left: auto; }
 @media (max-width: 22.5em) { .games-room-head > .games-room-picture { display: none; } }
 .games-turn { padding: var(--s3) var(--s4); border-radius: var(--r-control); background: var(--accent-soft); color: var(--ink); font-size: var(--large); font-weight: 600; }
+.games-controls { display: flex; flex-wrap: wrap; gap: var(--s2); }
+.games-controls button { flex: 1 1 8.5rem; min-height: var(--action); }
 .games-skip { width: 100%; min-height: var(--action); font-size: var(--large); }
 
 .games-join { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s3) var(--s4); }
@@ -131,7 +133,7 @@
 .games-start-hint { color: var(--ink); font-size: var(--body); }
 .is-lowest .games-start-hint.games-calm { display: none; } /* There the games need the room. */
 .games-start-hint.games-calm { color: var(--dim); font-size: var(--small); text-align: center; }
-:is(.games-start, .games-start-others, .games-skip, .games-end, .games-remove, .games-asking button)[aria-disabled="true"] { cursor: not-allowed; opacity: .55; }
+:is(.games-start, .games-start-others, .games-skip, .games-end, .games-remove, .games-asking button, .games-controls button)[aria-disabled="true"] { cursor: not-allowed; opacity: .55; }
 
 /* --- The house's camera (camera-row.js): the row above the games, and its sheet --- */
 

@@ -20,7 +20,6 @@ export const MAX_PHONE_VIEW_BYTES = 12 * 1024
 export const BEAT_INTERVAL_MS = 3_000
 export const HERE_TIMEOUT_MS = 6_000
 export const JOIN_STREAM_TIMEOUT_MS = 10_000
-export const ALL_AWAY_CLOSE_MS = 60_000
 
 // A timer this late means that the server itself stood still. Then it hasn't read yet what the phones said meanwhile,
 // so a phone that seems silent gets a little longer, once.
@@ -73,7 +72,6 @@ export function createRoomHub({
   onSettingsChanged = () => {},
   report = () => {},
   autoTimer = true,
-  allAwayCloseMs = ALL_AWAY_CLOSE_MS,
   sseHeaders = {},
   keepsMirror = false, // Only the signed TV page may have the camera's picture, and party mode has none.
   houseCamera = null, // house-camera.mjs, on a server that has the camera's page.
@@ -404,23 +402,11 @@ export function createRoomHub({
     checkMirror()
   }
 
-  function allAwayCloseAt() {
-    if (!room || allAwayCloseMs === null || allAwayCloseMs === undefined) return null
-    const state = room.getState()
-    if (state.status === 'closed' || state.players.length === 0) return null
-    let latestAwayAt = -Infinity
-    for (const p of state.players) {
-      if (!p.away || p.awayAt === null) return null
-      if (p.awayAt > latestAwayAt) latestAwayAt = p.awayAt
-    }
-    return latestAwayAt + allAwayCloseMs
-  }
-
   function processOverdue(targetNow) {
     const stoodStill = timerDueAt !== null && targetNow - timerDueAt > STOOD_STILL_MS
     let guard = 0
     while (room && ++guard <= 2000) {
-      // Find the earliest overdue timeout among silence, pending joins, room deadlines, and all-away close.
+      // Find the earliest overdue timeout among silence, pending joins and room deadlines.
       let earliestTime = Infinity
       let earliestKind = null
       let earliestData = null
@@ -449,11 +435,6 @@ export function createRoomHub({
         earliestTime = roomDue
         earliestKind = 'room'
       }
-      const awayCloseDue = allAwayCloseAt()
-      if (awayCloseDue !== null && awayCloseDue <= targetNow && awayCloseDue < earliestTime) {
-        earliestTime = awayCloseDue
-        earliestKind = 'all-away'
-      }
 
       if (earliestKind === null) break
 
@@ -481,9 +462,6 @@ export function createRoomHub({
       } else if (earliestKind === 'room') {
         const result = room.tick(stepTime, random)
         publish(result, stepTime)
-      } else if (earliestKind === 'all-away') {
-        const result = room.dispatch({ type: 'close', reason: 'all-away' }, stepTime, random)
-        publish(result, stepTime)
       }
     }
   }
@@ -494,8 +472,6 @@ export function createRoomHub({
     if (room) {
       const roomDue = room.nextDeadline()
       if (roomDue !== null && roomDue < earliest) earliest = roomDue
-      const awayCloseDue = allAwayCloseAt()
-      if (awayCloseDue !== null && awayCloseDue < earliest) earliest = awayCloseDue
       for (const stream of playerStreams.values()) {
         const due = stream.lastHereAt + HERE_TIMEOUT_MS
         if (due < earliest) earliest = due
@@ -1104,6 +1080,8 @@ export function createRoomHub({
     input(digest, connection, thumb) {
       const check = checkCameraConnection(digest, connection)
       if (!check.ok) return check
+      // It only looks whether anybody is still here (room.mjs), and its page tells that by itself.
+      if (room?.getState().hands) return { ok: true, status: 200 }
       if (cameraSeat(room?.getState()) !== HOUSE) return { ok: false, status: 409, code: 'not-camera' }
       const code = live.input(HOUSE, connection, thumb, now())
       return code ? { ok: false, status: 409, code } : { ok: true, status: 200 }

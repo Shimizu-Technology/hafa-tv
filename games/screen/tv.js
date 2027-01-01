@@ -2,8 +2,9 @@
  * Shares rendering and drawing code with screen.js (HafaGameScreen).
  * Proves the TV page via /begin and signed /event heartbeats, opens /stream/<key>
  * once active, and handles the ways out: Back goes to the photos, during a game
- * it asks first ("Stop playing?"), and OK in a round opens a small bar. When it
- * works out alone that the games are over it says so.
+ * it asks first ("Stop playing?"), and OK in a round opens a small bar. Another
+ * game is chosen over the one that's on, which waits, and stops only when somebody
+ * says so. When it works out alone that the games are over it says so.
  */
 (function (root) {
   'use strict'
@@ -64,6 +65,7 @@
       return false
     }
     if (next.kind === 'stop' && (!curView || curView.status !== 'playing' || curView.game !== next.game)) return false
+    if ((next.kind === 'pause' || next.kind === 'go-on' || next.kind === 'play') && (!curView || curView.status !== 'playing' || curView.game !== next.game)) return false
     if (next.kind === 'start' && next.game) {
       var curChosen = curView && curView.setup && (
         curView.setup.chosen || curView.setup.game || (curView.setup.settings && curView.setup.settings.game)
@@ -194,18 +196,33 @@
   }
 
   var stopBox = createBox(endModal, ['modal-keep-btn', 'modal-another-btn', 'modal-photos-btn'], MODAL_AUTO_CLOSE_MS)
-  var barBox = createBox(roundBar, ['bar-photos-btn', 'bar-sound-btn', 'bar-skip-btn'], BAR_AUTO_CLOSE_MS)
+  var barBox = createBox(roundBar, ['bar-photos-btn', 'bar-another-btn', 'bar-sound-btn', 'bar-skip-btn'], BAR_AUTO_CLOSE_MS)
+  var switchBox = createBox(document.getElementById('switch-modal'), ['switch-play-btn', 'switch-keep-btn'], MODAL_AUTO_CLOSE_MS)
 
   function closeEndModal() { stopBox.close() }
   function closeRoundBar() { barBox.close() }
   function closeBoxes() {
     stopBox.close()
     barBox.close()
+    switchBox.close()
+  }
+
+  // What lies over what, and the only place that says so. The topmost is what's seen (the same order is in screen.css), and
+  // it alone gets the keys.
+  var BOXES = { stop: stopBox, switching: switchBox, bar: barBox }
+  function topLayer() {
+    if (renderer.isLeaving()) return 'leaving'
+    if (stopBox.isOpen()) return 'stop'
+    if (switchBox.isOpen()) return 'switching'
+    if (renderer.pausedNow()) return 'paused'
+    return barBox.isOpen() ? 'bar' : 'game'
   }
 
   function openEndModal() {
     if (ended || closing || !active) return
     closeRoundBar()
+    var paused = renderer.pausedNow()
+    document.getElementById('modal-keep-btn').textContent = paused && paused.why === 'away' ? 'Keep waiting' : 'Keep playing'
     stopBox.open(document.getElementById('modal-keep-btn'))
   }
 
@@ -236,6 +253,7 @@
   // neither skip the next one nor press a button that's gone.
   function followRound() {
     if (!barBox.isOpen()) return
+    if (renderer.pausedNow()) return closeRoundBar() // It would be under it.
     var view = renderer.getView()
     if (barBox.isOn(barSkipBtn) && !(view.canSkip && view.stageNumber === barStage)) return closeRoundBar()
     barSkipBtn.hidden = !view.canSkip
@@ -248,11 +266,33 @@
     if (view && view.canSkip) queueTvSignal('Skip ' + view.game + ' ' + view.stageNumber % STAGE_MARKS, { kind: 'skip', game: view.game, stage: view.stageNumber })
   }
 
-  // Stops this game for everybody, and they choose again.
+  // To the list. This game waits under it, and goes on with Back.
   function chooseAnotherGame() {
     var view = renderer.getView()
-    closeEndModal()
-    if (view && view.game) queueTvSignal('Stop ' + view.game + ' ' + view.stageNumber % STAGE_MARKS, { kind: 'stop', game: view.game })
+    closeBoxes()
+    if (view && view.game) queueTvSignal('Pause ' + view.game, { kind: 'pause', game: view.game })
+  }
+
+  function goOnPlaying() {
+    var view = renderer.getView()
+    switchBox.close()
+    if (view && view.game) queueTvSignal('Go on ' + view.game, { kind: 'go-on', game: view.game })
+  }
+
+  // One short question before the game that's on stops. "Keep playing" goes on with it, and Back only closes the question.
+  var wanted = null
+  function askSwitch(to) {
+    if (ended || closing || !active) return
+    wanted = to
+    document.getElementById('switch-modal-title').textContent = 'Stop ' + to.fromTitle + ' and play ' + to.title + '?'
+    var playBtn = document.getElementById('switch-play-btn')
+    playBtn.textContent = 'Play ' + to.title
+    switchBox.open(playBtn)
+  }
+
+  function playWanted() {
+    switchBox.close()
+    queueTvSignal('Play ' + wanted.game + ' ' + wanted.stage % STAGE_MARKS, { kind: 'play', game: wanted.from })
   }
 
   function queueTvSignal(signalName, meta) {
@@ -277,7 +317,8 @@
         if (signalQueue[j].kind === 'choose') signalQueue.splice(j, 1)
       }
       signalQueue.push(item)
-    } else if (item.kind === 'start' || item.kind === 'continue' || item.kind === 'skip' || item.kind === 'stop') {
+    } else if (item.kind === 'start' || item.kind === 'continue' || item.kind === 'skip' || item.kind === 'stop' ||
+        item.kind === 'pause' || item.kind === 'go-on' || item.kind === 'play') {
       for (var k = signalQueue.length - 1; k >= 0; k--) {
         if (signalQueue[k].kind === item.kind) signalQueue.splice(k, 1)
       }
@@ -329,7 +370,9 @@
     onClosedRender: closeBoxes,
     onSignal: queueTvSignal,
     onPhotos: goToPhotos,
+    onSwitch: askSwitch,
     onScreen: function (screen) {
+      if (screen !== 'choosing') switchBox.close()
       // The game that somebody wanted to stop is over by itself.
       if (!root.HafaGameScreen.isGameScreen(screen)) closeEndModal()
       if (!root.HafaGameScreen.isRoundScreen(screen)) closeRoundBar()
@@ -804,6 +847,14 @@
     })
   }
 
+  // OK on what it says over a game that stands still, but not when it was still meant for the game.
+  function pressPaused() {
+    var paused = renderer.pausedNow()
+    if (paused.ms <= ROUND_OK_GUARD_MS) return
+    if (paused.why === 'asked') goOnPlaying()
+    else openEndModal()
+  }
+
   function goToPhotos() {
     if (ended || closing || !active) return
     closeBoxes()
@@ -827,7 +878,9 @@
       if (isBackKey(e) && !e.repeat) check.back()
       return
     }
-    if (renderer.stayHere()) {
+    var layer = topLayer()
+    if (layer === 'leaving') {
+      renderer.stayHere()
       e.preventDefault()
       e.stopImmediatePropagation()
       if (isEnterKey(e)) held = true
@@ -835,7 +888,7 @@
       beatNow()
       return
     }
-    var box = stopBox.isOpen() ? stopBox : (barBox.isOpen() ? barBox : null)
+    var box = BOXES[layer]
     if (isBackKey(e)) {
       e.preventDefault()
       e.stopImmediatePropagation()
@@ -845,7 +898,7 @@
         box.close()
         return
       }
-      var back = renderer.handleBack()
+      var back = layer !== 'paused' && renderer.handleBack()
       if (back === 'photos') goToPhotos()
       else if (!back) openEndModal()
       return
@@ -870,10 +923,13 @@
         moved = true
         if (!held && !e.repeat) {
           held = true
+          if (layer === 'paused') return pressPaused()
           var handled = Boolean(renderer.handleKey && renderer.handleKey(e))
           // In a round OK opens the bar, but not when it was still meant for the screen before.
           if (!handled && renderer.msOnScreen() > ROUND_OK_GUARD_MS && root.HafaGameScreen.isRoundScreen(renderer.getScreen())) {
-            openRoundBar()
+            var view = renderer.getView()
+            if (root.HafaGameScreen.isRest(view)) skipRound()
+            else openRoundBar()
           }
         }
         return
@@ -882,7 +938,7 @@
         e.preventDefault()
         e.stopImmediatePropagation()
         moved = true
-        if (renderer.handleKey) renderer.handleKey(e)
+        if (layer !== 'paused' && renderer.handleKey) renderer.handleKey(e)
         return
       }
       if (e.key === 'AudioVolumeMute' || e.keyCode === 173) {
@@ -910,7 +966,10 @@
   onClick('modal-keep-btn', closeEndModal)
   onClick('modal-another-btn', chooseAnotherGame)
   onClick('modal-photos-btn', goToPhotos)
+  onClick('switch-play-btn', playWanted)
+  onClick('switch-keep-btn', goOnPlaying)
   onClick('bar-photos-btn', openEndModal)
+  onClick('bar-another-btn', chooseAnotherGame)
   onClick('bar-sound-btn', function () {
     if (root.HafaSound) root.HafaSound.press()
     writeSoundSoon()

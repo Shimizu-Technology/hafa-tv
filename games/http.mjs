@@ -57,6 +57,11 @@ const ALLOWED_DO_TYPES = new Set([
   'let-choose',
   'stop-game',
   'end-games',
+  'play-game',
+  'list-games',
+  'pause-game',
+  'go-on',
+  'stay',
   'wave', // Only while a guest from far away is in: games/far/evening.mjs.
 ])
 const DRAWING_COMMANDS = new Set(['draw-batch', 'draw-clear'])

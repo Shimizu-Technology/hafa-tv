@@ -17,7 +17,7 @@ import { isAbsolute, join, resolve } from 'node:path'
 import { StartupError } from '../lan-tls.mjs'
 import { readJsonBody } from './http.mjs'
 import { HOLDER_RE, isHomeAddress } from './passes.mjs'
-import { MAX_SEATS, currentResultsStandings, gameList, shownScore } from './room.mjs'
+import { MAX_SEATS, currentResultsStandings, gameList, isAway, isConnected, shownScore } from './room.mjs'
 import { shownOptions } from './settings.mjs'
 import { byPlace, factsOf } from './shelf.mjs'
 
@@ -197,8 +197,8 @@ function playersOf(state) {
     score: shownScore(state, player),
     place: standings.find(entry => entry.id === player.id)?.place ?? null,
     isHost: player.id === state.hostId,
-    connected: player.connected,
-    away: player.away,
+    connected: isConnected(state, player),
+    away: isAway(state, player),
   }))
 }
 
@@ -219,7 +219,7 @@ export function buildControlState({ games, settings, packs, room, photos }) {
     },
     chosen: settings.chosen,
     options: shownOptions(games, settings),
-    games: gameList({ games, packs, players: state?.players ?? [], photos, far: state?.far }),
+    games: gameList({ games, packs, players: state?.players ?? [], photos, far: state?.far, house: state?.house }),
   }
 }
 
@@ -234,6 +234,20 @@ export function buildShelf({ games, pictures }) {
   }
 }
 
+// What a page needs to run the game that's on, and isn't in the state. Apart from it like the seats, so an older control
+// page never meets a field it doesn't know. `camera`: the house has one, and `asleep` while somebody has to wake
+// it up first. `rest`: between two rounds.
+function nowOf(hub) {
+  const state = hub.getRoom()?.getState()
+  return {
+    room: state?.id ?? null,
+    camera: Boolean(hub.camera?.who()),
+    asleep: hub.camera?.who()?.doing === 'asleep',
+    paused: state?.pause?.why ?? null,
+    rest: state?.status === 'playing' && state.game.state?.step === 'rest',
+  }
+}
+
 const isText = value => typeof value === 'string' && value !== ''
 const isStage = Number.isSafeInteger
 
@@ -244,6 +258,23 @@ const ROUTES = new Map([
   ['/start', {
     fields: { game: isText, room: isText, stage: isStage },
     command: ({ game, stage }) => ({ type: 'operator-start', game, stage }),
+  }],
+  // That game now, whatever is on. What can't be played stops nothing.
+  ['/play', {
+    fields: { game: isText, room: isText, stage: isStage },
+    command: ({ game, stage }) => ({ type: 'operator-play', game, stage }),
+  }],
+  ['/stop', {
+    fields: { game: isText, room: isText, stage: isStage },
+    command: ({ game, stage }) => ({ type: 'operator-stop', game, stage }),
+  }],
+  ['/pause', {
+    fields: { game: isText, room: isText },
+    command: ({ game }) => ({ type: 'operator-pause', game }),
+  }],
+  ['/go-on', {
+    fields: { game: isText, room: isText },
+    command: ({ game }) => ({ type: 'operator-go-on', game }),
   }],
   ['/skip', {
     fields: { room: isText, stage: isStage },
@@ -444,6 +475,12 @@ export async function startControlLink({
         return
       }
       sendJson(req, res, 200, { room: hub.getRoom()?.getState().id ?? null, seats: hub.seatsOfHolders() })
+      return
+    }
+
+    if (path === '/now' && req.method === 'GET' && !hasIncomingBody(req)) {
+      hub.tick()
+      sendJson(req, res, 200, nowOf(hub))
       return
     }
 

@@ -247,6 +247,16 @@ export function parseSeats(value) {
   return { room: value.room, of: new Map(seats) }
 }
 
+// What's asked apart from the state too: whether the game that's on stands still, and why. Without an answer the game
+// server is from before, and can't change games or pause one.
+const PAUSES = ['asked', 'choosing', 'away']
+export function parseNow(value) {
+  must(hasExactKeys(value, ['room', 'camera', 'asleep', 'paused', 'rest']) && (value.room === null || matches(value.room, ROOM_ID)), 'now')
+  const { room, camera, asleep, paused, rest } = value
+  must(typeof camera === 'boolean' && typeof asleep === 'boolean' && typeof rest === 'boolean' && (paused === null || PAUSES.includes(paused)), 'now')
+  return { room, camera, asleep, paused, rest }
+}
+
 function parsePass(value) {
   must(hasExactKeys(value, ['pass']) && matches(value.pass, PASS), 'pass')
   return { pass: value.pass }
@@ -283,6 +293,10 @@ const commands = {
   choose: ['game'],
   set: ['game', 'key', 'value'],
   start: ['game', 'room', 'stage'],
+  play: ['game', 'room', 'stage'],
+  stop: ['game', 'room', 'stage'],
+  pause: ['game', 'room'],
+  'go-on': ['game', 'room'],
   skip: ['room', 'stage'],
   remove: ['room', 'playerId'],
   end: ['room'],
@@ -422,6 +436,19 @@ export function createGamesClient(config = {}, {
     }
   }
 
+  let onNow = null // What's asked apart from the state about the game that's on. null with an older game server.
+  let askNowAt = -Infinity
+  async function readNow() {
+    if (clock() < askNowAt) return null
+    try {
+      return await callSocket('GET', '/now', undefined, { lane: 'state', parse: parseNow })
+    } catch (error) {
+      if (!error.unknown) return onNow
+      askNowAt = clock() + PASSES_RETRY_MS
+      return null
+    }
+  }
+
   let shelf = null // What the game server says about each game. An older one says nothing.
   let askShelfAt = -Infinity
   let learning = false
@@ -476,6 +503,14 @@ export function createGamesClient(config = {}, {
     })
   } : state
 
+  // Two may ask at the same moment. Whoever asked last knows best.
+  let nowAsked = 0
+  async function lookNow() {
+    const asked = ++nowAsked
+    const now = await readNow()
+    if (asked === nowAsked) onNow = now
+  }
+
   let seats = nobody
   const shared = sharedState({
     async read() {
@@ -484,6 +519,7 @@ export function createGamesClient(config = {}, {
         const state = await callSocket('GET', '/state', undefined, { lane: 'state' })
         outdated = false
         if (state.room || !passes) seats = await readSeats(seats)
+        await lookNow()
         return state
       } catch (error) {
         outdated = error.message === 'games-outdated'
@@ -579,7 +615,12 @@ export function createGamesClient(config = {}, {
     // Checks what a page sent before anything is opened, and returns only the fields it may hold.
     prepare: (command, data) => prepared(data, commands[command]),
     prepareFar: (command, data) => prepared(data, farCommands[command]),
-    send: async (command, payload, options) => withShelf(await sendFor(shared, '/' + command, payload, options)),
+    async send(command, payload, options) {
+      const state = await sendFor(shared, '/' + command, payload, options)
+      // Asked and never guessed: what somebody wanted may not be what it is now.
+      if (onNow && ['play', 'stop', 'pause', 'go-on', 'skip'].includes(command)) await lookNow()
+      return withShelf(state)
+    },
     // A picture the page was sent to at the games service, or null.
     picture: id => pictures.get(id) ?? null,
     sendFar: (command, payload, options) =>
@@ -622,7 +663,12 @@ export function createGamesClient(config = {}, {
       if (latest) {
         const { state } = latest
         const seat = passes && state.room && seats.room === state.room.id ? seats.of.get(holderOf(deviceId)) ?? null : null
-        return { configured, available: true, stateAge: latest.age, state: withShelf(state), guestUrl, passes, seat }
+        // About another room than the state's it says nothing but that it can be asked.
+        const now = onNow && (onNow.room === (state.room?.id ?? null) ? onNow : { ...onNow, paused: null, rest: false })
+        return {
+          configured, available: true, stateAge: latest.age, state: withShelf(state), guestUrl, passes, seat,
+          now: now && { camera: now.camera, asleep: now.asleep, paused: now.paused, rest: now.rest }
+        }
       }
       return { configured, available: false, outdated: configured && outdated, state: null, guestUrl }
     },

@@ -8,6 +8,7 @@ import {
 } from './rules.mjs'
 import { createEvening } from './evening.mjs'
 import { GAMES } from './list.mjs'
+import { isHeard } from './page/heard.js'
 import { noteFrom } from './pictures.mjs'
 
 const profile = { name: 'Isaura', place: 'Mangotown', zone: 'Europe/Lisbon', avatar: null }
@@ -477,12 +478,38 @@ test('a page that comes in the middle of a drawing or a live round gets the whol
   }
 })
 
+test('a game that stood still goes on: a guest gets the whole picture again, which their page had put away', async () => {
+  for (const [id, kind] of [['draw', 'drawing'], ['splash', 'scene']]) {
+    const house = await openHouse({ howToMs: 0 })
+    const [guest] = house.guests
+    let steps = 0
+    let done = false
+    await house.play(id, {
+      onStep() {
+        const drawn = house.hub.getRoom()?.view({ role: 'tv' }, house.now()).drawing?.lines.length > 0
+        if (done || (id === 'draw' ? !drawn : ++steps < 400)) return
+        done = true
+        guest.got.length = 0
+        assert.ok(house.hub.dispatch({ type: 'operator-pause', game: id }).ok)
+        house.wait(2_000)
+        assert.deepEqual([guest.screen.status, guest.me.status], ['paused', 'paused'])
+        assert.ok(!guest.got.some(m => m[kind] || m.frame), 'and nothing of it meanwhile')
+        assert.ok(house.hub.dispatch({ type: 'operator-go-on', game: id }).ok)
+        house.wait(100)
+        assert.ok(guest.got.some(m => m[kind]), kind)
+        for (const message of guest.got.filter(m => !m.did)) assert.ok(isHeard(message), JSON.stringify(message).slice(0, 300))
+      },
+    })
+    assert.ok(done, id)
+  }
+})
+
 test('after three hours it is over, whatever is on: everybody is out, their seats are free, and the games go on', async () => {
   const { evening, wait, state, guests, lines, phones } = await openHouse({ far: 2 })
   let left = EVENING_MS - 60_000
   while (left > 0) {
-    wait(10 * 60_000 > left ? left : 10 * 60_000)
-    left -= 10 * 60_000
+    wait(5 * 60_000 > left ? left : 5 * 60_000)
+    left -= 5 * 60_000
     phones[0].say({ type: 'set-name', name: 'Still here' }) // So the room stays open.
   }
   assert.equal(evening.state().phase, 'open')

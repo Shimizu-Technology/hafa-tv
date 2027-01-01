@@ -76,6 +76,8 @@ export async function startTable({ folder, players = 4, seed = 1, options = {}, 
     for (let step = 0; room.getState().status === 'playing'; step++) {
       if (step > maxSteps) throw new Error('The game never ended')
       const { id, connected } = seats()[pick(seats().length)]
+      // Too few phones are here, so the game waits. They come back before the evening is over.
+      if (room.getState().pause) for (const seat of seats()) if (!seat.connected) unlock(seat.id)
       if (chance(0.15)) waitForDeadline()
       else wait(pick(4_000))
       if (room.getState().status !== 'playing') break

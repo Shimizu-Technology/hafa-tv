@@ -2,11 +2,10 @@ import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { test } from 'node:test'
 import { loadContent } from './content.mjs'
-import { createRoom } from './room.mjs'
+import { LEAVING_MS, NOBODY_MS, createRoom } from './room.mjs'
 import { hashToken } from './http.mjs'
 import { mulberry32 } from './test-helpers.mjs'
 import {
-  ALL_AWAY_CLOSE_MS,
   BEAT_INTERVAL_MS,
   HERE_TIMEOUT_MS,
   JOIN_STREAM_TIMEOUT_MS,
@@ -446,15 +445,14 @@ test('room closes after every player has been away for 60 s using the injected c
   f.advance(10_000)
   assert.equal(f.room.getState().players[1].away, true)
 
-  // 1 ms before 60 s after ALL players became away -> room still open!
-  f.advance(ALL_AWAY_CLOSE_MS - 1)
-  assert.ok(f.hub.getRoom() !== null)
+  // Every phone is away. That alone ends nothing.
+  f.advance(3 * 60_000)
   assert.deepEqual(f.closedReasons, [])
-
-  // At 60 s -> room closes with reason 'all-away' and notifies screen & onRoomClosed!
-  f.advance(1)
+  // With no sign of anybody for long enough it's over, and the screen hears it.
+  f.advance(NOBODY_MS)
+  f.advance(LEAVING_MS)
   assert.equal(f.hub.getRoom(), null)
-  assert.deepEqual(f.closedReasons, ['all-away'])
+  assert.deepEqual(f.closedReasons, ['idle-timeout'])
   assert.equal(screen.res.events().filter(e => e.event === 'state').at(-1).data.status, 'closed')
 })
 

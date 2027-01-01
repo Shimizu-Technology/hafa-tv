@@ -206,12 +206,12 @@ test('a game is on: Back asks, OK opens the bar, and the letters are small', { t
     await table.at('how-to')
   }
   await start()
-  assert.match(await table.text('.topbar'), new RegExp(`Join with these letters\\s*${table.state().code}\\s*Back\\s*Photos`))
+  assert.match(await table.text('.topbar'), new RegExp(`Join with these letters\\s*${table.state().code}\\s*Back\\s*Games`))
   assert.equal(await table.tv.run(`document.querySelectorAll('.topbar canvas, .howto-layout canvas').length`), 0)
 
   await table.press('Backspace')
   assert.equal(await table.asks(), true)
-  assert.match(await table.text('#end-modal'), /Stop playing\?\s*The game stops for everybody\.\s*Keep playing\s*Another game\s*Back to photos/)
+  assert.match(await table.text('#end-modal'), /Stop playing\?\s*Nothing stops until you choose\.\s*Keep playing\s*Another game\s*Back to photos/)
   assert.equal(await table.ring(), 'Keep playing')
   await table.press('Enter')
   assert.equal(await table.asks(), false)
@@ -219,11 +219,32 @@ test('a game is on: Back asks, OK opens the bar, and the letters are small', { t
   assert.equal(await table.asks(), false)
   assert.equal(table.state().status, 'playing')
 
-  // Another game: they choose again, with no results.
+  // Another game: this one waits under the list, and looking at it stops nothing.
   await table.press('Backspace', 'ArrowRight', 'Enter')
-  await table.at('lobby')
-  assert.deepEqual([table.state().status, table.state().settings.chosen, table.state().players.length], ['lobby', 'draw', 2])
+  await table.at('choosing')
+  const { stageNumber } = table.state()
   assert.equal(await table.ring(), 'game:draw')
+  assert.equal(await table.text('#round-pill'), 'Draw and Guess waits')
+  assert.deepEqual(await table.tv.run(`[...document.querySelectorAll('.tv-lobby-layout button.tv-cta-btn')].filter(node => node.offsetParent).map(node => node.innerText)`), ['Keep playing'])
+  await walkTo(table, 'match')
+  assert.match(await table.text('.tv-action-info'), /Press OK to play it instead/)
+  await table.press('Enter')
+  assert.match(await table.text('#switch-modal'), /Stop Draw and Guess and play Picture Match-Up\?\s*Everybody in the room comes along\.\s*Play Picture Match-Up\s*Keep playing/)
+  await table.press('Backspace') // Only the question is gone.
+  assert.equal(await table.tv.run(`document.getElementById('switch-modal').hidden`), true)
+  await table.press('Backspace')
+  await table.at('how-to')
+  assert.deepEqual([table.state().stageNumber, table.state().pause], [stageNumber, null])
+
+  // Two presses from the list to another game, with everybody in the room.
+  await table.press('Backspace', 'ArrowRight', 'Enter')
+  await table.at('choosing')
+  await walkTo(table, 'match')
+  await table.press('Enter', 'Enter')
+  await table.until(() => table.state().game?.kind === 'match', 'the other game')
+  assert.deepEqual([table.state().status, table.state().settings.chosen, table.state().players.length], ['playing', 'match', 2])
+  table.run({ type: 'operator-stop', game: 'match', stage: table.state().stageNumber })
+  await table.at('lobby')
 
   await start()
   table.send(1, 'continue')
@@ -233,7 +254,7 @@ test('a game is on: Back asks, OK opens the bar, and the letters are small', { t
   await table.at('draw-watch')
   await pause(700)
   await table.press('Enter')
-  assert.match(await table.text('#round-bar'), /Back to photos\s*Turn sound (on|off)\s*Skip/)
+  assert.match(await table.text('#round-bar'), /Back to photos\s*Another game\s*Turn sound (on|off)\s*Skip/)
   assert.match(await table.ring(), /^Turn sound/)
   const drawer = table.state().game.drawerId
   await table.press('ArrowRight')
@@ -244,7 +265,7 @@ test('a game is on: Back asks, OK opens the bar, and the letters are small', { t
   await pause(700)
   await table.press('Enter', 'Backspace') // Back closes the bar.
   assert.deepEqual([await table.tv.run(`document.getElementById('round-bar').hidden`), await table.asks()], [true, false])
-  await table.press('Enter', 'ArrowLeft', 'Enter')
+  await table.press('Enter', 'ArrowLeft', 'ArrowLeft', 'Enter')
   assert.equal(await table.asks(), true)
   assert.equal(await table.ring(), 'Keep playing')
 
@@ -266,24 +287,22 @@ test('a game is on: Back asks, OK opens the bar, and the letters are small', { t
   await table.isGone()
 })
 
-test('nobody there: the TV says it goes back to the photos, any button stops that, and then it goes', { timeout: 120_000 }, async t => {
-  const table = await openTv(t, { nobodyMs: LEAVING_MS + 3_000 }) // As if it were 5 minutes.
+const leaving = `(document.querySelector('.tv-leaving') && !document.querySelector('.tv-leaving').hidden)`
+
+test('nobody there: the TV says it goes back to the photos, and any button stops that', { timeout: 120_000 }, async t => {
+  const table = await openTv(t, { nobodyMs: LEAVING_MS + 1_000 }) // As if it were 10 minutes.
   if (!table) return t.skip('no Chrome here')
   await table.at('lobby')
-  const leaving = `(document.querySelector('.tv-leaving') && !document.querySelector('.tv-leaving').hidden)`
   await table.tv.until(leaving)
-  assert.match(await table.text('.tv-leaving'), /Going back to the photos…\s*Nobody is playing. Press any button to stay here./)
+  assert.match(await table.text('.tv-leaving'), /Going back to the photos…\s*Still here\? Press any button\.$/)
   const before = table.state().lastActivityAt
   await table.press('Enter') // On "Back to photos", but it only says that somebody is there.
   assert.equal(await table.tv.run(`!${leaving}`), true)
   await table.until(() => table.state().lastActivityAt > before, 'the room to hear it')
   assert.equal(table.state().status, 'lobby')
-
-  await table.tv.until(leaving)
-  await pause(LEAVING_MS - 3_000)
-  assert.equal(table.state().status, 'lobby')
-  await table.isGone()
-  assert.equal(await table.text('#screen-root'), 'Back to the photos…')
+  table.join(1)
+  await table.tv.until(leaving) // And again, if that was all.
+  assert.match(await table.text('.tv-leaving'), /Still here\? Press any button, or tap your phone\.$/)
 })
 
 // Keys in one turn of the page: nothing from the server comes in between.

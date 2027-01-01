@@ -33,7 +33,7 @@ One phone or iPad that stands under the TV. It's added once and stays the camera
 
 **Which one.** `rev`, eight letters made from the digest, says which camera is meant, the same after a restart. It's no secret and opens nothing. A request to change or remove the camera names the one its page shows, and if it's another one by now the answer is 409 `changed`. What a device remembers about itself ("this phone is the camera") only counts while the server names the same `rev`.
 
-**It isn't a player.** It has no seat, animal or place, isn't counted, and can't choose or press anything: it turns itself on and off, and both arms up in front of it go on after a rest. A phone may be both: its seat and its camera know nothing of each other on the server. The page keeps such a phone's own seat connected while it's the camera. "Pick a game" leads to the games, and from there the phone goes back to being the camera by itself when a camera game waits, on the play page and on the family page.
+**It isn't a player.** It has no seat, animal or place, and can't choose or press anything: it turns itself on and off, and both arms up in front of it go on after a rest. Whoever stands in front of it counts as one for what can be played, also without any phone. Outside a game it never turns on by itself. A phone may be both: its seat and its camera know nothing of each other on the server. The page keeps such a phone's own seat connected while it's the camera. "Pick a game" leads to the games, and from there the phone goes back to being the camera by itself when a camera game waits, on the play page and on the family page.
 
 | State | How it gets there | The TV, in a camera game | Its own page | The lists |
 |---|---|---|---|---|

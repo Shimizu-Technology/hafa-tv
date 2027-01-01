@@ -16,7 +16,7 @@ import { loadContent } from './content.mjs'
 import { GAME_SECURITY_HEADERS, hashToken } from './http.mjs'
 import { encodeQR } from './qr.mjs'
 import { createGames } from './registry.mjs'
-import { ROOM_IDLE_MS, createRoom } from './room.mjs'
+import { NOBODY_MS, createRoom } from './room.mjs'
 import {
   ATTEMPT_MATCH_TIMEOUT_MS,
   COMPARISON_WINDOW_MS,
@@ -87,7 +87,6 @@ function makeHarness({ allowedPeer = peer => peer.startsWith('192.0.2.') && peer
     now: () => time,
     random,
     autoTimer: false,
-    allAwayCloseMs: null,
     sseHeaders: GAME_SECURITY_HEADERS,
     onRoomClosed: reason => controller.handleRoomClosed(reason),
   })
@@ -553,7 +552,7 @@ test('before the TV service knows the TV, only the page that signed in first can
 })
 
 test('lost-answer retry cache: exact newest bytes return cached reply with no shown, no new challenge, no effect, and no silence refresh', async () => {
-  // A. Repeating newest `move` does not emit shown, does not issue a new challenge, and does not extend 9 s silence or 15-min idle.
+  // A. Repeating newest `move` does not emit shown, does not issue a new challenge, and does not extend 9 s silence or 10-min idle.
   {
     const h = makeHarness()
     const sess = await h.openAndActivate()
@@ -706,7 +705,7 @@ test('5.01 screen deadlines: 25 s match cap, 10 s sign-in cap, 15 s comparison c
   }
 })
 
-test('5.02 endings: End game sends finish and keeps beating 500 ms until gone; 15-min idle sends finish; move resets idle; gone sends no finish', async () => {
+test('5.02 endings: End game sends finish and keeps beating 500 ms until gone; 10-min idle sends finish; move resets idle; gone sends no finish', async () => {
   // A. Back -> End game (signed `End game`): closes room, sends shown + finish, keeps accepting signed pulses with closing:true until gone.
   {
     const h = makeHarness()
@@ -757,23 +756,23 @@ test('5.02 endings: End game sends finish and keeps beating 500 ms until gone; 1
     assert.equal(h.sentToDaemon.filter(m => m.type === 'finish').length, 1)
   }
 
-  // B. 15 idle minutes sends `finish`; signed `move` resets the 15-min idle timer; pulses keep going until `gone`.
+  // B. 10 idle minutes sends `finish`; signed `move` resets the 10-min idle timer; pulses keep going until `gone`.
   {
     const h = makeHarness()
     const sess = await h.openAndActivate()
     let ch = sess.challenge
 
-    // Keep session alive with `pulse` for 10 minutes, then send one `move` at +10 min.
-    for (let elapsed = 0; elapsed < 10 * 60_000; elapsed += 5_000) {
+    // Keep session alive with `pulse` for 8 minutes, then send one `move` at +8 min.
+    for (let elapsed = 0; elapsed < 8 * 60_000; elapsed += 5_000) {
       h.advance(5_000)
-      const event = elapsed + 5_000 === 10 * 60_000 ? 'move' : 'pulse'
+      const event = elapsed + 5_000 === 8 * 60_000 ? 'move' : 'pulse'
       const r = await h.call('/event', { method: 'POST', body: sess.signer.signPacket(sess.id, ch, event) })
       assert.equal(r.status, 200)
       assert.equal(r.data.closing, undefined)
       ch = r.data.challenge
     }
-    // 14 more minutes (total 24 min since start, 14 min since `move`) -> still open!
-    for (let elapsed = 0; elapsed < 14 * 60_000; elapsed += 5_000) {
+    // 9 more minutes (total 17 min since start, 9 min since `move`) -> still open!
+    for (let elapsed = 0; elapsed < 9 * 60_000; elapsed += 5_000) {
       h.advance(5_000)
       const r = await h.call('/event', { method: 'POST', body: sess.signer.signPacket(sess.id, ch, 'pulse') })
       assert.equal(r.status, 200)
@@ -783,7 +782,7 @@ test('5.02 endings: End game sends finish and keeps beating 500 ms until gone; 1
     assert.ok(h.hub.getRoom() !== null)
     assert.equal(h.sentToDaemon.filter(m => m.type === 'finish').length, 0)
 
-    // 1 more minute (15 min since `move`) -> room closes with idle-timeout and sends `finish`!
+    // 1 more minute (10 min since `move`) -> room closes with idle-timeout and sends `finish`!
     for (let elapsed = 0; elapsed < 60_000; elapsed += 5_000) {
       h.advance(5_000)
       const r = await h.call('/event', { method: 'POST', body: sess.signer.signPacket(sess.id, ch, 'pulse') })
@@ -793,7 +792,7 @@ test('5.02 endings: End game sends finish and keeps beating 500 ms until gone; 1
         assert.equal(r.data.closing, true)
       }
     }
-    assert.equal(ROOM_IDLE_MS, 15 * 60_000)
+    assert.equal(NOBODY_MS, 10 * 60_000)
     assert.equal(h.hub.getRoom(), null)
     assert.equal(h.sentToDaemon.filter(m => m.type === 'finish').length, 1)
 
@@ -817,7 +816,7 @@ test('5.02 endings: End game sends finish and keeps beating 500 ms until gone; 1
     assert.equal(h.sentToDaemon.filter(m => m.type === 'finish').length, 0)
   }
 
-  // D. All players away for > 60 s in TV mode does NOT close room (only 15-min idle does).
+  // D. All players away for > 60 s in TV mode does NOT close room (only 10-min idle does).
   {
     const h = makeHarness()
     const sess = await h.openAndActivate()
@@ -832,7 +831,7 @@ test('5.02 endings: End game sends finish and keeps beating 500 ms until gone; 1
       assert.equal(r.status, 200)
       ch = r.data.challenge
     }
-    assert.ok(h.hub.getRoom() !== null, 'TV room stays open until 15-min idle even if players are away > 60 s')
+    assert.ok(h.hub.getRoom() !== null, 'TV room stays open until 10-min idle even if players are away > 60 s')
     assert.equal(h.hub.getRoom().getState().players[0].away, true)
   }
 
@@ -845,19 +844,19 @@ test('5.02 endings: End game sends finish and keeps beating 500 ms until gone; 1
     assert.equal(h.sentToDaemon.filter(m => m.type === 'finish').length, 0)
   }
 
-  // F. Phone request noticing 15-min idle after >= 9 s of TV silence must NOT send `finish`;
-  //    phone request noticing 15-min idle at 8.9 s of TV silence DOES send `finish`.
+  // F. Phone request noticing 10-min idle after >= 9 s of TV silence must NOT send `finish`;
+  //    phone request noticing 10-min idle at 8.9 s of TV silence DOES send `finish`.
   {
     const h = makeHarness()
     const sess = await h.openAndActivate()
     let ch = sess.challenge
-    for (let elapsed = 0; elapsed < ROOM_IDLE_MS - 5_000; elapsed += 5_000) {
+    for (let elapsed = 0; elapsed < NOBODY_MS - 5_000; elapsed += 5_000) {
       h.advance(5_000)
       const r = await h.call('/event', { method: 'POST', body: sess.signer.signPacket(sess.id, ch, 'pulse') })
       assert.equal(r.status, 200)
       ch = r.data.challenge
     }
-    // Advance clock 9.5 s without running screen.tick(): both 15-min room idle and 9 s TV silence are due.
+    // Advance clock 9.5 s without running screen.tick(): both 10-min room idle and 9 s TV silence are due.
     h.advanceClockOnly(SILENCE_LIMIT_MS + 500)
     // A phone request on port 8756 notices the room's idle timeout first.
     const view = h.hub.sessionView(hashToken('phone-noticing-idle'))
@@ -870,7 +869,7 @@ test('5.02 endings: End game sends finish and keeps beating 500 ms until gone; 1
     const h = makeHarness()
     const sess = await h.openAndActivate()
     let ch = sess.challenge
-    for (let elapsed = 0; elapsed < ROOM_IDLE_MS - 5_000; elapsed += 5_000) {
+    for (let elapsed = 0; elapsed < NOBODY_MS - 5_000; elapsed += 5_000) {
       h.advance(5_000)
       const r = await h.call('/event', { method: 'POST', body: sess.signer.signPacket(sess.id, ch, 'pulse') })
       assert.equal(r.status, 200)
@@ -886,12 +885,12 @@ test('5.02 endings: End game sends finish and keeps beating 500 ms until gone; 1
 })
 
 test('two causes at once, late messages, and socket cut at every lifecycle step', async () => {
-  // 1. Two causes at once: 15-min idle already due + End game in the same instant -> exactly ONE finish.
+  // 1. Two causes at once: 10-min idle already due + End game in the same instant -> exactly ONE finish.
   {
     const h = makeHarness()
     const sess = await h.openAndActivate()
     let ch = sess.challenge
-    for (let elapsed = 0; elapsed < ROOM_IDLE_MS - 5_000; elapsed += 5_000) {
+    for (let elapsed = 0; elapsed < NOBODY_MS - 5_000; elapsed += 5_000) {
       h.advance(5_000)
       const r = await h.call('/event', { method: 'POST', body: sess.signer.signPacket(sess.id, ch, 'pulse') })
       ch = r.data.challenge
@@ -1212,7 +1211,7 @@ test('8757 refuses no-attempt and non-TV peers before TLS/slots and drops stale 
   const server = createScreenServer({
     tls,
     sockets,
-    hub: createRoomHub({ autoTimer: false, allAwayCloseMs: null }),
+    hub: createRoomHub({ autoTimer: false }),
     getOrigin: () => new URL(`https://games.example.test:${boundPort}`),
     allowedPeer: () => true,
     assets: makeAssets(),
@@ -1420,7 +1419,7 @@ test('tv.js retries failed signed requests with exact same bytes after 500 ms, e
       ['reconnect-banner', { hidden: true }],
       ['end-modal', { hidden: true }],
       ['round-bar', { hidden: true }],
-      ...['modal-keep-btn', 'modal-another-btn', 'modal-photos-btn', 'bar-photos-btn', 'bar-sound-btn', 'bar-skip-btn']
+      ...['modal-keep-btn', 'modal-another-btn', 'modal-photos-btn', 'bar-photos-btn', 'bar-another-btn', 'bar-sound-btn', 'bar-skip-btn', 'switch-modal', 'switch-play-btn', 'switch-keep-btn']
         .map(id => [id, { className: '', hidden: false, addEventListener() {} }]),
     ])
 
