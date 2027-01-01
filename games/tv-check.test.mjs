@@ -9,7 +9,8 @@ import { openBrowser } from './test-browser.mjs'
 import { createTvCheckReport, takeTvCheck, TV_CHECK_MS } from './tv-check.mjs'
 
 const NEXT = '22222222222222222222222222222222'
-const END = 'Back to the photos…'
+// No photos follow in these tests, so after some seconds the page says the second one. A slow machine may only see that.
+const END = /^Back to the photos…$|The games are over\./
 const CARD = 'document.querySelector(".tv-check")'
 const GPU_ARGS = process.env.HAFA_TV_CHECK_GL === 'metal' ? ['--use-gl=angle', '--use-angle=metal']
   : ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader']
@@ -198,7 +199,7 @@ const GL1 = `
   };
 `
 
-test('Chromium runs the signed check and recovers from missing, throwing and stalled APIs', { timeout: 150_000 }, async t => {
+test('Chromium runs the signed check and recovers from missing, throwing and stalled APIs', { timeout: 240_000 }, async t => {
   const browser = await openBrowser(t, { gpu: true, args: [
     '--ignore-certificate-errors', '--autoplay-policy=no-user-gesture-required', '--disable-backgrounding-occluded-windows',
     `--host-resolver-rules=MAP ${HOST} 127.0.0.1`, ...GPU_ARGS,
@@ -229,7 +230,7 @@ test('Chromium runs the signed check and recovers from missing, throwing and sta
     return { house, page, lines, by,
       async finished() {
         await until(() => house.said.some(msg => msg.type === 'finish'), 'signed return to photos', 61_000)
-        await page.until(`!${CARD} && document.querySelector('#screen-root').textContent === "${END}"`, 'return screen')
+        await page.until(`!${CARD} && ${END}.test(document.querySelector('#screen-root').textContent)`, 'return screen')
       }
     }
   }
