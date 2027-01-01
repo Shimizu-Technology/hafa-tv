@@ -42,7 +42,7 @@ async function botOf(id) {
 
 export async function openHouse({
   home = 3, far = 1, seed = 1, evening: withEvening = true, open = withEvening, names = false, modules = MODULES, photos = [], howToMs = 15_000,
-  onLine = () => {}, pace = null, today, homeZone,
+  onLine = () => {}, pace = null, today, homeZone, people: ofTheHouse = [],
 } = {}) {
   let time = 10_000
   let connections = 0
@@ -50,7 +50,7 @@ export async function openHouse({
   const people = mulberry32(seed * 104_729) // So that what a bot does never changes the game's own chances.
   const problems = []
   const newRoom = () => createRoom({
-    now: time, random, packs: content.packs, avatars: content.avatars, modules, photos, howToMs, year: () => 2026,
+    now: time, random, packs: content.packs, avatars: content.avatars, modules, photos, howToMs, year: () => 2026, people: ofTheHouse,
   })
   const hub = createRoomHub({
     now: () => time, processorTime: () => 0, random, autoTimer: false,

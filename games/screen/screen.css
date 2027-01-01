@@ -1443,6 +1443,41 @@ body {
   white-space: nowrap;
 }
 
+/* Whose turn it is in front of the camera. A game with a look of its own says it itself. */
+.turn-line {
+  display: flex;
+  align-items: center;
+  font-size: 24px;
+  font-weight: 800;
+  white-space: nowrap;
+}
+
+.stage[data-look] .turn-line {
+  display: none;
+}
+
+.turn-part {
+  display: flex;
+  align-items: center;
+  margin-left: 0.8vw;
+}
+
+.turn-part.is-next {
+  color: #ffd13b;
+}
+
+.turn-when {
+  margin-right: 0.5vw;
+  font-weight: 600;
+  opacity: 0.85;
+}
+
+.turn-face {
+  width: 2.5vw;
+  height: 2.5vw;
+  margin-right: 0.3vw;
+}
+
 .join-letters {
   margin-left: 0.7vw;
   font-weight: 900;
@@ -3079,6 +3114,7 @@ body {
 @media (min-width: 1600px) {
   .stage .brand,
   .join-line,
+  .turn-line,
   .back-hint,
   .stage .round-pill,
   .stage .sound-btn,

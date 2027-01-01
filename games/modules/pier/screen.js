@@ -1924,7 +1924,7 @@
     }
     // Not a word from the phone yet.
     if (head[0] === 0 && mirror.length === 0) return fit('One moment', x, 262, 64, room, '#ffffff', 'left')
-    fit('I see you!', x, 112, 76, room, '#ffffff', 'left')
+    fit(nameOf(view.up) ? 'I see you, ' + nameOf(view.up) + '!' : 'I see you!', x, 112, 76, room, '#ffffff', 'left')
     // Each of them is only ticked when it's so. Feet behind a table don't hold anybody up, but they aren't seen either.
     var checks = [
       [[2, 3, 7, 8].indexOf(head[4]) >= 0 ? ASKS[head[4]][1] || ASKS[head[4]][0] : '', sitting() ? 'Your arms and head' : 'Your whole body'],
@@ -1976,6 +1976,12 @@
     drawCorner(mirror, head[4], at, true)
   }
 
+  // Who runs now (`up`) or after them (`next`), when the house said who plays.
+  function nameOf(ids) {
+    var player = (view.players || []).filter(function (one) { return ids && one.id === ids[0] })[0]
+    return player ? ctx.name(player) : ''
+  }
+
   // --- A rest ---
 
   function drawRest(from, to, mixed, newest, at) {
@@ -1988,7 +1994,10 @@
     write(view.cleared === null ? '\u2013' : String(view.cleared), 300, 118, 150, '#ffffff')
     g.drawImage(pictures.star, 78, 66, 110, 110)
     if (view.line) write(view.line, 262, 226, view.line.length > 16 ? 38 : 46, '#ffd13b')
-    if (view.best > view.cleared) write('Best run ' + view.best, 262, 286, 34, '#ffffff')
+    var ran = nameOf(view.up)
+    var next = nameOf(view.next)
+    if (ran) fit(ran, 262, 286, 40, 400, '#5ff0c5')
+    else if (view.best > view.cleared) write('Best run ' + view.best, 262, 286, 34, '#ffffff')
     var x = 648 + shown.side * 34 // Beside the board, and with both arms up still clear of the mirror.
     drawMe({ x: x, y: 500, size: 1.3, face: 'happy', there: newest[2][7] ? 1 : 0.4 })
     drawEffects(at)
@@ -1999,7 +2008,8 @@
       drawWay(76, 420, 44, at)
       write('To the middle', 306, 420, 50, '#ffd23f')
     } else if (head[2] > 0) {
-      write(view.last ? 'What a pier party!' : 'Catch your breath', 262, 424, 44, '#ffffff')
+      if (next) fit('Next: ' + next, 262, 424, 50, 440, '#ffd13b')
+      else write(view.last ? 'What a pier party!' : 'Catch your breath', 262, 424, 44, '#ffffff')
     } else if (view.lost) {
       write('The camera is away', 262, 412, 44, '#ffffff')
       write('Look at your phones', 262, 470, 40, '#5ff0c5')
@@ -2013,8 +2023,9 @@
         c.restore()
       }, 116, 430)
       if (head[1] > 0) ring(116, 430, 92, head[1] / 30)
-      write('Both arms up', 364, 406, 44, '#ffffff')
-      write('to run again', 364, 456, 44, '#ffffff')
+      if (next) fit(next + ':', 364, 406, 48, 310, '#ffd13b')
+      else write('Both arms up', 364, 406, 44, '#ffffff')
+      write(next ? 'both arms up' : 'to run again', 364, 456, 44, '#ffffff')
     } else {
       write('Run again?', 262, 412, 56, '#ffffff')
       write('Tap your phone', 262, 470, 40, '#5ff0c5')

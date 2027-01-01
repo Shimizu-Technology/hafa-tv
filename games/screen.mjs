@@ -23,6 +23,7 @@ import {
   readJsonBody,
 } from './http.mjs'
 import { readTvAddress } from './mirror-picture.mjs'
+import { GUESTS, PEOPLE } from './people.mjs'
 import { PHOTO_ADDRESS } from './photo-names.mjs'
 import { loadStageAssets, STAGE_CSP, STAGE_SIGNAL_BYTES, startTvStage } from './stage.mjs'
 import {
@@ -50,9 +51,19 @@ const stageOf = (mark, now) => now - (((now - mark) % STAGE_MARKS) + STAGE_MARKS
 // Everything the TV may sign besides moving about, and what each one does in the room. Each names the game that was
 // on the screen: if somebody has just chosen another one, nothing starts.
 export function buildScreenSignals(games) {
-  const commands = new Map([[END_GAME_SIGNAL, { type: 'remote-key', key: 'end-game' }]])
+  const commands = new Map([
+    [END_GAME_SIGNAL, { type: 'remote-key', key: 'end-game' }],
+    ['Guest', { type: 'operator-guest' }],
+    ['Close game', { type: 'operator-back' }],
+  ])
+  // Everybody by their place, so no name is ever signed.
+  for (const person of [...PEOPLE, ...GUESTS]) {
+    commands.set(`In ${person}`, { type: 'operator-in', person })
+    commands.set(`Out ${person}`, { type: 'operator-out', person })
+  }
   for (const { id: game, options } of games.values()) {
     commands.set(`Choose ${game}`, { type: 'choose', game })
+    commands.set(`Open ${game}`, { type: 'operator-open', game }) // The screen before it.
     commands.set(`Start ${game}`, { type: 'operator-start', game })
     commands.set(`Continue ${game}`, { type: 'operator-continue', game })
     commands.set(`Pause ${game}`, { type: 'operator-pause', game, choosing: true }) // To look at the games.
@@ -297,6 +308,7 @@ export function createTvScreenController({
         sessionId: null,
         challenge: null, // The newest, once a page has signed in.
         streamKey: null,
+        started: null, // The first stage of the game it has just started.
         finishing: false,
         finishSent: false,
         lastAccepted: null,
@@ -647,7 +659,10 @@ export function createTvScreenController({
         const stage = hub.getRoom?.()?.getState().stageNumber
         if (mark !== undefined) command.stage = stageOf(mark, stage)
         else if (command.type === 'operator-start') command.stage = stage
-        hub.dispatch(command)
+        // Back, and the start before it is through already: the room takes that one back.
+        if (command.type === 'operator-back' && attempt.started) command.started = attempt.started
+        const result = hub.dispatch(command)
+        if (attempt) attempt.started = command.type === 'operator-start' && result?.ok ? hub.getRoom?.()?.getState().gameSince : null
       } else if (eventName === 'pulse') {
         hub.tick()
       }

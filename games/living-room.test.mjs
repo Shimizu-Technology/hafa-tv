@@ -100,6 +100,7 @@ test('after a game in front of the camera the remote starts the next one, with e
   t.lock('p1')
   t.wait(MINUTE)
   t.must({ type: 'operator-play', game: 'splat', stage: t.state().stageNumber })
+  t.must({ type: 'operator-start', game: 'splat', stage: t.state().stageNumber })
   t.toResults()
   const { setup } = t.tv()
   assert.equal(setup.games.find(({ id }) => id === 'splat').ok, true)
@@ -288,19 +289,31 @@ test('another game, whatever is on: everybody comes along, and what somebody saw
   t.inFront('pier')
   const seen = t.state().stageNumber
   t.over(ROUND.pier) // The round goes on while somebody reads the question.
+  // `now` is a second press, on the screen before it.
+  const now = (type, game, who) => {
+    t.must({ type, game, ...who, stage: t.state().stageNumber })
+    assert.equal(t.tv().game, game)
+  }
   t.must({ type: 'operator-play', game: 'splat', stage: seen })
-  assert.deepEqual([t.tv().game, t.tv().status, t.state().players.length], ['splat', 'playing', 2])
+  assert.deepEqual([t.tv().before.game, t.tv().status, t.state().players.length], ['splat', 'lobby', 2])
   assert.equal(t.does({ type: 'operator-play', game: 'canoe', stage: seen }).code, 'stage-changed', 'somebody else asked at the same moment')
-  assert.equal(t.tv().game, 'splat')
-  assert.equal(t.does({ type: 'operator-play', game: 'fake', stage: t.state().stageNumber }).code, 'needs-players')
+  assert.equal(t.tv().before.game, 'splat')
+  now('operator-play', 'splat')
+  assert.equal(t.does({ type: 'operator-play', game: 'year', stage: t.state().stageNumber }).code, 'needs-photos')
   assert.deepEqual([t.tv().game, t.state().settings.chosen], ['splat', 'splat'], 'what can’t be played stops nothing')
+  t.must({ type: 'operator-play', game: 'fake', stage: t.state().stageNumber })
+  assert.deepEqual([t.tv().before.game, t.tv().setup.games.find(({ id }) => id === 'fake').why], ['fake', 'players'], 'who’s missing is asked for there')
+  t.must({ type: 'operator-play', game: 'fake', stage: t.state().stageNumber })
+  assert.equal(t.tv().status, 'lobby')
+  now('operator-play', 'splat')
 
   // The phone that chooses does the same. Nobody else may.
   assert.equal(t.does({ type: 'play-game', tokenHash: 'p2', game: 'canoe', stage: t.state().stageNumber }).code, 'not-host')
   assert.equal(t.does({ type: 'list-games', tokenHash: 'p2' }).code, 'not-host')
   assert.ok(t.must({ type: 'list-games', tokenHash: 'p1' }).reply.games.length > 20)
   t.must({ type: 'play-game', tokenHash: 'p1', game: 'canoe', stage: t.state().stageNumber })
-  assert.equal(t.tv().game, 'canoe')
+  assert.equal(t.tv().before.game, 'canoe')
+  now('play-game', 'canoe', { tokenHash: 'p1' })
   // And from the results, or with nothing on at all.
   t.toResults()
   t.must({ type: 'operator-play', game: 'splat', stage: t.state().stageNumber })
@@ -331,7 +344,7 @@ test('a pause stops the game’s clock and nothing else, for every kind of game'
   assert.equal(t.tv().canSkip, false)
   assert.equal(t.skip().ok, false)
   t.must({ type: 'operator-play', game: 'pier', stage: t.state().stageNumber })
-  assert.deepEqual([t.tv().game, t.tv().paused], ['pier', undefined])
+  assert.deepEqual([t.tv().before.game, t.tv().paused], ['pier', undefined])
   t.must({ type: 'operator-play', game: 'bubbles', stage: t.state().stageNumber })
   t.must({ type: 'operator-pause', game: 'bubbles' })
   t.must({ type: 'operator-stop', game: 'bubbles', stage: t.state().stageNumber })
