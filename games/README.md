@@ -61,7 +61,7 @@ More, apart from the state, so a control server from before them never meets a f
 | `POST /far/link` | `{ link }`, for whoever shares it. No other answer holds it |
 | `GET /camera` | The house's camera: `{ off: false, rev, name, doing, wanted }`. `rev` says which one it is, and all three are `null` without one, and `wanted` says that a camera game waits. `{ off: true }` on a server without the camera's page |
 | `POST /camera/code`, `/camera/remove`: `of` | `of` is the `rev` the page shows, or `null` for none: 409 `changed` when it's another one by now, and `not-saved` when the file can't be changed. `{ code }`, for one device and good for five minutes. No other answer holds it. And the same as `/camera`, afterwards |
-| `GET /now` | `{ room, camera, paused, rest }`: is there a house camera, why the game stands still (`asked`, `choosing`, `away` or `null`), and is it between two rounds |
+| `GET /now` | `{ room, camera, asleep, paused, rest }`: is there a house camera, is it asleep, why the game stands still (`asked`, `choosing`, `away` or `null`), and is it between two rounds |
 | `GET /seats` | `{ room, seats: { holder: playerId } }`: who the phones with a pass are in the room |
 
 A phone sends its pass to `/api/join` as `{ pass, avatar?, name?, little? }` in place of the letters, under the same limits. It gets the animal it had last time if that's free, or another one.
@@ -160,17 +160,19 @@ The play page remembers who a phone was (`localStorage`, `hafa-me`: animal, name
 
 Choosing a game that can't be played now is refused with `needs-players`, `needs-photos` or `needs-words`, and the chosen one stays. Only phones that are here count. `/choose` may choose one that needs more people, because the family's page chooses before the phone it's on is in.
 
-In `Skip` and `Stop`, `<stage>` is the stage somebody pressed them in, modulo `STAGE_MARKS` (`screen.mjs`), because the list of what the TV may sign is fixed. Skip is refused once that stage is over, and Stop once that game is. A game that has only gone on to its next round still stops.
+In `Skip` and `Stop`, `<stage>` is the stage somebody pressed them in, modulo `STAGE_MARKS` (`screen.mjs`), because the list of what the TV may sign is fixed. Skip is refused once that stage is over and while the game stands still, and Stop once that game is over. A game that has only gone on to its next round still stops.
 
 Start names the game that was on the screen when somebody pressed it. From the TV and the control page it's refused if another one has been chosen since. From the phone it starts the game it names, which everybody then sees as the chosen one.
 
 In a live game everybody sets for themselves how far their thumb goes, in five steps from Calm to Quick, before the game and in "…" during it. It stays on that phone (`localStorage`: `hafa-thumb-steer` and `hafa-thumb-slide`) and never reaches the server. Top speed is the same in every step. The steps are `FEELS` in `games/live/phone.js`.
 
-On the TV, Back closes the settings, and in "Another game" it goes one step back, to the results. Otherwise it leads to the photos: at once while no game is on, and after "Stop playing?" during one. OK in a round opens a small bar with the sound, Skip and the way back. Between two rounds in front of the camera OK goes on to the next one, and while a game is paused it goes on with it.
+On the TV, Back closes the settings, and in "Another game" it goes one step back, to the results. Otherwise it leads to the photos: at once while no game is on, and after "Stop playing?" during one. OK in a round opens a small bar with the sound, Skip and the way back. Between two rounds in front of the camera OK goes on to the next one, and while a game is paused it goes on with it. While a game waits for a phone OK offers to keep waiting, another game or the photos. What lies on top gets the keys, and nothing under it does: `topLayer` in `screen/tv.js` is the one order.
 
 **Another game.** From every place it's the list, then the game, and while one is on one question: "Stop Pier Run and play Splat?" Looking at the list stops nothing. On the TV the game waits under it, and Back goes on with it. The seats, the camera and the crown stay.
 
 **A player isn't a phone** (`standstill.mjs`, the one place for it). In front of the camera nobody needs one: a seat counts until somebody gives it up, and whoever stands in front of the house's camera counts too, so the remote alone is enough to choose and play a camera game. A game on the phones goes on without the ones that went dark as long as enough are here. With too few it stands still and says so, goes on when they're back, and after 5 minutes (`WAIT_MS`: a phone call, the door, a battery) ends with the points so far.
+
+**While somebody paused, or is choosing another game,** the room takes no play from anybody: no phone, no hands, no camera, no guest from far away. Only what ends the pause counts: going on, another game or stopping. A tap that was on its way is dropped and the phone says nothing. A game that waits for a phone has no "Go on", because it has fewer phones than it needs.
 
 **When the evening is over.** Never while a round goes by itself: every one of those ends by itself. Otherwise 10 minutes after the last tap, key or round (`NOBODY_MS` in `room.mjs`, TV mode only): a drink, or a quarrel about the next game. In the last minute (`LEAVING_MS`: the way from the kitchen) every screen asks "Still here?". Any key or a tap stays. The house's camera has no part in it: outside a game it never turns on by itself.
 

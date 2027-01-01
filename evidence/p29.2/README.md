@@ -11,6 +11,7 @@ Everything here is made up: the people are drawn joints, the green picture is a 
 | 05 | TV, between two rounds: hands up, or OK |
 | 06 | TV, paused |
 | 07 | TV, a game on the phones waits for the one that went dark |
+| 07b | TV, the same after OK: keep waiting, another game or the photos |
 | 08 | TV, "Still here?" before the photos come back |
 | 09 | TV, the three ways on after a game, also when nobody has a phone |
 | 10 | Family page at 390x844: playing, the question, paused, after the game |
