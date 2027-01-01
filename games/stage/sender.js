@@ -74,19 +74,20 @@
     const mse = mode === 'mse'
     const pc = new RTCPeerConnection({ iceServers: [] })
     const control = pc.createDataChannel('stage', { ordered: false, maxRetransmits: 0 })
-    const data = mse ? pc.createDataChannel('video', { ordered: false, maxRetransmits: 0 }) : null
+    const data = mse ? pc.createDataChannel('video', { ordered: false, maxRetransmits: 2 }) : null
     const stamps = new Map()
     const p = {
       phase: index, scene: lantern ? 'lantern' : 'pattern', mode, height, rate, stride: mse ? 0 : 4,
-      sent: 0, shown: 0, presented: 0, freezes: 0, dropped: 0, width: 0, decodedHeight: 0, minWidth: 0, minHeight: 0,
-      jumps: 0, startup: null, steady: null, reorder: null, dpb: null, spsRewritten: null, encoder: 'unknown', decoder: 'unknown',
+      sent: 0, shown: 0, freezes: 0, dropped: 0, width: 0, decodedHeight: 0, minWidth: 0, minHeight: 0,
+      jumps: 0, seekLimit: null, rateChanges: null, startup: null, steady: null, reorder: null, dpb: null, spsRewritten: null,
+      encoder: 'unknown', decoder: 'unknown',
       e2e: [], ack: [], gaps: [], arrival: [], kbps: [], encode: [], line: [], buffer: [], decode: [], frameDecode: [],
       read: [], appendFrames10: [], head: [], jumpGap: [],
     }
     const streak = []
     let nextPaint = 0, tick, sampleTimer, deadline, closeTrack, videoEncoder
-    let id = 0, lastEncoded = 0, recovery = true, lastKey = 0, init, profile, byteCount = 0
-    let opened, firstFrame, lastFrame, lastPresentedAt, lastSeen, lastNative, offset, clockBest = Infinity
+    let id = 0, mediaId = 0, lastEncoded = 0, recovery = true, lastKey = 0, init, profile, byteCount = 0
+    let opened, firstFrame, lastFrame, lastPresentedAt, lastSeen, offset, clockBest = Infinity
     let outbound, dropBase, finished = false, finishAt, flashAt, lastFlash = -1
     let taggedStamp, firstDraw, lastDraw
     let resolve
@@ -110,18 +111,19 @@
             p.firstSent = firstDraw
             p.lastSent = lastDraw
           }
-          const timings = p.sent ? wire.phaseTiming(p) : { fps10: 0, presentedFps10: null, freezes: 0, gaps: null }
+          const timings = p.sent ? wire.phaseTiming(p) : { fps10: 0, freezes: 0, gaps: null }
           if (timings.worst && (!worstGap || worstGap[0] < timings.worst[0])) worstGap = timings.worst
-          const { sent, shown, dropped, width, decodedHeight, minWidth, minHeight, jumps, startup, steady, reorder, dpb, spsRewritten,
+          const { sent, shown, dropped, width, decodedHeight, minWidth, minHeight, jumps, seekLimit, rateChanges, startup, steady, reorder, dpb, spsRewritten,
             encoder, decoder, phase, scene, mode, height, rate, stride } = p
           await wire.json(key + '/phase', {
-            status, sent, shown, dropped, width, decodedHeight, minWidth, minHeight, jumps, startup, steady, reorder, dpb, spsRewritten,
+            status, sent, shown, dropped, width, decodedHeight, minWidth, minHeight, jumps, seekLimit, rateChanges, startup, steady, reorder, dpb, spsRewritten,
             encoder, decoder, phase, scene, mode, height, rate, stride,
-            fps10: timings.fps10, presentedFps10: timings.presentedFps10, freezes: timings.freezes,
+            fps10: timings.fps10, freezes: timings.freezes, clockRtt: Number.isFinite(clockBest) ? ms(clockBest) : null,
             gaps: timings.gaps, worstAt: timings.worst ? ms(timings.worst[1] - runAt) : null, reads: p.read.length,
             e2e: bounds(p.e2e), ack: bounds(p.ack), arrival: bounds(p.arrival), kbps: bounds(p.kbps),
             encode: bounds(p.encode), line: bounds(p.line), buffer: bounds(p.buffer), decode: bounds(p.decode),
             frameDecode: bounds(p.frameDecode), read: bounds(p.read), head: bounds(p.head),
+            decoderFrames10: bounds((p.frameDecode.length ? p.frameDecode : p.decode).map(duration => duration * 0.6)),
             appendFrames10: bounds(p.appendFrames10), jumpGap: bounds(p.jumpGap),
           })
         }
@@ -131,14 +133,13 @@
     }
     stopPart = finish
 
-    function steady(shown, native, gap) {
+    function steady(shown, gap) {
       if (p.steady !== null || shown < opened) return
       if (gap > 100) streak.length = 0
-      streak.push([shown, native])
-      while (streak.length > 1 && shown - streak[1][0] >= 1000) streak.shift()
-      const elapsed = shown - streak[0][0]
-      const count = native && streak[0][1] ? native - streak[0][1] : streak.length - 1
-      if (elapsed >= 1000 && count * 1000 >= 58 * elapsed) p.steady = ms(shown - opened)
+      streak.push(shown)
+      while (streak.length > 1 && shown - streak[1] >= 1000) streak.shift()
+      const elapsed = shown - streak[0]
+      if (elapsed >= 1000 && (streak.length - 1) * 1000 >= 58 * elapsed) p.steady = ms(shown - opened)
     }
 
     function receive(event) {
@@ -167,18 +168,21 @@
         } else if (row[3] >= 0 && !p.sent) dropBase = row[3]
         return
       }
+      if (row[0] === 'playback' && mse) {
+        if (Number.isInteger(row[1]) && row[1] >= 0) p.jumps = Math.max(p.jumps, row[1])
+        if (Number.isInteger(row[2]) && row[2] >= 80 && row[2] <= 250) p.seekLimit = Math.max(p.seekLimit || 0, row[2])
+        if (Number.isInteger(row[3]) && row[3] >= 0) p.rateChanges = Math.max(p.rateChanges || 0, row[3])
+        return
+      }
       if (row[0] !== 'frame' || !Number.isFinite(row[2]) ||
           (lastPresentedAt !== undefined && row[2] <= lastPresentedAt)) return
       const stamp = stamps.get(row[1])
       if (stamp) taggedStamp = stamp
-      const native = Number.isInteger(row[7]) && row[7] > 0 ? row[7] : 0
-      const nativeDelta = native && lastNative ? Math.max(1, native - lastNative) : 1
       const seen = offset === undefined ? now : row[2] + offset
       const gap = lastPresentedAt === undefined ? 0 : row[2] - lastPresentedAt
       const priorSeen = lastSeen
       lastPresentedAt = row[2]
       lastSeen = seen
-      lastNative = native
       lastFrame = now
       if (firstFrame === undefined) {
         firstFrame = now
@@ -187,19 +191,17 @@
         if (startup === null) startup = p.startup
       }
       if (gap > 0 && (!worstGap || gap > worstGap[0])) worstGap = [gap, priorSeen]
-      steady(seen, native, gap)
-      if (Number.isInteger(row[11])) p.jumps = Math.max(p.jumps, row[11])
-      if (Number.isFinite(row[12])) p.jumpGap.push(row[12])
+      steady(seen, gap)
+      if (Number.isFinite(row[10])) p.jumpGap.push(row[10])
       if (!p.sent || seen < p.firstSent || seen > p.lastSent + 300 || (taggedStamp && !taggedStamp.measured)) return
       // The flash period has its own physical clock reference.
       if (flashAt !== undefined && seen >= flashAt + 300) return
       p.shown++
-      if (native) p.presented += p.firstSeen === undefined ? 1 : nativeDelta
       p.width = row[5]
       p.decodedHeight = row[6]
       p.minWidth = Math.min(p.minWidth || p.width, p.width)
       p.minHeight = Math.min(p.minHeight || p.decodedHeight, p.decodedHeight)
-      if (Number.isFinite(row[8])) p.read.push(row[8])
+      if (Number.isFinite(row[7])) p.read.push(row[7])
       if (stamp) {
         p.ack.push(now - stamp.at)
         if (offset !== undefined) {
@@ -207,9 +209,9 @@
           if (row[3] > 0) p.arrival.push(row[3] + offset - stamp.at)
         }
       }
-      if (row[4] > 0) p.frameDecode.push(row[4] * 1000)
-      if (Number.isFinite(row[9])) p.appendFrames10.push(row[9] * 0.6)
-      if (Number.isFinite(row[10])) p.head.push(row[10])
+      if (Number.isFinite(row[4]) && row[4] >= 0) p.frameDecode.push(row[4] * 1000)
+      if (Number.isFinite(row[8])) p.appendFrames10.push(row[8] * 0.6)
+      if (Number.isFinite(row[9])) p.head.push(row[9])
       if (p.lastSeen !== undefined) {
         const within = row[2] - p.lastPresentation
         if (within > 0) p.gaps.push(within)
@@ -258,7 +260,6 @@
         if (sequence <= lastEncoded) throw new Error('AVC output reordered')
         const stamp = stamps.get(sequence)
         if (!stamp) throw new Error('unknown AVC timestamp')
-        if (sequence !== lastEncoded + 1) recovery = true
         lastEncoded = sequence
         if (meta.decoderConfig?.description) {
           const fixed = mp4.lowDelayConfig(meta.decoderConfig.description)
@@ -273,9 +274,11 @@
         const picture = mp4.lowDelaySample(sample)
         if (!init || (recovery && !picture.idr)) return
         if (stamp.measured) p.encode.push(performance.now() - stamp.queued)
-        const fragment = mp4.fragment(sequence, picture.data, picture.idr)
-        const sent = media.send(data, sequence, fragment, picture.idr ? init : null, profile)
+        // Keep the fragment timeline consecutive when the encoder omits an input.
+        const fragment = mp4.fragment(mediaId + 1, picture.data, picture.idr)
+        const sent = media.send(data, mediaId + 1, sequence, fragment, picture.idr ? init : null, profile)
         if (sent) {
+          mediaId++
           byteCount += picture.data.length
           codec = 'h264'
         }
@@ -328,7 +331,7 @@
         const frame = new VideoFrame(canvas, { timestamp: Math.round((sequence - 1) * 1000000 / 60) })
         try { videoEncoder.encode(frame, { keyFrame: recovery || sequence - lastKey >= 60 }) }
         finally { frame.close() }
-      } else recovery = true
+      }
       tick = requestAnimationFrame(paint)
     }
 

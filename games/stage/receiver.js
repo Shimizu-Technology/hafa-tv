@@ -91,12 +91,13 @@
             picture++
             if (typeof total === 'number') lastTotal = total
             sawPicture = true
+            progressAt = performance.now()
             lastShown = shown
             card.hidden = true
             wire.send(control, ['frame', id, shown, stat ? stat.received : (meta && meta.receiveTime || 0),
-              meta && meta.processingDuration || 0, video.videoWidth, video.videoHeight,
-              meta ? (total || 0) : 0, read, stat ? shown - stat.appended : null,
-              stat ? stat.head : null, stat ? stat.jumps : null, stat ? stat.freeze : null])
+              meta && typeof meta.processingDuration === 'number' ? meta.processingDuration : null,
+              video.videoWidth, video.videoHeight, read, stat ? shown - stat.appended : null,
+              stat ? stat.head : null, stat ? stat.freeze : null])
           }
         }
         askFrame()
@@ -108,7 +109,10 @@
       function decoder() {
         var playback = quality()
         var dropped = playback ? playback.droppedVideoFrames : -1
-        if (mse) return wire.send(control, ['decode', -1, -1, dropped, 'unknown'])
+        if (mse) {
+          if (pipeline) pipeline.report()
+          return wire.send(control, ['decode', -1, -1, dropped, 'unknown'])
+        }
         pc.getStats().then(function (rows) {
           if (ended) return
           var inbound, track

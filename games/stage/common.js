@@ -78,7 +78,6 @@
     })
     return {
       fps10: Math.round(10000 * phase.shown / span),
-      presentedFps10: phase.presented ? Math.round(10000 * phase.presented / span) : null,
       freezes: freezes, gaps: bounds(gaps), worst: worst
     }
   }

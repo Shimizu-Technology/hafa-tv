@@ -16,7 +16,7 @@ export const STAGE_CSP = "default-src 'none'; script-src 'self'; connect-src 'se
 const TERMINAL = new Set(['ok', 'timeout', 'h264', 'bitrate', 'stage', 'no-picture'])
 const HARDWARE = new Set(['yes', 'no', 'unknown'])
 const METRICS = ['e2e', 'ack', 'gaps', 'arrival', 'kbps', 'encode', 'line', 'buffer', 'decode', 'frameDecode', 'read',
-  'appendFrames10', 'head', 'jumpGap']
+  'appendFrames10', 'decoderFrames10', 'head', 'jumpGap']
 const PARTS = [
   { mode: 'mse', width: 1280, height: 720, rate: 6 },
   { mode: 'mse', width: 1920, height: 1080, rate: 8 },
@@ -57,11 +57,13 @@ export function stagePhase(row) {
       ![0, 4].includes(row.stride) ||
       !['sent', 'shown', 'fps10', 'freezes', 'dropped', 'width', 'decodedHeight', 'minWidth', 'minHeight', 'reads', 'jumps']
         .every(key => uint(row[key], 16000)) ||
-      !['startup', 'steady', 'worstAt', 'presentedFps10', 'spsRewritten', 'reorder', 'dpb'].every(key => measurement(row[key])) ||
+      !['startup', 'steady', 'worstAt', 'clockRtt', 'rateChanges', 'spsRewritten', 'reorder', 'dpb'].every(key => measurement(row[key])) ||
+      !(row.seekLimit === null || (uint(row.seekLimit, 250) && row.seekLimit >= 80)) ||
       !METRICS.every(key => row[key] === null || (Array.isArray(row[key]) && row[key].length === 3 && row[key].every(n => uint(n, 60000))))) return null
-  return `gamesStage:${row.scene}:${row.height}:${row.rate}:path=${row.mode}:status=${row.status}:stride=${row.stride}:sent=${row.sent}:shown=${row.shown}:fps10=${row.fps10}:presentedFps10=${shown(row.presentedFps10)}:` +
+  return `gamesStage:${row.scene}:${row.height}:${row.rate}:path=${row.mode}:status=${row.status}:stride=${row.stride}:sent=${row.sent}:shown=${row.shown}:fps10=${row.fps10}:` +
     `size=${row.width}x${row.decodedHeight}:minSize=${row.minWidth}x${row.minHeight}:freezes=${row.freezes}:dropped=${row.dropped}:reads=${row.reads}:` +
-    `startup=${shown(row.startup)}:steady=${shown(row.steady)}:worstAt=${shown(row.worstAt)}:jumps=${row.jumps}:encoder=${row.encoder}:decoder=${row.decoder}:` +
+    `startup=${shown(row.startup)}:steady=${shown(row.steady)}:worstAt=${shown(row.worstAt)}:clockRtt=${shown(row.clockRtt)}:` +
+    `jumps=${row.jumps}:seekLimit=${shown(row.seekLimit)}:rateChanges=${shown(row.rateChanges)}:encoder=${row.encoder}:decoder=${row.decoder}:` +
     `spsRewritten=${shown(row.spsRewritten)}:reorder=${shown(row.reorder)}:dpb=${shown(row.dpb)}:` +
     METRICS.map(key => `${key}=${row[key]?.join(',') ?? 'unknown'}`).join(':')
 }
