@@ -108,7 +108,7 @@ LUFS over the place, both speakers. "Quietest" is the quietest half second.
 
 From the clock and not from a cue: a second wave at 38.9 s, the barrel that rolls at 40.2 s, and thunder:
 
-| Lightning in the picture, standard pace | 34.57 | 38.62 | 40.66 | 43.27 | 45.95 | 48.69 | 51.39 |
+| Lightning in the picture, standard pace (also measured in the film) | 34.57 | 38.62 | 40.66 | 43.27 | 45.95 | 48.69 | 51.39 |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | Thunder | 35.0 | 39.1 | the barrel | 43.8 | 46.5 | 49.4 | none, it's far away |
 
