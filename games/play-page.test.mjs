@@ -2,6 +2,8 @@
 
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { join } from 'node:path'
+import { LEAVING_MS, NOBODY_MS } from './room.mjs'
 import { startFixtureServer } from './fixture-server.mjs'
 import { openBrowser } from './test-browser.mjs'
 
@@ -134,7 +136,7 @@ test('the way out: the same corner on every screen, and only whoever chooses sto
     assert.deepEqual(await offered(bear), [...thumb, 'Leave'])
     await tap(bear, 'Keep playing')
     await more(lion)
-    assert.deepEqual(await offered(lion), [...thumb, 'Leave', 'Stop this game', 'Back to photos'])
+    assert.deepEqual(await offered(lion), ['Another game', 'Pause', ...thumb, 'Leave', 'Stop this game', 'Back to photos'])
     await lion.run(WATCH)
     await doubleTap(lion, 'Back to photos')
     await lion.until(says('Back to photos?'))
@@ -172,6 +174,93 @@ test('the way out: the same corner on every screen, and only whoever chooses sto
   await doubleTap(bear, 'Back to photos')
   await bear.until(onScreen('closed'))
   assert.deepEqual((await bear.run('sent')).filter(type => type === 'end-games'), ['end-games'])
+})
+
+test('another game at any moment: looking stops nothing, one question, and everybody comes along. And pause, and "Still here?"', { timeout: 90_000 }, async t => {
+  const table = await open(t)
+  if (!table) return
+  const { server, come, room } = table
+  const phones = []
+  for (let i = 0; i < 2; i++) {
+    const page = await come()
+    await page.until(onScreen('avatar-pick'))
+    await page.run(`document.querySelector('.avatar-tile:not(:disabled)').click()`)
+    await page.until(`document.querySelector('.btn-who')?.click() || ${onScreen('lobby')}`)
+    phones.push(page)
+  }
+  const [lion, bear] = phones
+  // All of it is there to read and to tap, on every size.
+  const fits = async (page, name) => {
+    for (const [width, height] of [[320, 568], [844, 390], [390, 844]]) {
+      await page.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: true })
+      await page.until(`innerWidth === ${width}`)
+      const bad = await page.run(`(() => {
+        const card = [...document.querySelectorAll('.dialog-card, .results-dock-row')].filter(node => node.offsetParent).at(-1)
+        return [...card.querySelectorAll('button')].filter(node => {
+          node.scrollIntoView({ block: 'nearest' })
+          const { left, right, top, bottom, height } = node.getBoundingClientRect()
+          return left < 0 || right > innerWidth || top < 0 || bottom > innerHeight || height < 44 || node.scrollWidth > node.clientWidth
+        }).map(node => node.innerText)
+      })()`)
+      await page.run(`document.querySelectorAll('.dialog-card').forEach(node => { node.scrollTop = 0 })`)
+      if (process.env.PICTURES) await page.shot(join(process.env.PICTURES, `phone-${name}-${width}x${height}.png`))
+      assert.deepEqual(bad, [], `${name} at ${width} x ${height}`)
+    }
+  }
+  assert.ok(server.hub.dispatch({ type: 'choose', game: 'quick' }).ok)
+  assert.ok(server.hub.dispatch({ type: 'operator-start', game: 'quick', stage: room().stageNumber }).ok)
+  await lion.until(`!document.getElementById('more-btn').hidden && !${onScreen('lobby')}`)
+  const before = room().players.map(({ id }) => id)
+
+  await more(lion)
+  await fits(lion, 'more')
+  await tap(lion, 'Another game')
+  await lion.until(`document.querySelector('.games-card .menu-item-art')`)
+  await fits(lion, 'another-game')
+  assert.deepEqual([room().status, room().game.kind, room().pause], ['playing', 'quick', null], 'looking stops nothing')
+  const title = 'Draw and Guess'
+  await tap(lion, title)
+  await lion.until(says(`and play ${title}?`))
+  await fits(lion, 'question')
+  await cancel(lion)
+  assert.equal(room().game.kind, 'quick')
+
+  await more(lion)
+  await tap(lion, 'Another game')
+  await tap(lion, title)
+  await lion.until(says(`and play ${title}?`))
+  await confirm(lion)
+  await lion.until(`document.getElementById('confirm-dialog').hidden`)
+  for (let i = 0; i < 100 && room().game?.kind === 'quick'; i++) await new Promise(done => setTimeout(done, 20))
+  assert.equal(room().status, 'playing')
+  assert.notEqual(room().game.kind, 'quick')
+  assert.deepEqual(room().players.map(({ id }) => id), before)
+
+  await more(lion)
+  await tap(lion, 'Pause')
+  for (const page of phones) await page.until(`document.querySelector('.cover') && ${says('Paused')}`)
+  await fits(lion, 'paused')
+  assert.equal(await bear.run(`document.querySelectorAll('.cover button').length`), 0, 'who pauses goes on')
+  await tap(lion, 'Go on')
+  for (const page of phones) await page.until(`!document.querySelector('.cover')`)
+  assert.equal(room().pause, null)
+
+  for (let i = 0; i < 100 && room().status === 'playing'; i++) {
+    server.hub.dispatch({ type: 'operator-skip', stage: room().stageNumber })
+    server.advanceTime(5_000)
+    for (const { tokenHash, connectionId } of room().players) server.hub.here(tokenHash, connectionId)
+    await new Promise(done => setTimeout(done, 20))
+  }
+  await lion.until(onScreen('results'))
+  await fits(lion, 'results')
+  assert.deepEqual(await lion.run(`[...document.querySelectorAll('.results-dock-row button')].map(node => node.innerText)`), ['Play again', 'Another game', 'Back to photos'])
+
+  server.advanceTime(NOBODY_MS - LEAVING_MS + 1_000)
+  for (const page of phones) await page.until(says('Still here?'))
+  await fits(bear, 'still-here')
+  await tap(bear, 'We’re still here')
+  for (const page of phones) await page.until(`!document.querySelector('.cover')`)
+  assert.equal(room().status, 'results')
 })
 
 test('a game that can’t start says what it needs, and leads a family phone to the photos for games', { timeout: 90_000 }, async t => {

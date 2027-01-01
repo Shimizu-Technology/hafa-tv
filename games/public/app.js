@@ -1001,10 +1001,12 @@
 
   // A question, in a sheet like the others. It goes away with the stage it was asked in, or, for one about more than
   // that, when `still` says no.
-  function openConfirm(title, body, okLabel, onOk, onNo, still = null) {
+  function openConfirm(title, body, okLabel, onOk, onNo, still = null, { no = 'Cancel', isCalm = false } = {}) {
     confirmTitle.textContent = title
     confirmBody.textContent = body
     confirmOk.textContent = okLabel
+    confirmOk.className = isCalm ? 'btn btn-primary' : 'btn btn-danger'
+    confirmCancel.textContent = no
     const stage = !still && state.view && typeof state.view.stageNumber === 'number' ? state.view.stageNumber : null
     const mine = { openedAt: nowMono(), onOk, onNo, stage }
     const opener = document.activeElement === document.body ? null : document.activeElement
@@ -2007,14 +2009,14 @@
 
   let sheetSeq = 0
   // A sheet with a title, some words, things to tap, and a way to close it.
-  function openMenu(opener, { title, body = '', items = [], closeText, still }) {
-    const card = el('div', 'dialog-card menu-card')
+  function openMenu(opener, { title, body = '', items = [], closeText, still, className = '' }) {
+    const card = el('div', 'dialog-card menu-card ' + className)
     const titleEl = el('h2', 'dialog-title', title)
     titleEl.id = 'sheet-title-' + (sheetSeq += 1)
     card.setAttribute('aria-labelledby', titleEl.id)
     card.appendChild(titleEl)
     if (body) card.appendChild(el('p', 'menu-body', body))
-    const buttons = items.map(({ text, more, red, next, href, onTap, onMade }) => {
+    const buttons = items.map(({ text, more, art, off, red, next, href, onTap, onMade }) => {
       const item = el(href ? 'a' : 'button', 'menu-item' + (red ? ' is-red' : next ? ' is-next' : ''))
       if (href) item.href = href
       else {
@@ -2024,6 +2026,8 @@
           onTap()
         })
       }
+      if (off) item.disabled = true
+      if (art) item.appendChild(art)
       item.appendChild(el('span', 'menu-item-text', text))
       if (more) item.appendChild(el('span', 'menu-item-more', more))
       if (onMade) onMade(item)
@@ -2047,6 +2051,10 @@
     const { isHost } = view.you
     const kind = thumbKind(view)
     const items = []
+    if (isHost && playing) {
+      items.push({ text: 'Another game', more: 'Nothing stops until you say so.', onTap: openGames })
+      if (view.paused !== 'asked') items.push({ text: 'Pause', more: 'Everything stands still.', onTap: () => standStill(true) })
+    }
     if (mayWave()) items.push({ text: 'Send a wave', more: 'Everybody sees it on the TV.', onMade: item => { waveItem = item }, onTap: () => openWaves(moreBtn) })
     if (kind) items.push({ text: 'Your thumb', more: 'How far it goes: ' + feel.of(kind).name, onTap: () => openThumbSheet(moreBtn) })
     items.push({ text: 'Leave', more: 'Only you stop.', onTap: askLeave })
@@ -2063,6 +2071,67 @@
     })
   }
   moreBtn.addEventListener('click', openMore)
+
+  // --- Another game while one is on, and standing still. Only on the phone that chooses ---
+
+  async function openGames() {
+    const { game: on, stageNumber: stage } = state.view
+    const still = view => Boolean(view && view.you && view.you.isHost && view.status === 'playing' && view.game === on)
+    const res = await sendDo({ type: 'list-games' })
+    if (!still(state.view)) return
+    if (!res.ok) return tellTrouble()
+    const { games } = res.data
+    const here = (games.find(({ id }) => id === on) || {}).title || 'this game'
+    openMenu(moreBtn, {
+      title: 'Another game',
+      className: 'games-card',
+      items: games.filter(({ id }) => id !== on).map(game => ({
+        text: game.title, more: game.ok ? game.plays : whyNotText(game), off: !game.ok, art: makeGameIconNode(game, 'menu-item-art'),
+        onTap: () => openConfirm('Stop ' + here + ' and play ' + game.title + '?', 'Everybody in the room comes along.', 'Play ' + game.title, async () => {
+          const res = await sendDo({ type: 'play-game', game: game.id, stage, ...(knowsGame(game.id) ? { known: true } : {}) })
+          if (!res.ok && still(state.view)) tellTrouble()
+        }, null, still, { no: 'Keep playing', isCalm: true }),
+      })),
+      closeText: 'Keep playing',
+      still: () => still(state.view),
+    })
+  }
+
+  async function standStill(on) {
+    const res = await sendDo({ type: on ? 'pause-game' : 'go-on', game: state.view.game })
+    if (!res.ok && state.view && state.view.status === 'playing') tellTrouble()
+  }
+
+  // Over the page: the game stands still, or nobody has done anything for so long that the TV goes back to the photos.
+  let cover = null // { node, key }
+  function syncCover() {
+    const { view } = state
+    const isIn = Boolean(view && view.you && !state.terminal)
+    const isHost = isIn && view.you.isHost
+    const key = !isIn ? '' : view.leaving ? 'leaving' : view.status === 'playing' && ['asked', 'choosing'].includes(view.paused) ? view.paused + isHost : ''
+    if (key === (cover ? cover.key : '')) return
+    if (cover) cover.node.remove()
+    cover = null
+    if (!key) return
+    input.letGo()
+    const [title, text, buttons] = key === 'leaving'
+      ? ['Still here?', 'The TV is going back to the photos.', [['We’re still here', () => sendDo({ type: 'stay' })]]]
+      : view.paused === 'choosing'
+        ? ['One moment', 'Somebody is choosing a game on the TV.', isHost ? [['Keep playing', () => standStill(false)]] : []]
+        : ['Paused', isHost ? 'Go on when everybody is ready.' : 'It goes on soon.', isHost ? [['Go on', () => standStill(false)], ['Another game', openGames]] : []]
+    const node = el('div', 'dialog-backdrop cover')
+    node.setAttribute('role', 'status')
+    const card = el('div', 'dialog-card menu-card')
+    card.append(el('h2', 'dialog-title', title), el('p', 'menu-body', text), ...buttons.map(([label, onTap], i) => {
+      const button = el('button', i ? 'btn btn-secondary' : 'btn btn-primary', label)
+      button.type = 'button'
+      button.addEventListener('click', onTap)
+      return button
+    }))
+    node.appendChild(card)
+    appEl.appendChild(node)
+    cover = { node, key }
+  }
 
   // --- Waving back to a guest from far away ---
 
@@ -4068,7 +4137,10 @@
       wallSlot.querySelector('.is-chosen')?.focus({ preventScroll: true })
     })
     const row = el('div', 'results-dock-row')
-    row.append(replayBtn, anotherBtn)
+    const photosBtn = el('button', 'btn btn-secondary results-photos-btn', 'Back to photos')
+    photosBtn.type = 'button'
+    photosBtn.addEventListener('click', () => { if (nowMono() - screenEnteredAt >= RESULTS_GUARD_MS) askPhotos() })
+    row.append(replayBtn, anotherBtn, photosBtn)
     crownDock.append(replayStatus, row)
     clearNode(shell.dockSlot)
     shell.dockSlot.appendChild(crownDock)
@@ -4455,6 +4527,7 @@
 
     lastRenderedScreen = screen
     syncWave()
+    syncCover()
   }
 
   document.addEventListener('visibilitychange', () => {
