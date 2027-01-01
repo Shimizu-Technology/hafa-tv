@@ -62,10 +62,11 @@
     var steady = options && options.steady
     var bed, under = audio.createGain(), effects = audio.createGain(), master = audio.createGain(), limiter = audio.createDynamicsCompressor(), last = audio.createGain()
     limiter.threshold.value = -5; limiter.knee.value = 0; limiter.ratio.value = 20; limiter.attack.value = 0.002; limiter.release.value = 0.12
-    last.gain.value = 0.87 // The limiter turns up what it turned down, and some more.
+    last.gain.value = 0.8 // The limiter turns up what it turned down, and some more.
     under.connect(master); effects.connect(master); master.connect(limiter); limiter.connect(last); last.connect(out)
     var voices = [], before = {}, seed = 30517
     var song = null, title = null, ending = null, layer = {}, place = null // place: { pos, at, rate } of the run that plays.
+    var jobs = [] // What the ending still has to get ready. Live, a little at a time: a slow TV has pictures to draw.
     var lanterns = 3, streak = 0, warned = 'rail', stepAt = -1, usual = 0.17, foot = 0, heardTo = 0, outAt = -1, medals = -1
 
     function random() { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed / 4294967296 }
@@ -180,7 +181,7 @@
     }
     function stopRun(at, long) { if (song) song.stop(at, long); song = place = null; layer = {} }
     function stopTitle(at, long) { if (title) title.stop(at, long); title = null }
-    function stopEnding(at, long) { if (ending) { ending.stop(at, long); ending.party.stop(at, long) } ending = null }
+    function stopEnding(at, long) { jobs = []; if (ending) { ending.stop(at, long); ending.party.stop(at, long) } ending = null }
     function startTitle(at, level, into) {
       if (title || !bank.title) return
       title = group(at, level, into)
@@ -218,6 +219,7 @@
     }
 
     // --- The endings ---
+    function later(run) { if (options && options.live) jobs.push(run); else run() }
     // The times are those of the picture: look/finish.js and look/signs.js.
     function closing(at) {
       stopEnding(at, 0.05)
@@ -237,25 +239,28 @@
       stopRun(at, 0.5)
       record('home', at, 0, ending)
       clip('tower', at + 0.78, 1, also({}))
-      for (var k = 0; k < 6 && !steady; k++) {
+      ;(steady ? [] : [0, 1, 2, 3, 4, 5]).forEach(function (k) { later(function () {
         var shot = at + 1.9 + k * 0.95 + 0.25 * Math.sin(k * 5), side = k % 2 ? 0.35 : -0.35
         clip('rise', shot - 0.75, 0.9, also({ side: side, rate: 1 + (k % 3) * 0.06, rank: 1 }))
         clip('burst', shot, [0.9, 0.7, 0.8, 0.65, 0.85, 1][k], also({ side: side, take: k % 4, rate: [1, 1.08, 0.94, 1.1, 1, 0.9][k] }))
         if (k % 2) clip('crackle', shot + 0.35, 0.9, also({ side: -side, rank: 1 }))
-      }
-      for (var i = 0; i < 11; i++) note('tick', FIVES[1][Math.min(7, Math.floor(i * 0.75))], at + 2.45 + i * 0.11, 0.55 + i * 0.03, also({ rank: 1 }))
-      ;[81, 83, 86].slice(0, many).forEach(function (pitch, i) { // The theme's first three notes, a medal each.
+      }) })
+      ;[0, 4, 8].forEach(function (first) { later(function () {
+        for (var i = first; i < Math.min(11, first + 4); i++) note('tick', FIVES[1][Math.min(7, Math.floor(i * 0.75))], at + 2.45 + i * 0.11, 0.55 + i * 0.03, also({ rank: 1 }))
+      }) })
+      ;[81, 83, 86].slice(0, many).forEach(function (pitch, i) { later(function () { // The theme's first three notes, a medal each.
         note('bell', pitch, at + 2.75 + i * 0.32, 1.25, also({}))
         note('string', pitch - 12, at + 2.75 + i * 0.32, 0.9, also({}))
-      })
-      startTitle(at + 8.2, 1.3, 1.4)
+      }) })
+      startTitle(at + 8.2, 1.45, 1.4)
     }
     function nearly(at) {
       var party = closing(at)
+      ending.gain.go(at, [[0.01, 1.2]])
       record('lost', at, 0, ending)
       clip('wash', at + 0.2, 0.35, plus({}, party))
       if (medals < 0 && here(at) >= 34 || medals > 0) note('bell', 79, at + 1.9, 0.9, plus({}, party)) // One medal from the storm on.
-      startTitle(at + 5.1, 1.3, 1)
+      startTitle(at + 5.1, 1.45, 1)
     }
 
     // --- The cues ---
@@ -303,7 +308,7 @@
         dip(at, -4, 0.3, 0.6)
       },
       wave: function (at, level) { clip('wave', at, level, { take: 1, rank: 3 }); dip(at, -2, 0.5, 1) },
-      surge: function (at, level) { clip('wave', at, 0.9 * level, { take: 0, rank: 3 }); clip('wash', at + 0.45, 0.8 * level, { rank: 2 }); dip(at, -3, 0.9, 1) },
+      surge: function (at, level) { clip('wave', at, 1.3 * level, { take: 0, rank: 3 }); clip('wash', at + 0.45, 0.8 * level, { rank: 2 }); dip(at, -3, 0.9, 1) },
       wash: function (at, level) { varied('wash', at, level, { rank: 2 }) },
       streak: function (at, level) {
         var first = streak >= 6 ? 4 : 2
@@ -340,7 +345,9 @@
       if (CUES.hasOwnProperty(name)) CUES[name](when, level === undefined ? 1 : level)
     }
     play.voices = function (at) { return voices.filter(function (one) { return one.at <= at && one.end > at }).length + [song, title, ending].reduce(function (sum, one) { return sum + (one ? one.sources.length : 0) }, 0) }
+    play.work = function () { var next = jobs.shift(); if (next) next() }
     play.close = function () {
+      jobs = []
       ;[song, title, ending, ending && ending.party].forEach(function (all) { if (all) all.sources.forEach(stop) })
       voices.forEach(function (one) { stop(one.source) })
       song = title = ending = place = null; voices = []; layer = {}
@@ -361,7 +368,7 @@
       if (last !== bus.audio) {
         if (play) play.close()
         last = bus.audio
-        play = synth(bus.audio, bus.out, options)
+        play = synth(bus.audio, bus.out, { steady: options && options.steady, live: true })
       }
       return true
     }
@@ -373,6 +380,7 @@
     makeSound.tick = function () { var again = !running; ticked = now(); running = begun = true; return again }
     var watch = root.setInterval(function () {
       if (!ready()) return
+      play.work()
       if (running && now() - ticked > 180) { running = false; play('@hold', last.currentTime + 0.005) }
       if (!begun && bank.title) { begun = true; play('@title', last.currentTime + 0.05) }
     }, 60)

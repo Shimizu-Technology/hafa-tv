@@ -147,7 +147,21 @@ test('never more than twenty voices, whatever comes at once', async () => {
   for (let i = 0; i < 60; i++) { for (const cue of ['hit', 'flare', 'streak', 'spark', 'step', 'land']) one.player(cue); one.pass(60); assert.ok(one.playing().length <= 20, `${one.playing().length}`) }
 })
 
+test('the ending is got ready a little at a time, and all before it is needed', async () => {
+  const one = await room()
+  one.pulse.reset(); one.run(1000)
+  const before = one.sources.length, starts = one.now()
+  one.player('finish')
+  assert.ok(one.sources.length - before <= 3)
+  let most = 0
+  for (let k = 0; k < 20; k++) { const was = one.sources.length; one.pass(60); most = Math.max(most, one.sources.length - was) }
+  assert.ok(most <= 4, `${most} in one go`)
+  const party = one.sources.slice(before)
+  assert.ok(party.length > 30)
+  assert.ok(party.every(source => source.at > starts), 'none of them late')
+})
+
 test('no fireworks where things are to stay calm', async () => {
-  const count = async options => { const one = await room({ options }); one.pulse.reset(); one.run(1000); one.player('finish'); return one.sources.length }
+  const count = async options => { const one = await room({ options }); one.pulse.reset(); one.run(1000); one.player('finish'); one.pass(1100); return one.sources.length }
   assert.ok(await count({ steady: true }) < await count({}) - 10)
 })

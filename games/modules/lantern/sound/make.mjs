@@ -21,6 +21,7 @@ import { LAYERS, PIECES } from './score.mjs'
 const here = dirname(fileURLToPath(import.meta.url)), run = promisify(execFile)
 export const MARK = 0.05 // Each file begins with a short click that nobody hears: the game finds it and knows where the music begins, whatever the codec put before it.
 export const LEAD = 0.15 // From the click to the first sound.
+export const FILES = ['effects', 'title', 'home', 'lost', ...LAYERS]
 const LOOP = { before: 0.3, after: 0.7 } // A loop has some of its end before it and some of its beginning after it.
 const MUSIC = 24_000, EFFECT = 32_000
 // What a whole piece is turned by, so that the music lies near -20 LUFS with everybody playing, and where its peaks end.
