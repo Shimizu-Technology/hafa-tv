@@ -202,7 +202,7 @@ export async function playShow({ out = null, count = 1, height = 1080, pace = 's
   try {
     const house = await startTvServer({
       tv: lan.address, moduleDirs: [MODULES_DIR], config: { stage: String(height) }, report: line => { lines.push([since(), line]); log(`${since()} ${line}`) },
-      options: { address: () => ({ address: lan.address, netmask: lan.netmask }), allowedPeer: peer => peer === lan.address, showOptions: { launch, onProcess: pid => claim(pid, 'Lantern Run stage Chrome') } },
+      options: { showsHidden: true, address: () => ({ address: lan.address, netmask: lan.netmask }), allowedPeer: peer => peer === lan.address, showOptions: { launch, onProcess: pid => claim(pid, 'Lantern Run stage Chrome') } },
     })
     after.push(() => house.close())
     const { hub, origin, screenOrigin } = house.games

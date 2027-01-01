@@ -34,7 +34,7 @@ import {
   createPartyServer,
   loadPartyAssets,
 } from './party.mjs'
-import { MODULES_DIR, SAMPLES_DIR, loadModules } from './modules.mjs'
+import { MODULES_DIR, SAMPLES_DIR, loadModules, onShelf } from './modules.mjs'
 import { QR_MAX_HOST_LENGTH, encodeQR, roomLink } from './qr.mjs'
 import { createGames } from './registry.mjs'
 import { NOBODY_MS, createRoom } from './room.mjs'
@@ -141,6 +141,7 @@ export async function startGames(config, {
   packsDir,
   // The sample games are only for trying out a TV, with HAFA_GAMES_SAMPLES=1.
   moduleDirs = config?.samples ? [MODULES_DIR, SAMPLES_DIR] : [MODULES_DIR],
+  showsHidden = false, // For tests and trying out: also the games with `"shelf": false`.
   publicDir = DEFAULT_PUBLIC_DIR,
   screenDir = DEFAULT_SCREEN_DIR,
   guestAssets,
@@ -221,7 +222,8 @@ export async function startGames(config, {
     report(`gamesRejectedPacks:${content.rejectedPacks.length}`)
   }
 
-  const { modules, rejected: rejectedModules } = await loadModules(moduleDirs)
+  const { modules: allModules, rejected: rejectedModules } = await loadModules(moduleDirs)
+  const modules = showsHidden ? allModules : onShelf(allModules) // Nothing below knows of the others, so there's no door to them.
   for (const { id, code, reason } of rejectedModules) report(`gamesRejectedModule:${id}:${code}:${JSON.stringify(reason)}`)
 
   const tvScreenModule = isTv ? await import('./screen.mjs') : null

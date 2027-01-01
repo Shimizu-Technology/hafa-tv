@@ -231,7 +231,7 @@ test('when the server is killed, its Chrome ends too, and the next start takes t
 })
 test('opened on a phone, the real painter draws its first picture, and is gone with the game', { skip: !hasChrome, timeout: 50_000 }, async t => {
   const lines = [], pids = []
-  const house = await startTvServer({ moduleDirs: [MODULES_DIR], config: { stage: '720' }, report: line => lines.push(line), options: { showOptions: { onProcess: pid => pids.push(pid) } } })
+  const house = await startTvServer({ moduleDirs: [MODULES_DIR], config: { stage: '720' }, report: line => lines.push(line), options: { showsHidden: true, showOptions: { onProcess: pid => pids.push(pid) } } })
   t.after(() => house.close())
   await house.sign('focus')
   house.matched()

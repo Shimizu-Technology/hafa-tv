@@ -10,7 +10,7 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { loadContent } from '../../content.mjs'
-import { MODULES_DIR, loadModules } from '../../modules.mjs'
+import { MODULES_DIR, loadModules, onShelf } from '../../modules.mjs'
 import { siteFiles, siteHeaders } from '../site.mjs'
 
 const FAR_DIR = fileURLToPath(new URL('..', import.meta.url))
@@ -43,7 +43,7 @@ export function headersFile() {
 export async function build(out) {
   mkdirSync(out) // A new one, so that nothing old is in it.
   const { modules } = await loadModules([MODULES_DIR])
-  for (const [path, { bytes }] of siteFiles({ art: loadContent().art, modules })) {
+  for (const [path, { bytes }] of siteFiles({ art: loadContent().art, modules: onShelf(modules) })) {
     const file = join(out, 'site', path === '/' ? 'index.html' : path)
     mkdirSync(dirname(file), { recursive: true })
     writeFileSync(file, bytes)

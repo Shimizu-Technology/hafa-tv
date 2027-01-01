@@ -5,6 +5,7 @@
 //                                                     `stage` is only there for a game with a painter: show.mjs
 //     rejected: [{ id, code, reason }]   a bad game is left out and the others start
 // - loadModule(dir, id) -> one module, or throws with the reason
+// - onShelf(modules) -> only those somebody may see and choose: without the ones that say `"shelf": false`
 //
 // A game with "body" in its game.json is played in front of a camera and gets the shared parts of games/body/ too, and one
 // with "look": "storybook" gets those of games/storybook/ on the TV.
@@ -86,11 +87,15 @@ const isText = (value, letters) => typeof value === 'string' && value.trim() ===
 const hasKeys = (value, keys) => isObject(value) && Object.keys(value).sort().join() === [...keys].sort().join()
 const ending = file => file.slice(file.lastIndexOf('.') + 1)
 
+// A game that isn't ready for the family yet. A server gives these to its rooms, pages and lists, and the rest to nobody.
+export const onShelf = modules => modules.filter(({ manifest }) => manifest.shelf !== false)
+
 export function validateManifest(manifest, folder) {
   const check = (ok, message) => must(ok, 'bad-manifest', message)
-  const { points = true, howTo, thumb, doing, body, camera, plays, alone = false, look, stage, ...rest } = isObject(manifest) ? manifest : {}
-  check(hasKeys(rest, MANIFEST_KEYS), `game.json must have exactly: ${MANIFEST_KEYS.join(', ')}. It may have howTo, doing, points if it has none, thumb, body, camera, plays, alone, look and stage`)
+  const { points = true, howTo, thumb, doing, body, camera, plays, alone = false, look, stage, shelf = true, ...rest } = isObject(manifest) ? manifest : {}
+  check(hasKeys(rest, MANIFEST_KEYS), `game.json must have exactly: ${MANIFEST_KEYS.join(', ')}. It may have howTo, doing, points if it has none, thumb, body, camera, plays, alone, look, stage and shelf`)
   check(typeof points === 'boolean', 'points must be true or false')
+  check(typeof shelf === 'boolean', 'shelf must be true or false')
   const { id, title, goal, group, order, players, icon, options, needs, kind } = manifest
   must(!RESERVED_IDS.includes(id), 'reserved-id', `"${id}" is taken`)
   check(typeof id === 'string' && ID_RE.test(id) && id === folder, 'id must be the folder name, in small letters')
