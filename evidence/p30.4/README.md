@@ -23,3 +23,5 @@ Both pages wrote down what they were about to draw, and it was compared at the s
 **Not proven here:** anything on the Mac mini or on the TV, with the video encoder beside it, or with real people. The picture doesn't go to the TV yet.
 
 To make it again: `node games/test-show.mjs --out folder --film`, then `--cut`, and `--two` for two.
+
+The films (`.mp4`) named here are too big for main. They are in the same folder at commit `085e2c9`, on the branch `feature/p30.4c-demo-films`.

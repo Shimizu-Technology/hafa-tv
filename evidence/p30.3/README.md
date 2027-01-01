@@ -104,3 +104,5 @@ What each new effect costs, measured by leaving it out:
 - All 39 shaders are built before the run, and none on the way.
 
 **Not measured:** the M4 mini, the TV, and how all of this reads from the sofa.
+
+The films (`.mp4`) named here are too big for main. They are in the same folder at commit `085e2c9`, on the branch `feature/p30.4c-demo-films`.
