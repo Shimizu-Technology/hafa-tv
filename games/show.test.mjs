@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { spawn } from 'node:child_process'
 import { accessSync, existsSync, mkdtempSync, mkdirSync, readdirSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { networkInterfaces, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { call, startTvServer, until } from './live/tv-server.mjs'
@@ -12,6 +12,7 @@ import { MODULES_DIR, loadModules } from './modules.mjs'
 import { configFromEnv, startGames } from './server.mjs'
 import { createShow, showLine, tvSaid } from './show.mjs'
 import { CHROME, launchStageChrome, sweepStageProfiles } from './stage-chrome.mjs'
+import { playShow } from './test-show.mjs'
 
 const { modules } = await loadModules([MODULES_DIR])
 const tvView = (stageNumber, step) => ({ code: 'ABCD', players: [{ name: 'Made Up' }], stageNumber, panel: { step } })
@@ -258,3 +259,21 @@ test('opened on a phone, the real painter draws its first picture, and is gone w
   assert.throws(() => process.kill(pids[0], 0), { code: 'ESRCH' })
   assert.equal(lines.some(line => line.endsWith('profile-cleanup')), false)
 })
+
+// The real server, its signed TV page with the video, a pretend camera, and the stage killed in the middle of a run.
+const isHome = hasChrome && Object.values(networkInterfaces()).flat().some(one => one.family === 'IPv4' && !one.internal)
+for (const [count, journey] of [[1, true], [2, false]]) {
+  test(journey ? 'a lost run, its result and the next run are one video, and when its Chrome dies the canvas goes on' : 'two people in the video when its Chrome dies: nobody is hit for it', { skip: !isHome, timeout: 110_000 }, async t => {
+    const seen = await playShow({ count, journey, height: 720, kill: 5, seconds: 8, log: () => {} })
+    t.diagnostic(JSON.stringify({ ...seen, said: undefined }))
+    assert.deepEqual(seen.wrong, [])
+    assert.deepEqual(seen.took, ['video', 'canvas'])
+    assert.ok(seen.startedAt[0] < 60, 'it took over in the count-in') // Of 90 steps.
+    assert.ok(seen.canvasAfterMs < 3_000, seen.canvasAfterMs)
+    const blindMs = seen.canvasAfterMs - seen.lastPictureAfterMs + 800
+    assert.ok(seen.hitsAfterMs.every(ms => ms < 0 || ms > blindMs), JSON.stringify(seen.hitsAfterMs))
+    assert.equal(seen.step, 'play')
+    assert.ok(seen.drawnAfter > 30)
+    assert.ok(seen.said.some(line => /^gamesShow:lantern:tv:(still|gone):delay=\d+:most=\d+$/.test(line)), seen.said.join('\n'))
+  })
+}

@@ -9,7 +9,7 @@
 //   node games/test-show.mjs --out folder --cut         puts them side by side, the stage and the TV's own canvas at the same moment
 //   node games/test-show.mjs --out folder --watch       also keeps what the TV's whole page shows, and --cut makes tv-page.mp4 of it
 //   node games/test-show.mjs --out folder --kill 20     the Mac's Chrome is killed 20 s into the run
-//   ... --for 15 (seconds of the run, and not all of it)   --height 720   --profile clumsy   --pace easy
+//   ... --journey (the first run is lost, and then there's another)   --for 15 (seconds of the run, and not all of it)   --height 720   --profile clumsy   --pace easy
 //
 // Both pages use the game's own world.js, so what each of them was about to draw is written down there, with the time.
 
@@ -170,9 +170,10 @@ async function even(path, times, [wide, high], from, to, out, format = 'h264') {
   await done
 }
 
-async function main() {
-  const out = resolve(value('out', '.')), count = has('two') ? 2 : 1, height = Number(value('height', 1080)), pace = value('pace', 'standard'), isFilm = has('film')
-  mkdirSync(out, { recursive: true })
+// One evening. `journey`: the first run is lost by standing still, arms up, and the second one is played, and `kill` counts there.
+// Gives what was seen and measured, or throws.
+export async function playShow({ out = null, count = 1, height = 1080, pace = 'standard', profile = 'good', isFilm = false, isWatched = false, journey = false, seconds = 999, kill = null, log = console.log }) {
+  if (out) mkdirSync(out, { recursive: true })
   // Two browsers find each other only over a real address of this computer, not over 127.0.0.1.
   const lan = Object.values(networkInterfaces()).flat().find(one => one.family === 'IPv4' && !one.internal)
   if (!lan) throw new Error('This computer has no address in a network')
@@ -200,7 +201,7 @@ async function main() {
   }
   try {
     const house = await startTvServer({
-      tv: lan.address, moduleDirs: [MODULES_DIR], config: { stage: String(height) }, report: line => { lines.push([since(), line]); console.log(`${since()} ${line}`) },
+      tv: lan.address, moduleDirs: [MODULES_DIR], config: { stage: String(height) }, report: line => { lines.push([since(), line]); log(`${since()} ${line}`) },
       options: { address: () => ({ address: lan.address, netmask: lan.netmask }), allowedPeer: peer => peer === lan.address, showOptions: { launch, onProcess: pid => claim(pid, 'Lantern Run stage Chrome') } },
     })
     after.push(() => house.close())
@@ -230,17 +231,24 @@ async function main() {
     every(2_000, () => void post('/api/here', { connection }).catch(() => {}))
 
     // The made-up people go by what the TV shows, and the camera tells of them 150 ms later.
-    let newest = null, n = 0, behind = 0
+    let newest = null, n = 0, behind = 0, runs = 0
+    const pips = [] // Of the run that's on, each time they change: [wall clock, everybody's].
     every(200, () => void tv.run('behind').then(ms => { behind = ms ?? 60 }, () => {}))
-    hub.letFarIn(new Proxy({ watching: () => true, picture: (_, json) => { newest = JSON.parse(json) } }, { get: (all, name) => all[name] ?? (() => undefined) }))
-    const people = Array.from({ length: count }, (_, i) => ({ play: pilot(PROFILES[i ? 'good' : value('profile', 'good')], 23 + i, 'plan'), sees: createIntent(), jumps: false }))
+    hub.letFarIn(new Proxy({ watching: () => true, picture(_, json) {
+      newest = JSON.parse(json)
+      if (newest.f[0] !== 2) return
+      const now = newest.f[4][2].map(one => one[0])
+      if (String(now) !== String(pips.at(-1)?.[1])) pips.push([Date.now(), now])
+    } }, { get: (all, name) => all[name] ?? (() => undefined) }))
+    const people = Array.from({ length: count }, (_, i) => ({ play: pilot(PROFILES[i ? 'good' : profile], 23 + i, 'plan'), sees: createIntent(), jumps: false }))
     const camera = newCamera({ count, age: 150 })
     every(33, () => {
       const state = game()
       if (!state?.on || !['meet', 'play', 'rest'].includes(state.step)) return
       const numbers = newest?.r === room().stageNumber && newest.f[0] === 2 ? newest.f : null, clock = (numbers?.[1][0] ?? 0) * 1000 / 30
       const poses = people.map((one, i) => {
-        if (state.step !== 'play') return PEOPLE.stand()
+        if (state.step === 'rest') return newest?.t > 45 ? PEOPLE.up() : PEOPLE.stand() // Arms down first, or it's no sign.
+        if (state.step !== 'play' || journey && runs < 2) return PEOPLE.stand()
         const runner = numbers?.[4][2][i]
         const pose = one.play((runner?.[9] ?? []).map(([id, at, a, b, c, reward, spark]) => ({ id, at, lanes: [a, b, c], reward, spark, tier: pace })), clock - 150 - behind, runner?.[11])
         return clock > 36_300 && clock < 36_900 ? { ...pose, left: 1, right: 1 } : pose
@@ -258,7 +266,7 @@ async function main() {
     opened = since()
     const started = await command({ type: 'start-game', game: 'lantern' })
     if (started.status !== 200) throw new Error(`It didn't start: ${started.bytes}`)
-    const reel = has('watch') ? await watchPage(browser, tv, join(out, 'tv-page')) : null
+    const reel = isWatched ? await watchPage(browser, tv, join(out, 'tv-page')) : null
     await until(() => stage, 'the stage')
     await until(() => lines.some(([, line]) => /gamesShow:lantern:(ready|painter|chrome)/.test(line)), 'the first picture of the stage', 60_000)
     if (isFilm) {
@@ -270,11 +278,20 @@ async function main() {
     const marks = { ready: lines.find(([, line]) => line.includes(':ready:'))[0] - opened }
     await until(() => game()?.step === 'meet', 'the hello'); marks.hello = since() - opened
     await until(() => game()?.step === 'play', 'the run', 30_000); marks.play = since() - opened
-    console.log(JSON.stringify(marks))
-    const enough = since() + Number(value('for', 999)) * 1000
+    runs = 1
+    let lost = null
+    if (journey) {
+      await until(() => game()?.step === 'rest', 'the run that is lost', 60_000); marks.lost = since() - opened
+      lost = { score: game().results.at(-1).score }
+      await until(() => game()?.step === 'play', 'the next run', 30_000); marks.again = since() - opened
+      runs = 2
+    }
+    pips.length = 0
+    log(JSON.stringify(marks))
+    const enough = since() + seconds * 1000
     let killed = null
     while (game()?.step === 'play' && since() < enough) {
-      if (has('kill') && killed === null && since() - opened - marks.play > Number(value('kill')) * 1000) { chrome.kill('SIGKILL'); killed = Date.now() }
+      if (kill !== null && killed === null && since() - opened - (marks.again ?? marks.play) > kill * 1000) { chrome.kill('SIGKILL'); killed = Date.now() }
       await pause(50)
     }
     load.push(loadavg()[0])
@@ -290,10 +307,16 @@ async function main() {
     const glass = await tv.run('glass')
     if (killed !== null) {
       const shown = glass.filter(one => one[0] < killed + 1000 && one.length === 4).at(-1)
-      console.log(JSON.stringify({ killed: true, canvasAfterMs: Math.round((glass.find(one => one[1] === 'canvas' && one[0] > killed)?.[0] ?? NaN) - killed),
-        lastPictureAfterMs: Math.round(shown[0] - killed), score: score?.score, wrong: await tv.run('wrong'), said: lines.map(([, line]) => line).filter(line => line.startsWith('gamesShow')) }, null, 2))
+      const back = glass.find(one => one[1] === 'canvas' && one[0] > killed)?.[0] ?? Infinity
+      const seen = { people: count, height, load: load.map(Math.round), marks, lost, canvasAfterMs: Math.round(back - killed), lastPictureAfterMs: Math.round(shown[0] - killed),
+        // When somebody lost a pip, counted from the last picture of the video.
+        hitsAfterMs: pips.slice(1).filter(([, now], i) => now.some((n, who) => n < pips[i][1][who])).map(([at]) => Math.round(at - shown[0])),
+        took: glass.filter(one => one.length === 2).map(([, what]) => what), startedAt: glass.filter((one, i) => one.length === 4 && glass[i - 1]?.[1] === 'video').map(one => one[2]),
+        drawnAfter: (await tv.run('drawn')).filter(one => one[0] > back).length, step: game()?.step, score: score?.score, wrong: await tv.run('wrong'),
+        said: lines.map(([, line]) => line).filter(line => line.startsWith('gamesShow')) }
       await command({ type: 'end-games' })
-      return
+      if (out) writeFileSync(join(out, `kill-${count}-${height}.json`), JSON.stringify(seen, null, 2))
+      return seen
     }
     const [seenTv, seenStage] = [await tv.run('drawn'), await stage('drawn')]
     const report = { people: count, height, pace, load: load.map(Math.round), marks, score: score?.score, same: compare(seenTv, seenStage),
@@ -309,7 +332,6 @@ async function main() {
     const came = parts.sort((a, b) => b.length - a.length)[0].slice(90)
     const beat = came.map(([, left, tick]) => left - tick * 1000 / 30), late = beat.map((ms, i) => ms - Math.min(...beat.slice(Math.max(0, i - 90), i + 1)))
     report.frames = { count: came.length, leftLateMs: [0.5, 0.95, 0.99, 1].map(part => Math.round(share(late, part))), onTheWayMs: [0.5, 0.95, 1].map(part => share(came.map(([at, left]) => at - left), part)) }
-    console.log(JSON.stringify(report))
     // From the server to the TV's glass, and the part of it from the finished picture on.
     const left = new Map((await stage('came')).map(([, at, step]) => [step, at])), sinceServer = ([at, , step]) => at - left.get(Math.floor(step)) - (step % 1) * 1000 / 30
     const given = new Map((await stage('given')).map(([at, round, step]) => [`${round} ${Math.round(step * 100)}`, at]))
@@ -325,8 +347,8 @@ async function main() {
     await until(() => lines.slice(ends).some(([, line]) => /gamesShow:lantern:end/.test(line)), 'the end of the stage', 15_000)
     report.goneMs = Math.round(performance.now() - ending)
     report.said = lines.map(([, line]) => line).filter(line => line.startsWith('gamesShow'))
-    writeFileSync(join(out, `${count === 2 ? 'two' : 'one'}-${height}${isFilm ? '-film' : ''}.json`), JSON.stringify(report, null, 2))
-    console.log(JSON.stringify(report, null, 2))
+    if (out) writeFileSync(join(out, `${count === 2 ? 'two' : 'one'}-${height}${isFilm ? '-film' : ''}.json`), JSON.stringify(report, null, 2))
+    return report
   } finally {
     for (const run of after.reverse()) await run()
   }
@@ -372,10 +394,12 @@ async function cut(out) {
 // `node --test` runs this file too, because of its name: without a folder it only says how to use it.
 if (process.argv[1] && resolve(process.argv[1]) === import.meta.filename) {
   if (!has('out')) {
-    console.log('node games/test-show.mjs --out folder [--two] [--film | --cut] [--watch] [--kill 20] [--for 15] [--height 720] [--profile good] [--pace standard]')
+    console.log('node games/test-show.mjs --out folder [--two] [--film | --cut] [--watch] [--journey] [--kill 20] [--for 15] [--height 720] [--profile good] [--pace standard]')
   } else if (has('cut')) await cut(resolve(value('out')))
   else {
-    await main()
+    const seen = await playShow({ out: resolve(value('out')), count: has('two') ? 2 : 1, height: Number(value('height', 1080)), pace: value('pace', 'standard'), profile: value('profile', 'good'),
+      isFilm: has('film'), isWatched: has('watch'), journey: has('journey'), seconds: Number(value('for', 999)), kill: has('kill') ? Number(value('kill')) : null })
+    console.log(JSON.stringify(seen, null, 2))
     process.exit() // The made-up house keeps a few lines open.
   }
 }
