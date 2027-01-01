@@ -18,7 +18,8 @@
 
     var pc, dc, sampleTimer, stopTimer, frameId, offerTimer, decoderTimer
     var closed = false, frameAt = null, lastNumber = -1, phaseStart = performance.now()
-    var context, statsBefore
+    var context, decodeBefore, jitterBefore
+    var pictures = 0, stride = 1, expensive = 0, conserve = false, lastRead = 0
     function stop() {
       if (closed) return
       closed = true
@@ -34,22 +35,50 @@
       video.parentNode.removeChild(video)
       card.parentNode.removeChild(card)
     }
-    function finish() {
+    function finish(reason) {
       if (closed) return
       stop()
-      photos()
+      if (endpoint) return photos()
+      // Keep the signed route alive long enough to log why the receiver left.
+      var sent = false
+      function leave() {
+        if (sent) return
+        sent = true
+        clearTimeout(timer)
+        photos()
+      }
+      var timer = setTimeout(leave, 250)
+      wire.json(path + '/leave', { reason: reason }).then(leave, leave)
     }
     function film(now, meta) {
       if (closed) return
       if (video.readyState >= 2 && video.videoWidth > 0) {
-        var number = wire.readBand(context, video)
-        if (number > lastNumber) {
+        pictures++
+        var number = -1, read = null, fresh = false
+        if (!meta || pictures - lastRead >= stride) {
+          var before = performance.now()
+          var band = wire.readBand(context, video)
+          read = performance.now() - before
+          lastRead = pictures
+          if (read > 5) expensive++
+          else expensive = 0
+          if (expensive >= 3) { stride = 4; conserve = true }
+          if (band >= 0) {
+            var id = band & 32767
+            if (id > lastNumber && id - lastNumber <= 600) {
+              number = id
+              lastNumber = id
+              stride = ((band & 32768) || conserve) ? 4 : 1
+              fresh = true
+            }
+          }
+        }
+        if (meta || fresh) {
           var shown = meta && typeof meta.presentationTime === 'number' ? meta.presentationTime : now
           frameAt = now
           card.hidden = true
-          lastNumber = number
           wire.send(dc, ['frame', number, shown, meta && meta.receiveTime || 0, meta && meta.processingDuration || 0,
-            video.videoWidth, video.videoHeight])
+            video.videoWidth, video.videoHeight, meta && meta.presentedFrames || 0, read])
         }
       }
       askFrame()
@@ -60,19 +89,24 @@
     function decoder() {
       pc.getStats().then(function (rows) {
         if (closed) return
+        var inbound, track
         rows.forEach(function (row) {
-          if (row.type !== 'inbound-rtp' || (row.kind || row.mediaType) !== 'video') return
-          var before = statsBefore
-          statsBefore = row
-          if (!before) return
-          function ms(total, count) {
-            var n = row[count] - before[count], d = row[total] - before[total]
-            return n > 0 && d >= 0 ? 1000 * d / n : -1
-          }
-          var quality = video.getVideoPlaybackQuality && video.getVideoPlaybackQuality()
-          wire.send(dc, ['decode', ms('jitterBufferDelay', 'jitterBufferEmittedCount'),
-            ms('totalDecodeTime', 'framesDecoded'), quality ? quality.droppedVideoFrames : -1, wire.hardware(row, 'decoder')])
+          if ((row.kind || row.mediaType) !== 'video') return
+          if (row.type === 'inbound-rtp') inbound = row
+          if (row.type === 'track' && row.remoteSource !== false) track = row
         })
+        var jitter = wire.jitterSource(inbound, track)
+        function ms(row, before, total, count) {
+          if (!row || !before || row.id !== before.id) return -1
+          var n = row[count] - before[count], d = row[total] - before[total]
+          return n > 0 && d >= 0 ? 1000 * d / n : -1
+        }
+        var quality = video.getVideoPlaybackQuality && video.getVideoPlaybackQuality()
+        wire.send(dc, ['decode', ms(jitter, jitterBefore, 'jitterBufferDelay', 'jitterBufferEmittedCount'),
+          ms(inbound, decodeBefore, 'totalDecodeTime', 'framesDecoded'), quality ? quality.droppedVideoFrames : -1,
+          inbound ? wire.hardware(inbound, 'decoder') : 'unknown'])
+        decodeBefore = inbound
+        jitterBefore = jitter
       }).catch(function () {})
     }
     function answer(offer) {
@@ -82,7 +116,7 @@
           try { event.receiver.playoutDelayHint = 0 } catch (_) {}
         }
         video.srcObject = new MediaStream([event.track])
-        Promise.resolve(video.play()).catch(finish)
+        Promise.resolve(video.play()).catch(function () { finish('no-picture') })
       }
       pc.ondatachannel = function (event) {
         dc = event.channel
@@ -92,7 +126,11 @@
           try { data = JSON.parse(message.data) } catch (_) { return }
           if (!Array.isArray(data)) return
           if (data[0] === 'clock' && typeof data[1] === 'number') wire.send(dc, ['clock', data[1], performance.now()])
-          if (data[0] === 'done') finish()
+          if (data[0] === 'done') {
+            if (data[1] === 'ok') finish('done')
+            else if (data[1] === 'timeout') finish('late')
+            else finish(frameAt === null ? 'no-picture' : 'stall')
+          }
         }
         dc.onopen = function () {
           wire.send(dc, ['tv', navigator.hardwareConcurrency || 0, !!video.requestVideoFrameCallback])
@@ -117,14 +155,15 @@
     function poll() {
       wire.json(path + '/offer').then(function (reply) {
         if (closed) return
-        if (reply.error) return finish()
+        if (reply.error) return finish('no-picture')
         if (reply.sdp) return answer(reply.sdp)
         offerTimer = setTimeout(poll, 180)
-      }).catch(finish)
+      }).catch(function () { finish('no-picture') })
     }
-    stopTimer = setTimeout(finish, Math.max(0, Math.min(57000, remaining - 3000)))
+    stopTimer = setTimeout(function () { finish('late') }, Math.max(0, Math.min(57000, remaining - 3000)))
     sampleTimer = setInterval(function () {
-      if ((frameAt === null ? performance.now() - phaseStart > 12000 : performance.now() - frameAt > 3500)) finish()
+      if (frameAt === null && performance.now() - phaseStart > 18000) finish('no-picture')
+      else if (frameAt !== null && performance.now() - frameAt > 3500) finish('stall')
     }, 250)
     try {
       var canvas = document.createElement('canvas')
@@ -134,8 +173,8 @@
       context.imageSmoothingEnabled = false
       askFrame()
       poll()
-    } catch (_) { setTimeout(finish, 0) }
-    return { stop: stop, back: finish }
+    } catch (_) { setTimeout(function () { finish('no-picture') }, 0) }
+    return { stop: stop, back: function () { finish('back') } }
   }
 
   root.HafaTvStage = { start: start }

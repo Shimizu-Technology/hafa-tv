@@ -68,7 +68,7 @@ export function buildScreenSignals(games) {
 
 const STREAM_PATH_RE = /^\/stream\/([0-9a-f]{32})$/
 const CHECK_PATH_RE = /^\/tv-check\/([0-9a-f]{32})\/(line|ping|bulk|clip)$/
-const STAGE_PATH_RE = /^\/tv-stage\/([0-9a-f]{32})\/(offer|answer)$/
+const STAGE_PATH_RE = /^\/tv-stage\/([0-9a-f]{32})\/(offer|answer|leave)$/
 const WENT_PATH_RE = /^\/went\/([0-9a-f]{32})$/
 const FINISH_REASONS = new Set(['tv-end-game', 'idle-timeout'])
 const MAX_TIMER_DELAY_MS = 2_147_483_647
@@ -114,12 +114,17 @@ export function loadTvScreenAssets({ screenDir, art, modules = [] }) {
       'check', 'graphics', 'video',
     ].map(name => `  <script src="/screen/check/${name}.js" defer></script>\n`).join('') + '  <script src="/screen/tv.js"')
   assets.tvCheck.set('/', { type: assets.get('/').type, bytes: Buffer.from(checkHtml) })
-  assets.stage = loadStageAssets()
-  const stageHtml = assets.get('/').bytes.toString('utf8')
-    .replace('</head>', '  <link rel="stylesheet" href="/screen/stage-receiver.css">\n</head>')
-    .replace('  <script src="/screen/tv.js"', '  <script src="/screen/stage-wire.js" defer></script>\n' +
-      '  <script src="/screen/stage-receiver.js" defer></script>\n  <script src="/screen/tv.js"')
-  assets.stage.receiver.set('/', { type: assets.get('/').type, bytes: Buffer.from(stageHtml) })
+  // The stage is opt-in. A damaged stage bundle must not block ordinary Games.
+  try {
+    assets.stage = loadStageAssets()
+    const stageHtml = assets.get('/').bytes.toString('utf8')
+      .replace('</head>', '  <link rel="stylesheet" href="/screen/stage-receiver.css">\n</head>')
+      .replace('  <script src="/screen/tv.js"', '  <script src="/screen/stage-wire.js" defer></script>\n' +
+        '  <script src="/screen/stage-receiver.js" defer></script>\n  <script src="/screen/tv.js"')
+    assets.stage.receiver.set('/', { type: assets.get('/').type, bytes: Buffer.from(stageHtml) })
+  } catch {
+    assets.stage = null
+  }
   return addModuleFiles(assets, modules, 'tv')
 }
 
@@ -215,6 +220,13 @@ export function createTvScreenController({
     onDropSockets(() => true)
   }
 
+  function stageLeft(mine, reason) {
+    if (mine.stageReason) return false
+    mine.stageReason = reason
+    report(`gamesStage:tv:${reason}`)
+    return true
+  }
+
   function sync() {
     if (destroyed || !attempt) return
     const t = now()
@@ -224,12 +236,14 @@ export function createTvScreenController({
       return
     }
     if (attempt.check && !attempt.finishing && t >= attempt.check.until) {
-      attempt.check.log(['end', 'timeout', TV_CHECK_MS])
+      if (attempt.stageMode) stageLeft(attempt, 'late')
+      else attempt.check.log(['end', 'timeout', TV_CHECK_MS])
       finish('check-timeout')
     }
     if (attempt.trial && !attempt.trial.live()) {
       if (attempt.check && attempt.matched && !attempt.finishing) {
-        attempt.check.log(['end', 'timeout', Math.floor(t - attempt.openedAt)])
+        if (attempt.stageMode) stageLeft(attempt, 'stall')
+        else attempt.check.log(['end', 'timeout', Math.floor(t - attempt.openedAt)])
         finish('check-silent')
       }
       report('tvSessionExpired')
@@ -395,14 +409,19 @@ export function createTvScreenController({
           if (req.method !== 'GET' || !hasNoBody(req)) return deny(req, res)
           mine.stage ??= startTvStage({
             ...stageOptions, tv: mine.tv, assets: assets.stage, tvAssets: assets,
+            windowMs: TV_CHECK_MS,
             remaining: () => Math.max(0, Math.floor(mine.check.until - now())), report,
           })
           data = mine.stage.offer()
         } else {
-          if (req.method !== 'POST' || req.headers.origin !== origin.origin || !mine.stage) return deny(req, res)
+          const leave = match[2] === 'leave'
+          if (req.method !== 'POST' || req.headers.origin !== origin.origin || (!leave && !mine.stage)) return deny(req, res)
           if (expect) res.writeContinue?.()
-          const answer = await readJsonBody(req, { maxBytes: STAGE_SIGNAL_BYTES, timeoutMs: bodyTimeout }).catch(() => null)
-          if (!proof(match[1]) || !mine.stage?.answer(answer)) return deny(req, res)
+          const body = await readJsonBody(req, { maxBytes: leave ? 80 : STAGE_SIGNAL_BYTES, timeoutMs: bodyTimeout }).catch(() => null)
+          if (!proof(match[1])) return deny(req, res)
+          if (leave) {
+            if (!['back', 'stall', 'no-picture', 'late', 'done'].includes(body?.reason) || !stageLeft(mine, body.reason)) return deny(req, res)
+          } else if (!mine.stage?.answer(body)) return deny(req, res)
         }
         res.writeHead(200, { 'Content-Type': 'application/json' })
         res.end(JSON.stringify(data))

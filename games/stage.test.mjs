@@ -4,6 +4,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { networkInterfaces, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
+import { runInNewContext } from 'node:vm'
 import { HOST, startTvServer, until, call } from './live/tv-server.mjs'
 import { loadTvScreenAssets } from './screen.mjs'
 import { DEFAULT_SCREEN_DIR } from './server.mjs'
@@ -12,6 +13,9 @@ import { openBrowser } from './test-browser.mjs'
 
 const CHROME = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
 const SESSION = process.env.HAFA_STAGE_LIFECYCLE
+const wireScope = { window: {} }
+runInNewContext(readFileSync(new URL('./stage/common.js', import.meta.url), 'utf8'), wireScope)
+const wire = wireScope.window.HafaStageWire
 
 function track(pid, action, name) {
   if (!SESSION) return
@@ -42,10 +46,45 @@ test('stage signalling strips candidates from the offer and restricts the answer
   assert.equal(stageResult({ error: 'an address in a log', rows: [] }), null)
 })
 
+test('stage timings count a leading freeze and a tail freeze against the sent window', () => {
+  const interval = 1000 / 60
+  const phase = {
+    firstSent: 100, lastSent: 100 + 152 * interval,
+    firstSeen: 100, lastSeen: 100 + 86 * interval,
+    shown: 87, presented: 87, gaps: Array(86).fill(interval), freezes: 0,
+  }
+  const tail = wire.phaseTiming(phase)
+  assert.equal(tail.fps10, 341)
+  assert.equal(tail.presentedFps10, 341)
+  assert.equal(tail.freezes, 1)
+  assert.deepEqual(Array.from(tail.gaps), [17, 17, 1100])
+  assert.equal(tail.worst[1], phase.lastSeen)
+  const head = wire.phaseTiming({ ...phase, firstSeen: phase.firstSeen + 1100, lastSeen: phase.lastSent })
+  assert.equal(head.freezes, 1)
+  assert.deepEqual(Array.from(head.gaps), [17, 17, 1100])
+  assert.equal(head.worst[1], phase.firstSent)
+  const empty = wire.phaseTiming({ ...phase, firstSeen: undefined, shown: 0, presented: 0, gaps: [] })
+  assert.equal(empty.fps10, 0)
+  assert.equal(empty.freezes, 1)
+  assert.deepEqual(Array.from(empty.gaps), [2550, 2550, 2550])
+})
+
+test('Chromium 87 video stats use the track jitter counters and detect software fallback', () => {
+  const track = { jitterBufferDelay: 0.1, jitterBufferEmittedCount: 8 }
+  assert.equal(wire.jitterSource({}, track), track)
+  const inbound = { jitterBufferDelay: 0.2, jitterBufferEmittedCount: 12 }
+  assert.equal(wire.jitterSource(inbound, track), inbound)
+  assert.equal(wire.hardware({ decoderImplementation: 'ExternalDecoder' }, 'decoder'), 'yes')
+  assert.equal(wire.hardware({
+    decoderImplementation: 'FFmpeg (fallback from: ExternalDecoder)', powerEfficientDecoder: true,
+  }, 'decoder'), 'no')
+})
+
 test('a stage marker selects a single check but a visitor or an unsigned TV cannot start Chrome', async t => {
   const stateDir = prepare(t)
   let processes = 0
-  const house = await startTvServer({ config: { stateDir }, options: {
+  const lines = []
+  const house = await startTvServer({ config: { stateDir }, report: line => lines.push(line), options: {
     stageOptions: { chrome: '/no-stage-browser', onProcess: () => { processes++ } },
   } })
   t.after(() => house.close())
@@ -65,6 +104,14 @@ test('a stage marker selects a single check but a visitor or an unsigned TV cann
   assert.equal((await call(screenOrigin, '/tv-stage/' + active.check + '/answer', {
     body: { sdp: 'v=0\r\n' }, headers: { Origin: 'https://example.test' },
   })).status, 404)
+  const leave = (reason, site = screenOrigin) => call(screenOrigin, '/tv-stage/' + active.check + '/leave', {
+    body: { reason }, headers: { Origin: site },
+  })
+  assert.equal((await leave('back', 'https://example.test')).status, 404)
+  assert.equal((await leave('invented')).status, 404)
+  assert.equal((await leave('back')).status, 200)
+  assert.equal((await leave('back')).status, 404)
+  assert.equal(lines.filter(line => line === 'gamesStage:tv:back').length, 1)
   assert.equal(processes, 0)
   assert.equal((await house.sign('End game')).data.closing, true)
   await until(() => house.said.some(msg => msg.type === 'finish'), 'return to photos')
@@ -73,7 +120,7 @@ test('a stage marker selects a single check but a visitor or an unsigned TV cann
   assert.doesNotMatch((await get('/')).bytes.toString(), /stage-receiver\.js/)
 })
 
-test('the signed TV receives the H.264 matrix from an owned stage process', { timeout: 75_000 }, async t => {
+test('the signed TV receives the H.264 matrix from an owned stage process', { timeout: 115_000 }, async t => {
   if (process.platform !== 'darwin' || !existsSync(CHROME)) return t.skip('requires Mac Chrome with Metal')
   const lan = Object.values(networkInterfaces()).flat().find(entry => entry?.family === 'IPv4' && !entry.internal)
   if (!lan) return t.skip('requires a local IPv4 interface for the two peers')
@@ -117,11 +164,48 @@ test('the signed TV receives the H.264 matrix from an owned stage process', { ti
     await until(() => lines.some(line => line.startsWith('gamesStage:end:')), 'the bounded result', 58_000)
     await until(() => house.said.some(msg => msg.type === 'finish'), 'return to photos', 5000)
     const rows = lines.filter(line => /^gamesStage:(pattern|lantern):/.test(line))
-    assert.equal(rows.length, lantern ? 12 : 6)
+    assert.equal(rows.length, lantern ? 11 : 6)
     for (const row of rows) assert.match(row, /:shown=[1-9]\d*:.+:e2e=\d+,\d+,\d+:/)
+    const sparse = rows.filter(row => row.includes(':stride=4:'))
+    assert.equal(sparse.length, 1)
+    const fields = /:shown=(\d+):fps10=\d+:presentedFps10=[1-9]\d*:.*:reads=(\d+):/.exec(sparse[0])
+    assert.ok(fields && Number(fields[2]) > 0 && Number(fields[2]) < Number(fields[1]) / 2, sparse[0])
+    assert.match(rows[0], /:minSize=\d+x\d+:.*:worstAt=\d+:.*:read=\d+,\d+,\d+$/)
     assert.match(lines.find(line => line.startsWith('gamesStage:end:')), /:ok:graphics=metal:codec=h264:.*:flashes=20:/)
     assert.equal(started, 1)
     await until(() => stopped === 1, 'stage process shut down')
+    for (const reason of ['back', 'stall']) {
+      const earlyLines = []
+      const early = await startTvServer({
+        tv: lan.address, config: { stateDir: prepare(t) }, report: line => earlyLines.push(line),
+        options: {
+          address: () => ({ address: lan.address, netmask: lan.netmask }),
+          allowedPeer: peer => peer === lan.address,
+          stageOptions: {
+            onProcess: pid => { started++; track(pid, 'claim', 'Mac stage Chrome') },
+            onExit: pid => { stopped++; track(pid, 'release') },
+          },
+        },
+      })
+      try {
+        const viewer = await browser.page({ width: 1280, height: 720, url: early.games.screenOrigin + '/' })
+        await until(() => early.said.some(msg => msg.type === 'shown'), 'the TV to sign in again')
+        early.matched()
+        await until(() => earlyLines.some(line => line.startsWith('gamesStage:pattern:')), 'first row posted during the run', 24_000)
+        assert.ok(!earlyLines.some(line => line.startsWith('gamesStage:end:')))
+        if (reason === 'back') await viewer.key('Escape')
+        else await viewer.run('document.querySelector(".tv-stage-video").pause()')
+        await until(() => early.said.some(msg => msg.type === 'finish'), reason + ' returns to photos', 7000)
+        await until(() => stopped === started, 'stage process shut down again')
+        assert.ok(earlyLines.includes('gamesStage:tv:' + reason))
+        assert.ok(earlyLines.includes('gamesStage:end:stopped'))
+        assert.ok(earlyLines.some(line => line.startsWith('gamesStage:pattern:')))
+      } finally {
+        t.diagnostic(earlyLines.filter(line => /^gamesStage:(?:tv|end):/.test(line)).join('\n'))
+        await early.close()
+      }
+    }
+    assert.equal(started, 3)
     const missing = await startTvServer({
       tv: lan.address, config: { stateDir: prepare(t) }, report: line => lines.push(line),
       options: {
@@ -137,6 +221,7 @@ test('the signed TV receives the H.264 matrix from an owned stage process', { ti
     await until(() => missing.said.some(msg => msg.type === 'finish'), 'missing Chrome returns to photos')
     await fallback.until('!document.querySelector(".tv-stage-video")', 'the stalled video to close')
     assert.ok(lines.includes('gamesStage:chrome-unavailable'))
+    assert.ok(lines.includes('gamesStage:tv:no-picture'))
   } finally {
     t.diagnostic(lines.join('\n'))
   }

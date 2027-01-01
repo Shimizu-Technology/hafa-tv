@@ -42,13 +42,49 @@
   }
 
   function hardware(row, field) {
+    var name = String(row[field.toLowerCase() + 'Implementation'] || '')
+    if (/OpenH264|libvpx|FFmpeg|software/i.test(name)) return 'no'
     var flag = row['powerEfficient' + field[0].toUpperCase() + field.slice(1)]
     if (typeof flag === 'boolean') return flag ? 'yes' : 'no'
-    var name = String(row[field.toLowerCase() + 'Implementation'] || '')
-    if (/VideoToolbox|MediaCodec|D3D11|VAAPI|V4L2/i.test(name)) return 'yes'
-    if (/OpenH264|libvpx|FFmpeg|software/i.test(name)) return 'no'
+    if (/ExternalDecoder|VideoToolbox|MediaCodec|D3D11|VAAPI|V4L2/i.test(name)) return 'yes'
     return 'unknown'
   }
 
-  root.HafaStageWire = { cells: CELLS, band: band, readBand: readBand, json: json, send: send, hardware: hardware }
+  function jitterSource(inbound, track) {
+    if (inbound && typeof inbound.jitterBufferDelay === 'number' &&
+        typeof inbound.jitterBufferEmittedCount === 'number') return inbound
+    return track
+  }
+
+  function bounds(values) {
+    if (!values.length) return null
+    values.sort(function (a, b) { return a - b })
+    var mid = Math.floor(values.length / 2)
+    var median = values.length % 2 ? values[mid] : (values[mid - 1] + values[mid]) / 2
+    function rounded(value) { return Math.max(0, Math.min(60000, Math.round(value))) }
+    return [rounded(median), rounded(values[Math.ceil(values.length * 0.95) - 1]), rounded(values[values.length - 1])]
+  }
+
+  function phaseTiming(phase) {
+    var span = phase.lastSent - phase.firstSent + 1000 / 60
+    var gaps = phase.gaps.slice(), freezes = phase.freezes, worst = phase.worst
+    var edges = phase.firstSeen === undefined ? [[span, phase.firstSent]] :
+      [[phase.firstSeen - phase.firstSent, phase.firstSent], [phase.lastSent - phase.lastSeen, phase.lastSeen]]
+    edges.forEach(function (edge) {
+      if (edge[0] <= 100) return
+      gaps.push(edge[0])
+      freezes++
+      if (!worst || edge[0] > worst[0]) worst = edge
+    })
+    return {
+      fps10: Math.round(10000 * phase.shown / span),
+      presentedFps10: phase.presented ? Math.round(10000 * phase.presented / span) : null,
+      freezes: freezes, gaps: bounds(gaps), worst: worst
+    }
+  }
+
+  root.HafaStageWire = {
+    cells: CELLS, band: band, readBand: readBand, json: json, send: send,
+    hardware: hardware, jitterSource: jitterSource, phaseTiming: phaseTiming, bounds: bounds
+  }
 }(window))

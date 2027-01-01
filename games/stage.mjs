@@ -15,7 +15,7 @@ export const STAGE_SIGNAL_BYTES = 24 * 1024
 export const STAGE_CSP = "default-src 'none'; script-src 'self'; connect-src 'self'; media-src blob:; style-src 'self'; base-uri 'none'; frame-ancestors 'none'"
 const TERMINAL = new Set(['ok', 'timeout', 'h264', 'bitrate', 'stage', 'no-picture'])
 const HARDWARE = new Set(['yes', 'no', 'unknown'])
-const METRICS = ['e2e', 'ack', 'gaps', 'arrival', 'kbps', 'encode', 'line', 'buffer', 'decode', 'frameDecode']
+const METRICS = ['e2e', 'ack', 'gaps', 'arrival', 'kbps', 'encode', 'line', 'buffer', 'decode', 'frameDecode', 'read']
 
 const own = file => readFileSync(new URL('./stage/' + file, import.meta.url))
 export function loadStageAssets() {
@@ -34,25 +34,31 @@ export function loadStageAssets() {
 
 const uint = (n, max) => Number.isInteger(n) && n >= 0 && n <= max
 
+const measurement = n => n === null || uint(n, 60000)
+const shown = n => n ?? 'unknown'
+
+export function stagePhase(row) {
+  if (!row || !['pattern', 'lantern'].includes(row.scene) || ![720, 1080].includes(row.height) ||
+      ![6, 10, 15].includes(row.rate) || ![1, 4].includes(row.stride) ||
+      !['sent', 'shown', 'fps10', 'freezes', 'dropped', 'width', 'decodedHeight', 'minWidth', 'minHeight', 'reads']
+        .every(key => uint(row[key], 16000)) ||
+      !['steady', 'worstAt', 'presentedFps10'].every(key => measurement(row[key])) ||
+      !METRICS.every(key => row[key] === null || (Array.isArray(row[key]) && row[key].length === 3 && row[key].every(n => uint(n, 60000))))) return null
+  return `gamesStage:${row.scene}:${row.height}:${row.rate}:stride=${row.stride}:sent=${row.sent}:shown=${row.shown}:fps10=${row.fps10}:presentedFps10=${shown(row.presentedFps10)}:` +
+    `size=${row.width}x${row.decodedHeight}:minSize=${row.minWidth}x${row.minHeight}:freezes=${row.freezes}:dropped=${row.dropped}:reads=${row.reads}:` +
+    `steady=${shown(row.steady)}:worstAt=${shown(row.worstAt)}:` +
+    METRICS.map(key => `${key}=${row[key]?.join(',') ?? 'unknown'}`).join(':')
+}
+
 export function stageResult(packet) {
-  if (!packet || !TERMINAL.has(packet.error) || !Array.isArray(packet.rows) || packet.rows.length > 12 ||
+  if (!packet || !TERMINAL.has(packet.error) ||
       !HARDWARE.has(packet.encoder) || !HARDWARE.has(packet.decoder) ||
       !['metal', 'other', 'unknown'].includes(packet.graphics) || !['h264', 'unknown'].includes(packet.codec) ||
       !['presented', 'sampled'].includes(packet.clock) || !['accelerated', 'software', 'unknown'].includes(packet.videoEncode) ||
-      !(packet.startup === null || uint(packet.startup, 60000)) || typeof packet.lantern !== 'boolean' ||
-      !uint(packet.flashes, 20) || !uint(packet.clicks, 20) || !uint(packet.stageCores, 4096) || !uint(packet.tvCores, 4096) ||
-      !(packet.clockRtt === null || uint(packet.clockRtt, 60000))) return null
-  const rows = []
-  for (const row of packet.rows) {
-    if (!row || !['pattern', 'lantern'].includes(row.scene) || ![720, 1080].includes(row.height) ||
-        ![6, 10, 15].includes(row.rate) ||
-        !['sent', 'shown', 'fps10', 'freezes', 'dropped', 'width', 'decodedHeight'].every(key => uint(row[key], 16000)) ||
-        !METRICS.every(key => row[key] === null || (Array.isArray(row[key]) && row[key].length === 3 && row[key].every(n => uint(n, 60000))))) return null
-    rows.push(`gamesStage:${row.scene}:${row.height}:${row.rate}:sent=${row.sent}:shown=${row.shown}:fps10=${row.fps10}:size=${row.width}x${row.decodedHeight}:freezes=${row.freezes}:dropped=${row.dropped}:` +
-      METRICS.map(key => `${key}=${row[key]?.join(',') ?? 'unknown'}`).join(':'))
-  }
-  rows.push(`gamesStage:end:${packet.error}:graphics=${packet.graphics}:codec=${packet.codec}:videoEncode=${packet.videoEncode}:startup=${packet.startup ?? 'unknown'}:flashes=${packet.flashes}:clicks=${packet.clicks}:encoder=${packet.encoder}:decoder=${packet.decoder}:stageCores=${packet.stageCores}:tvCores=${packet.tvCores}:clock=${packet.clock}:clockRtt=${packet.clockRtt ?? 'unknown'}:lantern=${Number(packet.lantern)}`)
-  return rows
+      !['startup', 'clockRtt', 'worstGap', 'worstAt'].every(key => measurement(packet[key])) ||
+      typeof packet.lantern !== 'boolean' || !uint(packet.flashes, 20) || !uint(packet.clicks, 20) ||
+      !uint(packet.stageCores, 4096) || !uint(packet.tvCores, 4096)) return null
+  return `gamesStage:end:${packet.error}:graphics=${packet.graphics}:codec=${packet.codec}:videoEncode=${packet.videoEncode}:startup=${shown(packet.startup)}:flashes=${packet.flashes}:clicks=${packet.clicks}:encoder=${packet.encoder}:decoder=${packet.decoder}:stageCores=${packet.stageCores}:tvCores=${packet.tvCores}:clock=${packet.clock}:clockRtt=${shown(packet.clockRtt)}:lantern=${Number(packet.lantern)}:worstGap=${shown(packet.worstGap)}:worstAt=${shown(packet.worstAt)}`
 }
 
 // Host-only ICE. The caller supplies the already known address of each peer.
@@ -115,8 +121,14 @@ function browserPipe(child) {
     data += chunk
     let boundary
     while ((boundary = data.indexOf('\0')) !== -1) {
-      const message = JSON.parse(data.slice(0, boundary))
+      let message
+      try { message = JSON.parse(data.slice(0, boundary)) } catch {
+        child.kill('SIGKILL')
+        stop()
+        return
+      }
       data = data.slice(boundary + 1)
+      if (!message || typeof message !== 'object') continue
       const request = pending.get(message.id)
       if (!request) continue
       pending.delete(message.id)
@@ -145,7 +157,7 @@ function browserPipe(child) {
 }
 
 export function startTvStage({
-  tv, local, assets, tvAssets = new Map(), remaining, report, chrome = CHROME, args = [], probe = false,
+  tv, local, assets, tvAssets = new Map(), windowMs, remaining, report, chrome = CHROME, args = [], probe = false,
   onProcess = () => {}, onExit = () => {},
 }) {
   const key = '/' + randomBytes(24).toString('hex')
@@ -161,6 +173,7 @@ export function startTvStage({
   }
   let closed = false, offer = null, answer = null, result = null, error = null
   let stopping
+  const phaseRows = new Map()
   const browsers = []
   let origin
   let videoEncode = 'unknown'
@@ -174,7 +187,7 @@ export function startTvStage({
     if (req.method === 'GET') {
       if (req.url === key) return html(res, key, ['wire.js', ...lantern, 'sender.js'])
       if (route === 'probe' && probe) return html(res, key, ['wire.js', 'receiver.js', 'probe.js'])
-      if (route === 'config') return json(res, { ms: remaining(), probe, videoEncode })
+      if (route === 'config') return json(res, { ms: remaining(), windowMs, probe, videoEncode })
       if (route === 'answer') return json(res, { sdp: answer })
       if (route === 'offer' && probe) return json(res, { sdp: offer, error })
       const asset = browserAssets.get(route)
@@ -191,13 +204,20 @@ export function startTvStage({
     } else if (route === 'answer' && probe && !answer) {
       answer = stageSdp(body, tv)
       if (answer) report('gamesStage:answer-ready')
-    }
-    else if (route === 'result' && !result) {
+    } else if (route === 'phase' && !result && phaseRows.size < 12) {
+      const line = stagePhase(body)
+      if (!line) return json(res, {}, 400)
+      const label = [body.scene, body.height, body.rate, body.stride].join(':')
+      if (phaseRows.has(label)) return json(res, {}, 409)
+      phaseRows.set(label, body)
+      report(line)
+      return json(res, {})
+    } else if (route === 'result' && !result) {
       result = stageResult(body)
       if (result) {
-        result.forEach(report)
+        report(result)
         if (body.error !== 'ok') error = body.error
-        done(body)
+        done({ ...body, rows: [...phaseRows.values()] })
         return json(res, {})
       }
       return json(res, {}, 400)
@@ -285,7 +305,7 @@ export function startTvStage({
   }
 }
 
-if (process.argv[1] && pathToFileURL(realpathSync(process.argv[1])).href === import.meta.url && process.argv[2] === '--probe') {
+if (process.argv[2] === '--probe' && process.argv[1] && pathToFileURL(realpathSync(process.argv[1])).href === import.meta.url) {
   const assets = loadStageAssets()
   let version
   try {
@@ -307,8 +327,12 @@ if (process.argv[1] && pathToFileURL(realpathSync(process.argv[1])).href === imp
       console.error('The selected interface has no local IPv4 address.')
       process.exit(1)
     }
-    const probe = startTvStage({ tv: local.address, local: local.address, assets, remaining: () => 18000 - (performance.now() - at), report: line => console.log(line), probe: true })
-    const timer = setTimeout(() => { void probe.stop() }, 18500)
+    const windowMs = 18000
+    const probe = startTvStage({
+      tv: local.address, local: local.address, assets, windowMs,
+      remaining: () => windowMs - (performance.now() - at), report: line => console.log(line), probe: true,
+    })
+    const timer = setTimeout(() => { void probe.stop() }, windowMs + 500)
     const result = await probe.completed
     clearTimeout(timer)
     await probe.stop()
