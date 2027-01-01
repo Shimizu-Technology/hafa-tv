@@ -1796,22 +1796,17 @@ test('tv-mode 1920x1080 renders all 18+ states with 8 max-length players >= 24 p
   const { createServer: createHttpServer } = await import('node:http')
   const tvHtml = readFileSync(join(DEFAULT_SCREEN_DIR, 'tv.html'), 'utf8')
     .replace('<script src="/screen/tv.js" defer></script>', '')
-  const screenJs = readFileSync(join(DEFAULT_SCREEN_DIR, 'screen.js'), 'utf8')
-  const screenCss = readFileSync(join(DEFAULT_SCREEN_DIR, 'screen.css'), 'utf8')
+  const files = new Map([...['screen', 'warm', 'before', 'after'].flatMap(name => [`${name}.js`, `${name}.css`]), '../storybook/paint.js']
+    .map(file => ['/screen/' + file.split('/').at(-1), readFileSync(join(DEFAULT_SCREEN_DIR, file), 'utf8')]))
   const assetServer = createHttpServer((req, res) => {
     if (req.url === '/') {
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
       res.end(tvHtml)
       return
     }
-    if (req.url === '/screen/screen.js') {
-      res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8' })
-      res.end(screenJs)
-      return
-    }
-    if (req.url === '/screen/screen.css') {
-      res.writeHead(200, { 'Content-Type': 'text/css; charset=utf-8' })
-      res.end(screenCss)
+    if (files.has(req.url)) {
+      res.writeHead(200, { 'Content-Type': `text/${req.url.endsWith('.js') ? 'javascript' : 'css'}; charset=utf-8` })
+      res.end(files.get(req.url))
       return
     }
     const m = /^\/art\/([a-z0-9-]+)\.svg$/.exec(req.url)
@@ -1906,7 +1901,8 @@ test('tv-mode 1920x1080 renders all 18+ states with 8 max-length players >= 24 p
       for (const el of document.querySelectorAll('#stage *')) {
         const cs = getComputedStyle(el);
         if (cs.display === 'none' || cs.visibility === 'hidden' || el.closest('[hidden]')) continue;
-        if (el.classList.contains('modal-backdrop') || el.id === 'round-bar') continue;
+        if (el.classList.contains('modal-backdrop') || el.classList.contains('warm-world') || el.id === 'round-bar') continue;
+        if (el.id === 'screen-root' && document.getElementById('stage').hasAttribute('data-warm')) continue; // The scene is behind all of it.
         const rect = el.getBoundingClientRect();
         if (rect.width === 0 || rect.height === 0) continue;
         let hasText = false;

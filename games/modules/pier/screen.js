@@ -1367,6 +1367,7 @@
     }
     drawEffects(at)
     if (demo) return
+    if (nameOf(view.up)) fit(nameOf(view.up), x, 518, 34, 260, '#ffffff') // It runs along with them.
     if (fresh[8]) drawPractice(list, fresh[8])
     else drawTop(clock, fresh)
     if (fresh[1]) { /* One thing to read at a time. */ }
@@ -2455,5 +2456,5 @@
     buddies = {}
   }
 
-  root.HafaGames.add('pier', { mount: mount, update: update, scene: scene, frame: frame, draw: draw, mirror: mirror, unmount: unmount })
+  root.HafaGames.add('pier', { mount: mount, update: update, scene: scene, frame: frame, draw: draw, mirror: mirror, unmount: unmount, namesUp: true })
 }(typeof window !== 'undefined' ? window : this))

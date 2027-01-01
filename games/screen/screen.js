@@ -1490,6 +1490,8 @@
       else stageEl.removeAttribute('data-look')
       if (isWhole && currentScreen === 'results') showEnding(panel.results)
       else dropEnding()
+      // The screens around a game are warm, but for an end that a game paints itself.
+      if (root.HafaWarm) root.HafaWarm.show(stageEl, currentScreen === 'before' || (currentScreen === 'results' && !resultsChoosing && !isWhole))
     }
 
     function showEnding(panel) {
@@ -1733,7 +1735,8 @@
     }
 
     // During a game: small, only the letters, and which button leads out.
-    // In front of the camera the line at the top says whose turn it is, and who comes after. The letters to join can wait.
+    // In front of the camera: in a break this line says who's next, and while they play their names are in the picture. Only
+    // a game that doesn't write them there has them here. The letters to join can wait.
     var turnLine = null
     function updateTurnLine(panel, view) {
       var up = panel && panel.up ? panel.up : []
@@ -1741,12 +1744,14 @@
       if (!turnLine) {
         if (up.length === 0) return
         turnLine = el('span', 'turn-line')
-        joinLine.parentNode.insertBefore(turnLine, joinLine)
+        headerContext.parentNode.insertBefore(turnLine, headerContext.nextSibling)
       }
-      turnLine.hidden = up.length === 0
-      if (up.length === 0) return
-      // In a rest whoever has just played is done.
-      var parts = (panel.step === 'rest' && next.length > 0 ? [] : [['Now', up]]).concat(next.length > 0 ? [['Next', next]] : [])
+      var shows = readyPanels[view.game]
+      var isInPicture = Boolean(shows && shows.namesUp && panel && panel.step === 'play')
+      var isBreak = Boolean(panel) && panel.step === 'rest'
+      var parts = isBreak ? (next.length > 0 ? [['Next', next]] : []) : up.length > 0 && !isInPicture ? [['Now', up]] : []
+      turnLine.hidden = parts.length === 0
+      if (turnLine.hidden) return
       var sig = parts.map(function (part) {
         return part[0] + part[1].map(function (id) { return id + playerDisplayName(findPlayerById(view, id)) }).join()
       }).join('|')
@@ -1776,7 +1781,7 @@
       else stageEl.removeAttribute('data-in-game')
       var letters = (view && view.code) || (roomInfo && roomInfo.code) || ''
       if (joinLine) {
-        joinLine.hidden = !inGame || isRoomFull(view) || !letters || Boolean(turnLine && !turnLine.hidden)
+        joinLine.hidden = !inGame || isRoomFull(view) || !letters || Boolean(screen === 'panel' && view.panel && (view.panel.up || []).length > 0)
         if (joinLetters && joinLetters.textContent !== letters) {
           joinLetters.textContent = letters
           joinLetters.setAttribute('aria-label', lettersLabel(letters))
@@ -1785,7 +1790,10 @@
       if (backHint) backHint.hidden = !inGame && screen !== 'before'
       // Between two rounds OK is the way on.
       if (backKey) backKey.textContent = isRest(view) ? 'OK' : 'Back'
-      if (backText) backText.textContent = isRest(view) ? 'Next round' : 'Games'
+      if (backText) {
+        backText.textContent = isRest(view) ? 'Next round' : 'Games'
+        backText.hidden = inGame && screen === 'panel' && !isRest(view) && Boolean(view.panel && view.panel.up) // Small: they look at the picture.
+      }
     }
 
     // Who does what, and with what: always at the top left while a game is on.
@@ -1801,9 +1809,9 @@
 
     function updateHeader(screen, view) {
       writeHeader(screen, view)
-      // Whose turn it is says it better, and there's no room for both.
-      var hasTurns = turnLine && !turnLine.hidden && view && view.panel && view.panel.step !== 'rest' && (view.panel.next || []).length > 0
-      var line = hasTurns ? ' ' : doingLine(screen, view)
+      // In a break who's next says it all.
+      var isNext = screen === 'panel' && view.panel.step === 'rest' && (view.panel.next || []).length > 0
+      var line = isNext ? ' ' : doingLine(screen, view)
       headerContext.className = line ? 'header-context is-doing' : 'header-context'
       if (line) headerContext.textContent = line
     }
@@ -3347,44 +3355,15 @@
       }
     }
 
-    // --- TV Results (persistent shell, who won & why, everyone's place, Play again + Another game) ---
+    // --- The screen after a game: after.js, with the page's buttons ---
+    var afterScreen = root.HafaAfter ? root.HafaAfter.create({
+      el: el, art: makeArtImg, name: playerDisplayName, color: playerColorOf,
+      qr: function () { return buildQrPanel('') },
+      updateQr: function (panel, view) { updateQrPanel(panel, '', view) }
+    }) : null
+
     function ensureResultsShell() {
       if (mountedResults && screenRoot.contains(mountedResults.layout)) return mountedResults
-      clearNode(screenRoot)
-      var layout = el('div', 'results-layout')
-
-      var main = el('section', 'results-main')
-      main.setAttribute('aria-label', 'Final scores')
-
-      var winnerBox = el('div', 'results-winner-bar')
-      var winnerAvatars = el('div', 'results-winner-avatars')
-      var winnerCopy = el('div', 'results-winner-copy')
-      var winnerTitle = el('h1', 'results-winner-title', 'Results')
-      var winnerReason = el('p', 'results-winner-reason', '')
-      winnerCopy.appendChild(winnerTitle)
-      winnerCopy.appendChild(winnerReason)
-      winnerBox.appendChild(winnerAvatars)
-      winnerBox.appendChild(winnerCopy)
-      main.appendChild(winnerBox)
-
-      var partySub = el('p', 'results-party-sub', '')
-      partySub.hidden = true
-      main.appendChild(partySub)
-
-      var noteEl = el('p', 'results-note', '')
-      noteEl.hidden = true
-      main.appendChild(noteEl)
-
-      var list = el('div', 'standings-list')
-      main.appendChild(list)
-
-      var newcomersBox = el('div', 'results-newcomers')
-      newcomersBox.hidden = true
-      newcomersBox.appendChild(el('div', 'results-newcomers-title', 'In for the next game'))
-      var newcomersRow = el('div', 'results-newcomers-row')
-      newcomersBox.appendChild(newcomersRow)
-      main.appendChild(newcomersBox)
-
       var actionsRow = el('div', 'results-actions')
       var againBtn = el('button', 'tv-cta-btn tv-cta-primary', 'Play again')
       againBtn.type = 'button'
@@ -3400,40 +3379,18 @@
       var noticeEl = el('span', 'results-action-notice', '')
       noticeEl.hidden = true
       var photosBtn = makePhotosBtn('results:photos')
-      actionsRow.appendChild(photosBtn)
       actionsRow.appendChild(againBtn)
       actionsRow.appendChild(anotherBtn)
+      actionsRow.appendChild(photosBtn)
       actionsRow.appendChild(noticeEl)
-      main.appendChild(actionsRow)
 
-      layout.appendChild(main)
-
-      var qrPanel = buildQrPanel(INVITE)
-      layout.appendChild(qrPanel)
-      screenRoot.appendChild(layout)
-
-      mountedResults = {
-        layout: layout,
-        main: main,
-        winnerAvatars: winnerAvatars,
-        winnerTitle: winnerTitle,
-        winnerReason: winnerReason,
-        lastWinnerSig: '',
-        partySub: partySub,
-        noteEl: noteEl,
-        list: list,
-        standingNodes: {},
-        nobody: null,
-        newcomersBox: newcomersBox,
-        newcomersRow: newcomersRow,
-        lastNewcomersSig: '',
-        actionsRow: actionsRow,
-        photosBtn: photosBtn,
-        againBtn: againBtn,
-        anotherBtn: anotherBtn,
-        noticeEl: noticeEl,
-        qrPanel: qrPanel
-      }
+      mountedResults = afterScreen.mount(screenRoot, actionsRow)
+      mountedResults.nobody = null
+      mountedResults.actionsRow = actionsRow
+      mountedResults.photosBtn = photosBtn
+      mountedResults.againBtn = againBtn
+      mountedResults.anotherBtn = anotherBtn
+      mountedResults.noticeEl = noticeEl
       return mountedResults
     }
 
@@ -3441,12 +3398,8 @@
       if (!mountedResults || !currentView) return
       var shell = mountedResults
       var view = currentView
-      var full = isRoomFull(view)
       var setup = normalizeTvSetup(view)
       clearStalePending(setup)
-      var standings = view.standings || []
-      // A game without points sends null for every score, and nobody has a place.
-      var hasPoints = hasPlaces(standings)
 
       // If Play again chose the finished game and server just confirmed it, start now!
       if (pendingPlayAgain && pendingPlayAgain.stage === view.stageNumber && setup.chosen === pendingPlayAgain.game) {
@@ -3456,179 +3409,6 @@
         return
       }
 
-      shell.main.setAttribute('aria-label', hasPoints ? 'Final scores' : 'Results')
-      shell.qrPanel.hidden = full
-      if (!full) {
-        updateQrPanel(shell.qrPanel, INVITE, view)
-      }
-
-      var win = resultsWinnerLine(view)
-      // Yellow is for whoever won.
-      shell.layout.className = 'results-layout' + (full ? ' is-full' : '') + (win.winners.length === 0 ? ' is-unwon' : '') + (win.hideList ? ' is-one-line' : '')
-      var winSigParts = []
-      var maxAvatars = Math.min(win.winners.length, 4) // A whole team
-      for (var w = 0; w < maxAvatars; w++) {
-        winSigParts.push(win.winners[w].id + ':' + win.winners[w].avatar)
-      }
-      var winSig = winSigParts.join('|')
-      if (shell.lastWinnerSig !== winSig) {
-        shell.lastWinnerSig = winSig
-        clearNode(shell.winnerAvatars)
-        for (var w2 = 0; w2 < maxAvatars; w2++) {
-          shell.winnerAvatars.appendChild(
-            makeArtImg(win.winners[w2].avatar, 'results-moment-avatar', playerDisplayName(win.winners[w2]))
-          )
-        }
-      }
-      shell.winnerAvatars.hidden = maxAvatars === 0
-      if (shell.winnerTitle.textContent !== win.title) shell.winnerTitle.textContent = win.title
-      if (shell.winnerReason.textContent !== win.reason) shell.winnerReason.textContent = win.reason
-      shell.winnerReason.hidden = !win.reason
-
-      var fullText = full ? roomFullCopy(view) : ''
-      if (shell.partySub.textContent !== fullText) shell.partySub.textContent = fullText
-      shell.partySub.hidden = !full
-
-      var endMsg = win.hideList ? '' : view.endMessage || ''
-      if (shell.noteEl.textContent !== endMsg) shell.noteEl.textContent = endMsg
-      shell.noteEl.hidden = !endMsg
-      shell.list.hidden = Boolean(win.hideList)
-
-      var twoCol = standings.length > 4
-      var listCls = 'standings-list' + (twoCol ? ' is-two-col' : '') + (!hasPoints ? ' is-no-points' : '')
-      if (shell.list.className !== listCls) shell.list.className = listCls
-
-      // Update standing rows IN PLACE so scores never blink when someone joins or edits a name.
-      if (standings.length === 0) {
-        for (var deadKey in shell.standingNodes) {
-          if (Object.prototype.hasOwnProperty.call(shell.standingNodes, deadKey)) {
-            var dn = shell.standingNodes[deadKey].row
-            if (dn.parentNode) dn.parentNode.removeChild(dn)
-            delete shell.standingNodes[deadKey]
-          }
-        }
-      } else {
-        var keepStandingIds = {}
-        for (var sIdx = 0; sIdx < standings.length; sIdx++) {
-          if (standings[sIdx] && standings[sIdx].id) {
-            keepStandingIds[standings[sIdx].id] = true
-          }
-        }
-        for (var oldS in shell.standingNodes) {
-          if (Object.prototype.hasOwnProperty.call(shell.standingNodes, oldS) && !keepStandingIds[oldS]) {
-            var oldRow = shell.standingNodes[oldS].row
-            if (oldRow.parentNode) oldRow.parentNode.removeChild(oldRow)
-            delete shell.standingNodes[oldS]
-          }
-        }
-        for (var i = 0; i < standings.length; i++) {
-          var entry = standings[i]
-          var entryColor = playerColorOf(entry)
-          var ref = shell.standingNodes[entry.id]
-          if (!ref) {
-            var row = el('div', 'standing-row')
-            var colorBar = el('span', 'standing-color')
-            colorBar.setAttribute('aria-hidden', 'true')
-            var avatarImg = makeArtImg(entry.avatar, 'standing-avatar', avatarLabel(entry.avatar))
-            var who = el('div', 'standing-who')
-            var nameEl = el('div', 'standing-name', '')
-            who.appendChild(nameEl)
-            row.appendChild(colorBar)
-            row.appendChild(avatarImg)
-            row.appendChild(who)
-            ref = {
-              row: row,
-              colorBar: colorBar,
-              placeEl: null,
-              avatarImg: avatarImg,
-              who: who,
-              nameEl: nameEl,
-              noteEl: null,
-              scoreEl: null
-            }
-            shell.standingNodes[entry.id] = ref
-          }
-
-          var cls = 'standing-row'
-          if (hasPoints && !win.noPlaces && entry.place === 1) cls += ' is-first'
-          if (twoCol) cls += ' is-compact'
-          if (ref.row.className !== cls) ref.row.className = cls
-          ref.row.setAttribute('data-player-id', entry.id)
-          ref.row.setAttribute('data-color-slot', String(entryColor.slot))
-          ref.colorBar.style.backgroundColor = entryColor.hex
-
-          if (hasPoints) {
-            var placeText = entry.place && !win.noPlaces ? '#' + entry.place : ''
-            if (!ref.placeEl) {
-              ref.placeEl = el('div', 'standing-place', placeText)
-              ref.row.insertBefore(ref.placeEl, ref.avatarImg)
-            } else if (ref.placeEl.textContent !== placeText) {
-              ref.placeEl.textContent = placeText
-            }
-          } else if (ref.placeEl) {
-            if (ref.placeEl.parentNode) ref.placeEl.parentNode.removeChild(ref.placeEl)
-            ref.placeEl = null
-          }
-
-          var dispName = playerDisplayName(entry)
-          if (ref.nameEl.textContent !== dispName) ref.nameEl.textContent = dispName
-
-          if (entry.note) {
-            if (!ref.noteEl) {
-              ref.noteEl = el('div', 'standing-note', entry.note)
-              ref.who.appendChild(ref.noteEl)
-            } else if (ref.noteEl.textContent !== entry.note) {
-              ref.noteEl.textContent = entry.note
-            }
-          } else if (ref.noteEl) {
-            if (ref.noteEl.parentNode) ref.noteEl.parentNode.removeChild(ref.noteEl)
-            ref.noteEl = null
-          }
-
-          // "14 bubbles" has said it.
-          var isSaid = typeof entry.note === 'string' && entry.note.indexOf(entry.score + ' ') === 0
-          if (hasPoints && !isSaid && entry.score !== null) {
-            var scoreText = String(entry.score || 0)
-            if (!ref.scoreEl) {
-              ref.scoreEl = el('div', 'standing-score', scoreText)
-              ref.row.appendChild(ref.scoreEl)
-            } else if (ref.scoreEl.textContent !== scoreText) {
-              ref.scoreEl.textContent = scoreText
-            }
-          } else if (ref.scoreEl) {
-            if (ref.scoreEl.parentNode) ref.scoreEl.parentNode.removeChild(ref.scoreEl)
-            ref.scoreEl = null
-          }
-
-          var currentAtIdx = shell.list.children[i]
-          if (currentAtIdx !== ref.row) {
-            shell.list.insertBefore(ref.row, currentAtIdx || null)
-          }
-        }
-      }
-
-      var newcomers = resultsNewcomers(view)
-      shell.newcomersBox.hidden = newcomers.length === 0
-      var ncParts = []
-      for (var n = 0; n < newcomers.length; n++) {
-        ncParts.push(newcomers[n].id + ':' + playerDisplayName(newcomers[n]) + ':' + (newcomers[n].away ? '1' : '0'))
-      }
-      var ncSig = ncParts.join('|')
-      if (shell.lastNewcomersSig !== ncSig) {
-        shell.lastNewcomersSig = ncSig
-        clearNode(shell.newcomersRow)
-        for (var n2 = 0; n2 < newcomers.length; n2++) {
-          var np = newcomers[n2]
-          var chip = el('div', np.away ? 'newcomer-chip is-away' : 'newcomer-chip')
-          chip.appendChild(makeArtImg(np.avatar, 'newcomer-avatar', avatarLabel(np.avatar)))
-          chip.appendChild(el('span', 'newcomer-name', playerDisplayName(np)))
-          shell.newcomersRow.appendChild(chip)
-        }
-      }
-
-      var showActions = isTvMode || Boolean(onSignal)
-      shell.actionsRow.hidden = !showActions
-      shell.againBtn._boundStage = view.stageNumber
       var playedId = view.game || setup.chosen
       var playedGame = null
       for (var pg = 0; pg < setup.games.length; pg++) {
@@ -3638,6 +3418,16 @@
         }
       }
       if (!playedGame) playedGame = setup.chosenGame
+      afterScreen.sync(shell, view, resultsWinnerLine(view), {
+        hasPoints: hasPlaces(view.standings || []), // A game without points sends null for every score, and nobody has a place.
+        newcomers: resultsNewcomers(view),
+        // In front of the camera nobody needs a phone. With nobody left, the code is how to come back.
+        hidesCode: isRoomFull(view) || Boolean(playedGame && playedGame.uses === 'camera' && !isEmpty(view))
+      })
+
+      var showActions = isTvMode || Boolean(onSignal)
+      shell.actionsRow.hidden = !showActions
+      shell.againBtn._boundStage = view.stageNumber
       var canAgain = Boolean(playedGame && playedGame.ok)
       var startingNow = Boolean(
         (pendingStart && pendingStart.stage === view.stageNumber) ||
@@ -3664,7 +3454,7 @@
           { key: 'results:again', el: shell.againBtn },
           { key: 'results:another', el: shell.anotherBtn }
         ]
-        if (onPhotos) resultsRow.unshift({ key: 'results:photos', el: shell.photosBtn })
+        if (onPhotos) resultsRow.push({ key: 'results:photos', el: shell.photosBtn })
         focusRows.push(resultsRow)
       }
       // Nobody pressed anything yet, and it can't be played again any more.
@@ -3974,7 +3764,6 @@
         }
       }
 
-      if (root.HafaWarm) root.HafaWarm.show(stageEl, screen === 'before')
       showLeaving(Boolean(screen !== 'ended' && screen !== 'replaced' && currentView && currentView.leaving))
       showPaused(isGameScreen(screen) && currentView ? currentView.paused : null)
       if (prevScreen !== screen && onScreen) onScreen(screen)

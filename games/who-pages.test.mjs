@@ -115,7 +115,7 @@ test('from the photos, with the remote alone: two people, side by side, a score 
   await pause(GUARD)
   await house.shot('1-7-results')
   const rows = await table(tv)
-  assert.deepEqual(rows.map(([place]) => place), ['#1', '#2'])
+  assert.deepEqual(rows.map(([place]) => place), ['1', ''], 'nobody is called the last')
   assert.deepEqual(rows.map(([, name]) => name).sort(), ['Kai', 'Lani'])
   assert.ok(rows.every(([, , note]) => parseInt(note, 10) > 0), JSON.stringify(rows))
   assert.equal(state().players.length + state().remotes.length, 0, 'no phone at any time')
@@ -240,8 +240,10 @@ test('four people and a game for two: turns in a fair order, “Next” is alway
     }
     await until(() => step() === 'play' || state().status === 'results', 'a turn', 40_000)
     if (state().status === 'results') break
-    await tv.until(`document.querySelector('.turn-line').innerText.includes('Now')`)
-    stood.push(await house.text('.turn-line'))
+    // In the picture, at their own side, and not in the line at the top as well.
+    await tv.until(`document.querySelector('.body-stage').getAttribute('aria-label').startsWith('Plays now') && !document.querySelector('.turn-line')?.offsetParent`)
+    stood.push(await tv.run(`document.querySelector('.body-stage').getAttribute('aria-label')`))
+    assert.deepEqual(await house.shown('.topbar-right > :not(.sound-sign):not(.sound-btn)'), ['Back', `Round ${turn + 1} of 6`])
     if (turn < 2) {
       await pause(2_500)
       await house.shot(`2-${2 + 2 * turn}-turn-${turn + 1}`)
@@ -253,21 +255,23 @@ test('four people and a game for two: turns in a fair order, “Next” is alway
       await pause(1_200)
       await house.shot(`2-${3 + 2 * turn}-who-is-next`)
     }
-    if (turn === 0) assert.match(await tv.run('document.body.innerText'), /Tano/)
+    if (turn === 0) {
+      assert.match(await house.text('.turn-line'), /^Next\s*Tano \+ Isa$/)
+      assert.deepEqual(await house.shown('.topbar-right > :not(.sound-sign):not(.sound-btn)'), ['OK\nNext round', 'Round 1 of 6'])
+    }
     while (step() === 'rest') { // OK goes on, as soon as it isn't the second half of a tap.
       await press('Enter')
       await pause(250)
     }
   }
-  assert.ok(stood.length >= 2 && stood.every((one, i) => one.includes('Next') === (i < stood.length - 1)), JSON.stringify(stood)) // Nobody comes after the last one.
-  assert.match(stood[0], /Kai[^]*Lani[^]*Next[^]*Tano[^]*Isa/)
-  assert.match(stood[1], /Tano[^]*Isa/)
+  assert.ok(stood.length >= 2, JSON.stringify(stood))
+  assert.deepEqual(stood.slice(0, 2), ['Plays now: Kai and Lani', 'Plays now: Tano and Isa'])
   await house.at('results')
   await pause(GUARD)
   await house.shot('2-6-results-of-four')
   const rows = await table(tv)
   assert.deepEqual(rows.map(([, name]) => name).sort(), ['Isa', 'Kai', 'Lani', 'Tano'])
-  assert.ok(rows.every(([place, , note]) => /^#[1-4]$/.test(place) && parseInt(note, 10) > 0), JSON.stringify(rows))
+  assert.ok(rows.every(([place, , note]) => /^1?$/.test(place) && parseInt(note, 10) > 0), JSON.stringify(rows))
 })
 
 test('one phone that is nobody’s: it says who plays, starts, leaves, comes back and changes the game', { timeout: 120_000 }, async t => {
