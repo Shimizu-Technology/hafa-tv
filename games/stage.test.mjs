@@ -137,7 +137,7 @@ test('the signed TV receives the H.264 matrix from an owned stage process', { ti
   const assets = loadTvScreenAssets({ screenDir: DEFAULT_SCREEN_DIR })
   const lantern = process.env.HAFA_STAGE_LANTERN_FIXTURE
   if (lantern) {
-    for (const file of ['mesh.js', 'audio.js', 'scene.js']) {
+    for (const file of ['mesh.js', 'audio.js', 'world.js', 'scene.js']) {
       assets.set('/games/lantern/' + file, { type: 'text/javascript; charset=utf-8', bytes: readFileSync(join(lantern, file)) })
     }
   }

@@ -162,7 +162,7 @@ export function startTvStage({
 }) {
   const key = '/' + randomBytes(24).toString('hex')
   const browserAssets = new Map(assets.browser)
-  const lantern = ['mesh.js', 'audio.js', 'scene.js']
+  const lantern = ['mesh.js', 'audio.js', 'world.js', 'scene.js']
   if (lantern.every(file => tvAssets.has('/games/lantern/' + file))) {
     for (const file of lantern) browserAssets.set(file, tvAssets.get('/games/lantern/' + file))
   } else lantern.length = 0

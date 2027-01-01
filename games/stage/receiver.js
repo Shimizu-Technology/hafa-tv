@@ -65,7 +65,8 @@
           if (expensive >= 3) { stride = 4; conserve = true }
           if (band >= 0) {
             var id = band & 32767
-            if (id > lastNumber && id - lastNumber <= 600) {
+            // A jump of ten seconds is a misread number, except for the first: the stage counts before anyone sees it.
+            if (id > lastNumber && (lastNumber < 0 || id - lastNumber <= 600)) {
               number = id
               lastNumber = id
               stride = ((band & 32768) || conserve) ? 4 : 1
