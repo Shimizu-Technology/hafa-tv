@@ -760,7 +760,10 @@ describe('versions', base, () => {
     assert.deepEqual(files.filter(name => !name.includes('/')).sort(), ['choice.mjs', 'destination.mjs', 'files.sha256', 'lan-tls.mjs', 'later-shared.mjs', 'worked',
       'game-names.mjs', 'games-photos.mjs', 'home.cjs', 'photos.mjs', 'published-manifest.mjs', 'published.mjs'].sort())
     for (const folder of ['games/art', 'games/packs', 'games/public', 'games/screen', 'games/sounds']) {
-      assert.deepEqual(inside(folder), readdirSync(join(mac.source, folder)).sort(), folder)
+      const root = join(mac.source, folder)
+      const source = []
+      mac.walk(root, path => lstatSync(path).isDirectory() || source.push(path.slice(root.length + 1)))
+      assert.deepEqual(inside(folder), source.sort(), folder)
     }
     const relay = [farJob + '.plist.tmpl', 'far-run.sh', 'far-wall.rules', 'far-wall.sb'] // The game server reads none of these.
     assert.deepEqual(inside('games/deploy'), [...relay, gamesJob + '.plist.tmpl'].sort())
