@@ -1,10 +1,10 @@
 // The sea: long calm swells, the picture of everything above it lying broken on top, foam that hugs posts and shores, and the path of the sun.
 import { BufferAttribute, BufferGeometry, DataTexture, FloatType, HalfFloatType, LinearFilter, Matrix4, Mesh, PerspectiveCamera, Plane, RedFormat, RGBAFormat, ShaderMaterial, Vector3, Vector4, WebGLRenderTarget } from './three.js'
 import { SKY, light } from './light.js'
-import { LEVEL, levelAt } from './mood.js'
+import { LEVEL, PLACES, levelAt } from './mood.js'
 
 export { LEVEL, levelAt }
-const AREA = { x: -60, z: -960, wide: 120, long: 1000, cell: 0.4 }
+const AREA = { x: -60, get z() { return -PLACES.goal - 53 }, wide: 120, get long() { return PLACES.goal + 93 }, cell: 0.4 }
 // The swell of the storm, the same for the water and for what swims on it. It runs in from the right, towards the wall.
 export const swell = (x, z, t) => light.uWater.value.x * (0.62 * Math.sin(x * 0.20 + z * 0.10 + t * 1.15) + 0.34 * Math.sin(x * 0.33 - z * 0.17 + t * 1.6 + 1) + 0.20 * Math.sin(x * 0.12 + z * 0.46 + t * 2.1))
 

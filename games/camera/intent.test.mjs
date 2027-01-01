@@ -36,10 +36,14 @@ test('an early send uses the existing pose payload and does not advance the jump
 
 test('an armed flare at the end of the run cannot accidentally restart it', () => {
   const ready = createRestGesture({ holdMs: 700, neutral: true })
-  const resting = (at, arms) => ready({ at, rest: true, ready: true, left: arms, right: arms, sign: 0 })
+  const resting = (at, arms, seen = true) => ready({
+    at, rest: true, ready: true, left: arms, right: arms, sign: 0, outline: Array(26).fill(seen ? 50 : -1),
+  })
   for (let at = 0; at < 1_000; at += 100) assert.equal(resting(at, 100), false)
-  assert.equal(resting(1_000, 0), false)
-  for (let at = 1_100; at < 1_800; at += 100) assert.equal(resting(at, 100), false)
-  assert.equal(resting(1_800, 100), true)
-  assert.equal(resting(1_900, 100), false)
+  for (let at = 1_000; at < 1_360; at += 30) assert.equal(resting(at, 0, false), false)
+  for (let at = 1_360; at <= 2_160; at += 100) assert.equal(resting(at, 100), false)
+  assert.equal(resting(2_200, 0), false)
+  for (let at = 2_300; at < 3_000; at += 100) assert.equal(resting(at, 100), false)
+  assert.equal(resting(3_000, 100), true)
+  assert.equal(resting(3_100, 100), false)
 })

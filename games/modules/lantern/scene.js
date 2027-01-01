@@ -28,7 +28,7 @@
   function ease(n) { n = clamp(n, 0, 1); return n * n * (3 - 2 * n) }
   function laneOf(n) { return (n - 1) * LANE_WIDTH }
   function color(a, b, x) { return [mix(a[0], b[0], x), mix(a[1], b[1], x), mix(a[2], b[2], x)] }
-  var roadAt = root.HafaLanternWorld.roadAt, grade = root.HafaLanternWorld.grade, raised = root.HafaLanternWorld.raised
+  var roadAt = root.HafaLanternWorld.roadAt, course = root.HafaLanternWorld.course, grade = course().grade, raised = root.HafaLanternWorld.raised
 
   function create(host, options) {
     options = options || {}
@@ -52,6 +52,7 @@
     function lost(event) {
       event.preventDefault()
       valid = false
+      mount.hidden = true
     }
     function restored() {
       mesh = root.HafaLanternMesh.create(canvas, quality)
@@ -84,6 +85,7 @@
     function sceneView(next) {
       play.view(next)
       view = next
+      grade = course(next.pace).grade
       mount.hidden = !valid || (next.step !== 'ready' && next.step !== 'play' && next.step !== 'rest')
     }
 
@@ -550,7 +552,8 @@
         var score = one ? one.score : actor.score
         var best = Math.max(score, view.eveningBest || 0)
         var goal = Math.ceil((best + 1) / 500) * 500
-        var next = one && one.endedAt < 33500 ? 445 : view.courseLength || 907
+        var toStorm = Math.round(course(view.pace).places[2]) - 8
+        var next = one && one.endedAt < 33500 ? toStorm : view.courseLength || course(view.pace).goal
         var card = deliveredHere && !small ? 232 : mid
         pill(card - 182, 106, 364, 263, 'rgba(17,24,34,.89)')
         text(deliveredHere ? 'Lantern delivered' : one && one.left ? 'Run ended' : 'Lantern out', card, 134, 27, '#ffd585', 'center')
@@ -558,7 +561,7 @@
         if (one) text(one.streak + ' best streak  ·  ' + (one.sparks || 0) + ' sparks', card, 220, 22, '#eaf2ee', 'center')
         text('Evening best ' + best.toLocaleString(), card, 253, 22, '#fff1cd', 'center')
         text(deliveredHere ? 'Next  ' + goal.toLocaleString() + ' points'
-          : Math.max(1, next - (one ? one.distance : metres)) + ' m to ' + (next === 445 ? 'the storm' : 'the tower'),
+          : Math.max(1, next - (one ? one.distance : metres)) + ' m to ' + (next === toStorm ? 'the storm' : 'the tower'),
           card, 291, 22, '#ffe197', 'center')
         if (ended) {
           text('Both hands up to run again', card + 13, 334, 21, '#ffffff', 'center')

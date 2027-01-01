@@ -460,11 +460,11 @@ export function createLiveClock({
       if (input.round !== round.stage) return 'old-round'
       const paused = Boolean(room.getState().pause)
       const refused = slots.put(id, connection, input, lived(time), time, paused)
-      if (refused === null && !paused && tv.here() && tv.unsent() === 0) {
+      if (refused === null && !paused) {
         const beforePause = slots.beforePause(id)
         guard(() => {
           const cue = round.intent(id, beforePause ? { ...input, beforePause: beforePause.button } : input, time)
-          if (cue !== null) tv.send('intent', cue)
+          if (cue !== null && tv.here() && tv.unsent() === 0) tv.send('intent', cue)
         })
         if (broken) schedule()
       }

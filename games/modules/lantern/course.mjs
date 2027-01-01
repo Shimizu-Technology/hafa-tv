@@ -296,7 +296,6 @@ export function verifyCourse(rows, tier) {
     const gap = previous ? row.at - previous.at : row.at
     if (gap < Math.min(pace.recovery, 1300) || row.at > LAST_GATE_MS) return false
     if (previous && (row.id / 100 | 0) !== (previous.id / 100 | 0) && (gap < 2500 || gap > 3500)) return false
-    const posture = row.lanes.some(move => move === jump || move === duck)
     const next = new Map()
     for (const before of reachable) {
       const route = row.high < 0 ? before.route : 0
@@ -304,7 +303,7 @@ export function verifyCourse(rows, tier) {
       for (const [lane, move] of row.lanes.entries()) {
         if (route > 0 && lane !== route - 1 || route < 0 && lane === -route - 1) continue
         const stays = lane === before.lane
-        if (Math.abs(lane - before.lane) > 1 || !(move === open || posture && (stays || gap >= pace.recovery))) continue
+        if (Math.abs(lane - before.lane) > 1 || !(move === open || (move === jump || move === duck) && (stays || gap >= pace.recovery))) continue
         const nextRoute = row.high > 0 ? (lane === row.high - 1 ? row.high : -row.high) : route
         next.set(lane, { lane, route: nextRoute })
         canPass = true

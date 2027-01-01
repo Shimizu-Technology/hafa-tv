@@ -5,7 +5,7 @@ import { MOVE, PACE, RUN_MS } from '../tuning.mjs'
 import { createIntent } from '../../../camera/intent.mjs'
 import { cueMotion } from '../run.mjs'
 import { PROFILES, pilot } from '../bot.test.mjs'
-import { randomFor } from '../course.mjs'
+import { distanceAt, randomFor } from '../course.mjs'
 
 const { open, jump, duck } = MOVE
 // `gone`: [seat, ms] when that runner walks out of the camera's view. `flare`: raises both arms at the arch; [0] when only the first one does. `wet`: seats that stay on the right when the water comes. `miss`: row ids that are run into. `until`: when the last lamp goes out.
@@ -37,7 +37,7 @@ export function record({ people = 1, flare = false, miss = [], pace = 'standard'
     frames.push(show(round))
     if (isDone(round)) break
   }
-  return { tick: STEP_MS, frames, codes, end: (frames.length - 1) * STEP_MS, result: result(round) }
+  return { pace, courseLength: Math.round(distanceAt(RUN_MS, pace)), tick: STEP_MS, frames, codes, end: (frames.length - 1) * STEP_MS, result: result(round) }
 }
 
 // The run of evidence/p30.1/lantern-run.mp4, picture by picture: the same bot, the same mistakes, the same gestures read by the same camera code (race() in replay.test.mjs).
@@ -62,5 +62,5 @@ export function judged({ people = 1, seed = 17, profile = 'ordinary', strategy =
     frames.push(show(round))
     codes.push([at, places.map((pose, i) => !pose?.here ? seen[i](null, at) : seen[i]({ ...pose, jump: pose.jumped, sign: 0 }, pose.seenAt)), places[0]?.here ? Math.round(at - places[0].seenAt) : 0])
   }
-  return { tick: STEP_MS, frames, codes, end: (frames.length - 1) * STEP_MS, result: result(round) }
+  return { pace, courseLength: Math.round(distanceAt(RUN_MS, pace)), tick: STEP_MS, frames, codes, end: (frames.length - 1) * STEP_MS, result: result(round) }
 }

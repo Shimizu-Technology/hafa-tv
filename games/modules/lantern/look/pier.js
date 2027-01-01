@@ -2,7 +2,7 @@
 // Everything that stands still is made here once from one seed and poured into a mesh for every 30 metres.
 import { CanvasTexture, LinearMipmapLinearFilter, RepeatWrapping } from './three.js'
 import { Mold, box, clamp, cut, lump, mix, randomFrom, rgb, rod, shade, sheet, smooth, turned } from './mold.js'
-import { LEVEL } from './mood.js'
+import { LEVEL, PLACES } from './mood.js'
 import { FOLK, folk } from './folk.js'
 
 export const HALF = 2.62, CHUNK = 30
@@ -78,7 +78,7 @@ export function hangLantern(m, kind, tone, size, sway) {
 export const lash = (m, r, y, color = C.rope, n = 3) => { for (let i = 0; i < n; i++) m.add(turned([[r, y + i * 0.045 - 0.022], [r + 0.022, y + i * 0.045 - 0.010], [r + 0.022, y + i * 0.045 + 0.010], [r, y + i * 0.045 + 0.022]], 10), shade(C.ropeDark, color, 0.55 + 0.45 * (i % 2))) }
 
 export class Pier {
-  constructor(road, { from = -12, to = 192, seed = 7 } = {}) {
+  constructor(road, { from = -12, to = PLACES.grove, seed = 7 } = {}) {
     Object.assign(this, { road, from, to, posts: [], lamps: [], stalls: [], strings: [] })
     this.molds = new Map()
     const random = this.random = randomFrom(seed)

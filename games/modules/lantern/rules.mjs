@@ -9,6 +9,11 @@ export function participants(options) {
   return options.people === 'two' ? 2 : 1
 }
 
+function farthest(state) {
+  const distances = state.results.flatMap(round => round.runners.filter(one => !one.interrupted).map(one => one.distance))
+  return Math.max(state.bestDistance ?? 0, ...distances)
+}
+
 const game = bodyGame({
   sit: true, seated: state => state.options.pace === 'easy', seconds: RUN_MS / 1000, unit: ['point', 'points'], thumb: true, retry: RETRY, begin,
   play(round, places, time) {
@@ -29,8 +34,7 @@ const game = bodyGame({
     return runners.some(runner => runner.delivered) ? 'Lantern delivered!' : 'Lantern out!'
   },
   tv(state) {
-    const distances = state.results.flatMap(round => round.runners.filter(one => !one.interrupted).map(one => one.distance))
-    return { pace: state.options.pace, fixed: state.options.course === 'fixed', bestDistance: Math.max(0, ...distances), eveningBest: Math.max(0, ...state.results.flatMap(round => round.runners.map(runner => runner.score))), courseLength: Math.round(distanceAt(RUN_MS, state.options.pace)) }
+    return { pace: state.options.pace, fixed: state.options.course === 'fixed', bestDistance: farthest(state), eveningBest: Math.max(0, ...state.results.flatMap(round => round.runners.map(runner => runner.score))), courseLength: Math.round(distanceAt(RUN_MS, state.options.pace)) }
   },
 })
 
@@ -118,7 +122,7 @@ export function advance(state, context) {
   if (next.state.results.length > 8) {
     const results = next.state.results
     const best = results.slice(0, -7).reduce((a, b) => a.score >= b.score ? a : b)
-    return { ...next, state: { ...next.state, results: [best, ...results.slice(-7)] } }
+    return { ...next, state: { ...next.state, bestDistance: farthest(next.state), results: [best, ...results.slice(-7)] } }
   }
   return next
 }

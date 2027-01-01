@@ -15,3 +15,10 @@ test('Lantern Run logs a bounded numeric render summary only for its own game', 
   clock = 3010
   assert.equal(went('mix', [3500, 17, 19, 0]), true)
 })
+
+test('a six-second stall retains the entire Lantern summary', () => {
+  const logs = []
+  const went = createWent({ report: line => logs.push(line) })
+  assert.equal(went('lantern', [20, 17, 6000, 1, 6000, 1, 6147, 6147, 1, 236, 236]), true)
+  assert.match(logs[0], /p95=6000:quality=1:max=6000:cues=1:cueMedian=6147/)
+})

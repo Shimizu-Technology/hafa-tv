@@ -54,7 +54,7 @@
  *   hud {pips,score,streak,charge,armed,lesson,result}. Results use the live
  *   result object. Grey-only drawing aids are also exposed on each view.
  *   events[] {kind,at,clock,runner,rowId,lane} reports changes once per draw;
- *   contact reports the neutral scrape. hit/shieldHit report booked damage.
+ *   contact reports the touch; it's only heard (scrape) when the game has booked it already. hit/shieldHit report booked damage.
  *   runner -1 is room-wide. rowId and lane are null when inapplicable.
  *   sound(name, level) is optional and receives the corresponding synthesizer cue.
  *
@@ -75,9 +75,37 @@
   function roadAt(distance) {
     return 5.4 * Math.sin(distance / 31) + 2.1 * Math.sin(distance / 13)
   }
-  function grade(distance) {
-    var rise = 1.12 * ease((distance - 156) / 56) - 1.12 * ease((distance - 284) / 58)
-    var drop = 1.45 * ease((distance - 419) / 6) - 1.45 * ease((distance - 558) / 49)
+  // Where the places begin at each pace, in metres, then the finish, and the high roads [from, to in cm, lane]. The course
+  // goes by time, so a slower run is a shorter one. presentation.test.mjs holds these numbers against course.mjs.
+  var COURSES = {
+    easy: { places: [0, 152, 345.5, 561.5, 663.5], high: [] },
+    standard: { places: [0, 192, 453, 759, 907], high: [[19721, 27230, 3], [69668, 77706, 3]] },
+    fast: { places: [0, 216, 513, 864, 1036], high: [[22201, 30820, 3], [79152, 88506, 3]] },
+  }
+  // The scenery was laid out for the standard run. `real` tells where a spot of it lies on the run of this pace, and
+  // `standard` the other way round. The last 27 m, with the gate and the plaza, keep their size.
+  function courseOf(pace) {
+    var name = Object.prototype.hasOwnProperty.call(COURSES, pace) ? pace : 'standard', one = COURSES[name]
+    if (one.grade) return one
+    var goal = one.places[4], own = one.places.slice(0, 4).concat(goal - 27), base = COURSES.standard.places.slice(0, 4).concat(880)
+    function along(from, to) {
+      return function (d) {
+        if (name === 'standard' || d <= 0) return d
+        for (var i = 1; i < from.length; i++) if (d < from[i]) return to[i - 1] + (d - from[i - 1]) * (to[i] - to[i - 1]) / (from[i] - from[i - 1])
+        return d - from[from.length - 1] + to[to.length - 1]
+      }
+    }
+    one.pace = name
+    one.goal = goal
+    one.real = along(base, own)
+    one.standard = along(own, base)
+    one.grade = function (distance) { return gradeAt(distance, one.standard(distance)) }
+    return one
+  }
+  // The way rises into the wood and sinks behind the storm wall: that belongs to the places. The small waves go by metres.
+  function gradeAt(distance, spot) {
+    var rise = 1.12 * ease((spot - 156) / 56) - 1.12 * ease((spot - 284) / 58)
+    var drop = 1.45 * ease((spot - 419) / 6) - 1.45 * ease((spot - 558) / 49)
     return 0.65 * Math.sin(distance / 37) + 0.48 * Math.sin(distance / 16) + rise - drop
   }
   function raised(distance, boards) {
@@ -179,7 +207,7 @@
     var actors = [makeActor(), makeActor()]
     var at = 0, last = null, clock = 0, metres = 0, stage = 0
     var visualClock = 0
-    var view = {}, playAt = -Infinity, ended = false, endAt = -Infinity, delivered = false, cueCounts = 0, outcomeCount = 0
+    var view = {}, grade = courseOf().grade, playAt = -Infinity, ended = false, endAt = -Infinity, delivered = false, cueCounts = 0, outcomeCount = 0
     var frameGaps = [], delays = [], decisionDelays = [], taught = {}, tips = [null,null]
     var evening = new Date(Date.now() - 6 * 3600000).toDateString()
     try {
@@ -218,26 +246,30 @@
 
     function sceneView(next) {
       if (next.step === 'play' && (view.step !== 'play' || next.stageNumber !== view.stageNumber)) reset()
-      if (view.step === 'play' && next.step === 'rest') {
+      var fromPlay = view.step === 'play'
+      if (next.step === 'rest' && (fromPlay || !ended && next.result)) {
         ended = true
-        endAt = at
+        endAt = fromPlay ? at : -Infinity
         var result = next.result && next.result.runners || []
         for (var i = 0; i < result.length; i++) {
           var one = result[i], actor = actors[one.seat === undefined ? i : one.seat]
-          if (!one.delivered && one.health < actor.pips) {
+          if (fromPlay && !one.delivered && one.health < actor.pips) {
             lastHit(actor)
             if (one.health === 0) { emit('musicDip'); emit('out') }
           }
           actor.pips = one.health
           actor.score = one.score
           actor.ended = !one.delivered
-          actor.stopAt = actor.visualDistance
+          actor.stopAt = fromPlay ? actor.visualDistance : one.distance
           metres = Math.max(metres, one.distance)
+          if (!fromPlay) clock = Math.max(clock, one.endedAt)
         }
         delivered = result.some(function (runner) { return runner.delivered })
-        if (delivered) { event('delivered'); emit('finish') }
+        if (!fromPlay) stage = clock >= 52000 ? 3 : clock >= 34000 ? 2 : clock >= 16000 ? 1 : 0
+        if (fromPlay && delivered) { event('delivered'); emit('finish') }
       }
       view = next
+      grade = courseOf(next.pace).grade
     }
 
     // The hit that takes the last lantern comes with the result instead of a frame: it breaks what was just touched, or else what was about to be.
@@ -496,7 +528,7 @@
         if (!row[8]) actor.effect = 0
         actor.burst = at
         event('contact', id, lane)
-        emit('scrape')
+        if (booked) emit('scrape')
         return
       }
     }
@@ -765,7 +797,7 @@
     } }
   }
 
-  root.HafaLanternWorld = { create: create, roadAt: roadAt, grade: grade, raised: raised, laneOf: laneOf,
+  root.HafaLanternWorld = { create: create, roadAt: roadAt, course: courseOf, raised: raised, laneOf: laneOf,
     waterEdge: waterEdge,
     motion: { initial: function () { return IDLE_MOTION.slice() }, at: movement, update: updateMotion,
       contactZ: CONTACT_Z, collides: collides, width: collisionWidth } }

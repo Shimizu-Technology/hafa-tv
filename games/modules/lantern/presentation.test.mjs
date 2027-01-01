@@ -4,14 +4,31 @@ import test from 'node:test'
 import { runInNewContext } from 'node:vm'
 import { createIntent } from '../../camera/intent.mjs'
 import { race } from './replay.test.mjs'
+import { course, distanceAt } from './course.mjs'
 import { show } from './run.mjs'
-import { TIERS } from './tuning.mjs'
+import { RUN_MS, STAGES, TIERS } from './tuning.mjs'
 
 const realm = { window: {} }
 runInNewContext(readFileSync(new URL('world.js', import.meta.url), 'utf8'), realm)
-const { create, laneOf, roadAt, motion } = realm.window.HafaLanternWorld
+const { create, course: courseOf, laneOf, roadAt, motion } = realm.window.HafaLanternWorld
 const FPS = 60
 const FRAME = 1000 / FPS
+
+test('opening a finished run applies the result without playing its transition sounds', () => {
+  const sounds = []
+  const world = create({ sound: name => sounds.push(name) })
+  world.view({
+    step: 'rest', people: 2, pace: 'standard',
+    result: { runners: [{ seat: 1, score: 1234, distance: 620, health: 0, endedAt: 45_200 }] },
+  })
+  const frame = world.draw({ at: 16, ms: 0, mix: 0 })
+  assert.deepEqual([frame.ended, frame.metres, frame.place], [true, 620, 2])
+  assert.equal(frame.views.length, 1)
+  const [view] = frame.views
+  assert.deepEqual([view.seat, view.hud.score, view.hud.pips], [1, 1234, 0])
+  assert.ok(Math.abs(view.distance - 620) < 2, 'the runner sits where the run ended')
+  assert.deepEqual(sounds, [])
+})
 
 test('Lantern Run presents consistent contact, movement and scoring for 36 bots at each pace', t => {
   const failures = Object.fromEntries(['vertical speed', 'side speed', 'road attachment', 'obstacle motion', 'blocked picture',
@@ -231,4 +248,35 @@ test('water reaches the right boards before the middle and drains before the bar
       assert.ok(step <= 0.2, `${at}: ${step}`)
     }
   }
+})
+
+test('the places of each pace stand where the course reaches them', () => {
+  for (const tier of TIERS) {
+    const { places, high, real, standard, goal } = courseOf(tier)
+    assert.deepEqual(Array.from(places), [...STAGES, RUN_MS].map(at => distanceAt(at, tier)))
+    const forks = STAGES.flatMap((_, place) => course(7, tier, place).filter(row => row.high > 0)).map(row => [Math.round(distanceAt(row.at, tier) * 100), Math.round(distanceAt(row.joinAt, tier) * 100), row.high])
+    assert.deepEqual(JSON.parse(JSON.stringify(high)), forks)
+    for (let d = -12, before = -Infinity; d < goal + 60; d += 7.3) {
+      assert.ok(Math.abs(real(standard(d)) - d) < 1e-9 && standard(d) > before); before = standard(d)
+    }
+    assert.ok(Math.abs(standard(goal) - 907) < 1e-9)
+  }
+})
+
+test('a touch is only heard when the game has booked it', () => {
+  const heard = [], counts = { heard: 0, silent: 0 }
+  for (const [tier, seed, fixed] of [['standard', 5, true], ['fast', 1, false]]) {
+    const frames = [], world = create({ sound: name => heard.push(name) })
+    race({ tier, seed, profile: 'clumsy', fixed, sample: round => frames.push(show(round)) })
+    world.view({ step: 'play', stageNumber: 1, people: 1, pace: tier })
+    for (let i = 0; i < frames.length - 1; i++) {
+      const at = i * FRAME * 2; heard.length = 0
+      const { events } = world.draw({ from: frames[i], to: frames[i + 1], newest: frames[i + 1], mix: 0, ms: at, at })
+      const touch = events.find(event => event.kind === 'contact'), row = touch && frames[i][2][0][9].find(row => row[0] === touch.rowId)
+      const booked = Boolean(row?.[15]?.length)
+      assert.equal(heard.includes('scrape'), booked, `${tier}, ${Math.round(at)} ms`)
+      if (touch) counts[booked ? 'heard' : 'silent']++
+    }
+  }
+  assert.ok(counts.heard && counts.silent, JSON.stringify(counts))
 })

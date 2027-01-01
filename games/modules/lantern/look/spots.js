@@ -3,6 +3,7 @@ import { AdditiveBlending, Group, Mesh, PlaneGeometry, ShaderMaterial } from './
 import { light, paint } from './light.js'
 import { HALF, PAINT as C } from './pier.js'
 import { Mold, lump, rod, sheet } from './mold.js'
+import { PLACES } from './mood.js'
 
 export class Spots {
   constructor(road) {
@@ -23,7 +24,7 @@ export class Spots {
   show(title, best, at, here, clock, x, hello = [9, 9]) {
     this.ring.material.uniforms.uHello.value = Math.min(hello[0], 9); this.ring2.material.uniforms.uHello.value = Math.min(hello[1], 9)
     this.ring.visible = title > 0; this.ring2.visible = title > 1; this.ring2.position.set(at.x + x + 1.55, at.y + 0.035, at.z); this.ring.position.set(at.x + x, at.y + 0.035, at.z)
-    const on = !title && best > 20 && best < 900 && best > here - 6 && best < here + 90, { roadAt, grade } = this.road
+    const on = !title && best > 20 && best < PLACES.goal - 7 && best > here - 6 && best < here + 90, { roadAt, grade } = this.road
     this.flag.visible = on; if (on) { this.flag.position.set(roadAt(best), grade(best), -best); this.flag.rotation.y = -Math.atan2(roadAt(best + 1) - roadAt(best - 1), 2) }
   }
   close() { for (const one of this.group.children) { one.geometry.dispose(); one.material.dispose() } }
