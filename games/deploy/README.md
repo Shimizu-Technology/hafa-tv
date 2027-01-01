@@ -30,7 +30,7 @@ The shared folder is open for anyone to pass through (`root:wheel`, 0755). Each 
 | --- | --- | --- |
 | `games-tls` | `agent:_hafagameshare`, 0750 | the game server's certificate copy |
 | `games-tv` | `agent:_hafagameshare`, 0750 | the socket to the TV service |
-| `games-control` | `_hafagames:_hafagamectl`, 0750 | the socket to the control service |
+| `games-control` | `_hafagames:_hafagamectl`, 0750 | the socket to the control service, and the file `tv-open` while the games are open on the TV |
 | `games-far`, only with the `GAMES_FAR` settings | `_hafagames:_hafafar`, 0750 | the socket to the relay, and the file `open` while an evening is open |
 | `games-photos`, only with `GAMES_PHOTOS=on` | `_hafacontrol:_hafagamectl`, 0750 | small copies of the photos chosen for the games, with their names and years. The control service writes them and the game server only reads them |
 
@@ -69,6 +69,7 @@ Run each one as `sudo "$installer" STEP --dry-run`, then `sudo "$installer" STEP
 | `code` | Loads the game server from the release and copies the files it reads, and no others (see "Which files" below). Loads the copy too before putting it in place | It names the file that's missing or that it doesn't know. The installed version stays |
 | `start` | Checks the certificate copy, passes `HAFA_GAMES_CONTROL` when the installed server reads it (and prints a line leaving it out if it doesn't yet), starts the server and waits until it holds port 8756 | `sudo tail -20 /private/var/log/hafa-games.log` says why |
 | `verify` | Checks accounts, groups, owners and modes, that `_hafacontrol` can open `games-control` and not `games-tls` or `games-tv`, that `_hafagames` can't open the photo, control or pairing folders, and that other accounts are refused. Also that every installed file and folder is as `code` put it there: its content, owner and mode, with none lost or added | It names what's wrong. `account` and `folders` repair their own part, and `code` then `start` the files |
+| `radio` and `radio-off` | Only if you want it: see "The AirDrop and AirPlay radio" | They say what's wrong. Run the same one again |
 
 `verify` lists the sockets that aren't there yet. Run it again when the TV service has made `games.sock` and the game server has made `control.sock`.
 
@@ -334,6 +335,41 @@ To switch it off, take the line out and run `start`. That Chrome runs only while
 
 `rollback` to a version from before this section leaves it out and says so, and a newer one brings it back. An installer from before it stops at the new setting with `unknown setting`.
 
+## The AirDrop and AirPlay radio
+
+A Mac has a second radio network for AirDrop and AirPlay, `awdl0`. It shares the antenna with the Wi-Fi, which then has a hole of about 90 ms every two seconds. Photos don't mind, a game drawn on this Mac does. The `radio` step puts in a small program that keeps `awdl0` off while the games are open on the TV, demos included, and only then. Meanwhile AirDrop, AirPlay and Sidecar don't work to or from this Mac.
+
+Only root can turn it off, so this program runs as root, and it can do nothing else. `quiet-radio.sh` looks at one file, `tv-open` in `games-control`: that it's there, that it belongs to `_hafagames`, and that it's less than a minute old. It never reads what's in it. The game server makes the file when the TV has signed in, renews it every 15 seconds and deletes it at the end. There's no sudo rule.
+
+The radio comes back in about two seconds when the games close or their server stops. It also comes back
+
+- within about a minute when the server was killed or hangs, because the file gets too old
+- when this program is stopped. When it was killed, launchd starts it again, and it finishes what the one before left
+- when the Mac restarts, and with `radio-off`
+
+If `GAMES_INTERFACE` isn't the Wi-Fi, the radio is left alone. So is one that somebody else turned off. macOS sometimes turns it on by itself, and then it's off again after two seconds.
+
+### Switch it on
+
+1. Run `code` and `start` from this version or later. An earlier game server doesn't make the file, and the radio then stays on.
+2. Run `radio --dry-run`, `radio` and `verify`. They don't interrupt a game. Later releases need `radio` again only when `verify` says that the program isn't the one in the release.
+3. Open the games on the TV. `ifconfig awdl0` no longer says `UP`, and does again after they close.
+
+`sudo tail -20 /private/var/log/hafa-games-radio.log` says when and why, without addresses:
+
+- `radioOff:reason=gamesOpen`
+- `radioOn:reason=…:again=…`. The reason is `gamesClosed`, `gamesSilent` (the file got too old), `helperStopped`, `byHand` (`radio-off`), `notWifi` or `notClear` (the file or the settings aren't as they should be). `again` is how often macOS had turned it on in between
+- `radioOffFailed` and `radioOnFailed`: it didn't work, and it's tried again every two seconds. If the radio can't be turned off on this Mac, `GAMES_STAGE=720` needs less of the Wi-Fi
+- `radioLeftAlone:reason=…`: nothing was touched
+
+`gamesTvOpenFailed` in the game server's log means that it can't make the file.
+
+### Switch it off
+
+`radio-off` turns the radio on, and takes the program and its job away. Only its log stays. If the radio has to come back right now, run that. `sudo ifconfig awdl0 up` alone holds for two seconds while the games are open.
+
+`rollback` leaves the program where it is. With a version from before this section the radio simply stays on.
+
 ## Update and go back
 
 Prepare the new release, then run `code` and, straight after it, `start` from it. Between the two, a restart of the Mac would already run the new version. The version before it is kept only if it has worked and its files are unchanged, so a second broken release can't push out the good one. Running `code` twice with the same release changes nothing.
@@ -359,8 +395,8 @@ There's no script for this. In order:
 1. Take the four settings out of the TV service, as described above, when nobody is using the TV.
 2. Take the four `HAFA_CONTROL_GAMES` lines, and the `HAFA_CONTROL_MESSENGER` line and the two `HAFA_CONTROL_GAME_PHOTOS` lines, if they're there, out of `/private/var/db/hafa-control-install/config` and run `sudo "$control_installer" network`, as described above. The check there prints `0`. From then on the control service no longer looks at `games-control` and `games-photos`, which step 5 deletes. The family's choices of photos stay in its database.
 3. Take `HAFA_GAMES_HOST` out of the certificate keeper's settings, or it will keep renewing the certificate and reporting a missing folder. Delete the games' DNS record.
-4. `sudo launchctl bootout system/com.shimizu.hafa-games`, then delete `/Library/LaunchDaemons/com.shimizu.hafa-games.plist`. If it's there, first the same with `com.shimizu.hafa-games-far`.
-5. Delete `/usr/local/lib/hafa-games` and anything beside it that starts with that name, `games-tls`, `games-tv`, `games-control`, `games-photos` and `games-far` in `/Library/Application Support/HafaTVShared`, `/private/var/db/hafa-games-install`, `/private/var/db/hafa-games-state`, `/private/var/db/hafa-far`, `/private/var/log/hafa-games.log` and `/private/var/log/hafa-far.log`. Leave the rest of `HafaTVShared` alone. The photos on the TV come from it.
+4. If the radio's program is there, `sudo "$installer" radio-off`. `sudo launchctl bootout system/com.shimizu.hafa-games`, then delete `/Library/LaunchDaemons/com.shimizu.hafa-games.plist`. If it's there, first the same with `com.shimizu.hafa-games-far`.
+5. Delete `/usr/local/lib/hafa-games` and anything beside it that starts with that name, `games-tls`, `games-tv`, `games-control`, `games-photos` and `games-far` in `/Library/Application Support/HafaTVShared`, `/private/var/db/hafa-games-install`, `/private/var/db/hafa-games-state`, `/private/var/db/hafa-far`, `/private/var/log/hafa-games.log`, `/private/var/log/hafa-games-radio.log` and `/private/var/log/hafa-far.log`. Leave the rest of `HafaTVShared` alone. The photos on the TV come from it.
    Delete `dns-cert-keeper.sh.before-games` beside the keeper, the releases in `/usr/local/src/hafa-games-*`, and the games' certificate and key in the keeper's own folder, the ones named after `GAMES_HOST`.
 6. `sudo dscl . -delete /Users/_hafagames`, `sudo dscl . -delete /Groups/_hafagameshare` and `sudo dscl . -delete /Groups/_hafagamectl`. With players far away also `/Users/_hafafar` and `/Groups/_hafafar`.
 7. Both other services were started while the two groups still existed, and a running service keeps its groups. Restart them when the TV is off or on Hafa TV: `sudo launchctl kickstart -k system/com.shimizu.hafa-control`, then `sudo launchctl kickstart -k system/com.shimizu.hafa-tv-home` and press Home on the TV remote.

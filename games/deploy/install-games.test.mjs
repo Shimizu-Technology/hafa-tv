@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { guid } from '../../control/deploy/fake-mac.fixture.mjs'
-import { GamesMac, far, farGid, farJob, gamesControlGid, gamesGid, gamesJob, host } from './games-mac.fixture.mjs'
+import { GamesMac, far, farGid, farJob, gamesControlGid, gamesGid, gamesJob, host, radioJob } from './games-mac.fixture.mjs'
 
 const script = fileURLToPath(new URL('./install-games.sh', import.meta.url))
 const base = { concurrency: 4, timeout: 900_000 }
@@ -277,6 +277,109 @@ describe('the camera page', base, () => {
     assert.equal(given(mac), join(mac.gamesCode, folder))
     mac.configure({ GAMES_CAMERA: 'yes' })
     await fails(mac, 'start', /GAMES_CAMERA is missing or wrong/)
+  })
+})
+
+describe('the radio of AirDrop and AirPlay', base, () => {
+  const is = mac => [mac.jobs[radioJob].loaded, existsSync(mac.radioPlist), existsSync(mac.radioCode), mac.radio, existsSync(mac.radioNote)]
+  const without = [false, false, false, 'on', false], withIt = [true, true, true, 'on', false]
+  // As quiet-radio.sh does while the games are open on the TV.
+  const turnOff = mac => { mac.write(mac.radioNote, '', 0o600); mac.radio = 'off'; mac.put(join(mac.controlLink, 'tv-open'), 370, gamesControlGid, 0o600) }
+
+  test('no other step brings its program, which is put in, checked and taken out on its own, and a dry run changes nothing', async t => {
+    const mac = await installed(t, ...running, 'verify')
+    assert.deepEqual(is(mac), without)
+    const clean = mac.picture()
+    for (const step of ['radio', 'verify', 'radio', 'radio-off', 'radio-off']) {
+      const before = mac.picture()
+      assert.equal((await works(mac, step, { dry: true })).changes, 0)
+      same(mac.picture(), before, step + ' --dry-run')
+      await works(mac, step)
+      assert.deepEqual(is(mac), step === 'radio-off' ? without : withIt, step)
+      if (step !== 'radio') continue
+      assert.equal(lstatSync(mac.radioPlist).mode & 0o777, 0o644)
+      assert.equal(lstatSync(mac.radioLog).mode & 0o777, 0o600)
+      const plist = readFileSync(mac.radioPlist, 'utf8')
+      assert.match(plist, /<key>RunAtLoad<\/key><true\/>\s*<key>KeepAlive<\/key><true\/>/)
+      assert.ok(plist.includes(`<string>${mac.radioLog}</string>`))
+      assert.equal(mac.playing(), 'one', 'the games went on')
+    }
+    rmSync(mac.radioLog) // That's all that stays.
+    same(mac.picture(), clean)
+  })
+
+  test('taking it out turns the radio on, also when its program was killed, and not before that has worked', async t => {
+    const mac = await installed(t, ...running, 'radio')
+    for (const killedRadio of [false, true]) {
+      await works(mac, 'radio')
+      turnOff(mac)
+      Object.assign(mac, { killedRadio })
+      await works(mac, 'radio-off')
+      assert.deepEqual(is(mac), without, String(killedRadio))
+    }
+    await works(mac, 'radio')
+    turnOff(mac)
+    mac.stuckRadio = true
+    await fails(mac, 'radio-off', /couldn't be turned on. Run 'radio-off' again/)
+    assert.ok(existsSync(mac.radioNote) && existsSync(mac.radioPlist))
+    mac.stuckRadio = false
+    await works(mac, 'radio-off')
+    assert.deepEqual(is(mac), without)
+  })
+
+  test('it goes in only where the games use the Wi-Fi and there is such a radio', async t => {
+    const mac = await installed(t, ...running), before = mac.picture()
+    mac.ethernet = true
+    await fails(mac, 'radio', /en0 isn't this Mac's Wi-Fi/)
+    Object.assign(mac, { ethernet: false, radio: null })
+    await fails(mac, 'radio', /has no awdl0/)
+    mac.radio = 'on'
+    same(mac.picture(), before)
+  })
+
+  test('killed at any point, the same step again ends the same, with the radio on', async t => {
+    for (const step of ['radio', 'radio-off']) {
+      const mac = await installed(t, ...running, 'radio') // An update, or the end of it, while the games are open.
+      turnOff(mac)
+      const start = mac.save()
+      t.after(start.remove)
+      await works(mac, step)
+      const wanted = mac.picture()
+      let stopAt = 1
+      for (; ; stopAt++) {
+        start.restore()
+        const { code } = await mac.run(step, { stopAt, how: 'SIGKILL' })
+        if (code === 0) break
+        await works(mac, step)
+        assert.deepEqual(is(mac), step === 'radio' ? withIt : without, `${step} at ${stopAt}`)
+        same(mac.picture(), wanted, `${step} at ${stopAt}`)
+      }
+      assert.ok(stopAt > 3, `${stopAt} points`)
+    }
+  })
+
+  test('verify says what is wrong with it, and an update or a way back of the games leaves it', async t => {
+    const mac = await installed(t, ...running, 'radio')
+    const program = join(mac.radioCode, 'quiet-radio.sh')
+    for (const [spoil, mend, reason] of [
+      [() => mac.write(program, 'something else'), () => works(mac, 'radio'), /isn't the one in this release/],
+      [() => mac.owners.set(mac.key(program), { uid: 370, gid: 0 }), () => works(mac, 'radio'), /Only root may own/],
+      [() => mac.stopNow(radioJob), () => works(mac, 'radio'), /doesn't run/],
+      [() => chmodSync(mac.radioLog, 0o644), () => works(mac, 'radio'), /hafa-games-radio.log is wrong/],
+      [() => { turnOff(mac); rmSync(join(mac.controlLink, 'tv-open')) }, () => works(mac, 'radio'), /the radio is still off/],
+    ]) {
+      spoil()
+      await fails(mac, 'verify', reason)
+      await mend()
+      await works(mac, 'verify')
+    }
+    turnOff(mac)
+    assert.match((await works(mac, 'verify')).text, /open on the TV right now/)
+    mac.release('two')
+    await does(mac, 'code', 'start', 'rollback')
+    assert.equal(mac.jobs[radioJob].loaded, true)
+    rmSync(join(mac.gamesCode, 'games/tv-open.mjs')) // From before there was one.
+    assert.match((await works(mac, 'radio')).text, /doesn't say yet when it's open on the TV/)
   })
 })
 

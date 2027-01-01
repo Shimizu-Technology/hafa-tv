@@ -43,7 +43,7 @@ async function house(t, { plan = PLAN, hasChrome = true, isSigned = true, ...con
   const beats = setInterval(() => { if (isSigned) void tv.sign('pulse').catch(() => {}) }, 2_000) // Or a real page does.
   t.after(async () => { clearInterval(beats); await tv.close(); for (const dir of [stateDir, controlDir]) rmSync(dir, { recursive: true, force: true }) })
   const says = pattern => lines.find(line => pattern.test(line))
-  return { ...tv, lines, chromes, stateDir, arm, says,
+  return { ...tv, lines, chromes, stateDir, controlDir, arm, says,
     async open() {
       assert.equal((await tv.sign('focus')).status, 200)
       tv.matched()
@@ -76,6 +76,31 @@ async function house(t, { plan = PLAN, hasChrome = true, isSigned = true, ...con
       assert.equal((await call(tv.games.screenOrigin, `/video/${key}/said`, { body: { round: heard.view.stageNumber, word: 'shown' } })).status, 200)
     } }
 }
+
+const TV_OPEN = 'tv-open' // Beside the control socket: tv-open.mjs.
+test('this Mac is told that the games are open on the TV: not before it signed in, in a demo too, and not with the photos or after the server', { timeout: 60_000 }, async t => {
+  for (const plan of [null, PLAN]) {
+    const tv = await house(t, { plan }), path = join(tv.controlDir, TV_OPEN), { isOpen } = tv.games.screenController
+    await tv.sign('focus')
+    assert.equal(isOpen(), false)
+    tv.matched()
+    await until(() => existsSync(path), 'the file')
+    assert.equal(isOpen(), true)
+    tv.tell({ type: 'gone' })
+    await until(() => !existsSync(path), 'the file to go')
+    assert.equal(isOpen(), false)
+  }
+  const tv = await house(t, { plan: null })
+  await tv.open()
+  await until(() => existsSync(join(tv.controlDir, TV_OPEN)), 'the file')
+  await tv.games.close()
+  assert.equal(existsSync(join(tv.controlDir, TV_OPEN)), false)
+  const measuring = await house(t, { plan: { seconds: 5 } })
+  await measuring.sign('focus')
+  measuring.matched()
+  await until(() => measuring.says(/^gamesStage:start/), 'the measuring')
+  assert.equal(measuring.games.screenController.isOpen(), false)
+})
 
 test('the marker for a demo is one part alone, with its own few options', () => {
   assert.deepEqual(stagePlan('[{"show":"lantern","seconds":60,"people":1,"pace":"standard"}]'), { demo: { show: 'lantern', seconds: 60, people: 1, pace: 'standard', height: 1080, kill: null, sound: false, early: null } })
