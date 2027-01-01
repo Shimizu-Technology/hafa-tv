@@ -714,8 +714,9 @@ test('1920x1080 layout: Games button sits in #63 reserved space and moves nothin
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
   const port = server.address().port
   const profile = mkdtempSync(join(tmpdir(), 'hafa-games-layout-'))
-  const headlessArgs = browser.includes('chrome-headless-shell') ? ['--mute-audio'] : ['--headless=new', '--mute-audio']
+  const headlessArgs = browser.includes('chrome-headless-shell') ? [] : ['--headless=new']
   const proc = spawn(browser, [
+    ...(process.env.HAFA_SOUND === 'on' ? [] : ['--mute-audio']),
     ...headlessArgs, '--disable-gpu', '--no-sandbox', '--disable-dev-shm-usage',
     '--remote-debugging-port=0', '--user-data-dir=' + profile, 'about:blank'
   ], { stdio: ['ignore', 'pipe', 'pipe'] })

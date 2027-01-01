@@ -195,8 +195,9 @@ test('browser layout keeps home message clear of header, clock, tiles, caption a
   const port = server.address().port
   const url = `http://127.0.0.1:${port}/`
   const profile = mkdtempSync(join(tmpdir(), 'hafa-layout-'))
-  const headlessArgs = browser.includes('chrome-headless-shell') ? ['--mute-audio'] : ['--headless=new', '--mute-audio']
+  const headlessArgs = browser.includes('chrome-headless-shell') ? [] : ['--headless=new']
   const proc = spawn(browser, [
+    ...(process.env.HAFA_SOUND === 'on' ? [] : ['--mute-audio']),
     ...headlessArgs, '--disable-gpu', '--no-sandbox', '--disable-dev-shm-usage',
     '--remote-debugging-port=0', '--user-data-dir=' + profile, 'about:blank'
   ], { stdio: ['ignore', 'pipe', 'pipe'] })
