@@ -795,6 +795,7 @@ export function createTvScreenController({
     if (attempt.demo) {
       responseBody.demo = true // Any key ends it.
       if (!attempt.demo.plan.sound) responseBody.quiet = true
+      else if (attempt.demo.plan.early !== null) responseBody.early = attempt.demo.plan.early
     }
     if (reply.state === 'active') {
       if (attempt.finishing) {

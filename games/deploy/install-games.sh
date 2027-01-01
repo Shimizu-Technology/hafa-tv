@@ -512,6 +512,8 @@ left_out() { # FILE
     games/look/*) ;; # Shared drawings and styles. Each game has its own copy of what it needs. all_covered counts these.
     # What lies beside a game's painter, right under the game: its studio and tools. What the painter itself is made of is read at the start.
     games/modules/*/look/*) [[ $1 =~ ^games/modules/[^/]+/look/ ]] || return 1 ;;
+    # What a game's sounds are made with. The sounds themselves are read, so they're installed.
+    games/modules/*/sound/*.mjs|games/modules/*/sound/samples.json) [[ $1 =~ ^games/modules/[^/]+/sound/[^/]+$ ]] || return 1 ;;
     games/far/page/*|games/far/messenger/*|games/far/site.mjs) ;; # A far player's page and messenger. FAR_FILES brings the relay.
     games/try/*|games/samples/*|games/recorded/*) ;; # For trying games out and for tests, like the rest.
     games/fixture-server.mjs|games/record-games.mjs|games/table.mjs|games/pretend-tv.mjs|games/test-*.mjs) ;;

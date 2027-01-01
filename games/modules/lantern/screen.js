@@ -4,11 +4,11 @@
   var kit, scene, view, read, isAway, wasVideo
   function report() {
     if (!view || view.step !== 'play' || !scene || !kit.went) return
-    var one = scene.metrics()
-    if (wasVideo) return // These are of pictures that nobody saw.
-    if (one.gaps[0] <= 0) return
-    kit.went([one.gaps[0], one.gaps[1], one.gaps[2], one.tier, one.gaps[3],
+    var one = scene.metrics(), sound = scene.said()
+    // With a video these are of pictures that nobody saw.
+    if (!wasVideo && one.gaps[0] > 0) kit.went([one.gaps[0], one.gaps[1], one.gaps[2], one.tier, one.gaps[3],
       one.cues, one.input[1], one.input[2], one.outcomes, one.decision[1], one.decision[2]])
+    if (sound) kit.went({ sound: sound })
   }
   root.HafaBody.add('lantern', {
     title: 'Lantern Run',
@@ -42,7 +42,7 @@
       wasVideo = wasVideo || yes
       scene.away(yes)
     },
-    intent: function (codes, at, ages) { scene.intent(codes, at, ages) },
+    intent: function (codes, at, ages, goesOn) { scene.intent(codes, at, ages, goesOn) },
     draw: function (g, picture) {
       if (!scene.isReady()) kit.write('Lantern Run needs WebGL', 480, 180, 40)
       else {

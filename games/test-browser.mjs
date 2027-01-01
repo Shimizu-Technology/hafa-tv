@@ -61,6 +61,7 @@ export async function openBrowser(t, { args = [], gpu = false, chrome = findChro
     const late = setTimeout(() => child.kill('SIGKILL'), 5_000)
     await gone
     clearTimeout(late)
+    child.stderr.destroy() // A helper of the installed Chrome may hold it for minutes, and the test file would wait for that.
     process.off('exit', stopped)
     for (const signal of STOPS) process.off(signal, stop)
     await rm(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })

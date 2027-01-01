@@ -1437,7 +1437,7 @@ test('tv.js and tv.html follow old TV browser ES5/CSP rules, share screen.js dra
 test('tv.js retries failed signed requests with exact same bytes after 500 ms, ends immediately on 404, and reopens silent stream after 9 s', async () => {
   const tvJs = readFileSync(join(MODULE_DIR, 'screen/tv.js'), 'utf8')
 
-  function bootTvDom({ fetchImpl }) {
+  function bootTvDom({ fetchImpl, sound }) {
     let clock = 0
     let timerId = 0
     const timers = new Map()
@@ -1511,6 +1511,7 @@ test('tv.js retries failed signed requests with exact same bytes after 500 ms, e
       clearTimeout: id => {
         timers.delete(id)
       },
+      HafaSound: sound,
       HafaGameScreen: {
         reconnectDelay: n => [1000, 2000, 4000][Math.min(n, 2)],
         createScreenRenderer: () => ({
@@ -1659,6 +1660,22 @@ test('tv.js retries failed signed requests with exact same bytes after 500 ms, e
     env.eventSources[1].emit('state', { viewer: 'tv', status: 'lobby', code: 'BCDF', players: [] })
     assert.equal(env.els.get('reconnect-banner').hidden, true)
     assert.equal(env.getTerminal(), null)
+  }
+
+  // A2. A demo may say how early the sound is. The family goes on with the same page, and has the page's own number again.
+  {
+    const said = [{ demo: true, early: 120 }, { demo: true, early: 120 }, { demo: true }, { demo: true, early: 90 }, {}, {}], heard = [], quiet = []
+    const sound = { early: 40, hush: yes => quiet.push(yes) }
+    const env = bootTvDom({
+      sound,
+      fetchImpl: async path => {
+        if (path === '/begin') return { ok: true, status: 200, text: async () => JSON.stringify({ id: 's1', challenge: 'c0' }) }
+        return { ok: true, status: 200, text: async () => JSON.stringify({ state: 'active', challenge: `c${heard.length}`, stream: '0123456789abcdef0123456789abcdef', ...said[heard.length] }) }
+      },
+    })
+    await env.flushMicrotasks()
+    for (let i = 0; i < said.length; i++) { heard.push(sound.early); await env.advance(2_000) }
+    assert.deepEqual(heard, [120, 120, 40, 90, 40, 40])
   }
 
   // B. HTTP 404 on /event ends the game immediately (does not retry for 9 s).

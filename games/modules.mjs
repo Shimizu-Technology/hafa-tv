@@ -33,7 +33,7 @@ export const MAX_GOAL_LETTERS = 40
 export const MAX_DOING_LETTERS = 60
 export const MAX_FILE_BYTES = 128 * 1024
 export const MAX_MODULE_BYTES = 512 * 1024
-export const MAX_SOUND_BYTES = 1024 * 1024 // Music and sounds of one game, on top of that.
+export const MAX_SOUND_BYTES = 3 * 1024 * 1024 // Music and sounds of one game, on top of that.
 export const MAX_STILL_BYTES = 150 * 1024 // A painter's picture of the title, which the TV has until the video is there.
 export const MAX_PAINTER_BYTES = 2 * 1024 * 1024 // What a game's painter and everything it imports weigh. No TV loads it.
 
@@ -72,6 +72,7 @@ const TYPES = {
   css: 'text/css; charset=utf-8',
   svg: 'image/svg+xml; charset=utf-8',
   mp3: 'audio/mpeg',
+  m4a: 'audio/mp4',
   jpg: 'image/jpeg',
 }
 
@@ -89,6 +90,7 @@ const isObject = value => value !== null && typeof value === 'object' && !Array.
 const isText = (value, letters) => typeof value === 'string' && value.trim() === value && [...value].length <= letters && TEXT_RE.test(value)
 const hasKeys = (value, keys) => isObject(value) && Object.keys(value).sort().join() === [...keys].sort().join()
 const ending = file => file.slice(file.lastIndexOf('.') + 1)
+const isSound = file => ['mp3', 'm4a'].includes(ending(file))
 
 // A game that isn't ready for the family yet. A server gives these to its rooms, pages and lists, and the rest to nobody.
 export const onShelf = modules => modules.filter(({ manifest }) => manifest.shelf !== false)
@@ -139,7 +141,7 @@ export function validateManifest(manifest, folder) {
   // One or two people means the same in every body game, so it says so in the same words.
   const people = options.find(row => row.key === PEOPLE_ROW.key)
   check(!body || !people || JSON.stringify(people) === JSON.stringify(PEOPLE_ROW), 'the people row must be the PEOPLE_ROW of games/body/body.mjs')
-  const lists = { phone: ['js', 'css', 'svg'], tv: ['js', 'css', 'svg', ...(look ? ['mp3'] : [])], server: ['json', 'mjs'] }
+  const lists = { phone: ['js', 'css', 'svg'], tv: ['js', 'css', 'svg', ...(look ? ['mp3'] : []), ...(body ? ['m4a'] : [])], server: ['json', 'mjs'] }
   for (const [name, endings] of Object.entries(lists)) {
     const files = manifest[name]
     check(Array.isArray(files) && new Set(files).size === files.length &&
@@ -197,7 +199,8 @@ function listFiles(dir, prefix = '') {
     }
     must(stat.isFile(), 'unlisted-file', `${file} isn't a plain file`)
     if (file.endsWith('.test.mjs')) return []
-    const most = ending(file) === 'mp3' ? MAX_SOUND_BYTES : MAX_FILE_BYTES
+    if (prefix === 'sound/' && !isSound(file)) return [] // What the sounds are made with. Nobody is sent it.
+    const most = isSound(file) ? MAX_SOUND_BYTES : MAX_FILE_BYTES
     must(stat.size <= most, 'too-big', `${file} is over ${most} bytes`)
     return [{ file, size: stat.size }]
   })
@@ -247,7 +250,7 @@ export async function loadModule(dir, folder) {
   const found = listFiles(dir)
   const names = found.map(({ file }) => file)
   must(names.includes('game.json') && names.includes('rules.mjs'), 'missing-file', 'game.json and rules.mjs are needed')
-  const sizeOf = isSound => found.reduce((sum, { file, size }) => sum + ((ending(file) === 'mp3') === isSound ? size : 0), 0)
+  const sizeOf = sounds => found.reduce((sum, { file, size }) => sum + (isSound(file) === sounds ? size : 0), 0)
   must(sizeOf(false) <= MAX_MODULE_BYTES, 'too-big', `over ${MAX_MODULE_BYTES} bytes in all`)
   must(sizeOf(true) <= MAX_SOUND_BYTES, 'too-big', `over ${MAX_SOUND_BYTES} bytes of sound`)
   const bytes = new Map(names.map(file => [file, readFileSync(join(dir, file))]))

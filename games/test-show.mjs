@@ -209,7 +209,7 @@ function myAddress() {
   return lan
 }
 const claim = (pid, why) => { if (process.env.LANTERN_LIFECYCLE) execFileSync('dev-lifecycle', ['claim', 'process', String(pid), '--session', process.env.LANTERN_LIFECYCLE, '--reason', why]) }
-const ARGS = lan => ['--mute-audio', '--use-angle=metal', `--host-resolver-rules=MAP ${HOST} ${lan.address}`, '--ignore-certificate-errors']
+const ARGS = lan => ['--mute-audio', '--autoplay-policy=no-user-gesture-required', '--use-angle=metal', `--host-resolver-rules=MAP ${HOST} ${lan.address}`, '--ignore-certificate-errors']
 
 // The demo as the real TV gets it: the marker, the signed page, and nothing else. Gives the log's lines.
 export async function playDemo({ out, plan, isWatched = false, log = console.log }) {

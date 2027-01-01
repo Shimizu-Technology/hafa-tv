@@ -131,6 +131,7 @@
   var ended = false
   var sending = false
   var moved = false
+  var ownEarly = null // HafaSound.early as this page has it. A demo may say another one.
   var isDemo = false // Somebody made up plays (games/demo.mjs). Whoever presses anything wants the games.
   var held = false
   var pendingEndGame = false
@@ -855,6 +856,10 @@
           armWatchdog()
           isDemo = reply.demo === true
           if (root.HafaSound) root.HafaSound.hush(reply.quiet === true)
+          if (root.HafaSound) {
+            if (ownEarly === null) ownEarly = root.HafaSound.early
+            root.HafaSound.early = isDemo && typeof reply.early === 'number' ? reply.early : ownEarly // The family goes on with this page after a demo.
+          }
 
           if (reply.state === 'active') {
             active = true

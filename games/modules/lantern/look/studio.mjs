@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { openBrowser } from '../../../test-browser.mjs'
 
 const HOME = fileURLToPath(new URL('..', import.meta.url))
-const TYPES = { '.js': 'text/javascript', '.html': 'text/html', '.css': 'text/css', '.bin': 'application/octet-stream' }
+const TYPES = { '.js': 'text/javascript', '.html': 'text/html', '.css': 'text/css', '.bin': 'application/octet-stream', '.m4a': 'audio/mp4' }
 
 export async function openStudio(t, { width = 1920, height = 1080, gpu = true } = {}) {
   const server = createServer((request, response) => {

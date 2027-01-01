@@ -42,7 +42,7 @@
     mount.appendChild(hud)
     host.appendChild(mount)
     var g = hud.getContext('2d'), mesh = root.HafaLanternMesh.create(canvas, quality)
-    var emit = options.sound || root.HafaLanternAudio.player(), pulse = root.HafaLanternAudio.pulse(emit)
+    var emit = options.sound || root.HafaLanternAudio.player({ isAhead: function () { return isAway } }), pulse = root.HafaLanternAudio.pulse(emit)
     var play = root.HafaLanternWorld.create({ steady: options.steady, sound: emit, beat: pulse.tick, resetBeat: pulse.reset })
     var isAway = false
     var valid = !!mesh, view = {}, at = 0, clock = 0, stage = 0, metres = 0
@@ -597,6 +597,7 @@
 
     function paint(picture) {
       if (!valid || mount.hidden) return
+      if (emit.clock) emit.clock(picture.ms)
       var frame = play.draw(picture)
       if (isAway) return
       at = frame.at; clock = frame.clock; metres = frame.metres; stage = frame.place
@@ -673,8 +674,12 @@
         mount.style.visibility = yes ? 'hidden' : ''
       },
       view: sceneView,
-      intent: play.intent,
+      intent: function (codes, now, ages, goesOn) {
+        if (goesOn !== undefined && emit.skip) emit.skip(goesOn) // It may say at once what it sounds like, before the picture that it waited for.
+        play.intent(codes, now, ages)
+      },
       draw: paint,
+      said: function () { return emit.said ? emit.said() : null }, // How its sound went, for the log.
       metrics: function () {
         var result = play.metrics()
         result.tier = step
