@@ -12,7 +12,7 @@ import { Sky } from './sky.js'
 import { Things } from './things.js'
 import { Wall, town } from './storm.js'
 import { Climb, bay, topOf } from './tower.js'
-import { Cut, HIGH, HighRoad } from './grove.js'
+import { Cut, HighRoad } from './grove.js'
 import { LeafLight } from './leaflight.js'
 import { Signs } from './signs.js'
 import { Spots } from './spots.js'
@@ -20,7 +20,7 @@ import { Finish } from './finish.js'
 import { Wave } from './wave.js'
 import { Weather } from './weather.js'
 import { light, paint } from './light.js'
-import { PLACES, mood, setMood } from './mood.js'
+import { PLACES, mood, setCourse, setMood } from './mood.js'
 import { makeBody } from './pip-body.js'
 import { clamp, mix, smooth } from './mold.js'
 
@@ -40,17 +40,35 @@ export function create(host, options = {}) {
   const gl = picture.renderer, scene = new Scene(), camera = new PerspectiveCamera(60, 1, 0.15, 3000)
   const grain = woodGrain()
   const wood = paint({ map: grain, fx: true, rim: 0.9, key: 'wood' }), nearWood = paint({ map: grain, fx: true, rim: 0.9, lens: 'near', key: 'close' }), boards = paint({ map: grain, fx: true, feet: true, rim: 0, key: 'boards' })
-  const grounds = [new Pier(World), new Cut(World), new Wall(World), new Climb(World), ...HIGH.map(one => new HighRoad(World, one))], leafLight = new LeafLight(grounds[1].shafts), hills = town(World), around = bay(World), signs = new Signs({ steady: options.steady }), spots = new Spots(World), finish = new Finish(topOf(World), { steady: options.steady })
-  const far = new Far(World, wood, { more: [...hills.molds, ...around.molds] }), sky = new Sky(), things = new Things(wood), wave = new Wave(), weather = new Weather({ steady: options.steady })
-  const chunks = grounds.flatMap(one => [...one.molds.values()].map(each => ({ ...each, high: one instanceof HighRoad, far: one instanceof Cut ? 96 : 175 }))).flatMap(({ mold, deck, back, from, high, far }) => [[mold, wood, true], [deck, boards, false], [back, wood, false]].filter(([one]) => !one.empty).map(([one, material, whole]) => {
-    const mesh = new Mesh(one.pour(), material)
-    mesh.castShadow = whole; mesh.receiveShadow = true
-    if (whole) mesh.layers.enable(1)
-    mesh.userData.from = from; mesh.userData.high = high; mesh.userData.far = far; mesh.userData.whole = whole
-    scene.add(mesh)
-    return mesh
-  }))
-  const sea = new Sea({ shores: [...far.shores, ...hills.shores, ...around.shores], posts: grounds.flatMap(one => one.posts), width, height })
+  const signs = new Signs({ steady: options.steady }), sky = new Sky(), things = new Things(wood), wave = new Wave(), weather = new Weather({ steady: options.steady })
+  // Everything that stands along the way is built for one pace: a slower run is a shorter one, and its places begin earlier.
+  let road = null, chunks = [], grounds = [], leafLight, spots, finish, far, sea, fresh = true
+  const plaza = new Vector3()
+  function lay(pace) {
+    if (road) clear()
+    fresh = true
+    road = { ...World, ...World.course(pace) }; setCourse(road)
+    grounds = [new Pier(road), new Cut(road), new Wall(road), new Climb(road), ...road.high.map(one => new HighRoad(road, one))]
+    const hills = town(road), around = bay(road), top = topOf(road)
+    leafLight = new LeafLight(grounds[1].shafts); spots = new Spots(road); finish = new Finish(top, { steady: options.steady }); far = new Far(road, wood, { more: [...hills.molds, ...around.molds] })
+    chunks = grounds.flatMap((one, place) => [...one.molds.values()].map(each => ({ ...each, place, far: one instanceof Cut ? 96 : 175 }))).flatMap(({ mold, deck, back, from, place, far }) => [[mold, wood, true], [deck, boards, false], [back, wood, false]].filter(([one]) => !one.empty).map(([one, material, whole]) => {
+      const mesh = new Mesh(one.pour(), material)
+      mesh.castShadow = whole; mesh.receiveShadow = true
+      if (whole) mesh.layers.enable(1)
+      mesh.userData.from = from; mesh.userData.place = place; mesh.userData.far = far; mesh.userData.whole = whole
+      scene.add(mesh)
+      return mesh
+    }))
+    sea = new Sea({ shores: [...far.shores, ...hills.shores, ...around.shores], posts: grounds.flatMap(one => one.posts), width, height })
+    scene.add(sea.mesh, far.group, leafLight.group, spots.group, finish.group)
+    grounds.forEach(one => one.molds.clear()); far.molds.length = 0
+    light.uTop.value.set(...top); plaza.set(road.roadAt(PLACES.goal + 6), road.grade(PLACES.goal + 6), -PLACES.goal - 6)
+  }
+  function clear() {
+    for (const mesh of chunks) { scene.remove(mesh); mesh.geometry.dispose() }
+    scene.remove(sea.mesh, far.group, leafLight.group, spots.group, finish.group)
+    for (const one of [far, sea, leafLight, finish, spots]) one.close()
+  }
   sky.mesh.layers.enable(1)
   const sun = new DirectionalLight('#ffffff', 1)
   sun.castShadow = true; sun.layers.enable(1)
@@ -58,14 +76,12 @@ export function create(host, options = {}) {
   Object.assign(sun.shadow.camera, { left: -27, right: 27, top: 11, bottom: -9, near: 1, far: 90 })
   const bits = new Bits(), body = makeBody()
   const runners = [0, 1].map(which => { const pip = new Pip(which, body), ribbon = new Ribbon(which ? '#4fe0d2' : '#ff9a3c'), place = new Group(); place.add(pip.group); place.visible = false; scene.add(place, ribbon.mesh); return { pip, ribbon, place, last: null, speed: 12, arms: 0 } })
-  scene.add(sky.mesh, sea.mesh, far.group, things.group, wave.group, weather.rain, leafLight.group, spots.group, finish.group, bits.mesh, sun, sun.target)
-  grounds.forEach(one => one.molds.clear()); far.molds.length = 0
-  light.uTop.value.set(...topOf(World)); const plaza = new Vector3(World.roadAt(913), World.grade(913), -913)
+  scene.add(sky.mesh, things.group, wave.group, weather.rain, bits.mesh, sun, sun.target)
   const origin = new Vector3(), v = new Vector3(), sunAt = new Vector3(), snap = new Matrix4()
   const pipLamp = light.uLamps.value
   const there = [false, false] // Who stood in their ring at the last view().
   const stats = { loadMs: 0, frames: 0, calls: 0, triangles: 0 }
-  let clock = 0, lastAt = null, first = true, finding = false, flag = null
+  let clock = 0, lastAt = null, first = true, opened = null, finding = false, flag = null
 
   const seatOf = (view, index) => view?.seat ?? index // Who it is goes by the seat, where it's drawn by the order: the second runner stays the second when the first one leaves.
   function happened(events, frame) {
@@ -92,8 +108,11 @@ export function create(host, options = {}) {
     const started = performance.now(), frame = play.draw(picture2)
     const dt = lastAt === null ? 1 / 60 : clamp((frame.at - lastAt) / 1000, 0, 0.05)
     lastAt = frame.at; clock += dt
+    if (!frame.ended) opened = null; else if (frame.endAt === -Infinity) frame.endAt = (opened ??= frame.at) - 8000 // Opened on a finished run: the feast is on already, and it goes on.
     light.uTime.value = clock
-    if (first) { things.all(); warm() }
+    if (!road) lay()
+    if (first) things.all()
+    if (fresh) { fresh = false; warm() }
     gl.info.reset()
     runners.forEach(one => { one.place.visible = one.ribbon.mesh.visible = false })
     runners.forEach((one, seat) => { if (!frame.views.some((view, index) => seatOf(view, index) === seat)) { one.shift = null; one.glow = 0 } })
@@ -114,7 +133,7 @@ export function create(host, options = {}) {
     const runner = runners[seat], { pip, place } = runner, { pose } = view, here = view.distance; bits.who = seat + 1
     place.position.set(0, 0, 0); place.updateMatrixWorld() // Pip moves in the runner's own frame; render() puts it into the world.
     const before = runner.origin
-    runner.origin = new Vector3(World.roadAt(here), World.grade(here), -here)
+    runner.origin = new Vector3(World.roadAt(here), road.grade(here), -here)
     runner.shift = before ? runner.origin.clone().sub(before) : null
     if (runner.shift?.length() > 6) runner.shift = null
     const gone = runner.last === null ? 0 : here - runner.last
@@ -203,14 +222,14 @@ export function create(host, options = {}) {
     picture.last.uniforms.uGlowing.value = mood.glow; picture.last.uniforms.uShaft.value = mood.shaft
     leafLight.show(here, camera.position)
     weather.show(seat, camera.position, v.set(0, 0, -runner.speed), clock, smooth(PLACES.storm - 6, PLACES.storm + 30, here) * (1 - smooth(PLACES.tower - 40, PLACES.tower + 10, here)))
-    wave.show(seat, World, here, clock, mood.storm, index === 0); wave.group.visible = wave.group.visible && here > PLACES.storm - 70 && here < PLACES.tower + 20
+    wave.show(seat, road, here, clock, mood.storm, index === 0); wave.group.visible = wave.group.visible && here > PLACES.storm - 70 && here < PLACES.tower + 20
     light.uTower.value = mood.storm * clamp((view.wave.depth ?? view.wave.rise) * (1 - view.wave.pushback / 5.4))
     const b0 = World.roadAt(here), b1 = World.roadAt(here + 14), b2 = World.roadAt(here + 28); light.uBend.value.set(b0, (4 * b1 - 3 * b0 - b2) / 28, (b2 - 2 * b1 + b0) / 392, here)
-    for (const mesh of chunks) mesh.visible = (!mesh.userData.high || panel.pace !== 'easy') && mesh.userData.from < here + mesh.userData.far * (people > 1 && mesh.userData.far < 150 ? 0.84 : 1) && mesh.userData.from + 30 > here - 8
+    for (const mesh of chunks) mesh.visible = mesh.userData.from < here + mesh.userData.far * (people > 1 && mesh.userData.far < 150 ? 0.84 : 1) && mesh.userData.from + 30 > here - 8
     for (const mesh of chunks) if (mesh.material !== boards) mesh.material = mesh.userData.from < here - 3 && mesh.userData.from + 33 > here - 9 ? nearWood : wood // What comes near the eye dissolves; only the pieces around it pay for that.
     for (const mesh of chunks) if (mesh.userData.whole && mesh.userData.far < 150) mesh.userData.from < here + (people > 1 ? 22 : 45) ? mesh.layers.enable(1) : mesh.layers.disable(1) // In the wood only what is near is seen in the water.
     far.move(clock, here)
-    light.uKindle.value.x = frame.title ? 1e4 : here < 400 ? kindled(frame.clock / 1000) : here + (frame.ended ? 60 : 27); finish.show(seat, runner.out === null ? since : clock - runner.out, frame.delivered && runner.out === null, v.copy(pip.lampAt).add(at), plaza, frame.delivered ? since : null)
+    light.uKindle.value.x = frame.title ? 1e4 : here < PLACES.storm - 53 ? kindled(frame.clock / 1000) : here + (frame.ended ? 60 : 27); finish.show(seat, runner.out === null ? since : clock - runner.out, frame.delivered && runner.out === null, v.copy(pip.lampAt).add(at), plaza, frame.delivered ? since : null)
     spots.show(frame.title ? 1 + Number(runners[1].waits) : 0, flag, at, here, clock, view.pose.x, runners.map(one => clock - (one.hello ?? -99)))
     const obstacles = sad > 0 ? view.obstacles.map(one => one.z < 0.3 && one.z > -4.5 && !one.touch ? { ...one, y: one.y - 5 * sad } : one) : view.obstacles
     things.stays = runner.out !== null && runner.out !== undefined
@@ -252,7 +271,7 @@ export function create(host, options = {}) {
   function warm() {
     const all = [], hide = []
     scene.traverse(one => { if (!one.visible) { hide.push(one); one.visible = true } if (one.isMesh && one.frustumCulled) { all.push(one); one.frustumCulled = false } })
-    setMood(500); camera.position.set(0, 2, 0); camera.updateMatrixWorld(); camera.layers.set(0)
+    setMood(PLACES.storm + 47); camera.position.set(0, 2, 0); camera.updateMatrixWorld(); camera.layers.set(0)
     picture.main.viewport.set(0, 0, 64, 36); gl.setRenderTarget(picture.main); gl.shadowMap.needsUpdate = true; gl.render(scene, camera); picture.main.viewport.set(0, 0, width, height)
     const woods = chunks.filter(one => one.material === wood); for (const with2 of [nearWood, wood]) { for (const one of woods) one.material = with2; gl.shadowMap.needsUpdate = true; gl.render(scene, camera) } // Twice: three.js makes the shaders of a shadow for the number of lights of the picture before.
     signs.warm(gl)
@@ -270,6 +289,7 @@ export function create(host, options = {}) {
       finding = next.step === 'meet' || next.step === 'camera'; panel = next
       if (finding || next.step === 'ready') { (next.present ?? []).forEach((here, seat) => { if (here && !there[seat]) greet(seat); there[seat] = here }) } else there.fill(false)
       if (next.step !== 'rest') flag = next.bestDistance > 0 ? next.bestDistance : null // A new best only moves the flag for the next run.
+      if (!road || World.course(next.pace).pace !== road.pace) lay(next.pace)
       play.view(finding ? { ...next, step: 'ready' } : next); mount.hidden = !valid || !(finding || ['ready', 'play', 'rest'].includes(next.step))
     },
     intent: (codes, at, ages) => play.intent(codes, at, ages),
@@ -279,12 +299,12 @@ export function create(host, options = {}) {
     close() {
       canvas.removeEventListener('webglcontextlost', lost, false)
       valid = false
-      for (const mesh of chunks) mesh.geometry.dispose()
-      for (const one of [far, sky, sea, things, wave, weather, leafLight, finish, signs, spots, bits, ...runners.map(one => one.ribbon)]) one.close()
+      if (road) clear()
+      for (const one of [sky, things, wave, weather, signs, bits, ...runners.map(one => one.ribbon)]) one.close()
       for (const one of [wood, nearWood, boards, grain, body, ...runners.map(one => one.pip.mesh.material)]) one.dispose()
       sun.dispose(); picture.close(); mount.remove(); void panel
     },
-    stage: { scene, camera, picture, canvas, runners, sea, far, sun, sky, things, wave, weather, chunks, skip: false, greet },
+    stage: { scene, camera, picture, canvas, runners, sun, sky, things, wave, weather, skip: false, greet, get sea() { return sea }, get far() { return far }, get chunks() { return chunks } },
   }
   return api
 }

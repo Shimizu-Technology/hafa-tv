@@ -239,8 +239,13 @@
       },
       intent: function (data) {
         if (!data || data.r !== stage || !panel || !panel.intent) return
-        if (glass() && loop !== null) cues.push(data)
-        else say(data, now())
+        if (glass() && loop !== null) { cues.push(data); return }
+        try {
+          say(data, now())
+        } catch (error) {
+          reset()
+          options.broke(error)
+        }
       },
       mirror: function (said) {
         mirror = said && said.src ? said : null

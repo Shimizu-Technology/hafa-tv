@@ -2,7 +2,7 @@
 // green and gold light falls through the holes. Speed comes from what goes by close: roots, ferns, trunks, arches.
 import { Mold, box, clamp, lump, mix, randomFrom, rgb, rod, shade, sheet, smooth, turned } from './mold.js'
 import { HALF, PAINT as C, Pier, hangLantern, lash } from './pier.js'
-import { PLACES, levelAt } from './mood.js'
+import { PLACES, levelAt, real } from './mood.js'
 import { hut } from './far.js'
 
 const TAU = Math.PI * 2
@@ -72,7 +72,7 @@ export class Cut extends Pier {
     // Trees on both sides, the near ones leaning over the way.
     for (const side of [-1, 1]) {
       for (let d = from + 1; d < to; d += random.between(4.2, 6.6)) {
-        const far = random.between(4.5, 6.0) + (side > 0 && d < 286 ? 1.3 : 0.8), X = roadAt(d) + side * far, size = random.between(0.85, 1.08)
+        const far = random.between(4.5, 6.0) + (side > 0 && d < real(286) ? 1.3 : 0.8), X = roadAt(d) + side * far, size = random.between(0.85, 1.08)
         if (random() > 0.35 + open(d)) continue
         this.posts.push([X, -d, 1.2]); this.mold(d).mold.stamp(random.pick(kinds), [X, levelAt(d), -d], [0, (side > 0 ? Math.PI : 0) + random.between(-0.55, 0.55), 0], size)
       }
@@ -105,7 +105,7 @@ export class Cut extends Pier {
       m.add(sheet((u, v) => { const a = 0.25 + u * (TAU - 0.5), r = v * s; return [Math.cos(a) * r, 0.02 + 0.03 * v ** 6, Math.sin(a) * r] }, 14, 2), (p, n, u, v) => shade(shade(LEAF, DEEP, 0.3), LIT, 0.25 + v * 0.3), { at: [X, levelAt(d), -d], turn: [0, turn, 0] })
       if (random() < 0.28) for (let k = 0; k < 11; k++) { const a = k / 11 * TAU, inner = k % 2; m.add(lump(0.05, 0.13, 0.03, { round: 6, tall: 5 }), (p) => shade(PINK, C.cream, clamp(0.5 - p[1] * 4)).map(one => one * 1.15), { at: [X + Math.cos(a) * (inner ? 0.05 : 0.11), levelAt(d) + 0.14, -d + Math.sin(a) * (inner ? 0.05 : 0.11)], turn: [Math.sin(a) * (inner ? 0.3 : 0.8), 0, -Math.cos(a) * (inner ? 0.3 : 0.8)], glow: 0.25 }) } }
     // Three houses between the trees: somebody lives here.
-    for (const [d, side] of [[246, -1], [318, 1], [371, -1]]) { const X = roadAt(d) + side * 7.6, m = this.mold(d).mold; m.push(X, levelAt(d) + 2.6, -d, side * 0.35); hut(m, random, { wide: 2.7 }); m.push(1.7, 1.4, 1.6); hangLantern(m, 'round', C.lamp, 1.6, 0.04); m.pop(); m.pop() }
+    for (const [spot, side] of [[246, -1], [318, 1], [371, -1]]) { const d = real(spot), X = roadAt(d) + side * 7.6, m = this.mold(d).mold; m.push(X, levelAt(d) + 2.6, -d, side * 0.35); hut(m, random, { wide: 2.7 }); m.push(1.7, 1.4, 1.6); hangLantern(m, 'round', C.lamp, 1.6, 0.04); m.pop(); m.pop() }
   }
 
   edge(a, b, x, random) {
@@ -131,13 +131,12 @@ export class Cut extends Pier {
   }
 }
 
-// The high road: a deck of bright boards over the right lane, with a ramp at each end. It stands in the run from the start, so that it's there to be seen from far away.
-export const HIGH = [[19721, 27412, 3], [69668, 80128, 3]]
+// The high road: a deck of bright boards over the right lane, with a ramp at each end. It stands in the run from the start, so that it's there to be seen from far away. `boards`: one of the course's `high`.
 export class HighRoad extends Pier {
-  constructor(road, boards, seed = 5) { super(road, { from: boards[0] / 100 - 7, to: boards[1] / 100 + 1, seed }) }
+  constructor(road, boards, seed = 5) { super({ ...road, boards }, { from: boards[0] / 100 - 7, to: boards[1] / 100 + 1, seed }) }
   plan() { this.stalls = []; this.strings = []; this.tall = []; this.near = [] }
   petals() {}
-  get boards() { return HIGH.find(one => Math.abs(one[0] / 100 - 7 - this.from) < 1) }
+  get boards() { return this.road.boards }
   up(d) { return this.road.raised(d, this.boards) }
   deck(random) {
     const middle = (this.boards[2] - 2) * 1.7675, wide = [0.30, 0.36, 0.32, 0.36, 0.30], tones = [rgb('#cf9a62'), rgb('#d6a46c'), rgb('#c48e58'), rgb('#d2a06a')], { roadAt, grade } = this.road

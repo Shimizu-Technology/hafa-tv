@@ -2,10 +2,14 @@
 import { aim, hex, light } from './light.js'
 import { mix, smooth } from './mold.js'
 
-// Where the places begin, in metres along the run, and how high the sea stands there.
+// Where the places begin at the pace of this run, in metres, and how high the sea stands there. world.js knows it for each pace (COURSES).
+// All single spots in this folder were chosen on the standard run: `real` says where one of them lies now, `standard` is the way back.
 export const PLACES = { pier: 0, grove: 192, storm: 453, tower: 759, goal: 907 }
+let course = { real: d => d, standard: d => d }
+export function setCourse(next) { course = next; [PLACES.pier, PLACES.grove, PLACES.storm, PLACES.tower, PLACES.goal] = next.places }
+export const real = d => course.real(d), standard = d => course.standard(d)
 export const LEVEL = -2.55
-export const levelAt = d => LEVEL - 1.25 * smooth(385, 440, d) + 1.25 * smooth(590, 690, d)
+export const levelAt = d => { const s = standard(d); return LEVEL - 1.25 * smooth(385, 440, s) + 1.25 * smooth(590, 690, s) }
 
 const c = (value, times = 1) => hex(value).multiplyScalar(times)
 const MOODS = {
@@ -54,7 +58,8 @@ function put(key, a, b, t) {
   else if (key === 'uSunDir' || key === 'uSunSpot') to.value.copy(a).lerp(b, t).normalize()
   else to.value.copy(a).lerp(b, t)
 }
-export function setMood(distance) {
+export function setMood(here) {
+  const distance = standard(here)
   let from = 'pier', to = 'pier', t = 0
   for (const [a, b, start, end] of TURNS) if (distance >= start) { from = a; to = b; t = smooth(start, end, distance) }
   const A = MOODS[from], B = MOODS[to]

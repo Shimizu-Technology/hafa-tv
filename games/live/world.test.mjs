@@ -153,7 +153,9 @@ test('an intent that throws ends the live game through the room', () => {
     rules: { intent() { throw new Error('gesture failed') } },
     onProblem: (id, error) => problems.push([id, error.message]),
   })
+  p.tv.writableLength = 1
   assert.ok(p.say(0).ok)
+  p.tv.read()
   p.pass(50)
   assert.deepEqual(problems, [['dots', 'gesture failed']])
   assert.equal(p.state().status, 'results')

@@ -7,11 +7,12 @@ import { startTable } from '../../table.mjs'
 import { newCamera, openCamera, playBodyRound, PEOPLE } from '../../test-body.mjs'
 import { loadModule, MODULES_DIR } from '../../modules.mjs'
 import { begin, cueMotion, isDone, play, result, show } from './run.mjs'
-import { checkCourses, course, distanceAt, randomFor } from './course.mjs'
+import { checkCourses, course, distanceAt, randomFor, verifyCourse } from './course.mjs'
+import { advance, start, step, tv, world as bodyWorld } from './rules.mjs'
 import { pilot, PROFILES } from './bot.test.mjs'
 import { race } from './replay.test.mjs'
 import world from './world.js'
-import { LAST_GATE_MS, LANE, MOVE, OUTCOME, RUN_MS, STAGES, TIERS } from './tuning.mjs'
+import { LAST_GATE_MS, LANE, MOVE, OUTCOME, PACE, RUN_MS, STAGES, TIERS } from './tuning.mjs'
 
 const folder = new URL('.', import.meta.url)
 
@@ -49,6 +50,63 @@ test('fixed and seeded courses have reachable adjacent routes and room to recove
   }
 })
 
+
+test('a raised route cannot pass through a blocked lane in a mixed obstacle', () => {
+  const { open, block, jump } = MOVE
+  const fork = { id: 1, at: 3000, high: 3, lanes: [open, open, open] }
+  assert.equal(verifyCourse([fork, { id: 2, at: 5000, high: -3, lanes: [block, jump, block] }], 'standard'), false)
+})
+
+test('the distance marker outlives the score history', () => {
+  const { state } = start({ options: { pace: 'standard', course: 'fixed' }, random: () => 0, seats: [], now: 0 })
+  const attempts = [[907, 8540], [834, 11420], ...Array(7).fill([150, 900])]
+  const results = attempts.map(([distance, score]) => ({ score, runners: [{ score, distance }] }))
+  const before = { ...state, step: 'play', results: results.slice(0, -1) }
+  const { state: after } = advance(before, { now: 0, seats: [], outcome: { result: results.at(-1) } })
+  assert.equal(after.results.length, 8)
+  assert.equal(tv(after, { seats: [] }).eveningBest, 11420)
+  assert.equal(tv(after, { seats: [] }).bestDistance, 907)
+})
+
+test('a wrist dropout in a held flare cannot arm the server retry', () => {
+  const { state } = start({ options: { pace: 'standard' }, random: () => 0, seats: [], now: 0 })
+  const world = bodyWorld({ ...state, step: 'rest', camera: 'p1' }, { seats: [], random: () => 0 })
+  const camera = newCamera()
+  const held = camera(PEOPLE.up())
+  const unseen = camera(PEOPLE.stand())
+  unseen.fill(-1, 20, 24) // Both wrists alone are out of the outline.
+  function looks(more, count) {
+    for (let i = 0; i < count && world.end === null; i++) step(world, { p1: { more, moreMs: 0 } })
+  }
+  looks(held, 30)
+  looks(unseen, 11)
+  looks(held, 40)
+  assert.equal(world.end, null)
+  looks(camera(PEOPLE.stand()), 1)
+  looks(held, 31)
+  assert.equal(world.end, 'again')
+})
+
+test('a 15-to-6 fps camera keeps the Regular course and its recovery spacing', () => {
+  const wanted = STAGES.flatMap((_, chapter) => course(0, 'standard', chapter))
+  const round = begin({ people: 1, options: { pace: 'standard', seed: 0 } })
+  const [runner] = round.runners
+  let look
+  for (let tick = 0; tick <= 1800; tick++) {
+    const at = tick * STEP_MS
+    if (tick % (at < 36_000 ? 2 : 5) === 0) {
+      look = { here: true, seenAt: at - 60, side: 0, crouch: 0, left: 0, right: 0, jumped: false }
+    }
+    play(round, [look], { at })
+    // Keep the idle test body alive for every published gate.
+    if (runner.endedAt !== null) { runner.endedAt = null; runner.health = 3 }
+  }
+  assert.equal(runner.slow, true)
+  assert.deepEqual(runner.profile, ['standard', 'standard', 'standard', 'standard'])
+  assert.deepEqual(runner.rows.map(row => row.at), wanted.map(row => row.at))
+  const last = runner.rows.filter(row => row.at >= STAGES.at(-1))
+  assert.ok(last.every((row, i) => i === 0 || row.at - last[i - 1].at >= PACE.standard.recovery))
+})
 
 test('the fixed Regular run gives at least six lane decisions that change the next demand', () => {
   const rows = STAGES.flatMap((_, chapter) => course(0, 'standard', chapter, true))
@@ -182,6 +240,9 @@ test('a lone camera player keeps either seat after hello and only they earn a me
       },
     })
     assert.deepEqual(outcome.runners.map(one => [one.seat, one.delivered]), [[seat, true]])
+    const score = outcome.runners[0].score
+    assert.ok(score > 0)
+    assert.deepEqual(outcome.each, seat === 0 ? [score, 0] : [0, score])
     assert.ok(outcome.runners[0].medal >= 2)
   }
 })
@@ -577,6 +638,50 @@ test('camera intent is seat-scoped, uses fresh evidence, and leaves the judgemen
   assert.deepEqual(clock.frame(0), base)
   const late = newCamera({ count: 2, age: 500 })
   assert.equal(clock.intent('p1', { ...ask, more: late({}, {}) }, 6_000), null)
+})
+
+test('the same camera jump clears the first rail with a writable or backed-up TV', async () => {
+  const table = await startTable({ folder, options: { pace: 'standard', course: 'fixed' } })
+  openCamera(table)
+  playBodyRound(table, { a: PEOPLE.stand })
+  const state = table.room.getState()
+  const outcomes = []
+  for (const blocked of [false, true]) {
+    let time = 10_000, buffered = 0, n = 0, frame, previews = 0
+    const camera = newCamera({ age: 60 })
+    const live = createLiveClock({
+      now: () => time, random: () => 0, autoTimer: false,
+      tv: {
+        here: () => true, unsent: () => buffered,
+        send(event, json) {
+          if (event === 'intent') previews++
+          else frame = JSON.parse(json).f
+        },
+      },
+      finish() {},
+    })
+    live.sync({ getState: () => state })
+    let cued = false, counted = false
+    for (let tick = 0; tick < 230 && frame[1][0] < 129; tick++) {
+      const clock = frame[1][0]
+      const cue = clock >= 108 && !cued
+      if (cue) cued = true
+      const jump = clock >= 115 && !counted
+      if (jump) counted = true
+      buffered = cue && blocked ? 1 : 0
+      assert.equal(live.input('p1', 'camera', {
+        round: state.stageNumber, n: ++n, x: cue ? 3 : 0, y: 0, button: 0, more: camera(jump ? { jump: 1 } : {}),
+      }, time), null)
+      buffered = 0
+      time += 34
+      live.tick()
+    }
+    assert.ok(frame[1][0] >= 129, 'the first rail was judged')
+    const runner = frame[4][2][0]
+    outcomes.push(runner.slice(0, 2))
+    assert.equal(previews, blocked ? 0 : 1)
+  }
+  assert.deepEqual(outcomes, [[3, 100], [3, 100]])
 })
 
 test('a camera jump during a room pause produces neither a cue nor a delayed takeoff', async () => {

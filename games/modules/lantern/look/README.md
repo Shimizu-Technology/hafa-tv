@@ -11,6 +11,10 @@
 5. It draws the steps `ready` (title), `play` and `rest` (result), and `meet` and `camera` ("Step into your spot"). It also draws all words, points and cards, so the grey HUD stays off. `signs: false` leaves the words away.
 6. While they look for their places, `view({ ..., present: [true, false] })` may say who stands in their ring, one for each seat. Each time a seat turns to true, Pip hops and waves there and the ring lights up. Without `present` nothing happens.
 
+**Paces**
+
+The course goes by time, so an easy run is 664 m long, a normal one 907 m and a fast one 1,036 m. `world.js` knows where the places begin at each pace (`COURSES`), and the painter builds its way for the `pace` in `view()`. So give the pace with the first `view()`. If it changes later, the way is built again, which took 1.0 to 1.4 s on an M1 Max. Single spots in this folder are written in metres of the normal run, and `real()` in `mood.js` turns them into metres of this one.
+
 **Hits**
 
 `world.js` says what was touched and when the game has answered. Until then the thing is pushed along in front of Pip (`item.touch`). On a hit or a shield it breaks right there: `things.js` has its pieces (`BREAKS`) and their flight (`shatter`). If it was only a touch, it is tossed aside. `presentation.test.mjs` watches that nothing whole is run through and nothing breaks behind Pip.

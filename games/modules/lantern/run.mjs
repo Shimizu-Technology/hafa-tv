@@ -483,6 +483,6 @@ export function result(round) {
       endedAt: Math.round(endedAt), byMove: runner.byMove, late: runner.missesMs, profile: runner.profile,
     }
   })
-  const each = runners.map(one => one.score)
+  const each = round.runners.map(one => one.joined ? one.score : 0)
   return { score: each.reduce((sum, score) => sum + score, 0), each, runners }
 }

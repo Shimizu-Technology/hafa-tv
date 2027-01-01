@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { record } from './real.mjs'
 import { openStudio } from './studio.mjs'
+import { TIERS } from '../tuning.mjs'
 
 // Without a graphics chip the first picture costs 15 processor seconds and more, however small it is: each big material becomes machine code, and
 // millions of triangles go by. There only what is flat is really drawn: the words, the cards, and the passes that make the finished picture.
@@ -42,6 +43,34 @@ test('the painted pier loads, holds the interface of the grey one, and closes', 
   assert.ok(colours > 100, `only ${colours} colours in the picture`)
   assert.equal(await page.run('(() => { const one = show2(); one.close(); one.draw({}); return one.isReady() })()'), false)
   assert.equal(await page.run('document.querySelectorAll("canvas").length'), 0)
+  assert.deepEqual(said, [])
+})
+
+// The course goes by time, the scenery by metres: a slower run has to get shorter places, or it ends in the storm.
+test('at every pace the four places come when the course says so, and the run ends at the lit tower', { timeout: 120_000 }, async t => {
+  const gpu = process.platform === 'darwin' && !process.env.LANTERN_SOFTWARE, size = { width: 160, height: 90 }
+  const studio = await openStudio(t, { ...size, gpu })
+  if (!studio) return t.skip('no Chrome here')
+  const { page, said } = studio
+  if (!gpu) await page.run(FLAT)
+  for (const pace of TIERS) {
+    await page.run(`load(${JSON.stringify(record({ pace, flare: true }))})`)
+    assert.equal(await page.run(`open2(${JSON.stringify(size)})`), true)
+    const at = ms => page.run(`(() => { until(${ms}, { quiet: 1, type: 'image/jpeg' }); const { chunks, runners, sky, far } = show2().stage, here = -runners[0].origin.z
+      return { here, ground: chunks.filter(one => one.visible && one.userData.place < 4 && one.userData.from <= here && one.userData.from + 30 > here).map(one => one.userData.place).at(-1), sky: sky.mesh.material.uniforms.uSky.value.toArray(), tower: far.goal.d - here } })()`)
+    for (const [ms, place] of [[14_500, 0], [19_000, 1], [32_000, 1], [37_500, 2], [50_500, 2], [56_500, 3]]) {
+      const { ground, sky } = await at(ms)
+      assert.equal(ground, place, `${pace}, ${ms} ms: the ground`)
+      assert.equal(sky[2] > 0.9, place === 2, `${pace}, ${ms} ms: the storm in the sky`)
+      assert.equal(sky[3] > 0.9, place === 3, `${pace}, ${ms} ms: the evening after it`)
+    }
+    const { tower } = await at(63_500)
+    assert.ok(tower > 38 && tower < 44, `${pace}: ${tower} m from the tower at the end`)
+  }
+  // The pace may change while the title stands there. Nothing of the old course stays behind.
+  const ready = pace => page.run(`(() => { const one = show2(); one.view({ step: 'ready', people: 1, pace: '${pace}' }); one.draw({ at: 70000, ms: 0, mix: 0 }); const { look } = one.metrics(); return [look.memory.geometries, look.memory.textures, look.programs].join() })()`)
+  const before = await ready('easy'); await ready('fast')
+  assert.equal(await ready('easy'), before)
   assert.deepEqual(said, [])
 })
 
