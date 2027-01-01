@@ -63,6 +63,7 @@ export async function openRoom(t, { model = DANCER, ...options } = {}) {
     },
     async addCamera() {
       const ipad = await browser.page({ width: 1024, height: 768, mobile: true, url: 'about:blank' })
+      await ipad.send('Emulation.setUserAgentOverride', { userAgent: 'Mozilla/5.0 (iPad; CPU OS 17_0 like Mac OS X) AppleWebKit/605.1.15' })
       await ipad.send('Page.addScriptToEvaluateOnNewDocument', { source: cameraBrowser({ allowed: true }) })
       await ipad.send('Page.navigate', { url: `${origin}/camera#${hub.camera.giveCode(null).code}` })
       await until(() => hub.camera.who() && ['ready', 'tap'].includes(state().house?.doing), 'the camera')

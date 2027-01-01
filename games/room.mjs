@@ -133,7 +133,7 @@
 //   - `before` is the screen before the chosen game: { game, title, goal, icon, pictures, choices, camera, turns, sides?,
 //     noPhone? }. `choices` are the keys of `setup.options` to show there, two at most. In
 //     front of the camera `turns` is everybody's first turn, [[id, id], …], and `sides` 1 or 2. For a game on the phones
-//     `noPhone` is who's in and would sit out.
+//     `noPhone` is who's in and would sit out. A phone also gets `thumb`, and the one that chooses `canAdd`.
 //   - A phone that's nobody's has `you: { id: 'r1', remote: true, … }`.
 //   - Every player has a `colorSlot`, 0 to 7, in `players`, `you` and `standings`: theirs until they leave.
 //   - `icon` is the address of a game's picture, or null for the two older games, whose picture the pages draw.
@@ -1535,12 +1535,14 @@ const watching = (state, { id }, clock) => ({
   canSkip: id === state.hostId && canSkip(state, 'crown', clock),
 })
 
-// A phone that plays also hears what its thumb will do, as in the how-to.
+// A phone that plays also hears what its thumb will do, as in the how-to, and the one that chooses whether it may write
+// somebody down.
 function whoView(state, player) {
   const game = chosenGame(state)
   const { before } = beforeOf(state, iconOf(game))
   const thumb = player && !isRemote(player) && !game.inFront && game.thumb
-  return { ...peopleView(state), ...(before ? { before: thumb ? { ...before, thumb } : before } : {}) }
+  const canAdd = player?.runs && player.id === state.hostId
+  return { ...peopleView(state), ...(before ? { before: { ...before, ...(thumb ? { thumb } : {}), ...(canAdd ? { canAdd } : {}) } } : {}) }
 }
 
 // The house's camera, for the lists of games at home: who chooses is never somebody far away.

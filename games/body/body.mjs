@@ -16,7 +16,7 @@
 import { BACK_AGAIN, FAR, FEET, HEAD, MIDDLE, OUT_MS, SLOW, STOPS, canPlay, follow, newCrowd, placeOf, steps, takeMiddles } from './people.mjs'
 import { HOUSE } from '../house-camera.mjs'
 import { STEP_MS } from '../live/world.mjs'
-import { isLastOf, newTurns, placesOf, roundsFor, tookTurn, upNext, upNow, withOne, without } from '../turns.mjs'
+import { isLastOf, newTurns, nextAfter, placesOf, roundsFor, tookTurn, upNow, withOne, without } from '../turns.mjs'
 
 export * from './people.mjs'
 
@@ -330,9 +330,10 @@ export function bodyGame({ sit, seconds, unit, thumb = false, begin, play, show,
   // `up` is who plays now, and in a rest who just has. `next` comes after them, and is nobody when it's the same again.
   function turnsView(state) {
     if (!state.turns) return {}
-    const isRest = state.step === 'rest'
-    const next = isRest ? upNow(state.turns) : upNext(state.turns)
-    return { up: upIn(state), next: isLast(state) || (isRest && next.join() === state.up.join()) ? [] : next }
+    const up = upIn(state)
+    if (continuous && state.stopping) return { up, next: [] }
+    const after = state.step === 'rest' ? state.turns : tookTurn(state.turns, up)
+    return { up, next: nextAfter(after, up, state.round + (['play', 'rest'].includes(state.step) ? 0 : 1), ROUNDS) }
   }
   const peopleOf = state => (state.thumb !== null ? 1 : state.turns ? Math.max(1, upIn(state).length) : state.people)
 

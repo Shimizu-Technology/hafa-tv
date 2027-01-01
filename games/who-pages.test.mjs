@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { until } from './live/tv-server.mjs'
-import { GUARD, openRoom, pause, says } from './test-living-room.mjs'
+import { GUARD, openRoom, pause, press as tap, says } from './test-living-room.mjs'
 
 const NAMES = [['Kai'], ['Lani'], ['Tano', true], ['Isa'], ['Malia']]
 
@@ -57,18 +57,20 @@ async function openHouse(t, options) {
         await until(() => state().noPhone.some(one => one.person === person), person)
       }
     },
-    // OK during a round opens the bar, and Skip is on it.
-    async skipRound() {
-      const { round } = state().game.state
-      await press('Enter')
-      await tv.until(`!document.getElementById('round-bar').hidden`)
-      for (let i = 0; i < 4 && !await tv.run(`document.activeElement.id === 'bar-skip-btn' || document.getElementById('bar-skip-btn').classList.contains('is-focused')`); i++) await press('ArrowRight')
-      await press('Enter')
-      await until(() => state().status !== 'playing' || state().game.state.step === 'rest' || state().game.state.round !== round, 'the next round')
+    // A phone at home: from the family's page with leave to run games, or with the letters on the TV.
+    async phone({ runs = false, size = [390, 844] } = {}) {
+      const [width, height] = size
+      const way = runs ? `pass=${hub.givePass(state().id, 'h'.repeat(64), 'https://house.example.test/', true).pass}` : state().code
+      return room.browser.page({ width, height, mobile: true, url: `${room.origin}/#${way}` })
+    },
+    // The round is over, with what each of them has.
+    roundOver(...each) {
+      const outcome = { why: 'done', quiet: false, result: { score: each[0] + each[1], each } }
+      assert.ok(hub.dispatch({ type: 'world', stage: state().stageNumber, outcome }).ok)
     },
   }
 }
-const table = tv => tv.run(`[...document.querySelectorAll('.standing-row')].map(row => ['place', 'name', 'score'].map(what => row.querySelector('.standing-' + what)?.textContent ?? null))`)
+const table = tv => tv.run(`[...document.querySelectorAll('.standing-row')].map(row => ['place', 'name', 'note'].map(what => row.querySelector('.standing-' + what)?.textContent ?? null))`)
 
 test('from the photos, with the remote alone: two people, side by side, a score for each, and another game', { timeout: 150_000 }, async t => {
   const house = await openHouse(t)
@@ -111,7 +113,7 @@ test('from the photos, with the remote alone: two people, side by side, a score 
   const rows = await table(tv)
   assert.deepEqual(rows.map(([place]) => place), ['#1', '#2'])
   assert.deepEqual(rows.map(([, name]) => name).sort(), ['Kai', 'Lani'])
-  assert.ok(rows.every(([, , score]) => Number(score) > 0), JSON.stringify(rows))
+  assert.ok(rows.every(([, , note]) => parseInt(note, 10) > 0), JSON.stringify(rows))
   assert.equal(state().players.length + state().remotes.length, 0, 'no phone at any time')
 
   // Another game, and the same two are still in.
@@ -127,4 +129,213 @@ test('from the photos, with the remote alone: two people, side by side, a score 
   await house.shot('1-8-another-game')
   await press('Enter')
   await until(() => state().game?.kind === 'crab', 'the other game')
+})
+
+const onPhone = screen => `document.getElementById('app').dataset.screen === '${screen}'`
+// On the smallest phone, a large one, one on its side, and with the largest letters: nothing sticks out, and every button is
+// big enough for a thumb.
+async function fits(house, page, name) {
+  const fits = []
+  for (const [width, height, text = ''] of [[320, 568, '200%'], [320, 568], [844, 390], [390, 844]]) {
+    await page.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: true })
+    await page.run(`document.documentElement.style.fontSize = '${text}'`)
+    await pause(120)
+    if (!text) await house.shot(`fit-${name}-${width}x${height}`, page)
+    fits.push(...await page.run(`[...document.querySelectorAll('button, input')].filter(node => node.offsetParent).flatMap(node => {
+      const { left, right, width, height } = node.getBoundingClientRect()
+      const isScrolled = Boolean(node.closest('.phone-filters'))
+      return width >= 44 && height >= 44 && (isScrolled || (left >= 0 && right <= ${width} + 1)) ? [] : [[${width}, ${JSON.stringify(text)}, node.innerText, Math.round(left), Math.round(right), Math.round(height)]]
+    }).concat(document.documentElement.scrollWidth > ${width} ? [[${width}, 'the page is too wide']] : [])`))
+  }
+  assert.deepEqual(fits, [], name)
+}
+const chip = name => `[...document.querySelectorAll('.who-chip')].find(node => node.querySelector('.who-name')?.textContent.startsWith('${name}'))`
+const putIn = (page, name) => page.until(`(() => { const node = ${chip(name)}; if (!node?.classList.contains('is-in')) node?.click(); return node?.classList.contains('is-in') })()`)
+const START = `document.querySelector('.before-start')`
+const begin = page => page.until(`(() => { if (${START} && !${START}.disabled) ${START}.click(); return !${START} })()`)
+
+test('four people and a game for two: turns in a fair order, “Next” is always there, and everybody is in the results', { timeout: 150_000 }, async t => {
+  const house = await openHouse(t)
+  if (!house) return
+  const { tv, hub, state, step, press } = house
+  await house.at('lobby')
+  await house.addCamera()
+  await tv.until(`document.querySelectorAll('.tv-wall-tile').length >= 12`)
+  await pause(GUARD)
+  await house.walkTo('bubbles')
+  await press('Enter')
+  await house.at('before')
+  await pause(GUARD)
+  await house.puts('h0', 'h1', 'h2', 'h3')
+  await tv.until(says('Next'))
+  await house.walk('before:start')
+  await house.shot('2-1-four-in-turns')
+  await press('Enter')
+  const stood = []
+  for (let turn = 0; ; turn++) {
+    // Twice the camera finds them. After that OK on Skip is quicker.
+    while (turn > 1 && state().status === 'playing' && step() !== 'play') {
+      hub.dispatch({ type: 'operator-skip', stage: state().stageNumber })
+      await pause(50)
+    }
+    await until(() => step() === 'play' || state().status === 'results', 'a turn', 40_000)
+    if (state().status === 'results') break
+    await tv.until(`document.querySelector('.turn-line').innerText.includes('Now')`)
+    stood.push(await house.text('.turn-line'))
+    if (turn < 2) {
+      await pause(2_500)
+      await house.shot(`2-${2 + 2 * turn}-turn-${turn + 1}`)
+    }
+    house.roundOver(20 + 3 * turn, 11 + 2 * turn)
+    await until(() => step() !== 'play', 'the rest')
+    if (step() !== 'rest') continue
+    if (turn < 2) {
+      await pause(1_200)
+      await house.shot(`2-${3 + 2 * turn}-who-is-next`)
+    }
+    if (turn === 0) assert.match(await tv.run('document.body.innerText'), /Tano/)
+    while (step() === 'rest') { // OK goes on, as soon as it isn't the second half of a tap.
+      await press('Enter')
+      await pause(250)
+    }
+  }
+  assert.ok(stood.length >= 2 && stood.every((one, i) => one.includes('Next') === (i < stood.length - 1)), JSON.stringify(stood)) // Nobody comes after the last one.
+  assert.match(stood[0], /Kai[^]*Lani[^]*Next[^]*Tano[^]*Isa/)
+  assert.match(stood[1], /Tano[^]*Isa/)
+  await house.at('results')
+  await pause(GUARD)
+  await house.shot('2-6-results-of-four')
+  const rows = await table(tv)
+  assert.deepEqual(rows.map(([, name]) => name).sort(), ['Isa', 'Kai', 'Lani', 'Tano'])
+  assert.ok(rows.every(([place, , note]) => /^#[1-4]$/.test(place) && parseInt(note, 10) > 0), JSON.stringify(rows))
+})
+
+test('one phone that is nobody’s: it says who plays, starts, leaves, comes back and changes the game', { timeout: 120_000 }, async t => {
+  const house = await openHouse(t)
+  if (!house) return
+  const { tv, hub, state, step } = house
+  await house.at('lobby')
+  await house.addCamera()
+  const phone = await house.phone({ runs: true })
+  await phone.until(onPhone('lobby'))
+  assert.deepEqual([state().players.length, state().remotes.length], [0, 1], 'it plays nothing')
+  await pause(700)
+  await house.shot('3-1-the-remote', phone)
+  await phone.run(`document.querySelector('[data-game-id="bubbles"]').click()`)
+  await phone.until(onPhone('before'))
+  await house.at('before')
+  await pause(700)
+  await house.shot('3-2-who-is-playing', phone)
+  await putIn(phone, 'Lani')
+  await putIn(phone, 'Kai')
+  await until(() => state().noPhone.length === 2, 'two')
+  await pause(400)
+  await house.shot('3-3-two-and-start', phone)
+  await fits(house, phone, 'before')
+  // Somebody new is two taps and a name.
+  await phone.until(tap('+ Person'))
+  await phone.until(`document.querySelector('.add-person')`)
+  await fits(house, phone, 'somebody-new')
+  await phone.run(`document.querySelector('.add-person .name-input').value = 'Sina'`)
+  await phone.until(tap('Kid'))
+  await phone.run(`document.querySelector('.add-person').requestSubmit()`)
+  await until(() => state().noPhone.length === 3, 'one more')
+  assert.deepEqual(state().people.at(-1).name, 'Sina')
+  assert.equal(state().noPhone.at(-1).little, true)
+  await phone.until(`${chip('Sina')}?.click() ?? true`)
+  await until(() => state().noPhone.length === 2, 'and out again')
+  await phone.until(tap('This phone is nobody’s'))
+  await phone.until(`document.querySelector('.whose-card')`)
+  await fits(house, phone, 'whose-phone')
+  await phone.until(tap('Close'))
+  await begin(phone)
+  await until(() => state().status === 'playing', 'the game')
+  await phone.until(onPhone('panel'))
+  await pause(900)
+  await house.shot('3-4-while-they-play', phone)
+  assert.equal(state().players.length, 0)
+
+  // It leaves, and the game goes on without it.
+  const game = state().gameSince
+  await phone.run(`document.getElementById('more-btn').click()`)
+  await phone.until(tap('Leave'))
+  await pause(600)
+  await phone.run(`document.getElementById('confirm-ok').click()`)
+  await until(() => state().remotes.length === 0, 'it left')
+  assert.deepEqual([state().status, state().noPhone.length, state().gameSince], ['playing', 2, game])
+  const back = await house.phone({ runs: true })
+  await back.until(onPhone('panel'))
+  assert.equal(state().remotes.length, 1)
+
+  // Another game, which asks once.
+  await back.run(`document.getElementById('more-btn').click()`)
+  await back.until(tap('Another game'))
+  await back.until(tap('Crab Freeze'))
+  await pause(700)
+  await house.shot('3-5-it-asks-once', back)
+  await back.run(`document.getElementById('confirm-ok').click()`)
+  await until(() => state().game?.kind === 'crab', 'the other game')
+  assert.equal(state().noPhone.length, 2, 'the same two')
+  assert.ok(tv && hub && step)
+})
+
+test('a game on the phones with three people and two phones: the third is asked for one there, or sits out', { timeout: 120_000 }, async t => {
+  const house = await openHouse(t)
+  if (!house) return
+  const { tv, state, press } = house
+  await house.at('lobby')
+  await house.addCamera() // Without it and without a phone the TV only asks for one.
+  await tv.until(`document.querySelectorAll('.tv-wall-tile').length >= 12`)
+  await pause(GUARD)
+  await house.walkTo('coconut')
+  await press('Enter')
+  await house.at('before')
+  await pause(GUARD)
+  await house.puts('h0', 'h1', 'h2')
+  await tv.until(says('need a phone each'))
+  await house.shot('4-1-three-need-a-phone')
+  const phones = []
+  for (const [name, size] of [['Kai', [390, 844]], ['Lani', [320, 568]]]) {
+    const phone = await house.phone({ size })
+    await phone.until(says('Whose phone is this?'))
+    await pause(400)
+    await house.shot(`4-2-whose-phone-${phones.length + 1}`, phone)
+    if (phones.length === 0) await fits(house, phone, 'who-is-it')
+    await phone.until(`(${chip(name)})?.click() ?? true`)
+    await until(() => state().players.some(one => one.name === name), name)
+    await phone.until(onPhone('before'))
+    phones.push(phone)
+  }
+  await tv.until(says('Tano needs a phone'))
+  await house.walk('before:start')
+  await house.shot('4-3-one-needs-a-phone')
+  for (const [n, phone] of phones.entries()) await house.shot(`4-4-before-on-phone-${n + 1}`, phone)
+  await press('Enter')
+  await until(() => state().status === 'playing', 'the game')
+  await phones[1].until(onPhone('panel'))
+  await pause(1_000)
+  await house.shot('4-5-they-play')
+  assert.doesNotMatch(await tv.run(`document.querySelector('#stage').innerText`), /Tano needs/)
+  while (state().status === 'playing') {
+    house.hub.dispatch({ type: 'operator-skip', stage: state().stageNumber })
+    await pause(60)
+  }
+  await house.at('results')
+  await pause(GUARD)
+  await house.shot('4-6-results')
+  await house.shot('4-7-results-on-a-phone', phones[0])
+  assert.deepEqual((await table(tv)).map(([, name]) => name).sort(), ['Kai', 'Lani'])
+  // Nobody has to be asked again: one tap, and they sit out.
+  await house.walk('results:another')
+  await press('Enter')
+  await tv.until(`document.querySelector('[data-game-id="coconut"]')`)
+  await pause(GUARD)
+  await house.walkTo('coconut')
+  await press('Enter')
+  await house.at('before')
+  await pause(GUARD)
+  await house.walk('who:h2')
+  await press('Enter')
+  await until(() => state().noPhone.length === 0, 'they sit out')
+  await tv.until(`!${says('needs a phone')}`)
 })

@@ -132,6 +132,7 @@ const liveFile = (file, type) => ({ type: `text/${type}; charset=utf-8`, bytes: 
 // The page's half of live games: the thumb on a phone, the picture and the sounds on the TV.
 const LIVE_FILES = Object.freeze({
   phone: [['/live/phone.js', liveFile('phone.js', 'javascript')], ['/live/phone.css', liveFile('phone.css', 'css')],
+    ['/who.js', liveFile('../public/who.js', 'javascript')], ['/who.css', liveFile('../public/who.css', 'css')],
     ['/house-camera.js', liveFile('../public/house-camera.js', 'javascript')], ['/house-camera.css', liveFile('../public/house-camera.css', 'css')]],
   tv: [['/screen/live.js', liveFile('tv.js', 'javascript')], ['/screen/sound.js', liveFile('sound.js', 'javascript')],
     ['/screen/far.js', liveFile('../screen/far.js', 'javascript')],

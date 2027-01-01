@@ -257,7 +257,7 @@
   }
 
   function crownLine(crown) {
-    return crown ? (crown.name || avatarLabel(crown.avatar)) + ' chooses' : ''
+    return crown ? (crown.name || (crown.avatar ? avatarLabel(crown.avatar) : 'The remote')) + ' chooses' : ''
   }
 
   function normalizeCodeInput(value) {
@@ -309,21 +309,23 @@
     const view = ctx.view
     if (!view) {
       if (ctx.roomInfo) {
-        return ctx.roomInfo.full ? 'full' : 'avatar-pick'
+        return ctx.roomInfo.full && !ctx.roomInfo.noPhone ? 'full' : 'avatar-pick'
       }
       return ctx.checkedSession ? 'code-entry' : 'loading'
     }
     if (view.open === false || view.status === 'closed') return 'closed'
     if (view.status === 'removed') return 'removed'
     if (view.status === 'unjoined') {
+      if (ctx.roomInfo) return ctx.roomInfo.full && !ctx.roomInfo.noPhone ? 'full' : 'avatar-pick'
       if (view.full) return 'full'
-      if (ctx.roomInfo) return ctx.roomInfo.full ? 'full' : 'avatar-pick'
       return 'code-entry'
     }
+    if (view.before && view.status !== 'playing') return 'before'
     if (view.status === 'lobby') return 'lobby'
     if (view.status === 'results') return 'results'
     if (view.status === 'playing') {
       if (view.stage === 'how-to') return 'how-to'
+      if (view.stage === 'watching') return 'watching'
       if (Object.prototype.hasOwnProperty.call(view, 'panel')) return 'panel'
       if (view.role === 'late-joiner') return 'late-joiner'
       if (view.game === 'match') {
@@ -1221,6 +1223,30 @@
     el, openSheet, post: postJson, view: () => state.view, connection: () => state.connectionId,
   }) : null
 
+  // Who plays (who.js). What the seats at the far page have of this file doesn't ask for it.
+  const who = root.HafaWho ? root.HafaWho.create({
+    el, openSheet, openMenu, crownLine: view => crownLine(readSetup(view).crown),
+    art: makeArtImg,
+    face(img, avatar) { const src = safeArtSrc(avatar); if (img.getAttribute('src') !== src) img.src = src },
+    nameOf: one => one.name || avatarLabel(one.avatar),
+    colorOf: one => playerColorOf(one).hex,
+    drawing: (id, pictures) => makeHowToDrawing(id, pictures),
+    playMark() { const mark = el('span', 'kids-hero-play'); mark.appendChild(makePlayTriangleSvg()); return mark },
+    bar: view => buildPlayerBar(view),
+    thumb: () => makeThumbButton('chip-btn thumb-open', 'Your thumb: ' + feel.of(thumbKind(state.view)).name),
+    cameraRow: (node, view) => { if (houseCamera && view.house !== undefined) houseCamera.row(node) },
+    view: () => state.view,
+    setup: readSetup,
+    send: sendDo,
+    setUp: sendSetup,
+    start: game => requestStart(game, state.view.stageNumber),
+    setOption: (game, key, value) => requestSetOption(game, key, value, state.view.stageNumber),
+    isPending: (game, key, value) => Boolean(state.pendingOption && state.pendingOption.game === game && state.pendingOption.key === key && state.pendingOption.value === value),
+    say: text => { setFeedback(text, true); if (who) who.sync() },
+    feedback: () => ({ text: state.startFeedback, isError: state.startFeedbackError, isStarting: state.pendingStartStage === state.view.stageNumber, isFresh: fresh }),
+    howToFix: (game, view) => howToFix(game, playersHere(view)),
+  }) : null
+
   function makePanelCtx(id, getView) {
     return {
       camera: houseCamera, // For a game in front of a camera: body/phone.js and Pier Run.
@@ -1411,6 +1437,7 @@
   let fresh = false
   function syncStartButtons() {
     syncActiveWall()
+    if (who) who.sync()
     if (mountedPhoneResults) syncPhoneResults(state.view)
   }
 
@@ -1650,10 +1677,13 @@
     state.terminal = null
     if (nextView.you) {
       state.wasIn = true
-      const { avatar, name, little, isHost } = nextView.you
+      const { avatar, name, little, isHost, person, remote } = nextView.you
       if (name) state.nameToSend = ''
-      rememberMe({ avatar, name: name || state.nameToSend || null, little })
-      sendName()
+      if (who) who.remember(nextView.you)
+      if (!person && !remote) { // Somebody of the house keeps their name on the TV, and nobody has none.
+        rememberMe({ avatar, name: name || state.nameToSend || null, little })
+        sendName()
+      }
       if (before && !before.isHost && isHost) state.startFeedback = 'You choose now.'
     }
     if (nextView.status === 'playing' && state.newHere) state.nameOpen = state.newHere = false
@@ -1743,7 +1773,9 @@
       state.banner = null
       state.fromClosed = false
       state.roomInfo = res.data
-      if (res.data.full) {
+      const mine = who && !state.somebodyElse && (res.data.noPhone || []).find(({ person }) => person === who.kept())
+      if (mine) return joinAs({ person: mine.person })
+      if (res.data.full && !res.data.noPhone) {
         state.terminal = 'full'
       }
       render()
@@ -1775,12 +1807,24 @@
     render()
   }
 
-  async function joinWithAvatar(avatar, little, name = '') {
+  const joinWithAvatar = (avatar, little, name = '') => joinAs({ avatar, little }, name)
+
+  // With an animal, or as somebody who's in already (`person`), or as nobody (`remote`).
+  async function joinAs(as, name = '') {
     if (state.joining) return
+    const { roomInfo } = state
+    if (roomInfo && roomInfo.pass) {
+      state.pass = roomInfo.pass
+      state.joining = true
+      render()
+      await joinWithPass(as)
+      state.joining = false
+      return render()
+    }
     state.joining = true
     state.banner = null
     render()
-    const res = await postJson('/api/join', { code: state.code, avatar, little })
+    const res = await postJson('/api/join', { code: state.code, ...as })
     state.joining = false
     if (res.ok && res.data) {
       state.roomInfo = null
@@ -1813,6 +1857,7 @@
       render()
       return
     }
+    if (err === 'person-taken' || err === 'unknown-person') return checkRoom(state.code) // Somebody was quicker.
     if (res.status === 404 && err === 'wrong-code') {
       state.roomInfo = null
       state.banner = { text: MESSAGES.wrongCode, isError: true }
@@ -1832,22 +1877,25 @@
   }
 
   // Straight in, as whoever this phone was last time. Everything about it can be changed inside.
-  async function joinWithPass() {
+  async function joinWithPass(as = null) {
     const { pass } = state
     const me = remembered('localStorage', 'hafa-me') || {}
-    const body = { pass }
-    if (typeof me.avatar === 'string') body.avatar = me.avatar
-    if (typeof me.name === 'string' && me.name) body.name = me.name
-    if (me.little === true) body.little = true
+    const body = { pass, ...as }
+    if (!as) {
+      if (typeof me.avatar === 'string') body.avatar = me.avatar
+      if (typeof me.name === 'string' && me.name) body.name = me.name
+      if (me.little === true) body.little = true
+    }
     let res = await postJson('/api/join', body)
     if (res.status === 0) res = await postJson('/api/join', body) // The Wi-Fi blinked. A pass that got through has done its work.
     state.pass = null
     if (res.ok && res.data) {
+      state.roomInfo = null
       if (res.data.home) setHome(res.data.home)
-      if (!res.data.rejoined) {
+      if (!res.data.rejoined && !(res.data.avatar === null)) { // Somebody is in. A phone that's nobody's isn't.
         state.justIn = true
         // A guest who has never played starts at the animals. The seat is theirs already.
-        if (!res.data.home && !body.avatar) state.nameOpen = state.newHere = true
+        if (!res.data.home && !body.avatar && !as) state.nameOpen = state.newHere = true
         setTimeout(() => { state.justIn = false; render() }, JUST_IN_MS)
       }
       openStream()
@@ -1856,6 +1904,19 @@
     const err = errorCode(res)
     if (res.status === 410 || err === 'room-closed') return enterTerminal('closed')
     if (err === 'player-removed') return enterTerminal('removed')
+    // Somebody is in who has no phone. Whoever had this one last time has it again.
+    if (err === 'who-are-you' && who) {
+      const { noPhone } = res.data
+      const mine = !as && noPhone.some(({ person }) => person === who.kept())
+      state.roomInfo = { noPhone, pass }
+      if (mine) return joinAs({ person: who.kept() })
+      return render()
+    }
+    if (as && (err === 'person-taken' || err === 'unknown-person')) {
+      state.pass = pass
+      return joinWithPass()
+    }
+    state.roomInfo = null
     if (err === 'room-full') state.terminal = 'full'
     // Maybe it's in already, from before or by the try whose answer got lost.
     const { data } = await postJson('/api/session', {})
@@ -1922,6 +1983,14 @@
     const bar = el('header', 'player-bar')
     const me = el('div', 'player-bar-me')
     const you = view.you || {}
+    if (you.remote) {
+      const name = el('div', 'player-bar-name')
+      if (you.isHost) name.appendChild(makeCrownSvg())
+      name.appendChild(el('span', '', 'The remote'))
+      me.append(who.remoteMark(), name)
+      bar.appendChild(me)
+      return bar
+    }
     const myColor = playerColorOf(you)
     bar.setAttribute('data-color-slot', String(myColor.slot))
 
@@ -1953,12 +2022,14 @@
     return bar
   }
 
+  const myFace = you => (you.remote ? who.remoteMark() : makeArtImg(you.avatar, avatarLabel(you.avatar)))
+
   // Who this phone is, on the play screens that have nothing else at the top. The "…" stands to the right of it.
   function buildPlayHead(view) {
     const head = el('div', 'play-head')
     const me = el('div', 'play-me')
     const you = view.you || {}
-    me.appendChild(makeArtImg(you.avatar, avatarLabel(you.avatar)))
+    me.appendChild(myFace(you))
     if (you.score > 0) me.appendChild(el('span', 'play-me-score', String(you.score) + ' pts'))
     head.appendChild(me)
     return head
@@ -2057,11 +2128,14 @@
     }
     if (mayWave()) items.push({ text: 'Send a wave', more: 'Everybody sees it on the TV.', onMade: item => { waveItem = item }, onTap: () => openWaves(moreBtn) })
     if (kind) items.push({ text: 'Your thumb', more: 'How far it goes: ' + feel.of(kind).name, onTap: () => openThumbSheet(moreBtn) })
-    items.push({ text: 'Leave', more: 'Only you stop.', onTap: askLeave })
+    if (who && (view.you.remote ? view.people || playing : view.people) && (view.you.remote || !playing)) {
+      items.push({ text: 'Whose phone is this?', more: view.you.remote ? 'Nobody’s, until you say so.' : view.you.name ? 'It’s ' + view.you.name + '’s.' : '', onTap: () => who.openWhose(moreBtn) })
+    }
+    items.push({ text: 'Leave', more: view.you.remote ? 'The TV goes on without this phone.' : 'Only you stop.', onTap: askLeave })
     if (isHost && playing) items.push({ text: 'Stop this game', more: 'For everybody. Then you choose again.', red: true, onTap: askStop })
     if (isHost) items.push({ text: 'Back to photos', more: 'Closes the games on the TV for everybody.', red: true, onTap: askPhotos })
     openMenu(moreBtn, {
-      title: view.you.name || avatarLabel(view.you.avatar),
+      title: view.you.remote ? 'The remote' : view.you.name || avatarLabel(view.you.avatar),
       items,
       closeText: playing ? 'Keep playing' : 'Close',
       still: () => {
@@ -2309,7 +2383,7 @@
 
   // --- Your thumb: how far it goes, for this phone only ---
 
-  const thumbKind = view => (view && view.status === 'playing' && !state.terminal && view.thumb) || null
+  const thumbKind = view => (view && !state.terminal && (view.status === 'playing' ? view.thumb : view.before && view.before.thumb)) || null
 
   function makeThumbButton(className, label) {
     const button = el('button', className, label)
@@ -2502,9 +2576,9 @@
   }
 
   function syncThumbWord() {
-    if (!mountedHowTo || !mountedHowTo.thumbBtn) return
+    const button = rootEl.querySelector('.thumb-open')
     const kind = thumbKind(state.view)
-    if (kind) mountedHowTo.thumbBtn.textContent = 'Your thumb: ' + feel.of(kind).name
+    if (button && kind) button.textContent = 'Your thumb: ' + feel.of(kind).name
   }
 
   function buildTimerBar() {
@@ -2653,6 +2727,19 @@
     ed.errorEl.textContent = state.nameError || ''
     ed.errorEl.hidden = !state.nameError
     return ed.wrap
+  }
+
+  // Your name and animal. In a house that wrote its people down it's whose phone this is instead.
+  function fillNameSlot(slot, view) {
+    const { you, people } = view
+    const isSomebodys = Boolean(you.remote || (you.person && you.person[0] === 'h'))
+    const key = JSON.stringify([you.person, you.remote, you.name, people ? 1 : 0])
+    const isOpen = !isSomebodys && mountedNameEditor && mountedNameEditor.wrap.parentNode === slot
+    if (!isSomebodys) syncNameEditor(view)
+    if (slot.dataset.key === key && (isSomebodys || isOpen)) return
+    slot.dataset.key = key
+    const whose = who && who.whoseRow(view)
+    slot.replaceChildren(...(whose ? [whose] : []), ...(isSomebodys ? [] : [mountedNameEditor.wrap]))
   }
 
   function ensurePersistentShell(screenName) {
@@ -2804,13 +2891,13 @@
   const refusedText = (res, text) => (res.status === 429 ? MESSAGES.rateLimited : text)
 
   // A tap only shows that it was felt. What is chosen is what the server's next view says.
-  async function requestChooseGame(gameId, stage) {
+  async function requestOpenGame(gameId, stage) {
     if (!fresh) return setFeedback(MESSAGES.oneMoment)
     state.pendingChooseGame = gameId
     setFeedback('')
-    const res = await sendSetup({ type: 'choose-game', game: gameId, stage })
+    const res = await sendSetup({ type: 'open-game', game: gameId, stage })
     if (state.pendingChooseGame === gameId) state.pendingChooseGame = null
-    setFeedback(res.ok ? '' : refusedText(res, 'Could not switch game. Try again.'), !res.ok)
+    setFeedback(res.ok ? '' : refusedText(res, 'Could not open that game. Try again.'), !res.ok)
   }
 
   async function requestSetOption(gameId, key, value, stage) {
@@ -2918,7 +3005,7 @@
     const playIcon = el('span', 'kids-hero-play')
     playIcon.appendChild(makePlayTriangleSvg())
     heroBtn.append(artWrap, heroLabel, playIcon)
-    heroBtn.addEventListener('click', () => requestStart(mountedCrownWall.game, mountedCrownWall.stage))
+    heroBtn.addEventListener('click', () => requestOpenGame(mountedCrownWall.game.id, mountedCrownWall.stage))
 
     const settingsDockBtn = el('button', 'dock-settings-btn')
     settingsDockBtn.type = 'button'
@@ -2977,9 +3064,8 @@
     // What the button says is what it starts.
     wall.stage = view.stageNumber
     wall.game = chosenGame
-    const startingNow = state.pendingStartStage === view.stageNumber
-    wall.heroBtn.disabled = !chosenGame.ok || startingNow || !fresh
-    const heroText = startingNow ? 'Starting\u2026' : fresh ? 'Play ' + chosenGame.title : MESSAGES.oneMoment
+    wall.heroBtn.disabled = !(chosenGame.ok || chosenGame.why === 'players') || !fresh
+    const heroText = fresh ? 'Play ' + chosenGame.title : MESSAGES.oneMoment
     if (wall.heroLabel.textContent !== heroText) wall.heroLabel.textContent = heroText
     wall.heroBtn.setAttribute('aria-label', heroText)
 
@@ -3041,8 +3127,8 @@
 
           tile.addEventListener('click', () => {
             const game = readSetup(state.view).games.find(one => one.id === gm.id)
-            if (game && !game.ok) return openWhyNot(tile, game)
-            requestChooseGame(gm.id, wall.stage)
+            if (game && !game.ok && game.why !== 'players') return openWhyNot(tile, game) // Who's missing stands on the next screen.
+            requestOpenGame(gm.id, wall.stage)
           })
 
           grid.appendChild(tile)
@@ -3186,7 +3272,7 @@
     }
   }
 
-  const playersHere = view => (view.players || []).filter(p => p.connected !== false).length
+  const playersHere = view => (view.players || []).filter(p => p.connected !== false && p.phone !== false).length
 
   // What is missing, and what to do about it, for the line above Play.
   function howToFix(game, here) {
@@ -3245,7 +3331,7 @@
     const isMe = state.view.you.id === id
     const little = readSetup(state.view).little.includes(id)
     const items = []
-    if (!isMe && player.connected) {
+    if (!isMe && player.connected && player.phone !== false) {
       items.push({
         text: 'Let ' + label + ' choose',
         more: label + ' picks the games, not you.',
@@ -3260,7 +3346,9 @@
       more: little ? 'No more help from the games.' : 'A child. The games help a little.',
       onTap: () => requestToggleLittle(id, !little),
     })
-    if (!isMe) {
+    if (!isMe && player.person) {
+      items.push({ text: 'Sits out', more: 'One tap brings them back before the next game.', onTap: () => sendDo({ type: 'person-out', person: player.person }) })
+    } else if (!isMe) {
       items.push({
         text: 'Remove',
         more: 'Out of the games.',
@@ -3381,6 +3469,17 @@
   const answer = (avatar, little) => () => { if (nowMono() - pickedAt >= DOUBLE_TAP_GUARD_MS) joinWithAvatar(avatar, little) }
 
   function renderJoin() {
+    const { roomInfo } = state
+    if (who && roomInfo && roomInfo.noPhone && (roomInfo.pass || roomInfo.full || !state.somebodyElse)) {
+      return who.askWho(rootEl, {
+        noPhone: roomInfo.noPhone, canPick: !roomInfo.pass, isFull: roomInfo.full, busy: state.joining, note: state.banner && state.banner.text,
+        choose(as) {
+          if (as) return joinAs(as)
+          state.somebodyElse = true
+          render()
+        },
+      })
+    }
     const me = whoFromLastTime()
     if (me) {
       return renderJoinCard('Welcome back!', me.avatar, [
@@ -3549,11 +3648,7 @@
       guest.animalImg.alt = avatarLabel(you.avatar)
     }
 
-    const nameEditor = syncNameEditor(view)
-    if (nameEditor.parentNode !== shell.nameSlot) {
-      clearNode(shell.nameSlot)
-      shell.nameSlot.appendChild(nameEditor)
-    }
+    fillNameSlot(shell.nameSlot, view)
   }
 
   async function requestHowToContinue(stage) {
@@ -3661,6 +3756,24 @@
     }
     rootEl.appendChild(card)
     setTimerSync(view.timeLeftMs, view.durationMs || 5000)
+  }
+
+  // A phone that's nobody's, while the others play on theirs.
+  function renderWatching(view) {
+    clearNode(rootEl)
+    timerSync = null
+    rootEl.appendChild(buildPlayHead(view))
+    const card = el('section', 'center-card')
+    card.append(who.remoteMark('remote-mark is-large'), el('h1', 'screen-title', view.title), el('p', 'screen-copy', 'They play on their phones. This one is the remote.'))
+    if (view.you.isHost) {
+      for (const [text, onTap] of [['Pause', () => standStill(true)], ['Another game', openGames]]) {
+        const button = el('button', 'btn btn-secondary', text)
+        button.type = 'button'
+        button.addEventListener('click', onTap)
+        card.appendChild(button)
+      }
+    }
+    rootEl.appendChild(card)
   }
 
   function renderMatchGetReady(view) {
@@ -4024,7 +4137,7 @@
       const shell = el('div', 'play-shell')
       const head = el('div', 'play-head')
       const me = el('div', 'play-me')
-      me.appendChild(makeArtImg(view.you.avatar, avatarLabel(view.you.avatar)))
+      me.appendChild(myFace(view.you))
       const scoreEl = el('span', 'play-me-score', '')
       me.appendChild(scoreEl)
       head.appendChild(me)
@@ -4233,6 +4346,7 @@
     clearNode(ui.ownLine)
     const about = playedFor(view)
     if (about === 'rounds') ui.ownLine.hidden = true
+    else if (about === 'nothing' && you.remote) ui.ownLine.hidden = true
     else if (about === 'nothing') {
       ui.ownLine.appendChild(el('span', '', 'You’re in for the next game.'))
       ui.ownLine.hidden = false
@@ -4326,11 +4440,7 @@
     ensurePhoneResults(shell)
     syncPhoneResults(view)
 
-    const nameEditor = syncNameEditor(view)
-    if (nameEditor.parentNode !== shell.nameSlot) {
-      clearNode(shell.nameSlot)
-      shell.nameSlot.appendChild(nameEditor)
-    }
+    fillNameSlot(shell.nameSlot, view)
   }
 
   function renderTerminal(kind) {
@@ -4433,7 +4543,8 @@
       state.pendingContinueStage = null
       state.startFeedback = (prevScreen === 'how-to' && screen === 'lobby' && !readSetup(state.view).chosen.ok) ? 'Too few people were left for that game.' : ''
       state.startFeedbackError = false
-      if (screen !== 'results') state.resultsChoosingOpen = false
+      // Back from the screen before a game there are the games again.
+      state.resultsChoosingOpen = screen === 'results' && prevScreen === 'before'
       if (screen === 'results') {
         resultsGuardTimer = setTimeout(() => {
           resultsGuardTimer = null
@@ -4447,8 +4558,8 @@
     appEl.setAttribute('data-screen', screen)
     // Not while a game or its how-to is on: a thumb would find it. The browser's own Back works there.
     if (state.home) homeLink.href = state.home
-    homeLink.hidden = !state.home || screen === 'loading' || screen === 'how-to' || screen === 'closed' || isLockedPlayScreen(screen)
-    moreBtn.hidden = !(screen === 'lobby' || screen === 'results' || screen === 'how-to' || isLockedPlayScreen(screen))
+    homeLink.hidden = !state.home || screen === 'loading' || screen === 'how-to' || screen === 'watching' || screen === 'closed' || isLockedPlayScreen(screen)
+    moreBtn.hidden = !(screen === 'lobby' || screen === 'before' || screen === 'results' || screen === 'how-to' || screen === 'watching' || isLockedPlayScreen(screen))
     document.body.classList.toggle('playing-locked', isLockedPlayScreen(screen))
 
     if (sheet && (state.terminal || !sheet.still())) sheet.close()
@@ -4480,6 +4591,7 @@
       mountedPanel = null
       panelHost.hide()
     }
+    if (screen !== 'before' && who) who.gone()
     activeTimerFill = null
     activeCountdownEl = null
 
@@ -4495,6 +4607,11 @@
     } else if (screen === 'lobby') {
       timerSync = null
       renderLobby(state.view)
+    } else if (screen === 'before') {
+      timerSync = null
+      who.render(rootEl)
+    } else if (screen === 'watching') {
+      renderWatching(state.view)
     } else if (screen === 'how-to') {
       renderHowTo(state.view)
     } else if (screen === 'late-joiner') {

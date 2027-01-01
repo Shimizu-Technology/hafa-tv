@@ -18,7 +18,7 @@
 // who was seen not doing the move. When the pictures that would have shown it are missing, it goes away, and a move
 // that's told late still counts then.
 
-import { isLastOf, newTurns, placesOf, roundsFor, tookTurn, upNext, upNow, withOne, without } from '../../turns.mjs'
+import { isLastOf, newTurns, nextAfter, placesOf, roundsFor, tookTurn, upNow, withOne, without } from '../../turns.mjs'
 
 export const RUNS = 6
 export const RUN_STEPS = 75 * 30
@@ -337,9 +337,9 @@ const upIn = state => (!state.turns ? [] : ['run', 'rest'].includes(state.step) 
 // As in games/body/body.mjs: `up` runs now or just has, and `next` comes after them.
 function turnsView(state) {
   if (!state.turns) return {}
-  const isRest = state.step === 'rest'
-  const next = isRest ? upNow(state.turns) : upNext(state.turns)
-  return { up: upIn(state), next: isLast(state) || (isRest && next.join() === state.up.join()) ? [] : next }
+  const up = upIn(state)
+  const after = state.step === 'rest' ? state.turns : tookTurn(state.turns, up)
+  return { up, next: nextAfter(after, up, state.run + (['run', 'rest'].includes(state.step) ? 0 : 1), RUNS) }
 }
 
 function common(state, seats, house) {

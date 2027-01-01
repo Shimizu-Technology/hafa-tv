@@ -10,6 +10,7 @@
 //   isRoundOver(turns)     everybody has played as often as everybody else
 //   groups(turns)          how many turns it takes until everybody has had one
 //   roundsFor(turns, most), isLastOf(turns, round, most)   where a game has `most` rounds
+//   nextAfter(turns, up, round, most)   who comes once `up` have played round number `round`: nobody after the last one
 //   firstTime(ids, sides)  all the turns of the first time around, to show before a game
 //
 // Everybody gets as many turns as everybody else, so with an odd number one of them stands alone. Side by side, the next
@@ -62,6 +63,12 @@ export function firstTime(ids, sides) {
 export const roundsFor = (turns, most) => Math.max(1, Math.floor(most / groups(turns))) * groups(turns)
 // Nobody is left without a turn that somebody else had.
 export const isLastOf = (turns, round, most) => isRoundOver(turns) && round > 0 && round + groups(turns) > most
+
+// `turns` is as it is then, and it's nobody as well when the same ones play again.
+export function nextAfter(turns, up, round, most) {
+  const next = upNow(turns)
+  return isLastOf(turns, round, most) || next.join() === up.join() ? [] : next
+}
 
 // The places of whoever had a turn: [{ id, place, score }], the best first. Equal ones share theirs.
 export function placesOf(best) {

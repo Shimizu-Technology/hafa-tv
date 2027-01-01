@@ -1793,7 +1793,9 @@
 
     function updateHeader(screen, view) {
       writeHeader(screen, view)
-      var line = doingLine(screen, view)
+      // Whose turn it is says it better, and there's no room for both.
+      var hasTurns = turnLine && !turnLine.hidden && view && view.panel && view.panel.step !== 'rest' && (view.panel.next || []).length > 0
+      var line = hasTurns ? ' ' : doingLine(screen, view)
       headerContext.className = line ? 'header-context is-doing' : 'header-context'
       if (line) headerContext.textContent = line
     }

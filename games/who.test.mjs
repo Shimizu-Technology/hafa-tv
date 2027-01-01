@@ -40,7 +40,7 @@ function evening({ camera = CAMERA, ...given } = {}) {
     over: outcome => must({ type: 'world', stage: state().stageNumber, outcome }),
     toPlay() {
       if (state().game.state.camera === null) must({ type: 'house-act', stage: state().stageNumber, action: 'camera', fields: { on: 'yes' } })
-      for (let i = 0; i < 5 && !['play', 'run'].includes(state().game.state.step); i++) t.skip()
+      for (let i = 0; i < 5 && state().status === 'playing' && !['play', 'run'].includes(state().game.state.step); i++) t.skip()
     },
     // One whole round, and the rest after it.
     round(score, each) {
@@ -112,6 +112,28 @@ for (const [game, sides] of [['bubbles', 1], ['bubbles', 2], ['bat', 1], ['pier'
     // Whoever began doesn't begin again.
     t.open(game)
     assert.notDeepEqual(t.tv().before.turns[0], shown[0])
+  })
+}
+
+for (const [game, sides, people] of [['bubbles', 2, 4], ['bubbles', 2, 3], ['bubbles', 1, 3], ['bubbles', 1, 2], ['pier', 1, 4], ['pier', 1, 2]]) {
+  test(`${game}, ${people} people and ${sides} at once: “next” is right in every turn of the whole game, and nobody comes after the last`, () => {
+    const t = evening()
+    t.comes(...['h0', 'h1', 'h2', 'h3'].slice(0, people))
+    t.open(game)
+    if (game === 'bubbles') t.must({ type: 'set-up', game, key: 'people', value: sides === 2 ? 'two' : 'one' })
+    t.start(game)
+    const turns = []
+    while (t.state().status === 'playing') {
+      t.toPlay()
+      if (t.state().status !== 'playing') break
+      turns.push(t.tv().panel)
+      t.round(5, [5, 4])
+      if (t.state().status === 'playing') assert.deepEqual(t.tv().panel.next, turns.at(-1).next)
+    }
+    assert.ok(turns.length >= 4, String(turns.length))
+    assert.deepEqual(turns.map(({ next }) => next), [...turns.slice(1).map(({ up }) => up), []])
+    const had = Object.values(Object.groupBy(turns.flatMap(({ up }) => up), id => id)).map(list => list.length)
+    assert.equal(new Set(had).size, 1, 'as many turns for everybody')
   })
 }
 
