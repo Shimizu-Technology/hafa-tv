@@ -25,6 +25,7 @@
     return new Promise(function (resolve, reject) {
       var previous, first, id
       var warm = sync ? 3 : 0
+      var slowInARow = 0
       var gaps = []
       var drawing = []
       task.clean(function () { cancelAnimationFrame(id) })
@@ -37,7 +38,9 @@
         var start = clock()
         try { draw(first === undefined ? 0 : (time - first) / 1000) } catch (error) { reject(error); return }
         var ms = clock() - start
-        if (sync && ms > 400) return reject(slow('draw', ms))
+        // A driver may compile on the first pictures, and one hiccup says nothing about the rest.
+        slowInARow = !warm && ms > 400 ? slowInARow + 1 : 0
+        if (sync && (ms > 2000 || slowInARow === 3)) return reject(slow('draw', ms))
         if (warm) warm--
         else {
           if (first === undefined) first = time

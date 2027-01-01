@@ -161,14 +161,14 @@ const PAUSE = `
     return later(run, ms);
   };
 `
-function slowWebGL(method, delay) {
+function slowWebGL(method, delay, times = 1) {
   return `
     for (const Context of [window.WebGLRenderingContext, window.WebGL2RenderingContext]) {
       if (!Context) continue;
       const call = Context.prototype.${method};
       Context.prototype.${method} = function (...args) {
-        if (!window.delayedGL) {
-          window.delayedGL = true;
+        window.delayedGL = (window.delayedGL || 0) + 1;
+        if (window.delayedGL <= ${times}) {
           const end = performance.now() + ${delay};
           while (performance.now() < end) {}
         }
@@ -312,9 +312,9 @@ test('Chromium runs the signed check and recovers from missing, throwing and sta
     assert.match(tv.by('end'), /:timeout:ms=/)
   })
 
-  for (const [method, delay, phase] of [['readPixels', 450, 'draw'], ['linkProgram', 1600, 'setup']]) {
+  for (const [method, delay, phase, times] of [['readPixels', 450, 'draw', 99], ['linkProgram', 1600, 'setup', 1]]) {
     await t.test('slow ' + phase + ' stops climbing after the first scene', async t => {
-      const tv = await open(t, slowWebGL(method, delay))
+      const tv = await open(t, slowWebGL(method, delay, times))
       await tv.finished()
       const line = tv.by('light720')
       // Cold software GL may already exceed the setup budget before the injected slow draw.
@@ -327,6 +327,13 @@ test('Chromium runs the signed check and recovers from missing, throwing and sta
       assert.match(tv.by('end'), /:ok:/)
     })
   }
+
+  await t.test('one slow picture at the start says nothing about the rest', async t => {
+    const tv = await open(t, slowWebGL('readPixels', 1000))
+    await tv.finished()
+    assert.doesNotMatch(tv.by('light720'), /:slow:phase=draw:ms=1\d{3}$/)
+    assert.match(tv.by('end'), /:ok:/)
+  })
 
   await t.test('server sends finish while a scene blocks the main thread for ten seconds', async t => {
     const tv = await open(t, BLOCK_SCENE)
