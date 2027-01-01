@@ -8,23 +8,27 @@ import { request } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test, { describe } from 'node:test'
+import { createDemo } from './demo.mjs'
+import { loadContent } from './content.mjs'
 import { call, startTvServer, until } from './live/tv-server.mjs'
-import { MODULES_DIR } from './modules.mjs'
+import { MODULES_DIR, loadModules } from './modules.mjs'
 import { demo } from './modules/lantern/pilot.mjs'
 import { stagePlan } from './stage-plan.mjs'
 
 const PLAN = { show: 'lantern', seconds: 10 }
 
 // What the family's page does, over its real socket.
+const LENGTH = { game: 'match', key: 'length', value: 'short' }
 const familySets = (tv, change) => new Promise((resolve, reject) => {
   const req = request({ socketPath: tv.games.controlSocket, method: 'POST', path: '/set', headers: { 'Content-Type': 'application/json' } }, res => { res.resume(); resolve(res.statusCode) })
   req.on('error', reject).end(JSON.stringify(change))
 })
 
 // The real server and its signed TV, without a browser. `chromes` are what it would have started.
-async function house(t, { plan = PLAN, ...config } = {}) {
+async function house(t, { plan = PLAN, hasChrome = true, ...config } = {}) {
   const stateDir = mkdtempSync(join(tmpdir(), 'demo-')), controlDir = mkdtempSync('/tmp/demo-'), lines = [], chromes = []
   const launch = async options => {
+    if (!hasChrome) throw new Error('made up')
     const child = Object.assign(new EventEmitter(), { kill: () => { child.emit('gone'); options.onGone() } })
     const chrome = { child, url: null, isGone: false, exited: new Promise(resolve => child.once('gone', () => { chrome.isGone = true; resolve() })) }
     chrome.pipe = { open: async url => { chrome.url = url }, close: async () => child.emit('gone') }
@@ -75,8 +79,42 @@ test('the marker for a demo is one part alone, with its own few options', () => 
   assert.equal(Array.isArray(stagePlan('[{"seconds":5}]')), true) // The measuring is as ever.
 })
 
+test('whatever breaks while it begins, at any point: stop() takes away all there is', { timeout: 60_000 }, async () => {
+  const content = await loadContent(), { modules } = await loadModules([MODULES_DIR], { packs: content.packsById })
+  // First in this file, so that no port is open.
+  const servers = () => process.getActiveResourcesInfo().filter(one => one === 'TCPServerWrap').length
+  let broke = 0
+  for (const what of ['now', 'random', 'report']) for (let nth = 1, isWhole = false; !isWhole; nth++) {
+    let calls = 0, isStarting = true
+    const chromes = [], fault = run => (...args) => { if (isStarting && ++calls === nth) throw new Error('made up'); return run(...args) }
+    const given = { now: () => performance.now(), random: Math.random, report() {} }
+    const launch = async ({ onGone }) => {
+      const chrome = { isGone: false, child: new EventEmitter() }
+      chrome.exited = new Promise(resolve => { chrome.end = () => { chrome.isGone = true; resolve() } })
+      chrome.child.kill = () => { chrome.end(); onGone() }
+      chrome.pipe = { open: async () => {}, close: async () => chrome.end() }
+      chromes.push(chrome)
+      return chrome
+    }
+    let run = null
+    const one = { ...given, [what]: fault(given[what]) }
+    try {
+      run = createDemo({ plan: stagePlan(JSON.stringify([PLAN])).demo, module: modules.find(({ manifest }) => manifest.id === 'lantern'), content, over() {}, showOptions: { launch }, ...one })
+      run.start()
+      isWhole = true
+    } catch { broke++ }
+    isStarting = false
+    if (nth % 3 === 0) await new Promise(resolve => setTimeout(resolve, 20)) // The stage is further on by then.
+    await run?.stop()
+    assert.ok(chromes.every(({ isGone }) => isGone), `${what} ${nth}`)
+    assert.ok([undefined, 'closed'].includes(run?.hub?.getRoom()?.getState().status) , `${what} ${nth}`)
+  }
+  assert.ok(broke > 10, `${broke} places`)
+  await until(() => servers() === 0, 'every port to be closed', 5_000)
+})
+
 // Mostly waiting, so side by side.
-describe('a demo', { concurrency: true }, () => {
+describe('a demo', { concurrency: 3 }, () => {
   test('the whole demo: title, hello, run and result with a made-up person, nobody can find it, one line says how it went, and then the photos', { timeout: 60_000 }, async t => {
     const tv = await house(t), began = performance.now()
     const reply = await tv.open()
@@ -94,7 +132,8 @@ describe('a demo', { concurrency: true }, () => {
     assert.deepEqual([session.data.open, (await call(tv.games.origin, '/api/join', { headers, body: { code: heard.view.code, avatar: 'fox' } })).status], [false, 410])
     await until(() => tv.said.some(({ type }) => type === 'finish'), 'the photos', 50_000)
     assert.ok(performance.now() - began < 75_000)
-    assert.deepEqual(heard.steps, ['ready', 'meet', 'play', 'rest'])
+    assert.deepEqual(heard.steps.filter(one => one !== 'camera'), [ // A very slow computer may be late for the title.
+      'ready', 'meet', 'play', 'rest'])
     assert.ok(heard.frames > 300, heard.frames)
     assert.match(tv.says(/^gamesDemo:lantern/), /^gamesDemo:lantern:done:ms=\d+:people=1:height=1080:painter=none:video=none:told=none:lost=no:score=\d+$/)
     assert.ok(Number(/score=(\d+)/.exec(tv.says(/^gamesDemo:lantern/))[1]) > 0, 'they really ran')
@@ -114,12 +153,12 @@ describe('a demo', { concurrency: true }, () => {
     assert.match(tv.says(/^gamesDemo:lantern/), /^gamesDemo:lantern:left:/)
   })
 
-  test('whatever anybody wants of the games ends it at once: a key on the TV, or the family\'s page', { timeout: 60_000 }, async t => {
-    for (const ask of ['key', 'page']) {
+  test('whatever anybody wants of the games ends it at once: a key or an arrow on the TV, or the family\'s page', { timeout: 60_000 }, async t => {
+    for (const ask of ['key', 'page', 'move']) {
       const tv = await house(t), { stream } = await tv.open(), heard = await tv.listen(stream)
       await until(() => heard.view?.panel?.step === 'ready', 'the title')
-      if (ask === 'page') assert.equal(await familySets(tv, { game: 'match', key: 'length', value: 'short' }), 200)
-      const reply = await tv.sign(ask === 'key' ? 'Pause lantern' : 'pulse')
+      if (ask === 'page') assert.equal(await familySets(tv, LENGTH), 200)
+      const reply = await tv.sign({ key: 'Pause lantern', page: 'pulse', move: 'move' }[ask])
       assert.notEqual(reply.data.stream, stream)
       assert.equal(reply.data.quiet, undefined) // And the games have their sounds.
       await until(() => heard.isOver, 'the demo to be gone')
@@ -133,6 +172,46 @@ describe('a demo', { concurrency: true }, () => {
     }
   })
 
+  test('a choice on the family\'s page comes first, before the TV opens and while it signs in, and the demo never comes later', { timeout: 60_000 }, async t => {
+    for (const when of ['armed', 'opening', 'signing in']) {
+      const tv = await house(t, { plan: null }), mark = join(tv.stateDir, 'tv-stage.once')
+      tv.tell({ type: 'gone' }) // The one that every house begins with.
+      await until(() => tv.says(/^tvAttemptGone$/), 'no TV')
+      tv.arm(PLAN)
+      if (when === 'armed') assert.equal(await familySets(tv, LENGTH), 200)
+      tv.tell({ type: 'open', attempt: '2'.repeat(32), tv: '127.0.0.1' })
+      await until(() => tv.said.some(({ type, attempt }) => type === 'armed' && attempt === '2'.repeat(32)), 'the TV service')
+      if (when === 'opening') assert.equal(await familySets(tv, LENGTH), 200)
+      assert.equal((await tv.sign('focus')).status, 200)
+      if (when === 'signing in') assert.equal(await familySets(tv, LENGTH), 200)
+      tv.tell({ type: 'matched', attempt: '2'.repeat(32) })
+      await until(() => tv.says(/^games(Demo:start|RoomOpened)$/), 'the TV to be known')
+      assert.deepEqual([tv.says(/^gamesDemo/), existsSync(mark), tv.chromes.length], ['gamesDemo:cancelled', false, 0], when)
+      const { status, settings } = tv.games.hub.getRoom().getState()
+      assert.deepEqual([status, settings.chosen, settings.options.match.length], ['lobby', 'match', 'short'], when)
+    }
+  })
+
+  test('a measuring that\'s armed isn\'t the family\'s business', async t => {
+    const tv = await house(t, { plan: { seconds: 5 } })
+    tv.arm({ seconds: 5 }) // The first one went with the TV that opened.
+    assert.equal(await familySets(tv, LENGTH), 200)
+    assert.equal(existsSync(join(tv.stateDir, 'tv-stage.once')), true)
+  })
+
+  test('the title of a hidden game is for the signed-in TV alone', async t => {
+    const tv = await house(t), title = async () => (await call(tv.games.screenOrigin, '/games/lantern/look/title.jpg', { method: 'GET' })).status
+    assert.equal(await title(), 404) // Its page is there, and nobody has signed in.
+    assert.equal((await call(tv.games.screenOrigin, '/games/lantern/screen.js', { method: 'GET' })).status, 200) // The page needs this one to begin.
+    assert.equal((await tv.sign('focus')).status, 200)
+    assert.equal(await title(), 404)
+    tv.matched()
+    await until(() => tv.says(/^gamesDemo:start$/), 'the TV to be known')
+    assert.equal(await title(), 200)
+    await tv.sign('End game')
+    assert.equal(await title(), 404)
+  })
+
   test('an error in it ends the demo and nothing else', { timeout: 60_000 }, async t => {
     const { player } = demo
     t.after(() => { demo.player = player })
@@ -143,19 +222,42 @@ describe('a demo', { concurrency: true }, () => {
     assert.match(tv.says(/^gamesDemo:lantern/), /^gamesDemo:lantern:broken:/)
   })
 
-  test('never while somebody is in a room, and a game that nobody has is no demo', { timeout: 60_000 }, async t => {
-    const tv = await house(t, { plan: null })
-    await tv.open()
-    const { code, avatars } = tv.games.hub.getRoom().getState()
-    const session = await call(tv.games.origin, '/api/session', { body: {} })
-    assert.equal((await call(tv.games.origin, '/api/join', { headers: { Cookie: session.headers['set-cookie'][0].split(';')[0] }, body: { code, avatar: avatars[0] } })).status, 200)
-    tv.arm(PLAN)
-    tv.tell({ type: 'open', attempt: '2'.repeat(32), tv: '127.0.0.1' })
-    await until(() => tv.says(/^gamesDemo:/), 'the word')
-    assert.equal(tv.says(/^gamesDemo:/), 'gamesDemo:busy')
-    tv.arm({ ...PLAN, show: 'bubbles' }) // It has no painter.
-    tv.tell({ type: 'open', attempt: '3'.repeat(32), tv: '127.0.0.1' })
-    await until(() => tv.says(/^gamesDemo:no-such-game$/), 'the word')
-    assert.equal(tv.chromes.length, 0)
+  test('never while the games are open, with or without somebody in them', { timeout: 60_000 }, async t => {
+    for (const isEmpty of [true, false]) {
+      const tv = await house(t, { plan: null })
+      await tv.open()
+      const { code, avatars } = tv.games.hub.getRoom().getState()
+      const session = await call(tv.games.origin, '/api/session', { body: {} })
+      if (!isEmpty) assert.equal((await call(tv.games.origin, '/api/join', { headers: { Cookie: session.headers['set-cookie'][0].split(';')[0] }, body: { code, avatar: avatars[0] } })).status, 200)
+      tv.arm(PLAN)
+      tv.tell({ type: 'open', attempt: '2'.repeat(32), tv: '127.0.0.1' })
+      await until(() => tv.says(/^gamesDemo:/), 'the word')
+      assert.deepEqual([tv.says(/^gamesDemo:/), existsSync(join(tv.stateDir, 'tv-stage.once')), tv.chromes.length], ['gamesDemo:busy', false, 0])
+    }
   })
+})
+
+// Alone, because it breaks the made-up person for everybody.
+test('an error anywhere in its beginning: the photos, never the games, and nothing stays open', { timeout: 60_000 }, async t => {
+  const broken = () => { throw new Error('made up') }
+  for (const [part, plan, lines] of [
+    ['settings', PLAN, ['gamesDemo:start']], // Before there's a room.
+    ['player', PLAN, ['gamesDemo:start']], // The room is there, and the stage has begun.
+    ['chrome', PLAN, ['gamesDemo:start', 'gamesShow:lantern:chrome-unavailable']],
+    [null, { ...PLAN, show: 'bubbles' }, ['gamesDemo:no-such-game']], // It has no painter.
+  ]) {
+    const was = demo[part]
+    const tv = await house(t, { plan, hasChrome: part !== 'chrome' })
+    await tv.sign('focus')
+    if (was) demo[part] = broken
+    tv.matched()
+    await until(() => tv.says(/^(tvFinishSent|gamesRoomOpened)/), 'the end')
+    if (was) demo[part] = was
+    assert.equal(tv.says(/^(tvFinishSent|gamesRoomOpened)/), 'tvFinishSent:demo-broken')
+    await until(() => tv.said.some(({ type }) => type === 'finish'), 'the photos to be asked for')
+    assert.equal(tv.games.hub.getRoom(), null)
+    for (const line of lines) assert.ok(tv.lines.includes(line))
+    await tv.close()
+    assert.ok(tv.chromes.every(chrome => chrome.isGone), part)
+  }
 })

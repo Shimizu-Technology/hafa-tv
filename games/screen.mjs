@@ -153,7 +153,7 @@ export function createTvScreenController({
   takeStage = () => false,
   stageOptions,
   show = null,
-  demos = null, // What a demo needs: { signals, assets(plan), start(plan, over) }, where assets() gives null if there's no such game. demo.mjs
+  demos = null, // What a demo needs: { signals, assets(plan), create(plan, over), disarm() }, where assets() gives null if there's no such game. demo.mjs
   readPhoto = null, // (id, step) -> the JPEG of a family photo, or null
   sendDaemon = () => false,
   now = () => performance.now(),
@@ -192,20 +192,28 @@ export function createTvScreenController({
     report('gamesRoomOpened')
   }
 
-  // Somebody of the family wants the games: the demo is gone, and here they are.
+  // Somebody of the family wants the games: the demo is gone, and here they are. One that hasn't begun never does.
   function leaveDemo() {
     const mine = attempt
-    if (!mine?.demo?.run || mine.finishing) return
+    if (!mine?.demo || mine.finishing) return
     stopDemo(mine)
     mine.demo = null
+    if (!mine.matched) return report('gamesDemo:cancelled')
     mine.streamKey = nextStreamKey()
     openRoom()
   }
 
-  // Nobody's evening is ever in the way of a demo.
+  // Also one that's only armed: its marker is used up, so it doesn't come some other evening.
+  function familyActs() {
+    if (destroyed) return
+    if (demos?.disarm()) report('gamesDemo:cancelled')
+    leaveDemo()
+  }
+
+  // The games are open, or about to be, also with nobody in them yet.
   const isInUse = () => {
     const state = hub?.getRoom?.()?.getState()
-    return Boolean(state) && (state.status === 'playing' || state.players.length > 0)
+    return Boolean(state && state.status !== 'closed') || Boolean(attempt && !attempt.demo && !attempt.check && !attempt.finishing)
   }
 
   function stopStage(mine) {
@@ -325,7 +333,7 @@ export function createTvScreenController({
       }
       const openedAt = now()
       const plan = (assets.stage || demos) && takeStage()
-      const demo = plan?.demo ? openDemo(plan.demo, wasInUse) : null
+      const demo = plan?.demo && demos ? openDemo(plan.demo, wasInUse) : null
       const stagePlan = assets.stage && !plan?.demo && plan
       const stageMode = Boolean(stagePlan)
       const check = (stageMode || (assets.tvCheck && takeCheck()))
@@ -333,7 +341,8 @@ export function createTvScreenController({
         : null
       attempt = {
         check,
-        demo, // { plan, assets, run }, and `run` from when the TV is known until it's over.
+        demo, // { plan, files, run }, and `run` from when the TV is known until it's over.
+        files: demo?.files ?? null, // What its page is made of. It's the same page if somebody of the family takes over.
         stageMode, stagePlan,
         stage: null,
         id: msg.attempt,
@@ -373,13 +382,7 @@ export function createTvScreenController({
       if (attempt.check) {
         report(attempt.stageMode ? 'gamesStage:start' : 'gamesTvCan:start')
       } else if (attempt.demo) {
-        const mine = attempt
-        report('gamesDemo:start')
-        try { mine.demo.run = demos.start(mine.demo.plan, word => { if (attempt === mine) finish(`demo-${word}`) }) } catch {
-          report('gamesDemo:broken')
-          mine.demo = null
-          openRoom()
-        }
+        startDemo(attempt)
       } else openRoom()
       schedule()
       return
@@ -394,11 +397,32 @@ export function createTvScreenController({
     }
   }
 
+  // With `files` null there's nothing to show, and the photos are back as soon as the TV is known: whoever armed it isn't a
+  // family that wants to play.
   function openDemo(plan, isBusy) {
-    const files = !isBusy && demos?.assets(plan)
-    if (files) return { plan, assets: files, run: null }
-    report(isBusy ? 'gamesDemo:busy' : 'gamesDemo:no-such-game')
-    return null
+    if (isBusy) {
+      report('gamesDemo:busy')
+      return null
+    }
+    let files = null
+    try {
+      files = demos.assets(plan)
+      if (!files) report('gamesDemo:no-such-game')
+    } catch { report('gamesDemo:broken') }
+    return { plan, files, run: null }
+  }
+
+  function startDemo(mine) {
+    const { demo } = mine
+    if (!demo.files) return finish('demo-broken')
+    report('gamesDemo:start')
+    try {
+      demo.run = demos.create(demo.plan, word => { if (attempt === mine) finish(`demo-${word}`) })
+      demo.run.start()
+    } catch {
+      demo.run?.stop('broken').catch(() => {}) // finish() waits for it.
+      finish('demo-broken')
+    }
   }
 
   function handleDaemonDisconnect() {
@@ -455,10 +479,12 @@ export function createTvScreenController({
 
     const path = req.url
     const checkAsset = attempt.check && (attempt.stageMode ? assets.stage.receiver : assets.tvCheck).get(path)
-    const asset = checkAsset || (attempt.demo?.assets ?? assets).get(path)
+    const asset = checkAsset || (attempt.demo?.files ?? assets).get(path) || attempt.files?.get(path)
     if (asset) {
       if (req.method !== 'GET' || !hasNoBody(req)) return deny(req, res)
-      if ((show || attempt.demo) && path === '/') res.setHeader('Content-Security-Policy', `${GAME_SECURITY_HEADERS['Content-Security-Policy']}; media-src blob:`)
+      // The pictures of a hidden game are for the signed-in TV, while its demo runs.
+      if (asset.type.startsWith('image/') && !checkAsset && !assets.has(path) && !(attempt.demo?.run && attempt.trial?.live())) return deny(req, res)
+      if ((show || attempt.files) && path === '/') res.setHeader('Content-Security-Policy', `${GAME_SECURITY_HEADERS['Content-Security-Policy']}; media-src blob:`)
       if (checkAsset && path === '/') res.setHeader('Content-Security-Policy', attempt.stageMode ? STAGE_CSP : TV_CHECK_CSP)
       res.writeHead(200, { 'Content-Type': asset.type })
       res.end(asset.bytes)
@@ -727,8 +753,8 @@ export function createTvScreenController({
         attempt.streamKey = nextStreamKey()
       } else if (attempt.demo) {
         if (eventName === END_GAME_SIGNAL) finish('demo-end')
-        else if (eventName === 'move' || eventName === 'pulse') hubNow().tick()
-        else leaveDemo()
+        else if (eventName === 'pulse') hubNow()?.tick()
+        else leaveDemo() // Any key at all.
       } else if (eventName === 'move') {
         hub.dispatch({ type: 'remote-key', key: 'move' })
       } else if (signalCommands.has(eventName)) {
@@ -795,7 +821,7 @@ export function createTvScreenController({
     handleDaemonMessage,
     handleDaemonDisconnect,
     handleRoomClosed,
-    leaveDemo, // For the family's page: whatever somebody does there about the games.
+    familyActs, // For the family's page: whatever somebody does there about the games.
     isPeerAllowed,
     tick,
     destroy,

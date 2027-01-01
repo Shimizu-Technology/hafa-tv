@@ -434,12 +434,13 @@ export async function startGames(config, {
         stageOptions: { ...stageOptions, local: initial.address },
         ...(show && { show }),
         demos: {
+          disarm: () => Boolean(takeStagePlan(config.stateDir, report, plan => plan?.demo)),
           signals: tvScreenModule.buildScreenSignals(createGames({ modules: allModules, packs: content.packsById })).signals,
           assets({ show: id }) {
             const module = forDemo(id)
             return module ? tvScreenModule.loadTvScreenAssets({ screenDir, art: content.art, modules: [...modules.filter(one => one !== module), module], show: true }) : null
           },
-          start: (plan, over) => demoModule.createDemo({ plan, module: forDemo(plan.show), content, now, random, report, over, sseHeaders: GAME_SECURITY_HEADERS, local: initial.address, showOptions }),
+          create: (plan, over) => demoModule.createDemo({ plan, module: forDemo(plan.show), content, now, random, report, over, sseHeaders: GAME_SECURITY_HEADERS, local: initial.address, showOptions }),
         },
         ...(photoReader ? { readPhoto: photoReader.photo } : {}),
         sendDaemon: (type, attemptId) => tvLink.send(type, attemptId),
@@ -465,8 +466,8 @@ export async function startGames(config, {
           getSettings: () => settings,
           getPhotos: () => photos,
           pictures: new Map(modules.map(({ manifest: { id, icon }, files }) => [id, files.phone.get(`/games/${id}/${icon}`).bytes])),
+          familyActs: () => screenServer.controller.familyActs(),
           changeSetting: change => {
-            screenServer.controller.leaveDemo()
             if (hub.getRoom()) {
               // On the family's page a game may be chosen before the people for it are in.
               const result = hub.dispatch(change.key === undefined ? { type: 'choose', ...change, ahead: true } : { type: 'set-up', ...change })

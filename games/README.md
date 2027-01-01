@@ -154,15 +154,22 @@ It's kept 150 ms behind (`BEHIND_MS` in `stage/show-tv.js`, measured on the TV),
 
 ### A demo on the TV
 
-Shows a game with a painter on the real TV with nobody in front of it, also one that's hidden. It's armed with the same private marker as the measuring of the Stage, `tv-stage.once` in the state folder, for one time: the next time Games is opened on the TV, the demo is what comes, and then the photos are back, after 75 s at the latest.
+Shows a game with a painter on the real TV with nobody in front of it, also one that's hidden. It's armed with the same private marker as the measuring of the Stage, `tv-stage.once` in the state folder, for one time: the next time Games is opened on the TV, the demo is what comes, and then the photos are back. It asks for them 75 s after the TV was known at the latest, and a whole run comes close to that. The TV service does it at once if it can and tries for up to 9 s, so the worst case is 84 s.
 
     [{"show":"lantern","seconds":60,"people":1,"pace":"standard"}]
 
 It's the only part in its plan. `seconds` (10 to 60) is how long they play well. After that they run into things on purpose, so that a short demo has its fall and its result too. Also possible: `"people": 2`, `"pace": "easy"` or `"fast"`, `"height": 720`, `"kill": 18` (the Mac's Chrome is killed in that second of the run) and `"sound": true`. Without that one there's no sound. It doesn't need `HAFA_GAMES_STAGE`.
 
-`demo.mjs` gives it a room of its own, which no phone and no page can find. Somebody made up plays it: their numbers come in where a camera's do, and everything after that is the real thing. Nothing is kept. Nobody is ever kept waiting by it: it doesn't begin while somebody is in the room (`gamesDemo:busy`), Back ends it, and any other key of the games and every change on the family's page opens the games as usual. Its lines:
+`demo.mjs` gives it a room of its own, which no phone and no page can find. Somebody made up plays it: their numbers come in where a camera's do, and everything after that is the real thing. Nothing is kept.
 
-- `gamesDemo:start`, or `no-such-game` for one that isn't there or has no painter or no `demo`
+**The family always comes first.** The demo doesn't begin while the games are open, also when nobody is in them yet. Whatever somebody does about the games on the family's page ends it, from the moment it's armed, and so does any key on the TV's remote while it runs: the games are there, with what was asked for. In each of these cases its marker is used up, so it doesn't come some other time. To go back to the photos early, press Back in the demo and once more in the games.
+
+If anything goes wrong while it begins, also when its Chrome can't start, it ends, leaves nothing open and asks for the photos. Nobody gets the title picture of a hidden game before the TV has signed in. The scripts of its page are there from when the TV opens it, as for every game.
+
+Its lines:
+
+- `gamesDemo:start`
+- instead of it `busy` (the games were open), `cancelled` (somebody used the family's page first), or `no-such-game` (it isn't there, or has no painter or no `demo`)
 - the lines above, for its one run
 - `gamesDemo:lantern:done:ms=…:people=…:height=…:painter=…:video=…:told=…:toldMost=…:lost=…:score=…` at the end. `done` is after the result, `late` when the time was up before it, `left` when somebody ended it, `broken` after an error in it. ms since it began until the painter's first picture and until the video was on the screen, the usual and the longest delay that the rules were told, and `lost=still`, `gone` or `none` with `lostAt`, when the canvas took over, or `no`
 

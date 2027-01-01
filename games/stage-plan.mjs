@@ -67,7 +67,8 @@ export const DEFAULT_STAGE_PLAN = parse([
 export const STAGE_PROBE_PLAN = parse([{ start: 4, behind: 120, steer: 'on' }])
 
 // The service owner can arm one private Stage marker. Read at most one bounded line.
-export function takeStagePlan(dir, report) {
+// One that isn't wanted stays where it is.
+export function takeStagePlan(dir, report, isWanted = () => true) {
   if (typeof dir !== 'string' || !isAbsolute(dir)) return null
   const file = join(dir, 'tv-stage.once')
   let fd
@@ -88,9 +89,9 @@ export function takeStagePlan(dir, report) {
     const current = lstatSync(file)
     if (current.dev !== mark.dev || current.ino !== mark.ino || current.uid !== uid ||
         (current.mode & 0o777) !== 0o600) return null
+    const plan = size === 0 ? DEFAULT_STAGE_PLAN : size <= maxBytes && stagePlan(bytes.toString('utf8', 0, size))
+    if (!isWanted(plan)) return null
     unlinkSync(file)
-    if (size === 0) return DEFAULT_STAGE_PLAN
-    const plan = size <= maxBytes && stagePlan(bytes.toString('utf8', 0, size))
     if (!plan) report('gamesStage:plan:invalid')
     return plan || DEFAULT_STAGE_PLAN
   } catch {

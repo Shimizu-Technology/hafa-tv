@@ -1,7 +1,7 @@
 // A demo of a game with a painter, for whoever wants to see it on the real TV without anybody in front of it. It's armed like a
 // measuring of the stage (stage-plan.mjs): the next time the signed TV opens, it's this, once, and then the photos are back.
 //
-//   createDemo({ plan, module, over(word), ... }) -> { hub, show, stop() }
+//   createDemo({ plan, module, over(word), ... }) -> { start(), stop(), hub, show }      the last two from start() on
 //
 // It has a room of its own that no phone, page or evening can find, and everything in it is what a family evening has: the room, the
 // live world, the game's rules, its painter in Chrome, the video and the cues. Only whoever plays is made up: the game's own
@@ -24,7 +24,7 @@ import { createRoomHub } from './stream.mjs'
 
 export const MOST_MS = 75_000
 const TITLE_MS = 4_500 // Long enough to see the still become the video. Without one they begin a moment before the title is over by itself.
-const TITLE_MOST_MS = 5_600
+const TITLE_MOST_MS = 5_000
 const CARD_MS = 5_000
 const CAMERA_AGE_MS = 150 // How old a body is when a camera's page has sent it.
 const TOKEN = 'de'.repeat(32)
@@ -33,53 +33,65 @@ export function createDemo({ plan, module, content, now, random, report, over, s
   const { show: id, people, pace, height, seconds, kill } = plan
   const began = now(), since = () => Math.round(now() - began)
   const told = [], seen = { painter: null, video: null, lost: null, lostAt: null }
+  const runners = []
+  const camera = newCamera({ count: people, age: CAMERA_AGE_MS })
   let behind = 0 // How late the TV says its picture is.
   let chrome = null
+  let isKilled = false // By the plan.
   let ended = null
+  let show = null, hub = null, connectionId = null, timer = null
+  let newest = null
+  let n = 0, step = null, stepAt = 0, hereAt = -Infinity
+
+  const room = () => hub?.getRoom()?.getState(), game = () => room()?.game?.state
+  const must = result => { if (!result?.ok) throw new Error(`The demo's room said no: ${result?.code}`); return result }
 
   const launch = async options => {
     const browser = await (showOptions.launch ?? launchStageChrome)(options)
     chrome = browser?.child ?? null
     return browser
   }
-  const show = createShow({ modules: [module], height, local, ...showOptions, launch, report(line) {
-    report(line)
-    if (line.includes(':ready:')) seen.painter = since()
-  } })
-  const heard = { ...show, said(body) {
-    const isHeard = show.said(body)
-    if (isHeard && body.delay !== undefined) told.push(behind = body.delay)
-    if (isHeard && body.word === 'shown') seen.video ??= since()
-    else if (body?.word && seen.video !== null) { seen.lost ??= body.word; seen.lostAt ??= since() }
-    return isHeard
-  } }
-  const hub = createRoomHub({ now, random, report, sseHeaders, show: heard, onRoomClosed: () => end('closed') })
 
-  const games = createGames({ modules: [module], packs: content.packsById })
-  const settings = Object.entries(module.rules.demo.settings(plan))
-    .reduce((all, [key, value]) => changeSettings(games, all, { game: id, key, value }) ?? all, defaultSettings(games))
-  hub.setRoom(createRoom({ now: now(), random, packs: content.packs, avatars: content.avatars, settings, modules: [module], onProblem: () => report(`gamesDemo:${id}:problem`) }))
+  // It may throw at any point. What there is by then is gone with stop().
+  function start() {
+    const mine = createShow({ modules: [module], height, local, ...showOptions, launch, report(line) {
+      report(line)
+      if (line.includes(':ready:')) seen.painter = since()
+      // Without a stage from the start there's nothing to look at. One that's lost later is for the canvas, as in any game.
+      else if (seen.painter === null && !isKilled && /:(chrome-unavailable|chrome-gone|painter-error)$/.test(line)) end('broken')
+    } })
+    show = { ...mine, said(body) {
+      const isHeard = mine.said(body)
+      if (isHeard && body.delay !== undefined) told.push(behind = body.delay)
+      if (isHeard && body.word === 'shown') seen.video ??= since()
+      else if (body?.word && seen.video !== null) { seen.lost ??= body.word; seen.lostAt ??= since() }
+      return isHeard
+    } }
+    hub = createRoomHub({ now, random, report, sseHeaders, show, onRoomClosed: () => end('closed') })
 
-  // A phone without a page, as far as the room knows.
-  const page = Object.assign(new EventEmitter(), { writableLength: 0, destroyed: false, writableEnded: false,
-    writeHead() {}, flushHeaders() {}, write: () => true, end() { page.writableEnded = true }, destroy() { page.destroyed = true } })
-  const room = () => hub.getRoom()?.getState(), game = () => room()?.game?.state
-  const { code, avatars } = room()
-  hub.join(TOKEN, code, avatars[0])
-  const { connectionId } = hub.openPlayerStream(TOKEN, new EventEmitter(), page)
-  let newest = null
-  hub.letFarIn({ watching: () => true, picture: (_, json) => { newest = JSON.parse(json) }, published() {}, newRoom() {}, newPhone() {}, newTv() {}, note: () => false, wave: () => ({ ok: false, code: 'not-now' }) })
-  hub.playerCommand(TOKEN, connectionId, { type: 'start-game', game: id, stage: room().stageNumber })
+    const games = createGames({ modules: [module], packs: content.packsById })
+    const settings = Object.entries(module.rules.demo.settings(plan))
+      .reduce((all, [key, value]) => changeSettings(games, all, { game: id, key, value }) ?? all, defaultSettings(games))
+    hub.setRoom(createRoom({ now: now(), random, packs: content.packs, avatars: content.avatars, settings, modules: [module], onProblem: () => report(`gamesDemo:${id}:problem`) }))
 
-  const runners = Array.from({ length: people }, (_, i) => ({ play: module.rules.demo.player({ ...plan, place: i }), cue: createIntent(), isUp: false }))
-  const camera = newCamera({ count: people, age: CAMERA_AGE_MS })
-  let n = 0, step = null, stepAt = 0, hereAt = -Infinity
+    // A phone without a page, as far as the room knows.
+    const page = Object.assign(new EventEmitter(), { writableLength: 0, destroyed: false, writableEnded: false,
+      writeHead() {}, flushHeaders() {}, write: () => true, end() { page.writableEnded = true }, destroy() { page.destroyed = true } })
+    const { code, avatars } = room()
+    must(hub.join(TOKEN, code, avatars[0]))
+    connectionId = must(hub.openPlayerStream(TOKEN, new EventEmitter(), page)).connectionId
+    hub.letFarIn({ watching: () => true, picture: (_, json) => { newest = JSON.parse(json) }, published() {}, newRoom() {}, newPhone() {}, newTv() {}, note: () => false, wave: () => ({ ok: false, code: 'not-now' }) })
+    must(hub.playerCommand(TOKEN, connectionId, { type: 'start-game', game: id, stage: room().stageNumber }))
+    for (let place = 0; place < people; place++) runners.push({ play: module.rules.demo.player({ ...plan, place }), cue: createIntent(), isUp: false })
+    // Whatever is wrong with a demo ends the demo, and nothing else.
+    timer = setInterval(() => { try { look() } catch { end('broken') } }, 33)
+  }
 
   // What a camera's page does thirty times a second.
   function look() {
     const state = game(), round = room()?.stageNumber
     if (since() >= MOST_MS) return end(state?.step === 'rest' ? 'done' : 'late') // A whole run leaves its card a little less than its time.
-    if (!state) return
+    if (!state) return end('broken') // The game is gone from its room.
     if (now() - hereAt > 2_000) { hereAt = now(); hub.here(TOKEN, connectionId) }
     if (state.step !== step) { step = state.step; stepAt = now() }
     const ms = now() - stepAt
@@ -90,7 +102,7 @@ export function createDemo({ plan, module, content, now, random, report, over, s
     if (!['meet', 'play', 'rest'].includes(step)) return
     const numbers = step === 'play' && newest?.r === round && newest.f[0] === 2 ? newest.f : null
     const clock = (numbers?.[1][0] ?? 0) * STEP_MS
-    if (kill !== null && chrome && clock >= kill * 1000) { chrome.kill('SIGKILL'); chrome = null }
+    if (kill !== null && chrome && clock >= kill * 1000) { isKilled = true; chrome.kill('SIGKILL'); chrome = null }
     const poses = runners.map(one => (numbers ? one.play(numbers, clock, CAMERA_AGE_MS + behind) : PEOPLE.stand()))
     const [x = 0, y = 0] = runners.map((one, i) => {
       const { side = 0, duck = 0, jump = 0, left = 0, right = 0 } = poses[i], isUp = jump > 0
@@ -100,27 +112,30 @@ export function createDemo({ plan, module, content, now, random, report, over, s
     })
     hub.input(TOKEN, connectionId, { round, n: ++n, x, y, button: 0, more: camera(...poses) })
   }
-  // Whatever is wrong with a demo ends the demo, and nothing else.
-  const timer = setInterval(() => { try { look() } catch { end('broken') } }, 33)
-
   function end(word) {
     if (ended) return
     ended = word
     over(word)
   }
 
-  let stopping = null
-  function stop() {
-    return stopping ??= (() => {
-      clearInterval(timer)
-      const score = game()?.results?.at(-1)?.score ?? 0, sorted = told.sort((a, b) => a - b)
-      const delay = sorted.length ? `told=${sorted[sorted.length >> 1]}:toldMost=${sorted.at(-1)}` : 'told=none'
-      report(`gamesDemo:${id}:${ended ?? 'left'}:ms=${since()}:people=${people}:height=${height}:painter=${seen.painter ?? 'none'}:video=${seen.video ?? 'none'}:${delay}` +
-        `:lost=${seen.lost ?? 'no'}${seen.lost ? `:lostAt=${seen.lostAt}` : ''}:score=${score}`)
-      ended ??= 'left'
-      hub.destroy()
-      return show.close()
-    })()
+  // One thing that can't be cleared away never keeps the others.
+  async function clear() {
+    clearInterval(timer)
+    const wrong = []
+    for (const part of [sayHow, () => hub?.destroy(), () => show?.close()]) try { await part() } catch (error) { wrong.push(error) }
+    if (wrong.length) throw wrong[0]
   }
-  return { hub, show: heard, stop }
+
+  function sayHow() {
+    const how = ended ?? 'left'
+    ended = how
+    const score = game()?.results?.at(-1)?.score ?? 0, sorted = told.sort((a, b) => a - b)
+    const delay = sorted.length ? `told=${sorted[sorted.length >> 1]}:toldMost=${sorted.at(-1)}` : 'told=none'
+    report(`gamesDemo:${id}:${how}:ms=${since()}:people=${people}:height=${height}:painter=${seen.painter ?? 'none'}:video=${seen.video ?? 'none'}:${delay}` +
+      `:lost=${seen.lost ?? 'no'}${seen.lost ? `:lostAt=${seen.lostAt}` : ''}:score=${score}`)
+  }
+
+  let stopping = null
+  const stop = (word = null) => { ended ??= word; return stopping ??= clear() }
+  return { start, stop, get hub() { return hub }, get show() { return show } }
 }

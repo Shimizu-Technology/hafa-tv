@@ -374,6 +374,7 @@ export async function startControlLink({
   getPhotos = () => [],
   pictures = new Map(), // Each game's own icon.svg, by its id.
   changeSetting,
+  familyActs = () => {}, // Before anything that somebody does on the family's page, whether it can happen or not.
   getFar = () => null,
   expectedUid = process.geteuid(),
   statFn = lstatSync,
@@ -536,6 +537,7 @@ export async function startControlLink({
       sendJson(req, res, 400, { error: 'bad-request' }, true)
       return
     }
+    familyActs()
     if (FAR_ROUTES.has(path)) {
       const { status, body: answer } = farAnswer(getFar(), path, body)
       sendJson(req, res, status, answer)
