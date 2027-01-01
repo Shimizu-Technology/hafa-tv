@@ -2,13 +2,15 @@
 (function (root, wire, catchUp) {
   'use strict'
   // id, frame id (4 bytes each), index, count, size of the init part (2), size (4), codec (4), and the moment of the game
-  // in the picture: its round (4) and its step (4, in hundredths). The measuring has none, and sends zeros.
-  var HEADER = 28
+  // in the picture: its round (4) and its step (4, in hundredths). The measuring has none, and sends zeros. Last, how many pictures'
+  // time it stands (1): a picture that came late fills the hole before it, so the next one's id is that much higher.
+  var HEADER = 29
+  var MOST_LONG = 15
   var CHUNK = 12000
   var MAX_PIECE = 256000
   var MAX_PENDING = 16
 
-  function send(channel, id, frameId, media, init, codec, moment) {
+  function send(channel, id, frameId, media, init, codec, moment, long) {
     var initSize = init ? init.length : 0
     var size = media.length + initSize
     if (size > MAX_PIECE || channel.readyState !== 'open' || channel.bufferedAmount + size > MAX_PIECE) return false
@@ -28,6 +30,7 @@
         head.setUint32(20, moment[0])
         head.setUint32(24, Math.round(moment[1] * 100))
       }
+      head.setUint8(28, long || 1)
       if (start < initSize) packet.set(init.subarray(start, end), HEADER)
       if (end > initSize) {
         packet.set(media.subarray(Math.max(0, start - initSize), end - initSize), HEADER + Math.max(0, initSize - start))
@@ -41,12 +44,12 @@
     if (!(packet instanceof ArrayBuffer) || packet.byteLength <= HEADER || packet.byteLength > HEADER + CHUNK) return null
     var head = new DataView(packet)
     var id = head.getUint32(0), frameId = head.getUint32(4), index = head.getUint8(8), count = head.getUint8(9)
-    var init = head.getUint16(10), total = head.getUint32(12), codec = head.getUint32(16)
+    var init = head.getUint16(10), total = head.getUint32(12), codec = head.getUint32(16), long = head.getUint8(28)
     if (!id || id > frameId || !total || total > MAX_PIECE || init > 4096 || init >= total ||
-        index >= count || count !== Math.ceil(total / CHUNK) ||
+        !long || long > MOST_LONG || index >= count || count !== Math.ceil(total / CHUNK) ||
         packet.byteLength !== HEADER + Math.min(CHUNK, total - index * CHUNK) ||
         (codec >>> 16) !== 0x42 && (codec >>> 16) !== 0x64) return null
-    return { id: id, frameId: frameId, index: index, count: count, init: init, total: total, codec: codec,
+    return { id: id, frameId: frameId, index: index, count: count, init: init, total: total, codec: codec, long: long,
       moment: [head.getUint32(20), head.getUint32(24) / 100] }
   }
 
@@ -185,12 +188,12 @@
       }
       var p = pieces[h.id], first = p.head
       if (first.total !== h.total || first.init !== h.init || first.codec !== h.codec ||
-          first.frameId !== h.frameId || p.chunks[h.index]) return
+          first.frameId !== h.frameId || first.long !== h.long || p.chunks[h.index]) return
       p.data.set(new Uint8Array(packet, HEADER), h.index * CHUNK)
       p.chunks[h.index] = true
       if (--p.left === 0) {
         p.received = performance.now()
-        newest = Math.max(newest, h.id)
+        newest = Math.max(newest, h.id + h.long - 1)
       }
       drain()
     }
@@ -214,7 +217,7 @@
       }
       gapAt = null
       var piece = pieces[n], head = piece.head
-      var batch = [], size = 0
+      var batch = [], size = 0, pictures = settings.group === 1 ? head.long : 1 // Only the measuring groups, and there each is one.
       for (var id = n; id < n + settings.group; id++) {
         var item = pieces[id]
         if (!item || item.left) break
@@ -243,7 +246,7 @@
         if (appendAt === null) appendAt = at
         for (var k = n; k < n + batch.length; k++) {
           var queued = pieces[k]
-          marks[k % 512] = { id: k, frameId: queued.head.frameId, at: at, received: queued.received, moment: queued.head.moment }
+          for (var m = k; m < k + pictures; m++) marks[m % 512] = { id: m, frameId: queued.head.frameId, at: at, received: queued.received, moment: queued.head.moment }
           if (queued.head.init) {
             keyAt = (k - 1) / fps
             keys.push(keyAt)
@@ -252,8 +255,8 @@
         }
         buffer.appendBuffer(payload)
         for (var drop = n; drop < n + batch.length; drop++) discard(drop)
-        appended += batch.length
-        next = n + batch.length
+        appended += batch.length * pictures
+        next = n + batch.length * pictures
       } catch (_) { problem() }
     }
 

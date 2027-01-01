@@ -133,8 +133,8 @@ test('the page gets the view without names and then every picture in order, and 
 
 test('what the page says is a line of whole numbers or nothing, and a painter that breaks is closed until the game is opened again', async t => {
   assert.equal(showLine({ ready: 2100 }), 'ready:painter=2100')
-  assert.match(showLine({ run: Array.from({ length: 15 }, (_, i) => i) }), /^run:pictures=0:fps10=1:.*:behind=14$/)
-  for (const said of [null, {}, { ready: 'soon' }, { ready: -1 }, { ready: 1.5 }, { run: [1] }, { run: Array(15).fill('x') }]) assert.equal(showLine(said), null)
+  assert.match(showLine({ run: Array.from({ length: 20 }, (_, i) => i) }), /^run:pictures=0:fps10=1:.*:behind=14:encode=15:encode95=16:encodeMost=17:filled=18:left=19$/)
+  for (const said of [null, {}, { ready: 'soon' }, { ready: -1 }, { ready: 1.5 }, { run: [1] }, { run: Array(20).fill('x') }]) assert.equal(showLine(said), null)
 
   const { lines, chromes, show } = setUp(t)
   show.published(room('lantern'), tvView(1, 'ready'))

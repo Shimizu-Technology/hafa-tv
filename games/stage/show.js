@@ -92,6 +92,7 @@
       if (next.step === 'play') {
         last = null
         run = { first: null, at: null, gaps: [], draws: [], feeds: [], cues: [], behind: 0 }
+        if (video) video.begin()
       }
     }
     live.round(next.stageNumber)
@@ -150,7 +151,7 @@
     if (!mine || mine.gaps.length < 60) return
     const gap = share(mine.gaps), cue = share(mine.cues)
     void say({ run: [mine.draws.length, Math.round(10000 * mine.gaps.length / (mine.at - mine.first)), gap[0], gap[2],
-      mine.gaps.filter(ms => ms > LATE_MS).length, ...share(mine.draws), ...share(mine.feeds), mine.cues.length, cue[0], cue[2], mine.behind] })
+      mine.gaps.filter(ms => ms > LATE_MS).length, ...share(mine.draws), ...share(mine.feeds), mine.cues.length, cue[0], cue[2], mine.behind, ...share(video.stats.encode), video.stats.filled, video.stats.left] })
   }
 
   let feed = null

@@ -142,6 +142,10 @@ test('the AVC muxer adds zero-reorder VUI and writes a one-sample live fragment'
   assert.equal(fragment.readUInt32BE(fragment.indexOf('tfdt') + 8), 1500)
   const offset = fragment.readUInt32BE(fragment.indexOf('trun') + 12)
   assert.deepEqual(fragment.subarray(offset), Buffer.from(idr))
+  // One that stands for three pictures' time.
+  const stands = Buffer.from(mp4.fragment(2, idr, true, 60, 3)), trun = stands.indexOf('trun')
+  assert.deepEqual([stands.readUInt32BE(stands.indexOf('tfdt') + 8), stands.readUInt32BE(trun + 16), stands.readUInt32BE(trun + 20)], [1500, 4500, idr.length])
+  assert.deepEqual(stands.subarray(stands.readUInt32BE(trun + 12)), Buffer.from(idr))
 })
 
 function mediaFixture(video, sourceBuffer, settings) {
@@ -383,6 +387,78 @@ test('for a game the video goes no further behind than it may, and comes nearer 
     assert.equal(target(), expected)
   }
   controller.close()
+})
+
+test('a picture that came late stands for the ones that are missing, and what follows it is next', () => {
+  const appends = []
+  const fixture = mediaFixture({ currentTime: 0 }, { buffered: { length: 0 }, appendBuffer: bytes => appends.push(bytes.length) })
+  const { media, pipeline, packets, picture, init, signals, update } = fixture
+  const data = { readyState: 'open', bufferedAmount: 0, send: packet => packets.push(packet) }
+  const send = (id, frameId, long, key) => {
+    packets.length = 0
+    assert.ok(media.send(data, id, frameId, picture, key ? init : null, 0x42002a, [1, id], long))
+    for (const packet of packets) pipeline.part(packet)
+    update()
+  }
+  send(1, 11, 1, true)
+  signals.length = 0
+  send(2, 12, 4)
+  send(6, 16, 1)
+  assert.equal(appends.length, 3)
+  const shown = [0, 1, 2, 3, 4, 5].map(n => pipeline.timing((n + 0.5) / 60, 0, null, true))
+  assert.deepEqual(shown.map(({ id, moment }) => [id, moment[1]]), [[11, 1], [12, 2], [12, 2], [12, 2], [12, 2], [16, 6]])
+  assert.deepEqual(signals, []) // Nothing was lost, so it doesn't ask for anything.
+  for (const long of [0, 16]) { const wrong = packets[0].slice(0); new DataView(wrong).setUint8(28, long); assert.equal(media.pieceHeader(wrong), null) }
+  pipeline.close()
+})
+
+// The sender with a made-up encoder that gives a picture back when it's told to.
+test('an encoder that is behind gets no picture twice and never more than three, and the video is still as long as the game', async () => {
+  const at = ms => ms * 60 / 1000, encoded = [], sent = []
+  let output = null, channels = [], now = 0
+  class VideoEncoder {
+    static async isConfigSupported() { return { supported: true } }
+    constructor(options) { output = options.output }
+    configure() {}
+    encode({ timestamp }, { keyFrame }) { encoded.push({ timestamp, keyFrame }) }
+  }
+  class RTCPeerConnection {
+    iceGatheringState = 'complete'
+    localDescription = { sdp: 'mine' }
+    createDataChannel(label) { const channel = { label, readyState: 'open' }; channels.push(channel); return channel }
+    async createOffer() {}
+    async setLocalDescription() {}
+  }
+  const scope = { Map, Math, Uint8Array, Number, Error, console, VideoEncoder, RTCPeerConnection, performance: { now: () => now }, setTimeout() {}, clearTimeout() {},
+    VideoFrame: class { constructor(_, { timestamp }) { this.timestamp = timestamp } close() {} } }
+  scope.window = { VideoEncoder,
+    HafaStageMp4: { lowDelayConfig: () => ({ codec: 'avc1.42002a' }), init: () => new Uint8Array(1), lowDelaySample: data => ({ data, idr: true }), fragment: (id, data, key, fps, long) => ({ id, long }) },
+    HafaStageMedia: { send: (_, id, frameId, piece, init, codec, moment, long) => { sent.push({ id, frameId, moment, long, piece }); return true } } }
+  runInNewContext(readFileSync(new URL('./stage/show-video.js', import.meta.url), 'utf8'), scope)
+  const video = scope.window.HafaShowVideo.create({ width: 1920, height: 1080, offer() {}, broke: word => assert.fail(word) })
+  await new Promise(resolve => setImmediate(resolve))
+  channels.forEach(channel => channel.onopen())
+  const give = () => output({ timestamp: encoded[sent.length].timestamp, byteLength: 1, copyTo() {} }, { decoderConfig: { description: 1 } })
+  // Sixty pictures a second come, and it has time for every other one.
+  for (let n = 0; n < 120; n++) {
+    now = n * 1000 / 60
+    video.picture({}, now, [1, n])
+    if (n % 2) give()
+    assert.ok(encoded.length - sent.length <= 3)
+  }
+  while (sent.length < encoded.length) give()
+  assert.ok(encoded.length <= 64, `${encoded.length} in two seconds`)
+  assert.equal(new Set(encoded.map(({ timestamp }) => timestamp)).size, encoded.length)
+  const long = sent.reduce((sum, one) => sum + one.long, 0)
+  assert.ok(Math.abs(long - at(2_000)) <= 2, `${long} pictures' time`)
+  sent.forEach((one, i) => { // Each one begins where the one before it ends, and is the newest there was.
+    assert.equal(one.id, 1 + sent.slice(0, i).reduce((sum, { long }) => sum + long, 0))
+    assert.equal(one.moment[1], one.id + one.long - 2)
+    assert.deepEqual(one.piece, { id: one.id, long: one.long })
+  })
+  assert.ok(video.stats.filled > 40 && video.stats.left > 40)
+  video.begin()
+  assert.deepEqual({ ...video.stats, encode: video.stats.encode.length }, { sent: 0, filled: 0, left: 0, encode: 0 })
 })
 
 test('a picture keeps its moment of the game on its way to the TV, and the video goes on behind a hole once it has enough', () => {

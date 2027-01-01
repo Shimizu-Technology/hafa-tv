@@ -28,7 +28,7 @@ const CSP = "default-src 'none'; script-src 'self'; connect-src 'self'; form-act
 export const SHOW_HEIGHTS = [1080, 720]
 const MOST_WAITING_BYTES = 256 * 1024
 const KILL_MS = 1_000 // It's asked to leave first.
-const NUMBERS = ['pictures', 'fps10', 'gap', 'gapMost', 'late', 'draw', 'draw95', 'drawMost', 'feed', 'feed95', 'feedMost', 'cues', 'cue', 'cueMost', 'behind']
+const NUMBERS = ['pictures', 'fps10', 'gap', 'gapMost', 'late', 'draw', 'draw95', 'drawMost', 'feed', 'feed95', 'feedMost', 'cues', 'cue', 'cueMost', 'behind', 'encode', 'encode95', 'encodeMost', 'filled', 'left']
 
 const isCount = n => Number.isInteger(n) && n >= 0 && n <= 1_000_000
 

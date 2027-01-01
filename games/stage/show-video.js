@@ -4,6 +4,8 @@
  *   const video = HafaShowVideo.create({ width, height, offer(n, sdp), broke(word) })
  *   video.picture(canvas, at, [round, step])   right after each picture, with its moment of the game
  *   video.answer(n, sdp)                       what the TV said to offer n
+ *   video.stats, video.begin()                 how the encoder did since then: pictures that went out, ones that stood for more than
+ *                                              their own time, ones there was no time for, and ms in the encoder for each
  *
  * A line that ends gives a new offer at once, so a TV that loads its page again, or that gave the video up, can have another.
  */
@@ -13,8 +15,10 @@
   const FRAME_MS = 1000 / FPS
   const KEY_EVERY = FPS // A whole picture each second. The TV also asks for one when it lost something.
   const BITRATE = { 720: 6e6, 1080: 10e6 }
-  const MOST_QUEUED = 3
-  const MOST_AGAIN = 2 // Pictures sent twice in a row to fill a hole, so that the video's clock stays the game's.
+  const MOST_WAITING = 3 // Pictures that the encoder has and hasn't given back. Its own queue doesn't count the ones it's at, and more only get old.
+  // The video's clock has to stay the game's, or the TV runs dry. So where pictures are missing, because the page or the encoder couldn't
+  // keep up, the next one stands for them too. Once it was encoded again for each of them, which is no help to an encoder that is late.
+  const MOST_LONG = 9
   const OPEN_MS = 8_000
   const AGAIN_MS = 250
 
@@ -31,7 +35,9 @@
     let first = null // When picture `firstSequence` was. Together: when each one is due.
     let isOver = false
     const moments = new Map()
-    const stats = { sent: 0, again: 0, left: 0, encode: [] }
+    const stats = {}
+    function begin() { Object.assign(stats, { sent: 0, filled: 0, left: 0, encode: [] }) }
+    begin()
 
     function fail(word) {
       if (isOver) return
@@ -45,9 +51,9 @@
         const number = Math.round(chunk.timestamp * FPS / 1e6) + 1
         if (number <= lastOut) throw new Error('pictures out of order')
         lastOut = number
-        const { moment, began } = moments.get(number)
+        const { moment, began, long } = moments.get(number)
         for (const old of moments.keys()) { if (old > number) break; moments.delete(old) }
-        stats.encode.push(performance.now() - began)
+        if (stats.encode.length < 20_000) stats.encode.push(performance.now() - began)
         if (meta.decoderConfig?.description) {
           const fixed = mp4.lowDelayConfig(meta.decoderConfig.description)
           codec = Number.parseInt(fixed.codec.slice(5), 16)
@@ -57,9 +63,9 @@
         chunk.copyTo(sample)
         const picture = mp4.lowDelaySample(sample)
         if (!peer?.isOpen || !init || (peer.isFresh && !picture.idr)) return
-        const piece = mp4.fragment(peer.pieces + 1, picture.data, picture.idr, FPS)
-        if (media.send(peer.data, peer.pieces + 1, number, piece, picture.idr ? init : null, codec, moment)) {
-          peer.pieces++
+        const piece = mp4.fragment(peer.pieces + 1, picture.data, picture.idr, FPS, long)
+        if (media.send(peer.data, peer.pieces + 1, number, piece, picture.idr ? init : null, codec, moment, long)) {
+          peer.pieces += long
           peer.isFresh = false
           stats.sent++
         } else {
@@ -112,10 +118,11 @@
       if (peer === mine && !isOver) offer(mine.n, pc.localDescription.sdp)
     }
 
-    function encode(canvas, moment) {
-      if (encoder.encodeQueueSize >= MOST_QUEUED) { stats.left++; return }
-      const number = ++sequence
-      moments.set(number, { moment, began: performance.now() })
+    function encode(canvas, moment, long) {
+      const number = sequence + 1
+      sequence += long
+      stats.filled += long - 1
+      moments.set(number, { moment, began: performance.now(), long })
       const frame = new VideoFrame(canvas, { timestamp: Math.round((number - 1) * 1e6 / FPS) })
       const keyFrame = needsKey || number - lastKey >= KEY_EVERY
       if (keyFrame) { lastKey = number; needsKey = false }
@@ -127,8 +134,9 @@
       if (first === null) first = { at, sequence }
       const due = Math.round((at - first.at) / FRAME_MS) + 1 - (sequence - first.sequence)
       if (due < 1) return
-      for (let i = 0; i < Math.min(due, 1 + MOST_AGAIN); i++) { encode(canvas, moment); if (i) stats.again++ }
-      if (due > 1 + MOST_AGAIN) first = null // The page stood still. The TV ran dry anyway, and it starts over from here.
+      if (moments.size >= MOST_WAITING) { stats.left++; return }
+      encode(canvas, moment, Math.min(due, MOST_LONG))
+      if (due > MOST_LONG) first = null // It stood still. The TV ran dry anyway, and it starts over from here.
     }
 
     function answer(number, sdp) {
@@ -146,7 +154,7 @@
     }
 
     warm().catch(() => fail('line'))
-    return { picture, answer, close, stats, isOn: () => Boolean(peer?.isOpen) }
+    return { picture, answer, close, stats, begin, isOn: () => Boolean(peer?.isOpen) }
   }
 
   root.HafaShowVideo = { create }
