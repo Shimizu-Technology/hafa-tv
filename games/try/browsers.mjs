@@ -34,7 +34,7 @@ export async function openBrowser(name) {
     handleSIGINT: false, // play.mjs puts everything away itself.
     handleSIGTERM: false,
     handleSIGHUP: false,
-    ...(name === 'chromium' ? { args: ['--mute-audio', '--disable-gpu', '--disable-background-networking'] } : {}),
+    ...(name === 'chromium' ? { args: [...(process.env.HAFA_SOUND === 'on' ? [] : ['--mute-audio']), '--disable-gpu', '--disable-background-networking'] } : {}),
   })
 }
 
