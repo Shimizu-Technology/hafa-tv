@@ -41,11 +41,15 @@ A bar is 2 s, so the places of the course begin on bars 0, 8, 17 and 26, and the
 | Market Pier | The tune on a nylon guitar with marimba, strummed like a ukulele, plucked bass, shaker, conga |
 | Mangrove Cut | The same tune in A minor on marimba and balafon, over log drums that come off the beat, and frogs |
 | Storm Wall | Horns and violins have it, over low strings in eighths, large drums, wind and rain. Then it climbs to A major |
-| Lantern Tower | In D, a step higher than the pier: violins, trumpet, guitar and bells, and everybody else |
+| Lantern Tower | In D, a step higher than the pier: guitar, marimba and violins, then trumpet and bells, and everybody else |
 | The three breaths | The beat stops. One voice and the place are left |
 
 The run is four recordings that play together: `core` always, `lead` has the tune, `warm` (strings, horns) gets less with each lantern that is lost, and `glow` (harp, bells) comes with a streak of 3 and again with 6. The effects with a note take it from five notes that fit every chord of the place, and each cleared row is one step higher while the streak lasts.
 
+## The music leads
+
+What comes all the time (feet, moves, warnings, touches, the weather) is texture: together it stays at least 2.5 dB under the music, and 1.5 in the breaths. A hit, a shield, a flare, a streak and a spark stand at least 3 dB over it. No place is more than 1 LU from the pier. `sound.test.mjs` measures all of that in a whole run, and `balance()` in `mix.mjs` gives the numbers.
+
 ## How it plays
 
-`audio.js` follows the clock of the course, four times a second, and corrects what is off by running half a percent faster or slower. When the pictures of the run stop for 180 ms the music stops too, and it goes on where the course is. Each file begins with a click that nobody hears, so that the silence a codec adds doesn't matter. The files are decoded at 24 kHz and 32 kHz, which keeps them under 40 MB.
+`audio.js` follows the clock of the course, four times a second, and corrects what is off by running half a percent faster or slower. A file that comes late joins in where the others are. When the pictures of the run stop for 180 ms the music stops too, and it goes on where the course is. If the last thing before that was somebody's last lantern, it was the end, and the "nearly" comes. With the sound off it still keeps count of lanterns and streak. Each file begins with a click that nobody hears, so that the silence a codec adds doesn't matter. The files are decoded at 24 kHz and 32 kHz, which keeps them under 40 MB.

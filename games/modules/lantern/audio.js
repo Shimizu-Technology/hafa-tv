@@ -78,7 +78,7 @@
     var steady = options && options.steady, state = options && options.state || standing()
     var bed, under = audio.createGain(), effects = audio.createGain(), master = audio.createGain(), limiter = audio.createDynamicsCompressor(), last = audio.createGain()
     limiter.threshold.value = -5; limiter.knee.value = 0; limiter.ratio.value = 20; limiter.attack.value = 0.002; limiter.release.value = 0.12
-    last.gain.value = 0.8 // The limiter turns up what it turned down, and some more.
+    last.gain.value = 0.88 // The limiter turns up what it turned down, and some more.
     under.connect(master); effects.connect(master); master.connect(limiter); limiter.connect(last); last.connect(out)
     var voices = [], before = {}, seed = 30517
     var song = null, title = null, ending = null, layer = {}, place = null // place: { pos, at, rate } of the run that plays.
