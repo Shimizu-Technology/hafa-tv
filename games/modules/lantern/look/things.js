@@ -38,9 +38,71 @@ function boom(seed) {
     m.add(rod([[x - 0.06, 1.80, 0], [x + 0.06, 1.80, 0]], 0.0, 4, 1), C.rope)
     for (const k of [-0.045, 0, 0.045]) m.add(box(0.040, 0.58, 0.42, { bevel: 0.018 }), C.rope, { at: [x + k, 1.87, 0] })
   }
-  m.add(rod([[-half - 0.05, 3.36, 0], [half + 0.05, 3.36, 0]], 0.075, 8, 3), DARK.map(one => one * 1.5), { grain: 2 })
   void random
   return m.pour()
+}
+// What the beam hangs from. It stays where it is when the beam is torn off.
+function gallows() {
+  const m = new Hazard(), half = W / 2 - 0.02
+  m.add(rod([[-half - 0.05, 3.36, 0], [half + 0.05, 3.36, 0]], 0.075, 8, 3), DARK.map(one => one * 1.5), { grain: 2 })
+  return m.pour()
+}
+
+// What things break into. Every piece is a thick, whole part that one can name: a side of a crate with its cross, a corner post, half a beam, staves, a hoop. And what was in them.
+function pieces() {
+  const make = (build, m = new Hazard()) => { build(m); return m.pour() }, gold = shade(WARN, C.gold, 0.30)
+  const board = (m, l, h, tone, at, turn = [0, 0, 0]) => m.add(box(l, h, 0.085, { bevel: 0.022 }), tone, { at, turn, grain: 3 })
+  const side = tone => make(m => { // Three boards on two battens, with what is left of the cross.
+    for (const [k, l, off] of [[-1, 0.74, 0.04], [0, 0.86, -0.02], [1, 0.58, -0.10]]) board(m, l, 0.17, tone.map(one => one * (k ? 1.05 : 0.88)), [off, k * 0.185, 0])
+    for (const x of [-0.27, 0.16]) m.add(box(0.095, 0.56, 0.07, { bevel: 0.02 }), DARK.map(one => one * 1.6), { at: [x, 0, -0.07] })
+    board(m, 0.74, 0.085, PALE, [-0.02, 0, 0.062], [0, 0, 0.62]); board(m, 0.40, 0.085, PALE, [-0.16, 0.10, 0.064], [0, 0, -0.62])
+  })
+  const corner = tone => make(m => { // Two sides that still hold together at their post.
+    m.add(box(0.12, 0.66, 0.12, { bevel: 0.025 }), DARK.map(one => one * 1.6), { grain: 6 })
+    for (const [k, l] of [[-1, 0.50], [0, 0.34], [1, 0.44]]) { board(m, l, 0.17, tone, [l / 2, k * 0.20, 0]); m.add(box(0.085, 0.17, l * 0.8, { bevel: 0.022 }), tone.map(one => one * 0.86), { at: [0, k * 0.20, l * 0.4] }) }
+  })
+  const log = (from, to) => make(m => {
+    const wide = (W - 0.04) / 5
+    for (let i = from; i < to; i++) { const a = (i - (from + to) / 2) * wide, tone = i % 2 ? PALE : WARN; m.add(rod([[a, 0, 0], [a + wide, 0, 0]], 0.140, 14, 2), (p, n) => tone.map(one => one * mix(0.72, 1.12, clamp(n[1] * 0.5 + 0.5)))) }
+    for (const s of [-1, 1]) m.add(turned([[0.139, 0], [0.11, 0.06], [0.05, s < 0 ? 0.16 : 0.10], [0, 0.07]], 7), C.honey3, { at: [s * (to - from) / 2 * wide, 0, 0], turn: [0, 0, -s * Math.PI / 2] }) // Splintered ends.
+  })
+  const beam = (from, to) => make(m => {
+    const wide = (W - 0.04) / 5, whole = (to - from) * wide
+    for (let i = from; i < to; i++) m.add(box(wide, 0.34, 0.30, { bevel: 0.03 }), i % 2 ? PALE : WARN, { at: [(i + 0.5 - (from + to) / 2) * wide, 0, 0] })
+    for (const [y, h] of [[-0.19, 0.085], [0.22, 0.12]]) m.add(box(whole - 0.03, h, 0.37, { bevel: 0.025 }), DARK.map(one => one * 0.8), { at: [0, y, 0], grain: 3, glow: 0 })
+    m.add(rod([[0, 0.2, 0], [0.05, 0.5, 0.05], [0.16, 0.66, 0.02]], 0.030, 7, 6), C.rope)
+  })
+  const legs = make(m => { for (const s of [-1, 1]) m.add(box(0.125, 0.66, 0.10, { bevel: 0.02 }), DARK.map(one => one * 1.3), { turn: [0, 0, s * 0.62], at: [s * 0.03, 0, s * 0.05] }); m.add(lump(0.10, 0.10, 0.12, { round: 9, tall: 6 }), C.rope) })
+  const stave = make(m => { for (const [k, t] of [[-1, 0.9], [0, 1.05], [1, 0.82]]) m.add(sheet((u, v) => { const y = (v - 0.5) * 1.16, a = (k + u - 0.5) * 0.42, r = 0.62 - 0.30 * y * y; return [Math.sin(a) * r, y * (1 - 0.06 * k), Math.cos(a) * r - 0.5] }, 3, 8, { flip: false }), (p) => Math.abs(Math.abs(p[1]) - 0.28) < 0.12 ? PALE.map(one => one * t) : shade(WARN, C.honey2, 0.15).map(one => one * t)); for (const k of [-1, 0, 1]) m.add(box(0.23, 1.10, 0.06, { bevel: 0.02 }), DARK.map(one => one * 1.5), { at: [Math.sin(k * 0.42) * 0.53, 0, Math.cos(k * 0.42) * 0.53 - 0.5], turn: [0, k * 0.42, 0] }) })
+  const hoop = make(m => m.add(rod(Array.from({ length: 29 }, (_, i) => { const a = i / 28 * TAU; return [Math.cos(a) * 0.52, Math.sin(a) * 0.47, 0] }), 0.045, 7, 56), DARK.map(one => one * 1.6)))
+  const float = make(m => { m.add(lump(0.20, 0.20, 0.20, { round: 14, tall: 10 }), p => Math.abs(p[1]) < 0.055 ? PALE : C.gold); m.add(lump(0.05, 0.06, 0.05, { round: 7, tall: 5 }), C.rope, { at: [0, 0.21, 0] }) })
+  const fish = make(m => { // Silver, round and astonished.
+    m.add(lump(0.115, 0.135, 0.27, { round: 12, tall: 10 }), (p, n) => shade([0.95, 0.90, 0.80], [0.16, 0.46, 0.58], clamp(n[1] * 0.8 + 0.35)))
+    for (const s of [-1, 1]) { m.add(box(0.030, 0.19, 0.13, { bevel: 0.012 }), gold, { at: [0, s * 0.085, -0.31], turn: [s * 0.55, 0, 0] }); m.add(lump(0.030, 0.042, 0.042, { round: 8, tall: 6 }), PALE, { at: [s * 0.095, 0.035, 0.16] }); m.add(lump(0.018, 0.024, 0.024, { round: 7, tall: 5 }), [0.02, 0.02, 0.05], { at: [s * 0.117, 0.035, 0.168] }) }
+    m.add(box(0.028, 0.10, 0.17, { bevel: 0.012 }), gold, { at: [0, 0.15, -0.02], turn: [-0.3, 0, 0] })
+  })
+  const flagBit = make(m => { for (const flip of [false, true]) m.add(sheet((u, v) => [(u - 0.5) * 0.42 * (1 - v * 0.96), 0.12 - v * 0.30, 0.01 * (flip ? -1 : 1) + 0.03 * Math.sin(v * 4)], 4, 4, { flip: !flip }), WARN); m.add(lump(0.034, 0.042, 0.034, { round: 7, tall: 5 }), C.gold, { at: [0, -0.20, 0] }) })
+  return { sideA: side(WARN), sideB: side(gold), cornerA: corner(WARN), cornerB: corner(gold), log2: log(0, 2), log3: log(2, 5), beam2: beam(0, 2), beam3: beam(2, 5), legs, stave, hoop, float, fish, flag: flagBit }
+}
+// [piece, x, y, z of the front it starts from; speed out, up, ahead; spin], in metres and seconds, as the runner sees it. The big ones fly out to the sides, over the edge or past the eye;
+// nothing goes back through the runner.
+const BREAKS = {
+  wall: [
+    ['sideA', -0.34, 0.46, 0.10, -3.6, 3.2, 3.0, [5, -3, 4]], ['sideA', 0.36, 0.48, 0.10, 3.9, 2.7, 2.4, [4, 4, -5]], ['cornerA', -0.56, 0.42, 0.35, -5.2, 2.2, 0.6, [2, -5, 6]], ['cornerA', 0.58, 0.40, 0.35, 5.0, 3.0, 0.2, [3, 6, -5]],
+    ['sideB', -0.20, 1.24, 0.14, -2.4, 4.6, 4.2, [-6, 2, 3]], ['cornerB', 0.30, 1.28, 0.30, 3.0, 4.4, 3.4, [4, 3, -6]], ['sideB', 0.10, 1.05, 0.50, 1.9, 5.6, 6.0, [-7, 2, -2]], ['float', 0.42, 1.60, 0.05, 2.6, 5.4, 1.2, [3, 2, 5]],
+    ['fish', -0.16, 1.10, 0.10, -1.7, 6.3, 2.2, [7, 3, 2]], ['fish', 0.12, 0.85, 0.15, 2.1, 5.9, 2.9, [-6, 4, 3]], ['fish', -0.05, 1.35, 0.20, -2.9, 5.2, 1.0, [8, -2, 4]], ['hoop', -0.12, 1.85, 0.10, -2.0, 4.2, 3.6, [4, 7, 1]],
+  ],
+  barrel: [
+    ['stave', -0.46, 0.70, 0.10, -4.4, 3.4, 1.4, [4, -3, 6]], ['stave', 0.46, 0.72, 0.10, 4.6, 3.0, 1.0, [3, 4, -6]], ['stave', -0.20, 1.15, 0.25, -2.5, 5.2, 4.0, [-6, 2, 4]], ['stave', 0.22, 1.10, 0.30, 2.7, 4.9, 4.4, [6, -2, -4]], ['stave', 0.02, 0.40, 0.60, 2.2, 2.6, 5.5, [7, 3, 2]],
+    ['hoop', -0.34, 0.75, 0.15, -2.1, 5.9, 2.2, [3, 8, 2]], ['hoop', 0.36, 0.75, 0.15, 3.3, 4.6, 2.6, [5, -7, 2]], ['fish', -0.10, 0.9, 0.05, -1.8, 6.4, 2.0, [7, 3, 2]], ['fish', 0.14, 0.8, 0.10, 1.9, 6.0, 2.9, [-6, 4, 3]], ['fish', 0.02, 1.1, 0.15, 2.9, 5.2, 1.2, [8, -2, 4]],
+  ],
+  rail: [
+    ['log2', -0.50, 0.46, 0.06, -3.4, 3.5, 3.0, [3, -4, 4]], ['log3', 0.34, 0.46, 0.06, 3.3, 3.0, 2.6, [2, 5, -5]], ['legs', -0.56, 0.26, 0.05, -4.4, 2.2, 0.8, [6, 2, 3]], ['legs', 0.56, 0.26, 0.05, 4.4, 2.5, 0.6, [5, -3, -4]],
+    ['hoop', 0.0, 0.50, 0.05, 2.2, 4.6, 3.8, [6, 5, 2]],
+  ],
+  boom: [
+    ['beam2', -0.50, 1.78, 0.06, -3.4, 2.6, 2.8, [3, -3, 4]], ['beam3', 0.34, 1.78, 0.06, 3.2, 3.0, 2.4, [2, 4, -4]], ['flag', -0.66, 1.52, 0.02, -2.6, 2.0, 1.6, [4, 3, 6]], ['flag', -0.22, 1.52, 0.02, -2.0, 3.6, 3.0, [5, 2, -6]], ['flag', 0.24, 1.52, 0.02, 2.1, 3.4, 3.2, [4, -3, 5]], ['flag', 0.66, 1.52, 0.02, 2.9, 2.2, 1.4, [3, 4, -6]],
+  ],
 }
 
 // Fish crates, a barrel and a net piled 2.1 m high, never twice the same way. Nobody would try to jump it.
@@ -112,6 +174,7 @@ function star() {
   return m.pour()
 }
 
+const turnAt = new Vector3(), smoothly = t => { const k = clamp(t); return k * k * (3 - 2 * k) }
 const GLOW = {
   vertexShader: 'varying vec2 vUv; void main(){ vUv = uv * 2.0 - 1.0; vec4 c = modelViewMatrix * vec4( 0.0, 0.0, 0.0, 1.0 ); float s = length( modelMatrix[ 0 ].xyz ); c.xy += position.xy * s; c.z += 0.2; gl_Position = projectionMatrix * c; }',
   fragmentShader: 'varying vec2 vUv; uniform vec3 uTint; uniform float uBright; void main(){ float d = length( vUv ); float g = pow( max( 1.0 - d, 0.0 ), 2.4 ) ; gl_FragColor = vec4( uTint * g * uBright, 1.0 ); }',
@@ -120,7 +183,7 @@ const GLOW = {
 export class Things {
   constructor(material) {
     this.group = new Group()
-    this.shapes = { rail: [1, 2, 3].map(rail), boom: [1, 2].map(boom), wall: [3, 4, 5, 2].map(pile), barrel: [barrel()], star: star(), post: mastPost(), plank: [WARN, PALE, DARK.map(one => one * 1.8)].map(tone => { const m = new Mold(); m.add(box(0.72, 0.13, 0.05, { bevel: 0.015 }), tone, { grain: 3 }); return m.pour() }) }
+    this.shapes = { rail: [1, 2, 3].map(rail), boom: [1, 2].map(boom), wall: [3, 4, 5, 2].map(pile), barrel: [barrel()], star: star(), post: mastPost(), gallows: gallows() }; this.parts = pieces()
     this.material = paint({ map: material.map, fx: true, rim: 0.9, clear: 0.72, emit: 0.10, fill: 0.9, key: 'hazard' }) // Stands clear of the haze, so that it is seen from far off.
     this.fading = paint({ map: material.map, fx: true, rim: 0.9, clear: 0.72, emit: 0.10, fill: 0.9, lens: 'ahead', key: 'fading' }) // The same, for the moment when it passes the eye.
     this.starPaint = paint({ fx: true, emit: 0.75, gloss: 0.3, key: 'star' })
@@ -138,9 +201,20 @@ export class Things {
     this.npool = this.nposts = this.nstars = this.nmotes = 0
     for (const one of obstacles) {
       const { kind, lane, id, z } = one, fold = one.fold ?? 0, gone = one.lensFade === 0 ? 1 : one.vanishing ?? 0, broken = one.breakAmount ?? 0
-      if (broken > 0.01) { if (kind !== 'open' && broken < 1) this.shatter(one, broken, origin); continue }
+      if (kind === 'boom' && gone < 0.98) { // Its frame stays where it stands, also when the beam goes along.
+        const at = one.home ?? one, hang = this.take('posts', () => this.solid()); hang.geometry = this.shapes.gallows
+        hang.material = one.lensFade < 1 ? this.fading : this.material
+        hang.position.set(origin.x + at.x, origin.y + at.y + 1.5 * fold, origin.z - at.z); hang.rotation.set(0, -one.heading, 0)
+        for (const s of [-1, 1]) {
+          if (obstacles.some(other => other.id === id && other.kind === 'boom' && other.lane === lane + s)) continue
+          const post = this.take('posts', () => this.solid()); post.geometry = this.shapes.post; post.rotation.set(0, 0, 0)
+          post.material = hang.material
+          post.position.set(origin.x + at.x + s * (W / 2 + 0.04), origin.y + at.y, origin.z - at.z)
+        }
+      }
+      if (broken > 0.01) { if (kind !== 'open') this.shatter(one, origin); continue }
       if (kind !== 'open' && gone < 0.98) {
-        const mesh = this.take('pool', () => { const made = new Mesh(this.shapes.rail[0], this.material); made.castShadow = made.receiveShadow = true; return made })
+        const mesh = this.take('pool', () => this.solid()), held = one.touch
         const shapes = this.shapes[kind]
         mesh.geometry = shapes[Math.abs(id * 7 + lane * 3) % shapes.length]
         mesh.material = one.lensFade < 1 ? this.fading : this.material
@@ -153,25 +227,38 @@ export class Things {
         if (kind === 'boom') mesh.position.y += 1.5 * fold
         if (kind === 'wall' || kind === 'barrel') mesh.position.y -= 2.3 * gone
         if (kind === 'wall') mesh.rotation.y += (id % 2 ? 0.07 : -0.06)
-      }
-      if (kind === 'boom' && gone < 0.98) for (const s of [-1, 1]) {
-        if (obstacles.some(other => other.id === id && other.kind === 'boom' && other.lane === lane + s)) continue
-        const post = this.take('posts', () => { const made = new Mesh(this.shapes.post, this.material); made.castShadow = made.receiveShadow = true; return made })
-        post.material = one.lensFade < 1 ? this.fading : this.material
-        post.position.set(origin.x + one.x + s * (W / 2 + 0.04), origin.y + one.y, origin.z - z)
+        if (held) { // Touched, and pushed along before the runner: it tips about its foot, or about its middle once it flies.
+          const deep = kind === 'wall' ? 0.46 : kind === 'barrel' ? 0.0 : 0.12, high = kind === 'boom' ? 1.8 : kind === 'barrel' ? 0 : held.answered ? 0.8 : 0
+          if (kind === 'barrel') mesh.rotation.x = -(time - held.age / 1000) * 5 - held.pitch; else mesh.rotation.x = -held.pitch
+          mesh.rotation.y += held.turn; mesh.rotation.z = held.roll
+          // The foot nearer to the way ahead stays on the boards.
+          turnAt.set(0, high, kind === 'boom' || kind === 'barrel' ? 0 : -deep); mesh.position.add(turnAt).sub(turnAt.applyEuler(mesh.rotation))
+          mesh.scale.set(1 + 0.05 * held.shove, 1, 1 - 0.07 * held.shove)
+        }
       }
       if (one.pickup) this.pick(one.pickup, kind, id, origin, time)
     }
     for (const [i, one] of (pickups ?? []).entries()) this.pick(one, 'open', 50 + i, origin, time)
     for (const list of ['pool', 'posts', 'shards', 'stars', 'motes']) for (let i = this[`n${list}`]; i < this[list].length; i++) this[list][i].visible = false
   }
-  // What was run into flies apart: planks, no splinters, and it is gone before the next one comes.
-  shatter(one, t, origin) {
-    for (let i = 0; i < 15; i++) {
-      const plank = this.take('shards', () => { const made = new Mesh(this.shapes.plank[0], this.material); made.castShadow = true; return made }), a = i * 2.4 + one.id, out = Math.sin(a) * (0.5 + (i % 3) * 0.5)
-      plank.geometry = this.shapes.plank[i % 3]
-      plank.position.set(origin.x + one.x + (i % 3 - 1) * 0.45 + out * t * 1.8, origin.y + one.y + 0.35 + (i % 4) * 0.42 + Math.sin(Math.PI * Math.min(1, t * 1.15)) * (0.5 + (i % 2) * 0.8) - t * t * (i % 4) * 0.4, origin.z - one.z + t * (0.3 + Math.cos(a) * 1.6))
-      plank.rotation.set(a + t * 5, a * 2 + t * 3, a * 3 - t * 6); plank.scale.setScalar(1 - Math.max(0, t - 0.7) * 3.2)
+  solid() { const made = new Mesh(this.shapes.rail[0], this.material); made.castShadow = made.receiveShadow = true; return made }
+  // What was run into flies apart right there, before the runner: every part has its own way, falls, and hops once on the boards.
+  shatter(one, origin) {
+    const t = (one.breakAge ?? one.breakAmount * 310) / 1000, flip = one.id % 2 ? -1 : 1, face = one.z - ({ wall: 0.46, barrel: 0.5 }[one.kind] ?? 0.1)
+    if (t > 1.15 && !this.stays) return
+    for (const [what, x, y, z, out, up, on, spin] of BREAKS[one.kind]) {
+      const fall = 13, floor = 0.16, lands = (up + Math.sqrt(up * up + 2 * fall * (y - floor))) / fall, hop = t - lands
+      const high = hop < 0 ? y + up * t - fall * t * t / 2 : Math.max(0, up * 0.34 * hop - fall * hop * hop / 2) + floor
+      const side = x + out * t, over = Math.abs(side + one.x) > 3.0 && hop > 0 // Past the edge there are no boards to land on.
+      const ahead = z + on * t - 9 * Math.max(0, t - 0.30) ** 2 * (Math.abs(side) > 0.9 ? 1.6 : 0.2) // The boards run on under what has landed.
+      const part = this.take('shards', () => this.solid()); part.geometry = this.parts[what]; part.material = face + ahead < -1.2 ? this.fading : this.material
+      part.position.set(origin.x + one.x + side * flip, origin.y + one.y + (over ? floor - fall * hop * hop : high), origin.z - face - ahead)
+      if (this.stays) { // The run is over: nobody runs on, so it slides to a stop and lies there.
+        const slid = Math.min(t, lands) + 0.22 * (1 - Math.exp(-Math.max(0, hop) / 0.22)), flat = smoothly(hop / 0.30), turned = Math.min(t, lands + 0.1)
+        part.position.set(origin.x + one.x + (x + out * slid * 0.8) * flip, origin.y + one.y + (hop > 0 ? mix(high, 0.09, flat) : high), origin.z - face - z - on * slid * 0.55)
+        part.rotation.set(mix(spin[0] * turned, -Math.PI / 2, flat), mix(spin[1] * turned * flip, 0, flat), spin[2] * turned * flip); part.scale.setScalar(1); continue
+      }
+      const turn = t * (hop > 0 ? 0.8 : 1); part.rotation.set(spin[0] * turn, spin[1] * turn * flip, spin[2] * turn * flip); part.scale.setScalar(clamp((1.15 - t) / 0.22))
     }
   }
   pick({ kind, x, y, z, flight = 0 }, here, id, origin, time) {
@@ -192,6 +279,6 @@ export class Things {
       mote.scale.setScalar((0.50 + 0.05 * Math.sin(time * 5 + i * 2)) * (1 - fly * 0.7))
     }
   }
-  close() { for (const list of Object.values(this.shapes)) for (const one of [list].flat()) one.dispose(); this.halo.dispose(); this.material.dispose(); this.fading.dispose(); this.haloPaint.dispose(); this.motePaint.dispose(); this.starPaint.dispose() }
+  close() { for (const list of [...Object.values(this.shapes), ...Object.values(this.parts)]) for (const one of [list].flat()) one.dispose(); this.halo.dispose(); this.material.dispose(); this.fading.dispose(); this.haloPaint.dispose(); this.motePaint.dispose(); this.starPaint.dispose() }
 }
 void light

@@ -3,7 +3,7 @@ import { AdditiveBlending, BufferAttribute, BufferGeometry, Color, DynamicDrawUs
 import { randomFrom } from './mold.js'
 
 const MOST = 260, CORNERS = [[-1, -1], [1, -1], [1, 1], [-1, 1]]
-export const KIND = { dust: 0, star: 1, paper: 2, ring: 3, spray: 4, petal: 5 }
+export const KIND = { dust: 0, star: 1, paper: 2, ring: 3, spray: 4, petal: 5, splinter: 6 }
 
 export class Bits {
   constructor() {
@@ -20,7 +20,7 @@ export class Bits {
         void main() {
           vUv = aCorner; vLook = aLook; vTint = aTint; float c = cos( aLook.y ), s = sin( aLook.y );
           vec2 o = mat2( c, s, -s, c ) * aCorner * aLook.x;
-          if ( aLook.z > 1.5 && aLook.z < 2.5 || aLook.z > 4.5 ) o *= vec2( 1.0, 0.55 * cos( aLook.y * 3.0 ) );
+          if ( aLook.z > 1.5 && aLook.z < 2.5 || aLook.z > 4.5 ) o *= vec2( 1.0, ( aLook.z > 5.5 ? 0.24 : 0.55 ) * cos( aLook.y * 3.0 ) );
           vec4 p = viewMatrix * vec4( position, 1.0 );
           if ( aLook.z > 2.5 && aLook.z < 3.5 ) p = viewMatrix * vec4( position + vec3( aCorner.x, 0.0, aCorner.y ) * aLook.x, 1.0 ); else p.xy += o * ( aLook.z > 4.5 ? smoothstep( 0.6, 3.0, -p.z ) : 1.0 );
           gl_Position = projectionMatrix * p; if ( aOwn > 0.5 && uWho > 0.5 && abs( aOwn - uWho ) > 0.5 ) gl_Position = vec4( 0.0, 0.0, 2.0, 1.0 );
@@ -33,6 +33,7 @@ export class Bits {
           else if ( k < 1.5 ) { vec2 q = abs( vUv ); float s = pow( q.x, 0.5 ) + pow( q.y, 0.5 ); a = smoothstep( 1.0, 0.86, s ); a = max( a, 0.35 * pow( max( 1.0 - d, 0.0 ), 2.0 ) ) * min( 1.0, left * 3.0 ); add = 1.0; }
           else if ( k < 2.5 ) { a = step( max( abs( vUv.x ), abs( vUv.y ) ), 0.92 ) * min( 1.0, left * 4.0 ); }
           else if ( k < 3.5 ) { a = ( smoothstep( 0.14, 0.0, abs( d - 0.84 ) ) + 0.25 * smoothstep( 0.1, 0.84, d ) * step( d, 0.84 ) ) * left; add = 1.0; }
+          else if ( k > 5.5 ) { a = step( abs( vUv.x ) + 0.5 * abs( vUv.y ), 0.96 ) * min( 1.0, left * 4.0 ); c *= 0.75 + 0.4 * step( 0.0, vUv.y ); }
           else if ( k > 4.5 ) { float w = 0.62 * ( 1.0 - vUv.x * vUv.x ) * ( 1.0 - 0.35 * vUv.x ); a = smoothstep( 0.0, 0.10, w - abs( vUv.y ) ) * min( 1.0, left * 4.0 ); c *= 0.82 + 0.3 * smoothstep( -0.5, 0.6, vUv.x ); }
           else { a = smoothstep( 1.0, 0.5, d ) * min( 1.0, left * 2.0 ) * 0.9; }
           gl_FragColor = vec4( c * a, a * ( 1.0 - add ) );
@@ -71,7 +72,7 @@ export class Bits {
   }
   chips(x, y, z, count) {
     const r = this.random
-    for (let i = 0; i < count; i++) this.add({ kind: KIND.paper, p: [x + r.between(-0.6, 0.6), y + r.between(0.2, 1.5), z], v: [r.between(-4, 4), r.between(1, 5), r.between(-7, 1)], fall: 12, life: r.between(0.5, 0.9), size: r.between(0.04, 0.11), drag: 0.6, spin: r.between(-14, 14), tint: r.pick([[0.72, 0.16, 0.10], [0.95, 0.78, 0.55], [0.35, 0.14, 0.12]]) })
+    for (let i = 0; i < count; i++) this.add({ kind: KIND.splinter, p: [x + r.between(-0.6, 0.6), y + r.between(0.2, 1.5), z], v: [r.between(-4, 4), r.between(1, 5), r.between(-7, 1)], fall: 12, life: r.between(0.5, 0.9), size: r.between(0.06, 0.17), drag: 0.6, spin: r.between(-14, 14), tint: r.pick([[0.72, 0.16, 0.10], [0.95, 0.78, 0.55], [0.35, 0.14, 0.12]]) })
   }
   paper(x, y, z, count) {
     const r = this.random

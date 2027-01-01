@@ -15,7 +15,7 @@ const FRAME = 1000 / FPS
 
 test('Lantern Run presents consistent contact, movement and scoring for 36 bots at each pace', t => {
   const failures = Object.fromEntries(['vertical speed', 'side speed', 'road attachment', 'obstacle motion', 'blocked picture',
-    'solid overlap', 'late hit', 'score without contact', 'streak without a miss'].map(name => [name, 0]))
+    'solid overlap', 'run through', 'broken behind', 'late hit', 'score without contact', 'streak without a miss'].map(name => [name, 0]))
   const examples = {}
   const coverage = { runs: 0, frames: 0, hits: 0, pickupsOrClears: 0, solidContacts: 0 }
   for (const tier of TIERS) for (let seed = 1; seed <= 36; seed++) {
@@ -53,6 +53,8 @@ test('Lantern Run presents consistent contact, movement and scoring for 36 bots 
       const hit = impacts.length > 0
       const booked = frame.events.filter(event => event.kind === 'hit' || event.kind === 'shieldHit')
       for (const event of booked) {
+        const isWater = from.data[2][0][9].find(row => row[0] === event.rowId)?.[14]
+        if (!isWater && !obstacles.some(item => item.id === event.rowId && item.breakAmount > 0)) fail('broken behind', at, event.rowId)
         const touch = shownHits.find(item => item.id === event.rowId)
         if (!touch || at - touch.at > 300) fail('late hit', at, event.rowId)
       }
@@ -97,9 +99,19 @@ test('Lantern Run presents consistent contact, movement and scoring for 36 bots 
           occlusion += Math.min(1, 1.76 / (lens * 16 / 9)) * Math.min(1, height / lens) * item.lensFade
         }
         const row = from.data[2][0][9].find(row => row[0] === item.id)
-        const spot = row[10] / 100
-        if (Math.abs(item.z + distance - spot) > 0.025) fail('road attachment', at, key)
+        const spot = (row ?? item.row)[10] / 100 // What was touched stays until its pieces have landed.
+        // What was touched is pushed along before the runner until the camera's word, then it breaks there or is tossed aside. All else stays where the course put it.
+        if (!item.touch && Math.abs(item.z + distance - spot) > 0.025 || item.touch && Math.abs(item.home.z + distance - spot) > 0.025) fail('road attachment', at, key)
         if (item.kind === 'open') continue
+        if (item.touch) {
+          coverage.solidContacts += item.touch.age === 0
+          const half = { wall: 0.46, barrel: 0.66, rail: 0.14, boom: 0.19 }[item.kind], answered = item.touch.answered
+          if (!answered || item.breakAmount) { if (item.z - half < 0.3) fail(item.breakAmount ? 'broken behind' : 'run through', at, [key, item.z.toFixed(2)]) }
+          // Tossed: it has left the runner's way before it falls back.
+          else if (item.z - half < 0.3 && Math.abs(item.x - pose.x) < 1.2 && item.y - pose.y < 1.9 && item.y > -1.4) fail('run through', at, [key, item.x.toFixed(2), item.z.toFixed(2)])
+          if ((answered === 2 || answered === 4) !== item.breakAmount > 0) fail('broken behind', at, [key, answered])
+          continue
+        }
         const x = roadAt(spot) - roadAt(distance) + laneOf(item.lane)
         const z = spot - distance - pose.z
         const dx = Math.abs(pose.x - (item.kind === 'barrel' ? item.barrelX : x))
