@@ -28,32 +28,7 @@
   function ease(n) { n = clamp(n, 0, 1); return n * n * (3 - 2 * n) }
   function laneOf(n) { return (n - 1) * LANE_WIDTH }
   function color(a, b, x) { return [mix(a[0], b[0], x), mix(a[1], b[1], x), mix(a[2], b[2], x)] }
-  function roadAt(distance) {
-    return 5.4 * Math.sin(distance / 31) + 2.1 * Math.sin(distance / 13)
-  }
-  function grade(distance) {
-    var rise = 1.12 * ease((distance - 156) / 56) - 1.12 * ease((distance - 284) / 58)
-    var drop = 1.45 * ease((distance - 419) / 6) - 1.45 * ease((distance - 558) / 49)
-    return 0.65 * Math.sin(distance / 37) + 0.48 * Math.sin(distance / 16) + rise - drop
-  }
-  function raised(distance, boards) {
-    if (!boards || boards.length < 3) return 0
-    var start = boards[0] / 100, end = boards[1] / 100
-    return 0.93 * ease((distance - start + 7) / 7) * (1 - ease((distance - end + 6) / 7))
-  }
-  function statsOf(samples) {
-    if (!samples.length) return [0, 0, 0, 0]
-    var all = samples.slice().sort(function (a, b) { return a - b })
-    return [all.length, Math.round(all[Math.floor((all.length - 1) * 0.5)]),
-      Math.round(all[Math.ceil((all.length - 1) * 0.95)]), Math.round(all[all.length - 1])]
-  }
-  function makeActor() {
-    return {
-      x: 0, aim: 0, lean: 0, tuck: 0, lane: 1, jump: 0, landed: 0, lastJump: -1e6, lastCue: -1e6,
-      shield: -1e6, impact: -1e6, burst: -1e6, brush: -1e6, pips: 3, pose: null,
-      charge: 0, armed: 0, score: 0, light: 0, visualDistance: 0, deck: 0, streak: 0, streakAt: -1e6, applied: {}, warned: {}, foot: -1, pending: null
-    }
-  }
+  var roadAt = root.HafaLanternWorld.roadAt, grade = root.HafaLanternWorld.grade, raised = root.HafaLanternWorld.raised
 
   function create(host, options) {
     options = options || {}
@@ -68,17 +43,9 @@
     host.appendChild(mount)
     var g = hud.getContext('2d'), mesh = root.HafaLanternMesh.create(canvas, quality)
     var emit = options.sound || root.HafaLanternAudio.player(), pulse = root.HafaLanternAudio.pulse(emit)
-    var actors = [makeActor(), makeActor()]
-    var valid = !!mesh, at = 0, last = null, clock = 0, metres = 0, stage = 0
-    var visualClock = 0
-    var view = {}, playAt = -Infinity, ended = false, endAt = -Infinity, delivered = false, cueCounts = 0, outcomeCount = 0
-    var frameGaps = [], delays = [], decisionDelays = [], taught = {}, tips = [null,null]
-    var evening = new Date(Date.now() - 6 * 3600000).toDateString()
-    try {
-      var saved = JSON.parse(root.localStorage.getItem('hafa-lantern-lessons'))
-      if (saved && saved.evening === evening && saved.kinds) taught = saved.kinds
-    } catch (_) {}
-    var titleAt = null, countdown = null, waveWord = false
+    var play = root.HafaLanternWorld.create({ steady: options.steady, sound: emit, beat: pulse.tick, resetBeat: pulse.reset })
+    var valid = !!mesh, view = {}, at = 0, clock = 0, stage = 0, metres = 0
+    var visualClock = 0, ended = false, endAt = -Infinity, delivered = false, waveWord = false
     hud.width = Math.max(1280, Math.round(quality.height * 16 / 9)); hud.height = Math.max(720, quality.height)
     canvas.width = Math.round(quality.height * 16 / 9); canvas.height = quality.height
 
@@ -114,130 +81,10 @@
       g.fill()
     }
 
-    function reset() {
-      actors = [makeActor(), makeActor()]
-      at = clock = metres = stage = 0
-      last = null; countdown = null; titleAt = null; waveWord = false
-      playAt = -Infinity; ended = false; endAt = -Infinity; delivered = false
-      cueCounts = outcomeCount = 0
-      frameGaps = []; delays = []; decisionDelays = []; tips = [null,null]
-      pulse.reset()
-    }
-
-    function cue(codes, now, ages) {
-      if (!codes || view.step !== 'play') return
-      codes.forEach(function (code, i) {
-        if (!code || !actors[i] || actors[i].pips === 0 || code < 3 && actors[i].route > 0) return
-        var actor = actors[i]
-        actor.pose = { code: code, until: now + (code === 5 ? 380 : 230), at: now }
-        actor.pending = { at: now, age: ages && ages[i] || 0 }
-        actor.lastCue = now
-        if (code < 3) emit('step')
-        else if (code === 3) emit('rise')
-        else if (code === 4) emit('duck')
-      })
-    }
-
     function sceneView(next) {
-      if (next.step === 'play' && (view.step !== 'play' || next.stageNumber !== view.stageNumber)) reset()
-      if (view.step === 'play' && next.step === 'rest') {
-        ended = true
-        endAt = at
-        var result = next.result && next.result.runners || []
-        for (var i = 0; i < result.length; i++) {
-          var actor = actors[i], one = result[i]
-          if (!one.delivered && one.health < actor.pips) {
-            actor.impact = at
-            actor.hitDistance = actor.visualDistance
-            if (one.health === 0) { emit('musicDip'); emit('out') }
-          }
-          actor.pips = one.health
-          actor.score = one.score
-          actor.ended = !one.delivered
-          metres = Math.max(metres, one.distance)
-        }
-        delivered = result.some(function (runner) { return runner.delivered })
-        if (delivered) emit('finish')
-      }
+      play.view(next)
       view = next
       mount.hidden = !valid || (next.step !== 'ready' && next.step !== 'play' && next.step !== 'rest')
-    }
-
-    function animate(actor, runner, dt, time) {
-      if (!runner) return
-      var nextLane = runner[3]
-      actor.lane = nextLane
-      actor.route = runner[11] || 0
-      var nudge = 0
-      var age = actor.pose ? at - actor.pose.at : 0
-      var cueActive = actor.pose && at < actor.pose.until && actor.pips > 0
-      if (cueActive && actor.pose.code < 3 && actor.route <= 0) nudge = Math.sin(Math.PI * clamp(age / 230, 0, 1)) * (actor.pose.code === 1 ? -0.32 : 0.32)
-      var goal = laneOf(nextLane) + nudge
-      actor.aim = mix(actor.aim, goal, 1 - Math.exp(-dt / (motion ? 76 : 60)))
-      actor.x = mix(actor.x, goal, 1 - Math.exp(-dt / 53))
-      actor.lean = mix(actor.lean, clamp((goal - actor.x) * -0.78, -0.46, 0.46), 1 - Math.exp(-dt / 44))
-      actor.tuck = mix(actor.tuck, runner[4] || cueActive && actor.pose.code === 4 ? 1 : 0, 1 - Math.exp(-dt / 35))
-      var count = runner[10] || 0
-      if (count !== actor.jump) {
-        actor.jump = count
-        if (count > 0) actor.lastJump = at - (cueActive && actor.pose.code === 3 ? Math.min(age, 110) : 0)
-      }
-      if (actor.pending) {
-        cueCounts += 1
-        delays.push(Math.max(0, at - actor.pending.at) + actor.pending.age)
-        actor.pending = null
-      }
-      if (runner[0] < actor.pips) {
-        actor.impact = at
-        actor.hitDistance = actor.visualDistance
-        emit('musicDip')
-        emit(runner[0] ? 'hit' : 'out')
-      }
-      if (actor.landed !== count && count > 0 && at - actor.lastJump >= 425) {
-        actor.landed = count
-        if (actor.pips > 0) emit('land')
-      }
-      actor.pips = runner[0]; actor.score = runner[1]; actor.charge = runner[5]; actor.armed = runner[6]
-      if (runner[2] !== actor.streak && (runner[2] === 3 || runner[2] === 6)) {
-        actor.streakAt = at
-        actor.multiplier = runner[2] === 3 ? 2 : 3
-        emit('streak')
-      }
-      actor.streak = runner[2]
-      actor.light = mix(actor.light, clamp(actor.streak / 9, 0, 1), 1 - Math.exp(-dt / (actor.streak ? 800 : 270)))
-      var boards = runner[12]
-      var onRamp = boards && actor.route >= 0 && nextLane + 1 === boards[2]
-      var deck = onRamp ? raised(metres, boards) : 0
-      actor.deck = mix(actor.deck, deck, 1 - Math.exp(-dt / 64))
-      if (actor.armed && !actor.wasArmed) { actor.shield = at; emit('flare') }
-      actor.wasArmed = actor.armed
-      actor.ended = runner[7]
-      var rows = runner[9]
-      for (var i = 0; i < rows.length; i++) {
-        var row = rows[i], until = row[1] - time
-        var approaching = row[2 + nextLane]
-        if (!row[8] && !row[11] && until > 95 && until <= 300 && approaching !== OPEN &&
-            !actor.ended && !actor.warned[row[0]]) {
-          actor.warned[row[0]] = true
-          emit(approaching === RAIL ? 'warnRail' : approaching === BOOM ? 'warnBoom' : 'warnBlock')
-        }
-        if (row[8] && actor.applied[row[0]] === undefined) {
-          actor.applied[row[0]] = at
-          var late = Math.max(0, time - row[1])
-          if (late < 1100) {
-            outcomeCount++
-            decisionDelays.push(late)
-            actor.burst = at
-            actor.effect = row[8]
-            if (row[9] === 1) { actor.brush = at; emit('brush') }
-            if (row[8] === CLEAR) emit(row[9] === 2 ? 'spark' : 'clear')
-            if (row[8] === SHIELD) { actor.shield = at; emit('shield') }
-          }
-        }
-      }
-      var foot = Math.floor(time / (stage > 1 ? 195 : 245))
-      if (time >= 0 && foot !== actor.foot && !actor.ended && actor === actors[0] && at - actor.lastJump > 490 && at - actor.lastCue > 170) emit('step')
-      actor.foot = foot
     }
 
     function timber(distance, z, boards, deck, long, index) {
@@ -317,7 +164,7 @@
       }
     }
 
-    function world(distance, chapter, angle, boards, warmth) {
+    function world(distance, chapter, angle, boards, warmth, wave) {
       var palette = chapter === 0 ? 0 : ease((visualClock - [0,16000,34000,52000][chapter]) / 1900)
       var prev = Math.max(0, chapter - 1)
       var deck = color(color(DECK[prev], DECK[chapter], chapter ? palette : 1), GOLD, warmth * 0.17)
@@ -368,7 +215,7 @@
         mesh.box(x, towerY + 7.16, zTower, 0.78, 0.21, 0.78, WHITE, 0.36)
       }
       if (chapter === 2 && visualClock < 46300) {
-        var rise = ease((visualClock - 34100) / 2250) * (1 - ease((visualClock - 44200) / 2050))
+        var rise = wave.rise
         for (var part = 0; part < 16; part++) {
           var zWave = part * 2.85 + 2.5 - ease((visualClock - 35100) / 5400) * 13
           var crest = rise * (3.0 + 0.99 * Math.sin(part * 0.56 + angle * 0.59))
@@ -389,25 +236,13 @@
     }
     function stoneLight(chapter) { return chapter === 2 ? STONE : LIGHT }
 
-    function track(rows, distance, now, boards, actor) {
+    function track(rows, distance, now, boards, obstacles) {
       var center = roadAt(distance), base = grade(distance)
-      for (var i = 0; i < rows.length; i++) {
-        var row = rows[i], spot = row[10] / 100
-        var age = now - row[1], pending = !row[8] && age > 0
-        var resolvedAt = actor.applied[row[0]], since = resolvedAt === undefined ? 0 : at - resolvedAt
-        var release = row[8] === HIT ? Math.max(0, since - 72) : since
-        var held = row[8] && age > 0 && since < 310
-        var z = pending ? Math.max(0.58, spot - distance)
-          : held ? Math.max(spot - distance, 0.58 - ease(release / 260) * 3.0) : spot - distance
-        if (z < -1.6 || z > RANGE || row[8] && since > 450) continue
-        var offset = roadAt(distance + z) - center
-        var pitch = Math.atan2(roadAt(distance + z + 3) - roadAt(distance + z), 3)
-        var floor = grade(distance + z) - base
-        var vanishing = row[8] ? ease(release / 295) : 0
-        var signal = age > -330 ? 1.0 : 0.76
-        for (var lane = 0; lane < 3; lane++) {
-          var move = row[lane + 2], x = offset + laneOf(lane)
-          var y = floor + (boards && lane + 1 === boards[2] ? raised(distance + z, boards) : 0)
+      for (var i = 0; i < obstacles.length; i++) {
+          var item = obstacles[i], row = rows.find(function (one) { return one[0] === item.id })
+          var lane = item.lane, move = item.move, x = item.x, y = item.y, z = item.z
+          var pitch = item.heading, offset = item.offset, age = item.ageMs
+          var vanishing = item.vanishing, signal = item.signal
           var ink = move === BLOCK ? DANGER : move === RAIL ? GOLD : FOAM
           var location = y - vanishing * 1.9
           if (move !== OPEN && !row[8]) {
@@ -418,9 +253,7 @@
           }
           if (move === BLOCK) {
             if (row[13]) {
-              var startLane = row[13] - 1
-              var sweep = ease((age + 2410) / 1250)
-              var rollX = offset + mix(laneOf(startLane), laneOf(lane), sweep)
+              var sweep = item.barrelRoll / 4, rollX = item.barrelX
               mesh.oval(rollX, location + 0.76, z, 0.73, 0.76, 0.66, DANGER, pitch)
               mesh.box(rollX, location + 0.72, z - 0.58, 0.54, 0.070, 0.048, GOLD, pitch, sweep * 4)
               mesh.box(rollX, location + 0.72, z + 0.51, 0.60, 0.10, 0.065, INK, pitch, sweep * 4)
@@ -476,9 +309,8 @@
               }
             }
           }
-        }
-        if (row[7] && age < 650) {
-          var archZ = spot - distance + (row[7] - row[1]) * (0.011 + Math.max(0, now) * 0.00000013)
+        if (lane === 2 && row[7] && age < 650) {
+          var archZ = row[10] / 100 - distance + (row[7] - row[1]) * (0.011 + Math.max(0, now) * 0.00000013)
           var archX = roadAt(distance + archZ) - center
           var archY = grade(distance + archZ) - base
           mesh.box(archX, archY + 2.82, archZ, 2.61, 0.067, 0.095, GOLD)
@@ -503,22 +335,9 @@
         width * 0.78, shade, 0, roll, Math.atan2(d, h))
     }
 
-    function hero(actor, index, time, title) {
-      var since = at - actor.lastJump, knock = at - actor.impact
-      var hit = knock < 440, front = title || ended || hit || at - actor.brush < 250
-      var jumping = since >= 0 && since < 430
-      var hop = jumping ? Math.sin(Math.PI * since / 430) * 1.24 : 0
-      if (actor.pose && actor.pose.code === 3 && at - actor.pose.at < 170) hop = Math.max(hop, ease((at - actor.pose.at) / 140) * 0.24)
-      var landing = since > 410 && since < 555 ? Math.sin(Math.PI * (since - 410) / 145) * 0.19 : 0
-      var pushed = hit && motion ? -0.34 * Math.sin(Math.PI * knock / 440) : 0
-      var stride = Math.sin(time / (stage > 1 ? 66 : 86))
-      var energy = actor.ended || ended || title ? 0.03 : Math.max(0.12, 1 - actor.tuck * 0.86)
-      var compress = hit && knock < 72 ? 0.21 : landing
-      var short = 1 - actor.tuck * 0.39 - compress
-      var x = actor.x, z = pushed
-      var y = hop + actor.deck
-      var roll = motion ? actor.lean + (hit ? 0.21 * Math.sin(knock / 80) * (1 - knock / 440) : 0) : 0
-      var coast = stride * energy, dip = actor.tuck * 0.29
+    function hero(actor, index, time, title, pose) {
+      var hop = pose.hop, short = pose.short, jumping = pose.jumping, hit = pose.hit, front = pose.front, knock = pose.knock
+      var x = pose.x, y = pose.y, z = pose.z, roll = pose.roll, coast = pose.coast, dip = pose.dip
       var body = hit ? color(SUITS[index], DANGER, 0.44 * (1 - knock / 440)) : color(SUITS[index], GOLD, actor.light * 0.22)
       if (quality.shadow) mesh.oval(x, actor.deck + 0.025, z + 0.02, 0.53 - hop * 0.18, 0.012, 0.48 - hop * 0.14, INK)
       if (actor.pose && at < actor.pose.until && actor.pips > 0 && actor.pose.code < 5) {
@@ -592,14 +411,7 @@
       }
     }
 
-    function countAt(play) {
-      var next = play < 0 ? Math.ceil(-play / 1000) : 0
-      if (next !== countdown && (next > 0 || countdown > 0)) emit(next > 0 ? 'ready' : 'go')
-      countdown = next
-    }
-
-    function display(runner, index, total, time, stopped) {
-      var actor = actors[index]
+    function display(actor, runner, index, total, time, stopped, reads) {
       var left = index * W / total
       var width = W / total
       var mid = left + width / 2
@@ -611,7 +423,6 @@
         g.fillRect(lx, 33, 11, 15); g.fillRect(lx + 3, 29, 5, 5)
       }
       text(actor.score, left + width - 48, 38, f + 6, '#fff8e2', 'right')
-      var reads = lesson(runner, index, time)
       if (!ended && !stopped && reads) text(reads, mid, 436, 24, '#fff1c1', 'center')
       if (!ended && at - actor.streakAt < 900) text('×' + actor.multiplier, left + width - 48, 66, f, '#ffd585', 'right')
       if (!ended && time >= [0,16000,34000,52000][stage] && time < [0,16000,34000,52000][stage] + 1450) {
@@ -657,103 +468,30 @@
       }
     }
 
-    function remember(kind) {
-      taught[kind] = true
-      try { root.localStorage.setItem('hafa-lantern-lessons', JSON.stringify({ evening: evening, kinds: taught })) }
-      catch (_) {}
-    }
-
-    function lesson(runner, index, time) {
-      var tip = tips[index]
-      if (tip && time <= tip.end) return tip.label
-      if (!runner || time < 600) return ''
-      var words = ['','Move aside','Jump','Duck','Watch it roll']
-      var rows = runner[9]
-      for (var i = 0; i < rows.length; i++) {
-        var row = rows[i]
-        if (row[1] < time || row[1] - time > 1920) continue
-        var kind = row[13] ? 4 : row[runner[3] + 2]
-        if (!kind || taught[kind]) continue
-        remember(kind)
-        tips[index] = { label: words[kind], end: row[1] + 170 }
-        return words[kind]
-      }
-      return ''
-    }
-
     function paint(picture) {
       if (!valid || mount.hidden) return
-      at = picture.at
-      var dt = last === null ? STEP / 2 : clamp(at - last, 0, 48)
-      var gap = last === null ? 0 : at - last
-      last = at
-      var runnerData = picture.newest && picture.newest[2] || []
-      var drawing = view.step === 'play' || view.step === 'rest'
-      var title = view.step === 'ready'
-      var active = drawing && !ended
-      if (active && picture.ms >= 0) {
-        if (playAt === -Infinity) playAt = at
-        else if (gap > 0 && frameGaps.length < 10000) frameGaps.push(gap)
-      }
-      if (active) {
-        var from = picture.from || picture.newest
-        var to = picture.to || picture.newest
-        clock = picture.ms
-        metres = from && to ? mix(from[1], to[1], picture.mix) / 100 : 0
-        var chapter = Math.max(0, from && from[0] || 0)
-        if (chapter !== stage && chapter === 2) {
-          emit('wave')
-          waveWord = !taught.wave
-          if (waveWord) remember('wave')
-        }
-        stage = chapter
-        countAt(clock)
-        for (var i = 0; i < runnerData.length; i++) animate(actors[i], runnerData[i], dt, clock)
-        if (!picture.isStill && clock >= 0) pulse.tick(clock, stage, Math.max(actors[0].streak, actors[1].streak))
-      } else if (title) {
-        if (titleAt === null) titleAt = at
-        metres = 0
-      }
-      var persons = title ? 1 : (view.people || runnerData.length || 1)
+      var frame = play.draw(picture)
+      at = frame.at; clock = frame.clock; metres = frame.metres; stage = frame.place
+      ended = frame.ended; endAt = frame.endAt; delivered = frame.delivered; waveWord = frame.waveWord
+      var title = frame.title, persons = frame.views.length
       g.setTransform(hud.width / W, 0, 0, hud.height / H, 0, 0)
       g.clearRect(0, 0, W, H)
       mesh.reset()
       for (var index = 0; index < persons; index++) {
-        var actor = actors[index], data = runnerData[index]
+        var partView = frame.views[index], actor = partView.actor, data = partView.runnerData
         var part = Math.round(canvas.width * index / persons)
         var width = Math.round(canvas.width * (index + 1) / persons) - part
-        var animTime = title ? at - titleAt : ended ? 0 : clock
-        var tight = at - actor.impact, stopped = tight >= 0 && tight < 72
-        var recover = tight < 72 ? 0 : ease((tight - 72) / 180)
-        var slowed = actor.hitDistance === undefined ? metres : mix(actor.hitDistance, metres, recover)
-        var distance = ended || title ? metres : slowed
-        actor.visualDistance = distance
-        visualClock = clock - (tight < 252 ? (1 - recover) * Math.max(0, tight) : 0)
-        var shake = motion && tight < 280 ? Math.sin(tight / 21) * (1 - tight / 280) * 0.073 : 0
-        var drift = motion && !title ? actor.aim * 0.36 : 0
-        var landing = at - actor.lastJump
-        var load = landing > 410 && landing < 560 ? Math.sin(Math.PI * (landing - 410) / 150) * 0.19 : 0
-        var brush = motion ? Math.max(0, 1 - (at - actor.brush) / 230) : 0
-        var speed = ease(Math.max(0, clock) / 60000)
-        var bend = roadAt(distance + 14) - roadAt(distance)
-        var gradeAhead = grade(distance + 11) - grade(distance)
-        var height = title ? 2.20 : persons === 2 ? 2.35 : 1.91
-        var camera = {
-          x: (title ? 0.53 : drift + bend * 0.15) + shake + brush * actor.lean * 0.24,
-          y: height + (motion ? actor.deck * 0.59 - actor.tuck * 0.41 - load : 0) + shake * 0.40,
-          z: title ? -3.9 : persons === 2 ? -6.3 : -3.86 + brush * 0.29,
-          yaw: title ? -0.095 : drift * 0.107 + bend * 0.048,
-          pitch: title ? 0.20 : 0.15 - gradeAhead * 0.044 + (motion ? actor.tuck * 0.057 : 0),
-          fov: (persons === 2 ? 0.92 : 1.09) + (motion && !title ? 0.24 * speed : 0)
-        }
+        var distance = partView.distance, animTime = partView.animTime, speed = partView.speed
+        visualClock = partView.visualClock
+        var camera = partView.camera
         var fade = stage === 0 ? 1 : ease((visualClock - [0,16000,34000,52000][stage]) / 1900)
         var sky = color(SKY[Math.max(0, stage - 1)], SKY[stage], fade)
-        var dim = tight < 420 ? ease(1 - tight / 420) * 0.43 : 0
+        var dim = partView.dim
         mesh.start(part, width, camera, color(color(sky, GOLD, actor.light * 0.09), INK, dim), actor.light, dim)
         var boards = data && data[12]
-        world(distance, stage, Math.max(0, stopped ? visualClock : animTime) / 280, boards, actor.light)
-        if (data) track(data[9], distance, visualClock, boards, actor)
-        hero(actor, index, stopped ? visualClock : animTime, title)
+        world(distance, stage, Math.max(0, animTime) / 280, boards, actor.light, partView.wave)
+        if (data) track(data[9], distance, visualClock, boards, partView.obstacles)
+        hero(actor, index, animTime, title, partView.pose)
         mesh.draw()
         if (index) {
           var roomLeft = index * W / persons
@@ -781,7 +519,7 @@
           text('through the storm.', 75, 274, 24)
           text('OK to play', 75, 312, 18, '#bee8de')
         } else {
-          display(data, index, persons, clock, picture.isStill)
+          display(actor, data, index, persons, clock, picture.isStill, partView.hud.lesson)
         }
       }
     }
@@ -789,10 +527,14 @@
     return {
       isReady: function () { return valid },
       view: sceneView,
-      intent: cue,
+      intent: play.intent,
       draw: paint,
-      metrics: function () { return { tier: step, gaps: statsOf(frameGaps), input: statsOf(delays),
-        decision: statsOf(decisionDelays), cues: cueCounts, outcomes: outcomeCount, roadsideSpacing: POST_INTERVAL, batch: mesh ? mesh.stats() : [0,0] } },
+      metrics: function () {
+        var result = play.metrics()
+        result.tier = step
+        result.batch = mesh ? mesh.stats() : [0,0]
+        return result
+      },
       copy: function (target) {
         var width = target.canvas.width, height = target.canvas.height
         target.drawImage(canvas, 0, 0, width, height)

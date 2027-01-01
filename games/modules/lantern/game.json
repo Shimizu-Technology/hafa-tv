@@ -54,6 +54,6 @@
   "needs": [],
   "kind": "live",
   "phone": ["phone.js", "phone.css"],
-  "tv": ["mesh.js", "audio.js", "scene.js", "screen.js", "screen.css"],
+  "tv": ["mesh.js", "audio.js", "world.js", "scene.js", "screen.js", "screen.css"],
   "server": ["course.mjs", "run.mjs", "tuning.mjs"]
 }
