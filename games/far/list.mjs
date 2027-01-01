@@ -67,6 +67,8 @@ export const PHONE_RESULTS = { ownPlace: number, score: number }
 export const STAYS = Object.freeze([
   'tv.viewer', 'tv.code', 'tv.setup', 'tv.packs', 'tv.packId',
   'tv.canSkip', 'tv.ready', 'tv.leaving', 'tv.leavingInMs', 'tv.choosing', // What the remote can do, and what the TV shows then.
+  'tv.paused', 'phone.paused', // All they see of it is the plain picture that says so (pictures.mjs).
+  'tv.phone', 'phone.leaving', // Whether anybody at home is still there.
   'tv.doing', // A line on the TV. A page for guests from far away may want it one day.
   'tv.house', 'phone.house', // The camera is the house's own. Nobody far away hears of it.
   'phone.viewer', 'phone.setup', 'phone.packs', 'phone.packId', 'phone.you.little', 'phone.little', 'phone.takenAvatars',

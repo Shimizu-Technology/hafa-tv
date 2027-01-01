@@ -14,7 +14,7 @@ const has = shape => value => isPlain(value) && Object.entries(shape).every(([na
 const PERSON = { id: text, avatar: text, name: maybe(text), score: maybe(number) }
 const PICTURE = { src: text, size: number, x: number, y: number, move: text }
 const AROUND = {
-  status: value => ['lobby', 'home', 'playing', 'results'].includes(value),
+  status: value => ['lobby', 'home', 'paused', 'playing', 'results'].includes(value),
   stageNumber: number, stage: maybe(text), game: maybe(text), title: maybe(text), goal: maybe(text), word: maybe(text), panel: maybe(isPlain),
   timeLeftMs: maybe(number), durationMs: maybe(number), drawTimeLeftMs: maybe(number), drawDurationMs: maybe(number),
   answerIndex: maybe(number), choices: maybe(list(has({ index: number, key: maybe(text), word: maybe(text) }))), pictures: maybe(list(has(PICTURE))),

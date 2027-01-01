@@ -308,3 +308,29 @@ test('a game against the computer, for a guest who came in at the end: who playe
   await two.play('splash')
   assert.equal(two.guests[0].screen.againstComputer, undefined, 'only then')
 })
+
+for (const game of fromAfar) {
+  test(`${game.id}: while it stands still a guest sees that it’s paused and who’s there, and nothing else`, async () => {
+    for (const choosing of [false, true]) {
+      const house = await openHouse({ ...enough(game), howToMs: 0 })
+      const { hub, state, now } = house
+      assert.ok(hub.dispatch({ type: 'operator-play', game: game.id, stage: state().stageNumber }).ok)
+      assert.ok(hub.dispatch({ type: 'operator-pause', game: game.id, ...(choosing ? { choosing } : {}) }).ok)
+      const names = nameFor(state(), false)
+      const tv = asSent(hub.getRoom().view({ role: 'tv' }, now()))
+      const phone = asSent(hub.getRoom().view({ role: 'player', playerId: house.guests[0].id }, now()))
+      const { screen, me } = house.guests[0]
+      assert.deepEqual([Object.keys(screen).sort(), screen.status], [['players', 'seatsMax', 'stageNumber', 'status'], 'paused'])
+      assert.deepEqual([Object.keys(me).sort(), me.status], [['stageNumber', 'status', 'you'], 'paused'])
+      assert.deepEqual([screen, me], [asSent(screenFrom(state(), tv, names)), asSent(phoneFrom(state(), phone, names))])
+      assert.ok(tv.paused && phone.paused)
+      if (game.live) assert.equal(pictureFrom(state(), 'frame', '{"r":1,"t":1,"f":[]}'), null)
+      assert.ok(hub.dispatch({ type: 'operator-go-on', game: game.id }).ok)
+      assert.deepEqual([house.guests[0].screen.status, house.guests[0].me.status], ['playing', 'playing'])
+    }
+  })
+}
+
+test('what the views have about a pause and the end of an evening stays at home on purpose', () => {
+  for (const name of ['tv.paused', 'tv.leaving', 'tv.leavingInMs', 'tv.phone', 'phone.paused', 'phone.leaving']) assert.ok(STAYS.includes(name), name)
+})

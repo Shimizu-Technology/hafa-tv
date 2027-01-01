@@ -566,9 +566,10 @@ test('everybody away before the round: it waits, and then it starts', async () =
   t.lock('p1')
   t.wait(11_000)
   endRound(t, [[20]])
-  t.waitForDeadline()
-  assert.equal(t.tv().step, 'wait')
+  t.wait(60_000)
+  assert.deepEqual([t.tv().step, t.view().paused], ['count', 'away'])
   t.unlock('p1')
+  t.waitForDeadline()
   assert.equal(t.tv().step, 'play')
 })
 

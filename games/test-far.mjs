@@ -53,7 +53,7 @@ export async function openHouse({
     now: time, random, packs: content.packs, avatars: content.avatars, modules, photos, howToMs, year: () => 2026,
   })
   const hub = createRoomHub({
-    now: () => time, processorTime: () => 0, random, autoTimer: false, allAwayCloseMs: null,
+    now: () => time, processorTime: () => 0, random, autoTimer: false,
     nextConnectionId: () => `c${++connections}`, report: event => problems.push(event),
   })
 
@@ -209,7 +209,7 @@ export async function openHouse({
           decide(one)
         }
         if (state()?.status !== 'playing') break
-        wait(Math.max(1, Math.min(pace ? 50 : 400, hub.getRoom().nextDeadline() - time)))
+        wait(Math.max(1, Math.min(pace ? 50 : 400, (hub.getRoom().nextDeadline() ?? Infinity) - time)))
       }
       onStep()
       if (pace) await pace(time)

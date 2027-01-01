@@ -460,15 +460,15 @@ test('regressions for all 8 untested removals: leavers in winners/ending, skip, 
   tAway.act('p1', 'pick', { choice: tAway.rightIndexOf('p1') })
   assert.equal(tAway.tv().phase, 'reveal', 'p1 alone finishes round 2 without waiting for away p2')
 
-  // Removal #6: When ALL players are away as a round starts, the round falls back to all seats.
+  // Removal #6: When ALL players are away the game waits, and the round that comes next is theirs.
   const tSoloAway = await startPhoto({ players: 1, options: { photos: 'p5' } })
   tSoloAway.lock('p1')
-  tSoloAway.wait(10_000) // p1 is away (inside 30 s grace window before too-few-players)
-  for (let i = 0; i < 6 && tSoloAway.tv().round < 2; i++) tSoloAway.waitForDeadline()
-  assert.equal(tSoloAway.view().stage, 'playing')
-  assert.equal(tSoloAway.tv().round, 2)
-  assert.deepEqual(tSoloAway.state().roundData.who, ['p1'], 'round must not start for nobody when all are away')
+  tSoloAway.wait(70_000)
+  assert.deepEqual([tSoloAway.view().paused, tSoloAway.tv().round], ['away', 1])
   tSoloAway.unlock('p1')
+  for (let i = 0; i < 6 && tSoloAway.tv().round < 2; i++) tSoloAway.waitForDeadline()
+  assert.equal(tSoloAway.tv().round, 2)
+  assert.deepEqual(tSoloAway.state().roundData.who, ['p1'])
   assert.notEqual(tSoloAway.phone('p1'), null, 'reconnecting solo player plays round 2 immediately')
   assert.equal(tSoloAway.act('p1', 'pick', { choice: tSoloAway.rightIndexOf('p1') }).ok, true)
 })

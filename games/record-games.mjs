@@ -11,12 +11,12 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { buildControlState } from './control-link.mjs'
 import { DEFAULT_AVATARS } from './packs.mjs'
-import { createRoom } from './room.mjs'
+import { LEAVING_MS, createRoom } from './room.mjs'
 import { mulberry32 } from './test-helpers.mjs'
 
 export const RECORDED_DIR = join(dirname(fileURLToPath(import.meta.url)), 'recorded')
 export const GAMES_PER_KIND = 200
-export const SAMPLE_SEEDS = Object.freeze({ match: 128, draw: 105 })
+export const SAMPLE_SEEDS = Object.freeze({ match: 128, draw: 13 })
 
 function makePack(id, kind) {
   return {
@@ -32,6 +32,13 @@ function makePack(id, kind) {
 }
 
 const PACKS = [makePack('pics', 'kids'), makePack('words', 'words')]
+
+// As it was then: 15 minutes after the last tap it was over, whatever was on. Since then standstill.mjs decides.
+const IDLE_THEN_MS = 15 * 60_000
+const nextThen = room => {
+  const next = room.nextDeadline()
+  return next === null ? null : Math.min(next, room.getState().lastActivityAt + IDLE_THEN_MS)
+}
 
 function setUp(room, plan, now) {
   const { kind: game, pack, length, time } = plan
@@ -78,7 +85,7 @@ export function recordGame(kind, seed) {
   const oneOf = list => list[pick(list.length)]
 
   let now = 1_000
-  const room = createRoom({ now, random: mulberry32(seed * 104_729 + 5), packs: PACKS })
+  const room = createRoom({ nobodyMs: IDLE_THEN_MS + LEAVING_MS, now, random: mulberry32(seed * 104_729 + 5), packs: PACKS })
   const code = room.getState().code
   const tokens = []
   const steps = []
@@ -91,7 +98,7 @@ export function recordGame(kind, seed) {
       command,
       outcome,
       events: events.filter(event => event.type !== 'set-up-changed'),
-      next: room.nextDeadline(),
+      next: nextThen(room),
       control: controlRoom(room),
       views: {
         tv: withoutSetup({ ...room.view({ role: 'tv' }, now), canSkip: undefined }), // The TV learned that later.

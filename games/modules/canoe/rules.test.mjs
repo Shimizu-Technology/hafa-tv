@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { playLiveGame, playLiveRound } from '../../live/play.mjs'
 import { MAX_FRAME_BYTES, MAX_SCENE_BYTES } from '../../live/world.mjs'
+import { WAIT_MS } from '../../standstill.mjs'
 import { startTable } from '../../table.mjs'
 import { mulberry32 } from '../../test-helpers.mjs'
 import { REACT_STEPS, firstStrength, nextStrength } from '../../rivals.mjs'
@@ -640,7 +641,7 @@ test('nobody is left: the game ends with a kind line for the races so far', asyn
     }
     for (const id of t.players()) t.lock(id)
     t.wait(10_000)
-    t.wait(30_000)
+    t.wait(WAIT_MS)
     const { stage, endReason, moment, standings } = t.view()
     assert.deepEqual([stage, endReason], ['results', 'too-few-players'])
     assert.deepEqual(Object.fromEntries(standings.map(({ id, score }) => [id, score])), scores)
