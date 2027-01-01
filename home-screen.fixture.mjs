@@ -95,7 +95,7 @@ export async function remote() {
   const path = findBrowser()
   if (!path) return null
   const profile = mkdtempSync(join(tmpdir(), 'hafa-home-screen-'))
-  const child = spawn(path, ['--headless', '--no-sandbox', '--disable-gpu', '--hide-scrollbars', '--remote-debugging-port=0', '--user-data-dir=' + profile, 'about:blank'],
+  const child = spawn(path, ['--headless', '--mute-audio', '--no-sandbox', '--disable-gpu', '--hide-scrollbars', '--remote-debugging-port=0', '--user-data-dir=' + profile, 'about:blank'],
     { stdio: ['ignore', 'ignore', 'pipe'], detached: true })
   // Chrome is several processes, and the others outlive the first one for a moment. As a group they all go.
   const kill = () => { try { process.kill(-child.pid, 'SIGKILL') } catch {} }
