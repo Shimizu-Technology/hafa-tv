@@ -538,6 +538,16 @@ test('on a line with less room the pictures get smaller, not fewer, and bigger a
   // And never smaller than one can look at.
   pass(20_000, 1e6)
   assert.equal(Math.min(...bitrates), 4e6)
+  // The next run counts for itself, and in whole numbers, or the server throws its whole line away.
+  pass(300, 0)
+  assert.ok(video.stats.fullMost > 1)
+  pass(44_000, 40e6)
+  assert.ok(bitrates.at(-1) % 1000, 'a rate that is no whole number of kbit/s')
+  pass(260, 0)
+  video.begin()
+  assert.equal(video.stats.rate, Math.round(bitrates.at(-1) / 1000))
+  pass(17, 0)
+  assert.ok(video.stats.fullMost <= 2, String(video.stats.fullMost))
 }))
 
 const GAME = { most: 200, calm: 4_000, fps: 60, behind: 150, floor: 60, pace: 2, start: 30, jump: 'on', steer: 'off', duration: 'live', group: 1, catch: 'rate', patience: 1_000, resume: 80 }

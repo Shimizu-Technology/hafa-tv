@@ -48,12 +48,14 @@
     let isOver = false
     let config = null
     let looks = 0, busy = 0, calm = 0
+    let inRow = 0 // Pictures that the line had no room for, one after the other.
     const moments = new Map()
     const stats = {}
     // `fullMost` of them in a row. `refused`: encoded, and then the line said no after all. `keyWaits`: thrown away, because a whole picture had
     // to come first. `asked`: so often the TV wanted one. `queue`: ms that the oldest byte had waited, at each picture. `rate`: the least, in kbit/s.
     function begin() {
-      Object.assign(stats, { sent: 0, filled: 0, left: 0, full: 0, fullMost: 0, refused: 0, keyWaits: 0, asked: 0, keys: 0, rate: (config?.bitrate ?? BITRATE[height]) / 1000, queue: [], encode: [] })
+      inRow = 0
+      Object.assign(stats, { sent: 0, filled: 0, left: 0, full: 0, fullMost: 0, refused: 0, keyWaits: 0, asked: 0, keys: 0, rate: Math.round((config?.bitrate ?? BITRATE[height]) / 1000), queue: [], encode: [] })
     }
     begin()
 
@@ -178,7 +180,6 @@
       stats.rate = Math.min(stats.rate, Math.round(config.bitrate / 1000))
     }
 
-    let inRow = 0
     function picture(canvas, at, moment) {
       if (isOver || !peer?.isOpen || !encoder) return
       if (first === null) first = { at, sequence }

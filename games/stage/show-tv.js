@@ -171,6 +171,10 @@
 
     function appear() {
       if (isShown || !at || at[0] < taken || (waits && !isEven(TITLE_STEADY_MS))) return
+      shown()
+    }
+
+    function shown() {
       show(true)
       if (startMs && startMs.length === 3) say({ round: taken, start: startMs.concat(Math.round(now() - openedAt)) })
       startMs = null
@@ -184,8 +188,7 @@
       takenAt = time
       saidAt = 0
       begin()
-      show(true)
-      say({ round: taken, word: 'shown' })
+      shown()
       say({ round: taken, still: false }) // They have to find their way in it first.
     }
 

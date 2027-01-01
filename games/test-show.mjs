@@ -367,7 +367,7 @@ export async function playShow({ out = null, count = 1, height = 1080, pace = 's
     let killed = null, isAway = false
     while (game()?.step === 'play' && since() < enough) {
       if (kill !== null && killed === null && since() - opened - (marks.again ?? marks.play) > kill * 1000) { chrome.kill('SIGKILL'); killed = Date.now() }
-      if (away !== null && !isAway && since() - opened - marks.play > away * 1000) { isAway = true; line.set({ loss: 1 }); setTimeout(() => line.set({ loss: 0 }), 2_000) }
+      if (away !== null && !isAway && since() - opened - (marks.again ?? marks.play) > away * 1000) { isAway = true; line.set({ loss: 1 }); setTimeout(() => line.set({ loss: way.loss ?? 0 }), 2_000) }
       await pause(50)
     }
     load.push(loadavg()[0])

@@ -515,6 +515,7 @@ test('a run whose video is late begins on the canvas, and the video takes it ove
   assert.deepEqual([s.said, s.video.glass()], [[{ round: 2, word: 'none' }], null])
   s.pass(1_100, [2, 9])
   assert.deepEqual([s.video.isShown(), s.video.glass()], [true, [2, 9]])
+  assert.equal(s.said.filter(one => one.round === 2 && one.start?.length === 4).length, 1, JSON.stringify(s.said)) // How long it took, also this late.
   s.pass(1_100)
   s.video.follow(3) // The result stays where the run ended.
   s.pass(5_000, [3, 1])
