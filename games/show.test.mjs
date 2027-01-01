@@ -249,6 +249,8 @@ test('opened on a phone, the real painter draws its first picture, and is gone w
   const connection = () => /"connection":"([^"]+)"/.exec(text)?.[1]
   await until(connection, "the phone's line")
   const command = body => call(origin, '/api/do', { headers, body: { connection: connection(), ...body } })
+  const here = setInterval(() => void call(origin, '/api/here', { headers, body: { connection: connection() } }).catch(() => {}), 2_000) // Or a slow start loses the phone.
+  t.after(() => clearInterval(here))
   const started = await command({ type: 'start-game', game: 'lantern', stage: state().stageNumber })
   assert.equal(started.status, 200, String(started.bytes))
   await until(() => lines.some(line => /gamesShow:lantern:(ready|chrome|painter-error)/.test(line)), 'the first picture')
