@@ -199,7 +199,7 @@ test('eighteen games on the TV: the remote reaches each one, and it is whole on 
   }
 })
 
-test('eighteen games on a phone: three beside each other, nothing cut, and big enough for a thumb', { timeout: 60_000 }, async t => {
+test('eighteen games on a phone: two beside each other, nothing cut, and big enough for a thumb', { timeout: 60_000 }, async t => {
   const browser = await openBrowser(t)
   if (!browser) return t.skip('no Chrome here')
   const server = await openShelf(t, { howToMs: HOW_TO_MS })
@@ -209,7 +209,7 @@ test('eighteen games on a phone: three beside each other, nothing cut, and big e
   await page.until(`document.querySelector('.btn-who')?.click() || document.querySelector('.player-bar, .play-shell') !== null`)
   await page.until(`document.querySelectorAll('.phone-wall-tile').length === 18`)
   assert.deepEqual(await page.run(`[...document.querySelectorAll('.phone-wall-tile')].map(tile => tile.dataset.gameId)`), EIGHTEEN)
-  for (const [width, inLine] of [[390, 3], [360, 3], [320, 2]]) {
+  for (const [width, inLine] of [[430, 2], [390, 2], [320, 2]]) {
     await page.send('Emulation.setDeviceMetricsOverride', { width, height: 740, deviceScaleFactor: 1, mobile: true })
     const { first, bad, wide } = await page.run(`(() => {
       const tiles = [...document.querySelectorAll('.phone-wall-tile')]
@@ -254,7 +254,7 @@ test('all games on the TV: two parts, one row of filters, and Party Mix one pres
   await page.run(`show(${JSON.stringify({ ...view, setup: { ...view.setup, games: again.sort((a, b) => Boolean(b.again) - Boolean(a.again)) } })})`)
   assert.deepEqual(await page.run(`[...document.querySelectorAll('.tv-wall-group')].map(part => [part.querySelector('.tv-wall-group-label').textContent, part.querySelectorAll('.tv-wall-tile').length])`),
     [['Again?', 2], ['Move: uses the camera', 13], ['Phones: no camera', 17]])
-  assert.match(await page.run(`document.querySelector('[data-game-id="sumo"]').getAttribute('aria-label')`), /^Crab Sumo, played on phones, 1 to 8 players/)
+  assert.match(await page.run(`document.querySelector('[data-game-id="sumo"]').getAttribute('aria-label')`), /^Crab Sumo, [^,]+, played on phones, 1 to 8 players/)
   const show = chosen => page.run(`show(${JSON.stringify(view)}); show(${JSON.stringify({ ...view, setup: { ...view.setup, chosen } })})`)
   const press = async (...keys) => {
     for (const key of keys) await page.run(`remote.handleKey(${JSON.stringify(key === 'OK' ? { key: 'Enter', keyCode: 13 } : { key: 'Arrow' + key, keyCode: { Left: 37, Up: 38, Right: 39, Down: 40 }[key] })})`)
@@ -285,8 +285,8 @@ test('all games on the TV: two parts, one row of filters, and Party Mix one pres
   const lines = id => page.run(`[...document.querySelectorAll('[data-game-id="${id}"] .tv-wall-count, [data-game-id="${id}"] .tv-wall-reason')].filter(node => node.offsetHeight).map(node => node.textContent)`)
   assert.deepEqual([await lines('charades'), await lines('photo')], [['2 to 8'], ['1 to 8', 'Needs photos']], 'too few players is said by the count, and what else is missing below it')
   const spoken = id => page.run(`document.querySelector('[data-game-id="${id}"]').getAttribute('aria-label')`)
-  assert.equal(await spoken('mix'), 'Party Mix, chosen, uses the camera, 1 or 2 at a time')
-  assert.match(await spoken('coconut'), /^Coconut Catch, played on phones, 1 to 8 players/)
+  assert.equal(await spoken('mix'), 'Party Mix, chosen, Copy the move and keep your coconuts!, uses the camera, 1 or 2 at a time')
+  assert.match(await spoken('coconut'), /^Coconut Catch, [^,]+, played on phones, 1 to 8 players/)
   assert.equal(await page.run(`document.querySelector('.tv-action-head').textContent`), 'Party MixCopy the move and keep your coconuts!')
 
   // With Play and Settings beside it, as on the TV itself, nothing of what one does is cut.
@@ -384,8 +384,8 @@ test('all games on a phone: filters in one line at every size, a spoken name for
   const seen = () => page.run(`[...document.querySelectorAll('.phone-wall-tile')].filter(tile => tile.offsetHeight).map(tile => tile.dataset.gameId)`)
   assert.deepEqual(await page.run(`[...document.querySelectorAll('.phone-wall-group-label')].map(node => node.textContent)`), ['Move: uses the camera', 'Phones: no camera'])
   const spoken = id => page.run(`document.querySelector('[data-game-id="${id}"]').getAttribute('aria-label')`)
-  assert.equal(await spoken('mix'), 'Party Mix, chosen, uses the camera, 1 or 2 at a time')
-  assert.equal(await spoken('charades'), 'Charades, played on phones, 2 to 8 players, 1 more person needed')
+  assert.equal(await spoken('mix'), 'Party Mix, chosen, Copy the move and keep your coconuts!, uses the camera, 1 or 2 at a time')
+  assert.equal(await spoken('charades'), 'Charades, Act the word on your phone. No talking!, played on phones, 2 to 8 players, 1 more person needed')
   const lines = id => page.run(`[...document.querySelectorAll('[data-game-id="${id}"] .phone-wall-plays, [data-game-id="${id}"] .phone-wall-reason')].filter(node => node.offsetHeight).map(node => node.textContent)`)
   assert.deepEqual([await lines('charades'), await lines('photo')], [['2 to 8 players'], ['1 to 8 players', 'Needs photos']], 'too few players is said by the count, and what else is missing below it')
 
@@ -408,15 +408,15 @@ test('all games on a phone: filters in one line at every size, a spoken name for
 
   // With the keyboard: the last one comes out from behind the edge, and Enter shows its games.
   await page.run(`document.querySelector('.phone-filter').focus()`)
-  for (let n = 0; n < 5; n++) await page.key('Tab')
-  assert.equal(await page.run(`document.activeElement.textContent`), 'Teens and adults')
+  for (let n = 0; n < 3; n++) await page.key('Tab')
+  assert.equal(await page.run(`document.activeElement.textContent`), 'Kids')
   await page.key('Enter')
   await page.until(`document.activeElement.getAttribute('aria-pressed') === 'true'`)
-  assert.deepEqual(await seen(), games.filter(game => game.group === 'grown').map(game => game.id))
+  assert.deepEqual(await seen(), games.filter(game => game.group === 'little').map(game => game.id))
   assert.ok(await page.run(`(box => box.left >= 0 && box.right <= innerWidth)(document.activeElement.getBoundingClientRect())`))
   server.addBotPlayer({ name: 'Kiko' })
   await page.until(`document.querySelector('[data-game-id="fake"]').getAttribute('aria-label').endsWith('1 more person needed')`)
-  assert.equal((await seen()).length, 4, 'somebody who comes in changes nothing about it')
+  assert.equal((await seen()).length, games.filter(game => game.group === 'little').length, 'somebody who comes in changes nothing about it')
 
   // Another phone only sees the chosen one, without a heading over it.
   const guest = await browser.page({ width: 320, height: 568, mobile: true, url: `${server.guestUrl}/#${server.getCode()}` })

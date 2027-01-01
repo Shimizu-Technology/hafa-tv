@@ -2854,7 +2854,7 @@
           ref.reasonPill.hidden = !pill
           ref.chosenBadge.hidden = !isChosen
           if (ref.titleEl.textContent !== gm.title) ref.titleEl.textContent = gm.title
-          var ariaLabel = gm.title + (isChosen ? ', chosen' : '') + ', ' + spokenUse(gm.uses) + ', ' + gm.plays + (reasonShort ? ', ' + reasonShort : '')
+          var ariaLabel = gm.title + (isChosen ? ', chosen' : '') + (gm.goal ? ', ' + gm.goal : '') + ', ' + spokenUse(gm.uses) + ', ' + gm.plays + (reasonShort ? ', ' + reasonShort : '')
           ref.btn.setAttribute('aria-label', ariaLabel)
           if (rowOf && ref.btn.parentNode !== rowOf) {
             wallFocusRows.push(rItems)
