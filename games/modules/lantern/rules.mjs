@@ -30,7 +30,7 @@ const game = bodyGame({
   },
   tv(state) {
     const distances = state.results.flatMap(round => round.runners.filter(one => !one.interrupted).map(one => one.distance))
-    return { pace: state.options.pace, fixed: state.options.course === 'fixed', bestDistance: Math.max(0, ...distances), eveningBest: Math.max(0, ...state.results.flatMap(round => round.runners.map(runner => runner.score))), courseLength: Math.round(distanceAt(RUN_MS)) }
+    return { pace: state.options.pace, fixed: state.options.course === 'fixed', bestDistance: Math.max(0, ...distances), eveningBest: Math.max(0, ...state.results.flatMap(round => round.runners.map(runner => runner.score))), courseLength: Math.round(distanceAt(RUN_MS, state.options.pace)) }
   },
 })
 

@@ -249,14 +249,13 @@
             mesh.box(cross[3][0] - spray * 1.2, cross[3][1] + Math.sin(Math.PI * spray) * 0.48,
               zWave - spray, 0.09, 0.07, 0.34, FOAM, spray * 0.75)
           }
-          if (part < 16) for (var wet = 0; wet < wave.wetLanes.length; wet++) {
-            var wetX = waveX + laneOf(wave.wetLanes[wet])
-            var wetY = waveY + 0.040
+          if (part < 16 && wave.wetEdge < HALF_ROAD) {
+            var width = (HALF_ROAD - wave.wetEdge) / 2
+            var wetX = waveX + wave.wetEdge + width, wetY = waveY + 0.040
             var yaw = Math.atan2(roadAt(distance + zWave + 2) - roadAt(distance + zWave), 2)
-            mesh.box(wetX, wetY, zWave, 0.73, 0.018, 1.38, color(deck, sea, 0.74), yaw)
-            mesh.box(wetX - 0.61, wetY + 0.034, zWave + swell * 0.17, 0.066, 0.014, 1.02, FOAM, yaw)
-            mesh.box(wetX + 0.35 * swell, wetY + 0.037, zWave - swell * 0.42,
-              0.31, 0.011, 0.11, color(FOAM, WHITE, 0.44), yaw + 0.35 * swell)
+            mesh.box(wetX, wetY, zWave, width, 0.018, 1.61, color(deck, sea, 0.74), yaw)
+            mesh.box(waveX + wave.wetEdge + Math.min(0.06, width), wetY + 0.034, zWave,
+              Math.min(0.06, width), 0.014, 1.60, FOAM, yaw)
           }
         }
       }
@@ -269,6 +268,8 @@
           var item = obstacles[i], row = rows.find(function (one) { return one[0] === item.id })
           var lane = item.lane, move = item.move, x = item.x, y = item.y, z = item.z
           var pitch = item.heading, offset = item.offset, age = item.ageMs
+          if (item.lensFade <= 0) continue
+          mesh.visibility(item.lensFade)
           var vanishing = item.vanishing, signal = item.signal
           var ink = move === BLOCK ? DANGER : move === RAIL ? GOLD : FOAM
           var location = y - vanishing * 1.9
@@ -286,17 +287,19 @@
             }
           }
           if (move === BLOCK) {
-            if (item.open && !item.breakAmount) continue
+            if (vanishing >= 1 && !item.breakAmount) continue
             if (row[13] && !item.breakAmount) {
               var sweep = item.barrelRoll / 4, rollX = item.barrelX
               mesh.oval(rollX, location + 0.76, z, 0.73, 0.76, 0.66, DANGER, pitch)
               mesh.box(rollX, location + 0.72, z - 0.58, 0.54, 0.070, 0.048, GOLD, pitch, sweep * 4)
               mesh.box(rollX, location + 0.72, z + 0.51, 0.60, 0.10, 0.065, INK, pitch, sweep * 4)
             } else if (item.breakAmount > 0.015) {
-              for (var shard = 0; shard < 5; shard++) {
-                var split = (shard - 2) * item.breakAmount
-                mesh.box(x + split, location + 0.7 + Math.sin(shard * 2.2) * item.breakAmount * 0.72, z + item.breakAmount * 0.7,
-                  0.18, 0.27, 0.16, DANGER, pitch + split, split * 0.55)
+              for (var shard = 0; shard < 9; shard++) {
+                var column = shard % 3 - 1, band = Math.floor(shard / 3)
+                var split = column * (0.54 + 1.55 * item.breakAmount)
+                var lift = band * 0.68 + Math.sin(shard * 2.2) * item.breakAmount * 0.72
+                mesh.box(x + split, location + 0.33 + lift, z + item.breakAmount * 0.9,
+                  0.25, 0.31, 0.33, shard === 4 ? color(DANGER, GOLD, 0.38) : DANGER, pitch + split * item.breakAmount, split * item.breakAmount)
               }
             } else {
               mesh.box(x, location + 0.98, z, 0.83, 1.07, 0.38, DANGER, pitch)
@@ -305,14 +308,14 @@
               mesh.box(x, location + 0.99, z - 0.40, 0.13, 0.52, 0.036, INK, pitch, 0.76)
             }
           } else if (move === RAIL) {
-            if (item.open) location -= item.breakAmount ? 0.55 : 0.25
+            location -= item.fold * 0.55
             mesh.box(x, location + 0.23, z, 0.86, 0.27, 0.28, GOLD, pitch)
             mesh.box(x, location + 0.47, z, 0.86, 0.068, 0.30, LIGHT, pitch)
             for (var rail = -1; rail <= 1; rail++) {
               mesh.box(x + rail * 0.48, location + 0.25, z - 0.30, 0.067, 0.12, 0.027, INK, pitch, -0.57)
             }
           } else if (move === BOOM) {
-            var wing = item.open ? 0.95 : 0
+            var wing = item.fold * 1.18
             var swing = Math.sin(now / 255 + row[0]) * 0.08 * (1 - ease((age + 630) / 630))
             location = y + wing
             mesh.box(x, location + 1.64 + swing, z, 0.86, 0.30, 0.20, FOAM, pitch, swing * 0.23)
@@ -360,6 +363,7 @@
           mesh.box(archX + 2.61, archY + 1.41, archZ, 0.058, 1.40, 0.08, GOLD)
         }
       }
+      mesh.visibility(1)
       if (now > 55000 && !delivered) {
         var finish = Math.max(0, (view.courseLength || 907) - distance)
         var finishX = roadAt(distance + finish) - center
@@ -389,7 +393,7 @@
         var dx = cx - x, dz = cz - z
         mesh.oval(x + cos * dx + sin * dz, cy, z + cos * dz - sin * dx, sx, sy, sz, color, (yaw || 0) + angle)
       }
-      var body = hit ? color(SUITS[index], DANGER, 0.44 * (1 - knock / 440)) : color(SUITS[index], GOLD, actor.light * 0.22)
+      var body = hit ? color(SUITS[index], actor.effect === HIT ? DANGER : GOLD, 0.36 * (1 - knock / 440)) : color(SUITS[index], GOLD, actor.light * 0.22)
       if (quality.shadow) mesh.oval(x, actor.deck + 0.025, z + 0.02, 0.53 - hop * 0.18, 0.012, 0.48 - hop * 0.14, INK)
       if (actor.pose && at < actor.pose.until && actor.pips > 0 && actor.pose.code < 5) {
         var code = actor.pose.code
@@ -429,11 +433,12 @@
       var lantern = actor.pips ? color(GOLD, WHITE, actor.light * 0.50) : STONE
       box(lanternX, lanternY, lanternZ, 0.115, 0.148, 0.12, lantern, time / 700, -coast * 0.33)
       box(lanternX, lanternY + 0.17, lanternZ, 0.12, 0.035, 0.12, INK, time / 700)
-      if (actor.light > 0.22 && quality.particles) {
+      var trailFade = ended ? 1 - ease((at - endAt) / 140) : 1
+      if (actor.light > 0.22 && quality.particles && trailFade > 0) {
         for (var trail = 1; trail <= Math.min(7, quality.particles); trail++) {
-          var taper = (1 - trail / 8) * actor.light
+          var taper = (1 - trail / 8) * actor.light * trailFade
           var trailX = lanternX + Math.sin(time / 85 - trail * 0.42) * trail * 0.031
-          box(trailX, lanternY + trail * 0.027, lanternZ - trail * 0.26,
+          mesh.box(trailX, lanternY + trail * 0.027, lanternZ - trail * 0.26,
             0.071 * taper, 0.048 * taper, 0.14, color(body, lantern, taper), 0, taper)
         }
       }
@@ -472,7 +477,7 @@
       var brushing = at - actor.brush < 240
       if (glint < 570 || burst < 270 || brushing) {
         var t = glint < 570 ? glint / 570 : burst / 270
-        var effect = glint < 570 ? GOLD : brushing ? LIGHT : actor.effect === HIT ? DANGER : SAFE
+        var effect = glint < 570 ? GOLD : brushing ? LIGHT : actor.effect === HIT ? DANGER : actor.effect === 0 ? GOLD : SAFE
         for (var i = 0; i < quality.particles; i++) {
           var a = i * 2.399, r = 0.43 + t * (0.85 + i * 0.055), size = Math.max(0.018, 0.045 * (1 - t))
           mesh.box(x + Math.cos(a) * r, 0.14 + (1 - t) * (0.54 + i * 0.08), z + Math.sin(a) * r, size, size, size, effect, a)
@@ -491,6 +496,7 @@
         var lx = left + 50 + i * 19
         g.fillRect(lx, 33, 11, 15); g.fillRect(lx + 3, 29, 5, 5)
       }
+      pill(left + width - 186, 16, 153, actor.streak > 0 && !ended ? 87 : 45, 'rgba(17,24,34,.62)')
       text(actor.score, left + width - 48, 38, f + 6, '#fff8e2', 'right')
       if (!ended && !stopped && reads) text(reads, mid, 436, 24, '#fff1c1', 'center')
       if (!ended && actor.streak > 0) {
@@ -524,8 +530,8 @@
         g.stroke(); g.restore()
         text('Hold both hands up', mid, 164, 24, '#ffdf91', 'center')
       }
-      if (at - actor.impact < 420) {
-        var force = Math.max(0, 1 - (at - actor.impact) / 420)
+      if (at - actor.verdictAt < 420) {
+        var force = Math.max(0, 1 - (at - actor.verdictAt) / 420)
         var vignette = g.createRadialGradient(mid, H / 2, H / 3.5, mid, H / 2, width / 1.5)
         vignette.addColorStop(0, 'rgba(151,45,29,0)')
         vignette.addColorStop(1, 'rgba(151,45,29,' + force.toFixed(2) + ')')
@@ -574,7 +580,7 @@
       } else if (time < 0 || time < 380) {
         text(time < 0 ? Math.ceil(-time / 1000) : 'Go', mid, 214, 76, '#ffd783', 'center')
       } else if (at - actor.brush < 320) {
-        text('Close call', mid, 145, 23, '#fff1c1', 'center')
+        text('Close!', mid, 210, 23, '#fff1c1', 'center')
       }
       if (waveWord && time < 35000 && time >= 34000) {
         text('WAVE AHEAD', mid, 132, 31, '#e2f1ff', 'center')

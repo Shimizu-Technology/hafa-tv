@@ -7,17 +7,23 @@ import { loadModule, MODULES_DIR } from '../../modules.mjs'
 import { begin, isDone, play, result, show } from './run.mjs'
 import { checkCourses, course, distanceAt } from './course.mjs'
 import { race } from './replay.test.mjs'
-import { OUTCOME, RUN_MS, STAGES, TIERS } from './tuning.mjs'
+import world from './world.js'
+import { LAST_GATE_MS, MOVE, OUTCOME, RUN_MS, STAGES, TIERS } from './tuning.mjs'
 
 const folder = new URL('.', import.meta.url)
 
 test('fixed and seeded courses have reachable adjacent routes and room to recover', () => {
   for (let seed = 0; seed < 500; seed++) assert.equal(checkCourses(seed, false), true, seed)
   assert.equal(checkCourses(0, true), true)
-  assert.notDeepEqual(course(1, 'standard', 1), course(2, 'standard', 1))
+  for (let chapter = 0; chapter < STAGES.length; chapter++) {
+    const variants = new Set(Array.from({ length: 36 }, (_, seed) => JSON.stringify(course(seed, 'standard', chapter))))
+    assert.ok(variants.size >= 2, `phrase ${chapter + 1}`)
+  }
   assert.deepEqual(course(1, 'standard', 1, true), course(2, 'standard', 1, true))
   assert.equal(distanceAt(0), 0)
   assert.equal(distanceAt(RUN_MS), 907)
+  assert.ok(distanceAt(RUN_MS, 'easy') < 700)
+  assert.ok(distanceAt(RUN_MS, 'fast') > 1000)
   assert.ok(distanceAt(1_000) > 11 && distanceAt(1_000) < 12)
   assert.ok(distanceAt(RUN_MS) - distanceAt(RUN_MS - 1_000) > 18.9)
   for (const tier of TIERS) {
@@ -26,7 +32,8 @@ test('fixed and seeded courses have reachable adjacent routes and room to recove
     const gaps = rows.slice(1).map((row, i) => row.at - rows[i].at)
     assert.equal(gaps.filter(gap => gap >= 2500).length, 3)
     assert.ok(gaps.every(gap => gap <= 2200 || gap >= 2500))
-    assert.equal(rows.at(-1).at, 59100)
+    assert.ok(rows.at(-1).at <= LAST_GATE_MS)
+    if (tier !== 'easy') assert.ok(gaps.slice(-8).every(gap => gap >= 1300 && gap <= 1550))
     const flare = rows.find(row => row.archAt)
     assert.ok(rows.filter(row => row.lanes.includes(2)).every(row => Math.abs(row.at - flare.archAt) >= 1800))
     const verticals = rows.filter(row => row.lanes.every(move => move === 2 || move === 3))
@@ -39,6 +46,17 @@ test('fixed and seeded courses have reachable adjacent routes and room to recove
   }
 })
 
+
+test('the fixed Regular run gives at least six lane decisions that change the next demand', () => {
+  const rows = STAGES.flatMap((_, chapter) => course(0, 'standard', chapter, true))
+  let decisions = 0
+  for (const [index, row] of rows.slice(0, -1).entries()) {
+    if (row.high < 0 || row.wave || rows[index + 1].wave) continue
+    const lanes = row.lanes.flatMap((move, lane) => move === MOVE.block ? [] : [lane])
+    if (new Set(lanes.map(lane => rows[index + 1].lanes[lane])).size > 1) decisions++
+  }
+  assert.ok(decisions >= 6, decisions)
+})
 
 test('the idle runner loses promptly while the second body still gets a full run', () => {
   const { results: [idle, other] } = race({ people: 2, profile: 'idle' })
@@ -93,7 +111,7 @@ test('a confirmed hit makes covered demands harmless until mercy expires', () =>
 
 test('a duo on the same seed sees the same opening, regardless of the phone seats', async () => {
   const mod = await loadModule(MODULES_DIR + '/lantern', 'lantern')
-  assert.equal(mod.manifest.order, 1)
+  assert.equal(mod.manifest.order, 20)
   const room = await startTable({ folder, players: 1, options: { people: 'two', course: 'fixed' } })
   openCamera(room)
   const idle = PEOPLE.stand
@@ -119,28 +137,38 @@ test('only Gentle uses seated camera calibration', async () => {
 test('fixed pace bot results spread by skill, with the median ordinary loss in the last third', t => {
   const rows = {}
   for (const tier of TIERS) {
-    for (const profile of ['clumsy', 'ordinary', 'good']) {
-      const runs = Array.from({ length: 36 }, (_, i) => race({ profile, tier, seed: i + 1 }).results[0])
+    for (const profile of ['clumsy', 'ordinary', 'good', 'flat']) {
+      const replays = Array.from({ length: 36 }, (_, i) => race({ profile, tier, seed: i + 1 }))
+      const runs = replays.map(replay => replay.results[0])
+      const rate = (from, to) => {
+        const gates = replays.flatMap(replay => replay.round.runners[0].rows)
+          .filter(row => row.at >= from && row.at < to && row.lanes.some(Boolean) &&
+            [OUTCOME.hit, OUTCOME.shield, OUTCOME.clear].includes(row.status))
+        return gates.filter(row => row.status === OUTCOME.hit || row.status === OUTCOME.shield).length / gates.length
+      }
+      const first = rate(0, 32_000), last = rate(48_000, RUN_MS)
       const loss = runs.filter(one => !one.delivered).sort((a, b) => a.endedAt - b.endedAt)
       const early = loss.filter(one => one.endedAt < 15_000).length
       const late = loss.filter(one => one.endedAt >= 40_000).length
       const medianLoss = Math.round((loss[Math.floor(loss.length / 2)]?.endedAt ?? 0) / 1000)
       const clear = Math.round(100 * runs.reduce((sum, one) => sum + one.cleared, 0) / runs.reduce((sum, one) => sum + one.judged, 0))
       const reachesStorm = runs.filter(one => one.endedAt >= STAGES[2]).length
-      rows[tier + ':' + profile] = { clear, loss: loss.length, late, early, medianLoss, reachesStorm }
+      rows[tier + ':' + profile] = { clear, loss: loss.length, late, early, medianLoss, reachesStorm, first, last }
       t.diagnostic(JSON.stringify({ tier, profile, ...rows[tier + ':' + profile] }))
     }
   }
   assert.ok(rows['easy:clumsy'].reachesStorm >= 30)
-  assert.ok(rows['easy:clumsy'].loss <= 12)
+  assert.ok(rows['easy:clumsy'].loss <= 3)
   assert.ok(rows['standard:good'].clear > rows['standard:ordinary'].clear)
   assert.ok(rows['standard:ordinary'].clear > rows['standard:clumsy'].clear)
   assert.ok(rows['standard:ordinary'].loss >= 15 && rows['standard:ordinary'].loss <= 23)
   assert.ok(rows['standard:ordinary'].late > rows['standard:ordinary'].loss / 2)
   assert.ok(rows['standard:ordinary'].early <= 3)
   assert.ok(rows['standard:clumsy'].medianLoss < rows['standard:ordinary'].medianLoss)
-  assert.ok(rows['fast:good'].loss >= 10 && rows['fast:good'].loss <= 14)
-  assert.equal(rows['fast:good'].late, rows['fast:good'].loss)
+  assert.ok(rows['fast:good'].loss > rows['standard:good'].loss)
+  for (const tier of ['standard', 'fast']) {
+    assert.ok(rows[tier + ':flat'].last > rows[tier + ':flat'].first, tier)
+  }
 })
 
 test('a fork holds either choice through three beats and openly rejoins', () => {
@@ -216,4 +244,22 @@ test('the barrel locks to the occupied lane 1.6 seconds out, then gives the runn
   }
   assert.equal(runner.health, 3)
   assert.equal(runner.rows[0].status, OUTCOME.clear)
+})
+
+test('storm damage follows the painted edge as it reaches the right and middle lanes', () => {
+  const { waterEdge, laneOf } = world.HafaLanternWorld
+  for (const [lane, side, expectedWaves] of [[0, -80, []], [1, 0, [2]], [2, 80, [1, 2]]]) {
+    const round = begin({ people: 1, options: { pace: 'standard', course: 'fixed' } })
+    const [runner] = round.runners
+    runner.rows = course(0, 'standard', 2, true).filter(row => row.wave)
+      .map(row => ({ ...row, tier: 'standard', status: OUTCOME.coming }))
+    runner.nextStage = STAGES.length
+    for (let at = 35300; at <= 41900; at += 25) {
+      play(round, [{ here: true, seenAt: at - 110, side, crouch: 0, left: 0, right: 0, jumped: false }], { at })
+    }
+    const hits = runner.rows.filter(row => row.status === OUTCOME.hit)
+    assert.deepEqual(hits.map(hit => hit.wave), expectedWaves)
+    assert.equal(runner.health, 3 - expectedWaves.length)
+    for (const hit of hits) assert.ok(laneOf(lane) >= waterEdge(hit.contact[0], null, false))
+  }
 })

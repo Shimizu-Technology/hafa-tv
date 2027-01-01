@@ -5,6 +5,10 @@
  * The chase camera follows 21% of the lane shift and uses a shallower duck
  * dip. Each obstacle carries lensFade (0–1 visibility) as it approaches
  * the lens. Painters should dissolve it, and can omit it at zero.
+ * fold is the 0–1 gate-opening motion. breakAmount starts only when a
+ * booked hit or shield impact breaks the contacted piece. wave.wetEdge
+ * is the deck-water boundary in lateral metres, measured from the road
+ * centre. Water covers the boards to its right.
  *
  * Version 2 keeps the version 1 signatures and fields. Obstacles stay at
  * their course position (z + distance), including during hitstop. Obstacle
@@ -43,11 +47,12 @@
  *   kind is open, wall, rail, boom or barrel. State is approaching or
  *   resolved. outcome 0 pending, 1 clear, 2 hit, 3 unsure, 4 shield, 5 mercy.
  *   pickup is null or {kind,x,y,z,collected}, kind light or spark.
- *   wave {rise,reach,pushback,wetLanes,phase} uses 0–1 strength, reach and
+ *   wave {rise,reach,pushback,wetLanes,wetEdge,phase} uses 0–1 strength, reach and
  *   pushback in metres, phase (calm/rising/surge/repelled), flash and depth (0–1), and wet lane indices 0 left, 1 centre, 2 right.
  *   hud {pips,score,streak,charge,armed,lesson,result}. Results use the live
  *   result object. Grey-only drawing aids are also exposed on each view.
  *   events[] {kind,at,clock,runner,rowId,lane} reports changes once per draw;
+ *   contact reports the neutral scrape. hit/shieldHit report booked damage.
  *   runner -1 is room-wide. rowId and lane are null when inapplicable.
  *   sound(name, level) is optional and receives the corresponding synthesizer cue.
  *
@@ -59,7 +64,7 @@
   var RANGE = 121, LANE_WIDTH = 1.72, POST_INTERVAL = 3.5
   var STEP = 1000 / 30
   var OPEN = 0, BLOCK = 1, RAIL = 2, BOOM = 3
-  var CLEAR = 1, HIT = 2, UNSURE = 3, SHIELD = 4
+  var CLEAR = 1, HIT = 2, SHIELD = 4
 
   function clamp(x, l, h) { return Math.min(h, Math.max(l, x)) }
   function mix(a, b, x) { return a + (b - a) * x }
@@ -91,7 +96,7 @@
   function jumpLift(ms, hang) {
     if (ms <= 18 || ms >= JUMP_TIME + hang) return 0
     if (ms < 216) return 1.20 * (1 - Math.pow(1 - (ms - 18) / 198, 2.7))
-    if (ms < 292 + hang) return 1.20
+    if (ms < 292 + hang) return 1.20 + 0.09 * Math.sin(Math.PI * (ms - 216) / (76 + hang))
     return 1.20 * (1 - Math.pow((ms - 292 - hang) / 173, 1.8))
   }
 
@@ -128,6 +133,15 @@
     if (!isTucked && state[4] && state[6] === 1e6) state[6] = Math.max(time, state[9], state[5] + 90)
   }
 
+  // The same advancing deck edge is used for the water mesh and contact.
+  function waterEdge(time, flaredAt, gentle) {
+    var reach = 1.56 * ease((time - 36500) / 540)
+    reach += (gentle ? 0 : 1.55) * ease((time - 39000) / 560)
+    reach *= 1 - ease((time - 40450) / 900)
+    if (flaredAt !== null) reach *= 1 - ease((time - flaredAt) / 420)
+    return 2.62 - reach
+  }
+
   function collisionWidth(move) { return move === BLOCK ? 0.68 : move === BOOM ? 1.05 : 0.95 }
   function collides(move, body) {
     if (move === BLOCK) return true
@@ -139,8 +153,8 @@
   function makeActor() {
     return {
       x: 0, aim: 0, lean: 0, tuck: 0, lane: 1, jump: 0, landed: 0, lastJump: -1e6, lastCue: -1e6,
-      shield: -1e6, impact: -1e6, burst: -1e6, brush: -1e6, stepCue: -1e6, pips: 3, pose: null,
-      motion: IDLE_MOTION.slice(), contacts: {}, impactClock: -1e6, coverUntil: -1e6,
+      shield: -1e6, impact: -1e6, verdictAt: -1e6, burst: -1e6, brush: -1e6, stepCue: -1e6, pips: 3, pose: null,
+      motion: IDLE_MOTION.slice(), contacts: {}, mercyAt: {}, impactClock: -1e6, coverUntil: -1e6,
       charge: 0, armed: 0, score: 0, light: 0, visualDistance: 0, deck: 0, streak: 0, streakAt: -1e6, applied: {}, warned: {}, foot: -1, pending: null
     }
   }
@@ -292,7 +306,7 @@
           actor.warned[id] = true
           emit(approaching === RAIL ? 'warnRail' : approaching === BOOM ? 'warnBoom' : 'warnBlock')
         }
-        if (row[8] && actor.applied[id] === undefined && until <= 60) {
+        if (row[8] && actor.applied[id] === undefined && (until <= 100 || row[15] && row[15].length)) {
           actor.applied[id] = at
           var late = Math.max(0, time - row[1])
           if (late < 1100) {
@@ -300,19 +314,26 @@
               outcomeCount++
               decisionDelays.push(Math.max(0, time - row[15][0]))
             }
-            if (row[9] === 1 || row[8] === UNSURE && actor.contacts[id]) {
+            if (row[9] === 1) {
               actor.brush = at
               if (actor.contacts[id]) actor.grazeAt = at
               emit('brush')
             }
             if (row[8] === CLEAR && !(row[15] && row[15].length) && (row[9] || row[5] >= 0 || row.slice(2, 5).some(Boolean))) {
               actor.burst = at
+              actor.effect = CLEAR
               event(row[9] === 2 ? 'spark' : 'cleared', id, actor.lane)
               emit(row[9] === 2 ? 'spark' : 'clear')
             }
-            if (row[8] === SHIELD) actor.shield = at
             if (row[8] === HIT || row[8] === SHIELD) {
-              event('miss', id, row[15] && row[15][1])
+              actor.verdictAt = at
+              actor.effect = row[8]
+              if (row[8] === SHIELD) actor.shield = at
+              var affected = row[15] && row[15][1]
+              event(row[8] === SHIELD ? 'shieldHit' : 'hit', id, affected)
+              event('miss', id, affected)
+              emit('musicDip')
+              emit(row[8] === SHIELD ? 'shield' : 'hit')
               actor.coverUntil = (row[15] && row[15][0] || row[1]) + 2000
             }
           }
@@ -396,16 +417,12 @@
       if (!body || actor.ended) return
       for (var i = 0; i < rows.length; i++) {
         var row = rows[i], id = row[0], z = row[10] / 100 - distance
-        if (actor.contacts[id] || row[8] === 5 || z > CONTACT_Z || z < -0.25 || clock < actor.coverUntil) continue
         var booked = row[15] && row[15].length && row[15]
+        if (actor.contacts[id] || row[8] === 5 || !row[14] && clock < actor.coverUntil) continue
+        if (row[14] ? !booked || clock < booked[0] : z > CONTACT_Z || z < -0.25) continue
         var lane = -1
         if (booked) lane = booked[1]
-        else if (row[14]) {
-          if (!actor.surge || actor.surge[0] !== 1) {
-            var wet = clamp(Math.round(body.x / LANE_WIDTH) + 1, 0, 2)
-            if (wet >= 3 - row[14]) lane = wet
-          }
-        } else {
+        else {
           for (var j = 0; j < 3; j++) {
             var move = row[2 + j]
             if (Math.abs(body.x - laneOf(j)) < collisionWidth(move) && collides(move, body)) { lane = j; break }
@@ -417,11 +434,10 @@
         actor.impact = at
         actor.impactClock = clock
         actor.hitDistance = distance
-        actor.effect = shielded ? SHIELD : HIT
-        if (shielded) actor.shield = at
-        event(shielded ? 'shieldHit' : 'hit', id, lane)
-        emit('musicDip')
-        emit(shielded ? 'shield' : 'hit')
+        if (!row[8]) actor.effect = 0
+        actor.burst = at
+        event('contact', id, lane)
+        emit('scrape')
         return
       }
     }
@@ -431,26 +447,29 @@
       var center = roadAt(distance), base = grade(distance)
       for (var i = 0; i < rows.length; i++) {
         var row = rows[i], spot = row[10] / 100, z = spot - distance
-        if (z < -3.4 || z > RANGE) continue
+        if (z < -8 || z > RANGE) continue
         var age = now - row[1], impact = actor.contacts[row[0]]
         var since = at - (impact ? impact.at : actor.applied[row[0]])
         var offset = roadAt(spot) - center
         var pitch = Math.atan2(roadAt(spot + 3) - roadAt(spot), 3)
         var floor = grade(spot) - base
         var mercy = row[8] === 5 || row[1] > actor.impactClock && row[1] <= actor.coverUntil && !impact
+        if (mercy && actor.mercyAt[row[0]] === undefined) actor.mercyAt[row[0]] = at
         var signal = age > -330 ? 1.0 : 0.76
         for (var lane = 0; lane < 3; lane++) {
           var move = row[14] ? OPEN : row[lane + 2], x = offset + laneOf(lane)
           var y = floor + (boards && lane + 1 === boards[2] ? raised(spot, boards) : 0)
           var kind = move === BLOCK ? row[13] ? 'barrel' : 'wall' : move === RAIL ? 'rail' : move === BOOM ? 'boom' : 'open'
           var sweep = ease((age + 1600) / 1250)
-          var broken = impact && impact.lane === lane
+          var broken = impact && impact.lane === lane && (row[8] === HIT || row[8] === SHIELD)
           var open = Boolean(mercy || impact)
+          var foldAge = impact ? move === BLOCK ? at - actor.applied[row[0]] : since : at - actor.mercyAt[row[0]]
+          var fold = open && isFinite(foldAge) ? ease(foldAge / 110) : 0
           items.push({ id: row[0], lane: lane, kind: kind, move: move, x: x, y: y, z: z, offset: offset,
             heading: pitch, contactMs: row[1], outcome: row[8], pending: !!impact && !row[8], ageMs: age,
             state: row[8] ? 'resolved' : 'approaching', open: open,
-            breakAmount: broken ? 0.035 + 0.965 * ease(Math.max(0, since - 67) / 310) : 0,
-            vanishing: open ? broken ? 0 : mercy ? 1 : 0.74 : 0, signal: signal,
+            breakAmount: broken ? 0.03 + 0.97 * ease((at - actor.applied[row[0]]) / 310) : 0,
+            fold: fold, vanishing: !broken && move === BLOCK ? fold : 0, signal: signal,
             phraseBeat: row[11], roller: row[13], barrelX: row[13] ? offset + mix(laneOf(row[13] - 1), laneOf(lane), sweep) : x,
             barrelRoll: sweep * 4, pickup: lane === row[5] && (!row[8] || row[9] >= 2 && since < 220)
               ? { kind: row[6] ? 'spark' : 'light', x: x, y: y + (move === RAIL ? 1.17 : move === BOOM ? 0.34 : 0.48), z: z,
@@ -473,11 +492,12 @@
       var surge = actor.surge || []
       var rise = ease((time - 33100) / 3800) * (1 - ease((time - 41900) / 1200))
       var pushback = surge[0] === 1 ? 4 * ease((time - surge[1]) / 360) : 0
-      var lanes = surge[0] === 1 ? [] : time >= 39000 && time < 43100 ? [2,1] : time >= 36500 && time < 39000 ? [2] : []
+      var edge = waterEdge(time, surge[0] === 1 ? surge[1] : null, view.pace === 'easy')
+      var lanes = edge <= 0 ? [2,1] : edge <= LANE_WIDTH ? [2] : []
       var reach = (3.65 + 1.66 * ease((time - 38000) / 1200)) * rise
       var flash = surge[0] === 1 ? ease(1 - (time - surge[1]) / 950) : 0
       return { rise: rise * (1 - pushback * 0.16), reach: reach,
-        pushback: pushback, wetLanes: lanes, flash: flash, depth: rise,
+        pushback: pushback, wetLanes: lanes, wetEdge: edge, flash: flash, depth: rise,
         phase: surge[0] === 1 ? 'repelled' : lanes.length ? 'surge' : rise ? 'rising' : 'calm' }
     }
 
@@ -530,7 +550,8 @@
         runnerIndex = -1
         var tight = at - actor.impact, stopped = tight >= 0 && tight < 67
         var recover = tight < 67 ? 0 : ease((tight - 67) / 143)
-        var slowed = actor.hitDistance === undefined ? pathDistance : mix(actor.hitDistance, pathDistance, recover)
+        var paceBack = recover * (0.34 + 0.66 * ease((tight - 260) / 205))
+        var slowed = actor.hitDistance === undefined ? pathDistance : mix(actor.hitDistance, pathDistance, paceBack)
         var distance = title ? metres : ended ? metres + (delivered ? 2.8 * ease((at - endAt) / 580) : 0) : slowed
         var flareAge = at - (actor.flareAt || -1e6)
         if (active && flareAge < 210) {
@@ -575,7 +596,8 @@
         var dim = tight < 420 ? ease(1 - tight / 420) * 0.43 : 0
         var obstacles = data ? placeObstacles(data[9], distance, visualClock, boards, actor) : []
         for (var obstacle = 0; obstacle < obstacles.length; obstacle++) {
-          obstacles[obstacle].lensFade = ease((obstacles[obstacle].z - camera.z - 0.4) / 2.25)
+          var depth = obstacles[obstacle].z - camera.z
+          obstacles[obstacle].lensFade = ease((depth - 1.95) / 2.8)
         }
         animTime = stopped ? visualClock : animTime
         var pose = poseOf(actor, animTime, title)
@@ -623,6 +645,7 @@
   }
 
   root.HafaLanternWorld = { create: create, roadAt: roadAt, grade: grade, raised: raised, laneOf: laneOf,
+    waterEdge: waterEdge,
     motion: { initial: function () { return IDLE_MOTION.slice() }, at: movement, update: updateMotion,
       contactZ: CONTACT_Z, collides: collides, width: collisionWidth } }
 }(typeof window !== 'undefined' ? window : this))

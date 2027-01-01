@@ -2,16 +2,16 @@
 (function (root) {
   'use strict'
   var VERTEX = [
-    'attribute vec3 point; attribute vec3 tint;',
+    'attribute vec3 point; attribute vec4 tint;',
     'uniform vec3 eye; uniform vec3 right; uniform vec3 up; uniform vec3 forward;',
-    'uniform vec2 lens; varying mediump vec3 color; varying mediump float depth;',
+    'uniform vec2 lens; varying mediump vec4 color; varying mediump float depth;',
     'void main(){ vec3 p=point-eye; float z=dot(p,forward); depth=z; color=tint;',
     'gl_Position=vec4(dot(p,right)*lens.x,dot(p,up)*lens.y,z*1.006-0.46,z); }'
   ].join('\n')
   var FRAGMENT = [
     'precision mediump float; uniform vec3 sky; uniform vec2 mist; uniform vec2 lantern;',
-    'varying mediump vec3 color; varying mediump float depth;',
-    'void main(){ float haze=smoothstep(mist.x,mist.y,depth); vec3 lit=color*(1.0-lantern.y)+vec3(0.13,0.07,0.015)*lantern.x; gl_FragColor=vec4(mix(lit,sky,haze),1.0); }'
+    'varying mediump vec4 color; varying mediump float depth;',
+    'void main(){ if(color.a<1.0 && color.a<=fract(dot(mod(floor(gl_FragCoord.xy),4.0),vec2(0.3125,0.25)))) discard; float haze=smoothstep(mist.x,mist.y,depth); vec3 lit=color.rgb*(1.0-lantern.y)+vec3(0.13,0.07,0.015)*lantern.x; gl_FragColor=vec4(mix(lit,sky,haze),1.0); }'
   ].join('\n')
   var CORNERS = [[-1,-1,-1],[1,-1,-1],[1,1,-1],[-1,1,-1],[-1,-1,1],[1,-1,1],[1,1,1],[-1,1,1]]
   var FACES = [[0,3,2,1],[4,5,6,7],[4,7,3,0],[1,2,6,5],[3,7,6,2],[4,0,1,5]]
@@ -88,22 +88,22 @@
     var sky = gl.getUniformLocation(pipeline, 'sky')
     var mist = gl.getUniformLocation(pipeline, 'mist')
     var lantern = gl.getUniformLocation(pipeline, 'lantern')
-    var data = new Float32Array(6 * 32000)
+    var data = new Float32Array(7 * 32000)
     var ball = ballMesh(quality.rings, quality.wedges)
-    var count = 0, draws = 0, triangles = 0
+    var visibility = 1, count = 0, draws = 0, triangles = 0
     gl.useProgram(pipeline)
     gl.enable(gl.DEPTH_TEST)
     gl.enable(gl.SCISSOR_TEST)
     gl.bindBuffer(gl.ARRAY_BUFFER, buffer)
     gl.enableVertexAttribArray(point)
     gl.enableVertexAttribArray(tint)
-    gl.vertexAttribPointer(point, 3, gl.FLOAT, false, 24, 0)
-    gl.vertexAttribPointer(tint, 3, gl.FLOAT, false, 24, 12)
+    gl.vertexAttribPointer(point, 3, gl.FLOAT, false, 28, 0)
+    gl.vertexAttribPointer(tint, 4, gl.FLOAT, false, 28, 12)
 
     function add(x, y, z, color, shade) {
-      if (count + 6 > data.length) return
+      if (count + 7 > data.length) return
       data[count++] = x; data[count++] = y; data[count++] = z
-      data[count++] = color[0] * shade; data[count++] = color[1] * shade; data[count++] = color[2] * shade
+      data[count++] = color[0] * shade; data[count++] = color[1] * shade; data[count++] = color[2] * shade; data[count++] = visibility
     }
 
     function box(x, y, z, sx, sy, sz, color, yaw, roll, pitch) {
@@ -151,7 +151,7 @@
     }
 
     return {
-      start: start, box: box, oval: oval,
+      start: start, box: box, oval: oval, visibility: function (value) { visibility = value },
       triangle: function (a, b, c, color) {
         add(a[0], a[1], a[2], color, 1)
         add(b[0], b[1], b[2], color, 1)
@@ -159,8 +159,8 @@
       },
       draw: function () {
         gl.bufferData(gl.ARRAY_BUFFER, data.subarray(0, count), gl.STREAM_DRAW)
-        gl.drawArrays(gl.TRIANGLES, 0, count / 6)
-        draws += 1; triangles += count / 18
+        gl.drawArrays(gl.TRIANGLES, 0, count / 7)
+        draws += 1; triangles += count / 21
       },
       stats: function () { return [draws, triangles] },
       reset: function () { draws = triangles = 0 },

@@ -7,7 +7,11 @@ export const THUMB_FLARE_MS = 510
 export const INTENT_REPEAT_MS = 120
 export const THUMB_THRESHOLD = 42
 export const STAGES = [0, 16_000, 34_000, 52_000]
-export const SPEED = [11, 13, 16, 18, 19]
+export const SPEED = {
+  easy: [9, 10, 11.5, 12.5, 13],
+  standard: [11, 13, 16, 18, 19],
+  fast: [12, 15, 18, 21, 22],
+}
 
 export const TIERS = ['easy', 'standard', 'fast']
 export const PACE = {
@@ -43,7 +47,7 @@ export const BRUSH_MS = 120
 export const ARCH_EARLY_MS = 180
 export const ARCH_LATE_MS = 260
 export const SPARKS_PER_FLARE = 2
-export const POINTS = { clear: 100, lights: 30, spark: 1300, brush: 60 }
+export const POINTS = { clear: 100, lights: 30, spark: 1050, brush: 60 }
 export const LANE = { left: 0, middle: 1, right: 2 }
 export const MOVE = { open: 0, block: 1, jump: 2, duck: 3 }
 export const OUTCOME = { coming: 0, clear: 1, hit: 2, unsure: 3, shield: 4, mercy: 5 }
