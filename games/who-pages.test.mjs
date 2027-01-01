@@ -440,6 +440,20 @@ test('the remote’s quick presses, a guest’s phone, and a start that gets los
   await until(() => state().players.length === 1, 'the guest’s phone')
   assert.deepEqual([state().players[0].person, state().noPhone.length, state().remotes.length], ['g0', 0, 0])
 
+  // Nobody's, and then somebody's before that was answered: one goes after the other, and the last one counts.
+  await phone.run(`window.real = window.fetch; window.held = []; window.fetch = (...all) => String(all[1]?.body).includes('"be"')
+    ? new Promise((done, no) => window.held.push(() => window.real(...all).then(done, no))) : window.real(...all)`)
+  for (const text of ['Nobody’s', 'Lani']) {
+    await phone.until(tap('’s phone.'))
+    await phone.until(`document.querySelector('.whose-card')`)
+    await phone.until(`(() => { const row = [...document.querySelectorAll('.whose-card button')].find(node => node.textContent.includes('${text}')); row?.click(); return Boolean(row) })()`)
+    await phone.until(`!document.querySelector('.whose-card')`)
+  }
+  await pause(300)
+  assert.equal(await phone.run('window.held.length'), 1, 'the second waits for the first')
+  await phone.run(`window.fetch = window.real; window.held.splice(0).forEach(go => go())`)
+  await until(() => state().players[0]?.person === 'h1', 'Lani’s phone')
+
   // Back, Start, Back, all while the TV's first word is still on its way: Back is what counts.
   await house.walk('before:start')
   await tv.run(`window.real = window.fetch; window.held = []; window.fetch = (...all) => new Promise((done, no) => window.held.push(() => window.real(...all).then(done, no)))`)
