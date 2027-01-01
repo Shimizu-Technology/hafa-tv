@@ -37,4 +37,4 @@ The built-in plan starts with two 720p walks, one live and one long. The 1080p w
 
 ## Local coverage
 
-The muted signed Chrome test exercised a live 720p walk, grouped long-duration High Profile AVC at 30 fps, long-duration AVC at 1080p, VP9, four matching H.264 tiles, and two matching VP8 tiles. It also verified no-picture recovery to the next peer, Back, missing Chrome, and scheduled reference clicks while muted. On the loaded Mac the walk reported a slow baseline. The smallest smooth delay remains a physical TV measurement.
+The muted signed Chrome test exercised a live 720p walk, grouped long-duration High Profile AVC at 30 fps with jumps off, long-duration AVC at 1080p, VP9, four matching H.264 tiles, and two matching VP8 tiles. It also verified no-picture recovery to the next peer, Back, missing Chrome, and all 20 scheduled reference clicks while muted. The final local walk advanced from 1000 ms through 200 ms and reported a slow step at 130 ms. That shows the walk and stop report working. The smallest smooth delay on the TV remains to be measured.
