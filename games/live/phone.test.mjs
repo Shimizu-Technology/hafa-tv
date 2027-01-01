@@ -949,7 +949,7 @@ test('the real phone page: everybody sets their own thumb on the first screen of
 
   // When the game is over there's nothing left to set.
   await tap('.more-btn')
-  await tap('.menu-item')
+  await tap('.menu-item:nth-of-type(3)')
   await page.until(`document.querySelector('.thumb-card')`)
   assert.ok(server.hub.dispatch({ type: 'remote-key', key: 'end-game' }).ok)
   await page.until(`!document.querySelector('.thumb-card')`)
