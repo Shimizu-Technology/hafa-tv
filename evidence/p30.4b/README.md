@@ -11,17 +11,19 @@
 
 ## How long a picture takes
 
-Both browsers were on one Mac that was busy with a lot of other work (load 100 to 250), for 40 s of a run each. Measured by the clock of that one Mac: from the server making a frame until the picture with that moment is the video's current one. What a screen adds after that isn't in it.
+Both browsers were on one Mac, 30 or 40 s of a run each, once while it was fairly calm (load 25) and once while it was busy with a lot of other work (load 100 to 250). Measured by the clock of that one Mac: from the server making a frame until the picture with that moment is the video's current one. What a screen adds after that isn't in it.
 
-| | 1080p | 720p |
-|---|---|---|
-| Server to TV, half / 95 of 100 / longest | 281 / 582 / 922 ms | 264 / 394 / 568 ms |
-| Of that, from the finished picture on, half / 95 of 100 | 246 / 546 ms | 227 / 344 ms |
-| Encoding one picture, half / 95 of 100 | 23 / 200 ms | 15 / 104 ms |
-| New pictures a second on the TV | 42 | 55 |
-| Longest time without a new picture | 617 ms | 284 ms |
+| | 720p, calm | 1080p, calm | 720p, busy | 1080p, busy |
+|---|---|---|---|---|
+| Server to TV, half of them | 228 ms | 240 ms | 264 ms | 281 ms |
+| 95 of 100 | 278 ms | 441 ms | 394 ms | 582 ms |
+| Longest | 335 ms | 608 ms | 568 ms | 922 ms |
+| From the finished picture on, half of them | 191 ms | 203 ms | 227 ms | 246 ms |
+| Encoding one picture, half / 95 of 100 | 14 / 24 ms | 21 / 89 ms | 15 / 104 ms | 23 / 200 ms |
+| New pictures a second that the TV's page noticed | 57 | 41 | 55 | 42 |
+| Longest time without a new one | 116 ms | 350 ms | 284 ms | 617 ms |
 
-The encoder is the slow part here: it runs on the processor, which others were using. On the TV itself, with the Mac that will really draw, the stream alone was measured before at 212 to 250 ms (720p) and 290 ms (1080p), without a stop.
+The encoder is the slow part here: it runs on the processor, which others were using. In each of these runs the video ran dry once or twice in the first seconds after "go", and was then 200 to 300 ms behind for some seconds instead of 150. On the TV itself, with the Mac that will really draw, the stream alone was measured before at 212 to 250 ms (720p) and 290 ms (1080p), without a stop.
 
 ## Is it fair?
 
