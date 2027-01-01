@@ -177,6 +177,7 @@ It's kept 150 ms behind (`BEHIND_MS` in `stage/show-tv.js`, measured on the TV),
 - `tv:shown`, `tv:none` (no even video at the count-in, so that run begins on the canvas), and when it was lost in a run, `tv:still` or `tv:gone` (its line ended) with the usual and the longest `delay` in ms. `tv:shown` after that: it's back
 - `tv:lost:rule=…` comes before `tv:still` and `tv:gone`. The rule is `picture` (no new one for a second), `moment` (new ones, always with the same moment of the game) or `line` (it ended). Then ms without a new `picture` and a new `moment`, the `reserve` the player still had, ms since any `packet` and a `whole` piece came, for how long one had been `missing`, whether the player was `paused` to fill up, and `asked` and `givenUp` since the line began. With `packet` near 0 the line was there and the player is to blame. With `packet` as big as `picture` nothing came
 - `end:ms=…` when its Chrome is gone
+- `gamesTvSound:lantern:…` after each run, also without a video, from the TV's page: whether the sound was `on`, how many of its `files` were opened and in how many ms (`open`), the samples a second (`rate`). Then how many ms the browser says its sound needs to the speaker, in three ways: `base`, `output` and `stamp`, or `none`. `coarse` is how unevenly the clock of its sound goes, `early` the setting, `begins` how often the music had to begin (1 is a run without a jump), and `off` and `off95` how many ms it was off the picture, half and 95 of 100 times
 - `left-over=…`: how many profiles of a server that was killed were cleaned away at the start
 - `chrome-unavailable`, `chrome-gone`, `painter-error`, `behind` (the page didn't read, and starts again from a whole scene) and `profile-cleanup` when something went wrong
 
@@ -186,7 +187,7 @@ Shows a game with a painter on the real TV with nobody in front of it, also one 
 
     [{"show":"lantern","seconds":60,"people":1,"pace":"standard"}]
 
-It's the only part in its plan. `seconds` (10 to 60) is how long they play well. After that they run into things on purpose, so that a short demo has its fall and its result too. Also possible: `"people": 2`, `"pace": "easy"` or `"fast"`, `"height": 720`, `"kill": 18` (the Mac's Chrome is killed in that second of the run) and `"sound": true`. Without that one there's no sound. It doesn't need `HAFA_GAMES_STAGE`.
+It's the only part in its plan. `seconds` (10 to 60) is how long they play well. After that they run into things on purpose, so that a short demo has its fall and its result too. Also possible: `"people": 2`, `"pace": "easy"` or `"fast"`, `"height": 720`, `"kill": 18` (the Mac's Chrome is killed in that second of the run) and `"sound": true`. Without that one there's no sound. With it, `"early": 120` plays everything 120 ms (0 to 300) before its picture, to find by ear how late the TV's speaker is. What fits goes into `EARLY_MS` in `live/sound.js`. It doesn't need `HAFA_GAMES_STAGE`.
 
 `demo.mjs` gives it a room of its own, which no phone and no page can find. Somebody made up plays it: their numbers come in where a camera's do, and everything after that is the real thing. Nothing is kept.
 

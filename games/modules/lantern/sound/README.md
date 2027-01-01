@@ -5,12 +5,15 @@
 | `score.mjs` | The music, as notes: who plays what, when, and how loud |
 | `play.mjs` | The band: plays those notes on recordings of real instruments |
 | `effects.mjs` | The effects, each as the recordings it is made of |
+| `../music.js` | Which piece it is, and how it lies under the course |
+| `piece.mjs` | Puts in another piece |
 | `make.mjs` | Makes the `.m4a` files here, and the table of effects in `../audio.js` |
 | `dsp.mjs` | Filters, room, loudness |
 | `check.mjs` | How loud each place is, in which layers |
 | `mix.mjs` | What a whole run sounds like, as a file. It never plays anything |
 | `samples.json`, `SOURCES.md` | Every recording: its address, checksum and licence. All are CC0 |
 | `../audio.js` | Plays it all on the TV |
+| `room.mjs` | A made-up browser for the tests, where the sound is a list |
 
 To make it again: `make.mjs fetch <folder>`, then `make.mjs all <folder>`. The packs of OpenGameArt and FreePats are unpacked by hand, and `fetch` says what goes where. It needs ffmpeg. The files here were encoded with Apple's AAC (`aac_at`); elsewhere ffmpeg's own is used.
 
@@ -48,8 +51,38 @@ The run is four recordings that play together: `core` always, `lead` has the tun
 
 ## The music leads
 
-What comes all the time (feet, moves, warnings, touches, the weather) is texture: together it stays at least 2.5 dB under the music, and 1.5 in the breaths. A hit, a shield, a flare, a streak and a spark stand at least 3 dB over it. No place is more than 1 LU from the pier. `sound.test.mjs` measures all of that in a whole run, and `balance()` in `mix.mjs` gives the numbers.
+What comes all the time (feet, moves, warnings, touches, the weather) is texture: together it stays at least 2.5 dB under the music, and 1.5 in the breaths. A hit, a shield, a flare, a streak and a spark stand at least 3 dB over it. No place is more than 1 LU from the pier. `music.test.mjs` measures all of that in a whole run, and `balance()` in `mix.mjs` gives the numbers.
 
 ## How it plays
 
-`audio.js` follows the clock of the course, four times a second, and corrects what is off by running half a percent faster or slower. A file that comes late joins in where the others are. When the pictures of the run stop for 180 ms the music stops too, and it goes on where the course is. If the last thing before that was somebody's last lantern, it was the end, and the "nearly" comes. With the sound off it still keeps count of lanterns and streak. Each file begins with a click that nobody hears, so that the silence a codec adds doesn't matter. The files are decoded at 24 kHz and 32 kHz, which keeps them under 40 MB.
+The TV's own page plays it all, also when its picture is the Mac's video. The page follows the run anyway, because its canvas has to be able to take over at any moment, and it knows which moment is on the glass. So there's no second stream to keep in step, the sound goes on when the video is lost, and the switch for the sound is where it always was.
+
+**It goes by what's on the glass.** The video is 140 to 320 ms behind the game. `live/tv.js` gives a frame or a cue to the game when its picture is there, and `audio.js` only ever hears of that moment, four times a second.
+
+| The picture | The music |
+| --- | --- |
+| is up to 90 ms off | runs half a percent faster or slower |
+| is up to 250 ms off | 2 %, which is a third of a semitone |
+| is held up, and catches up | plays through it |
+| jumps ahead, because the canvas takes over | goes along in a crossfade of 40 ms. The small effects of the moments that nobody saw are left out |
+| goes back a little, because the video is there again | lets it catch up, by 2 % |
+| stands for more than 1.2 s | fades out, and comes back with it |
+| is paused | stops, and goes on where the course is |
+
+Switched off, it still keeps count of lanterns, streak and medals. Switched on, it's right again within a quarter of a second.
+
+**A speaker that is late.** How long the TV needs from this page to its speaker can't be measured from here. `EARLY_MS` in `games/live/sound.js` is the one setting for it, 0 until somebody has listened. With a video everything comes that much earlier, effects too. On the canvas only the music and the endings can. To try a number by ear: `"sound": true, "early": 120` in the plan of a demo. What the browser itself says is in the log, `gamesTvSound` in `games/README.md`.
+
+**The endings** have the times of `look/finish.js` and `look/signs.js`. With the light in the tower, `finish`. For everybody else the kind one: after the last lantern, and also for "So close!", "The camera lost you" and whoever left. As many bells as the card has medals.
+
+Each file begins with a click that nobody hears, so that the silence a codec adds doesn't matter.
+
+## Another piece
+
+Everything about the piece is in `../music.js`: its recordings, bars and places, the loop of the title, the notes that fit it, and both endings. `audio.js` plays whatever is there. To change it:
+
+    node games/modules/lantern/sound/piece.mjs <folder with another music.js and its recordings>
+
+That changes `music.js`, its recordings here and their names in `game.json`, and nothing else. `music.test.mjs` checks any piece. `score.test.mjs` is only for our own tune and goes with `score.mjs`, `play.mjs` and `make.mjs`'s part for the music.
+
+Film D is cut and waits in [`evidence/p30.5/music-D`](../../../../evidence/p30.5/music-D/README.md), which no server loads and nothing installs. For B or C the same has to be made from its recording.
