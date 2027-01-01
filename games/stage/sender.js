@@ -5,9 +5,8 @@
   const g = canvas.getContext('2d', { alpha: false, willReadFrequently: true })
   const lanternHost = document.querySelector('#lantern')
   const key = location.pathname
-  const FRAME = 1000 / 60
-  const PACE = 3300
   const WARM = 400
+  const WALK_MS = 1500
   const FLASH_PERIOD = 400
   const FLASHES = 20
   let lantern, audio, cueSent
@@ -69,27 +68,33 @@
     tone.stop(audio.currentTime + 0.03)
   }
 
-  async function trial(settings, index, probe) {
-    const { mode, width, height, rate } = settings
+  async function trial(settings, index, probe, phaseEnd, lastPart) {
+    const { mode, width, height, rate, fps, duration, tiles } = settings
     const mse = mode === 'mse'
+    const walking = settings.walk === 'on'
+    const frameMs = 1000 / fps
+    const codecName = settings.codec === 'vp8' || settings.codec === 'vp9' ? settings.codec : 'h264'
     const pc = new RTCPeerConnection({ iceServers: [] })
     const control = pc.createDataChannel('stage', { ordered: false, maxRetransmits: 0 })
     const data = mse ? pc.createDataChannel('video', { ordered: false, maxRetransmits: 2 }) : null
     const stamps = new Map()
     const p = {
-      phase: index, scene: lantern ? 'lantern' : 'pattern', mode, height, rate, stride: mse ? 0 : 4,
-      sent: 0, shown: 0, freezes: 0, dropped: 0, width: 0, decodedHeight: 0, minWidth: 0, minHeight: 0,
+      phase: index, scene: lantern ? 'lantern' : 'pattern', mode, height, rate, stride: mse ? 0 : tiles > 1 ? 1 : 4,
+      sent: 0, shown: 0, freezes: 0, dropped: tiles > 1 ? null : 0, width: 0, decodedHeight: 0, minWidth: 0, minHeight: 0,
       jumps: 0, seekLimit: null, rateChanges: null, startup: null, steady: null, reorder: null, dpb: null, spsRewritten: null,
       encoder: 'unknown', decoder: 'unknown',
       e2e: [], ack: [], gaps: [], arrival: [], kbps: [], encode: [], line: [], buffer: [], decode: [], frameDecode: [],
-      read: [], appendFrames10: [], head: [], jumpGap: [],
+      read: [], appendFrames10: [], head: [], jumpGap: [], steps: [],
     }
     const streak = []
-    let nextPaint = 0, tick, sampleTimer, deadline, closeTrack, videoEncoder
+    let nextPaint = 0, tick, sampleTimer, deadline, videoEncoder
+    const captures = []
     let id = 0, mediaId = 0, lastEncoded = 0, recovery = true, lastKey = 0, init, profile, byteCount = 0
     let opened, firstFrame, lastFrame, lastPresentedAt, lastSeen, offset, clockBest = Infinity
-    let outbound, dropBase, finished = false, finishAt, flashAt, lastFlash = -1
-    let taggedStamp, firstDraw, lastDraw
+    const outbound = new Map()
+    let dropBase, finished = false, finishAt, flashAt, lastFlash = -1
+    let firstDraw, lastDraw
+    let step, walkIndex = 0
     let resolve
     const result = new Promise(done => { resolve = done })
     let completion
@@ -101,9 +106,12 @@
       clearTimeout(deadline)
       clearInterval(sampleTimer)
       completion = (async () => {
-        if (!immediate && p.sent) await new Promise(done => setTimeout(done, 300))
+        if (!immediate && walking && step && p.steps.length === walkIndex) {
+          saveStep(performance.now(), status === 'stall' ? 'freeze' : 'budget')
+        }
+        if (!immediate && p.sent) await new Promise(done => setTimeout(done, 280))
         if (videoEncoder && videoEncoder.state !== 'closed') videoEncoder.close()
-        if (closeTrack) closeTrack.stop()
+        for (const capture of captures) capture.track.stop()
         pc.close()
         if (!immediate) {
           if (!p.sent && firstDraw !== undefined) {
@@ -111,11 +119,11 @@
             p.firstSent = firstDraw
             p.lastSent = lastDraw
           }
-          const timings = p.sent ? wire.phaseTiming(p) : { fps10: 0, freezes: 0, gaps: null }
+          const timings = p.sent ? wire.phaseTiming(p, fps) : { fps10: 0, freezes: 0, gaps: null }
           if (timings.worst && (!worstGap || worstGap[0] < timings.worst[0])) worstGap = timings.worst
           const { sent, shown, dropped, width, decodedHeight, minWidth, minHeight, jumps, seekLimit, rateChanges, startup, steady, reorder, dpb, spsRewritten,
             encoder, decoder, phase, scene, mode, height, rate, stride } = p
-          await wire.json(key + '/phase', {
+          const response = await wire.json(key + '/phase', {
             status, sent, shown, dropped, width, decodedHeight, minWidth, minHeight, jumps, seekLimit, rateChanges, startup, steady, reorder, dpb, spsRewritten,
             encoder, decoder, phase, scene, mode, height, rate, stride,
             fps10: timings.fps10, freezes: timings.freezes, clockRtt: Number.isFinite(clockBest) ? ms(clockBest) : null,
@@ -123,11 +131,13 @@
             e2e: bounds(p.e2e), ack: bounds(p.ack), arrival: bounds(p.arrival), kbps: bounds(p.kbps),
             encode: bounds(p.encode), line: bounds(p.line), buffer: bounds(p.buffer), decode: bounds(p.decode),
             frameDecode: bounds(p.frameDecode), read: bounds(p.read), head: bounds(p.head),
-            decoderFrames10: bounds((p.frameDecode.length ? p.frameDecode : p.decode).map(duration => duration * 0.6)),
-            appendFrames10: bounds(p.appendFrames10), jumpGap: bounds(p.jumpGap),
+            decoderFrames10: bounds((p.frameDecode.length ? p.frameDecode : p.decode).map(duration => duration * fps / 100)),
+            appendFrames10: bounds(p.appendFrames10), jumpGap: bounds(p.jumpGap), steps: p.steps,
           })
+          resolve(response)
+        } else {
+          resolve({})
         }
-        resolve(true)
       })().catch(() => resolve(false))
       return completion
     }
@@ -139,7 +149,25 @@
       streak.push(shown)
       while (streak.length > 1 && shown - streak[1] >= 1000) streak.shift()
       const elapsed = shown - streak[0]
-      if (elapsed >= 1000 && (streak.length - 1) * 1000 >= 58 * elapsed) p.steady = ms(shown - opened)
+      if (elapsed >= 1000 && (streak.length - 1) * 1000 >= Math.ceil(fps * 0.96) * elapsed) p.steady = ms(shown - opened)
+    }
+
+    function newStep(at) {
+      step = { at, shown: 0, last: at, freezes: 0, end: [], head: [] }
+      if (walkIndex) wire.send(control, ['target', walkIndex])
+    }
+
+    function saveStep(at, outcome) {
+      const target = wire.walkTargets[walkIndex]
+      const span = Math.max(1, at - step.at)
+      const rate = Math.round(step.shown * 10000 / span)
+      const head = bounds(step.head)?.[0] ?? null
+      const freezes = step.freezes + Number(at - step.last > 100)
+      const tolerance = Math.max(35, 2 * frameMs, target * 0.08)
+      const status = outcome || (freezes ? 'freeze' : rate < fps * 9.6 ? 'slow' :
+        head === null || head > target + tolerance ? 'lag' : 'smooth')
+      p.steps.push([target, rate, bounds(step.end), freezes, head, status])
+      return status
     }
 
     function receive(event) {
@@ -170,14 +198,13 @@
       }
       if (row[0] === 'playback' && mse) {
         if (Number.isInteger(row[1]) && row[1] >= 0) p.jumps = Math.max(p.jumps, row[1])
-        if (Number.isInteger(row[2]) && row[2] >= 80 && row[2] <= 250) p.seekLimit = Math.max(p.seekLimit || 0, row[2])
+        if (Number.isInteger(row[2]) && row[2] >= 20 && row[2] <= 1500) p.seekLimit = Math.max(p.seekLimit || 0, row[2])
         if (Number.isInteger(row[3]) && row[3] >= 0) p.rateChanges = Math.max(p.rateChanges || 0, row[3])
         return
       }
       if (row[0] !== 'frame' || !Number.isFinite(row[2]) ||
           (lastPresentedAt !== undefined && row[2] <= lastPresentedAt)) return
       const stamp = stamps.get(row[1])
-      if (stamp) taggedStamp = stamp
       const seen = offset === undefined ? now : row[2] + offset
       const gap = lastPresentedAt === undefined ? 0 : row[2] - lastPresentedAt
       const priorSeen = lastSeen
@@ -186,16 +213,24 @@
       lastFrame = now
       if (firstFrame === undefined) {
         firstFrame = now
-        finishAt = now + PACE
+        finishAt = now + settings.seconds * 1000
+        if (walking) newStep(now)
         p.startup = ms(now - opened)
         if (startup === null) startup = p.startup
       }
       if (gap > 0 && (!worstGap || gap > worstGap[0])) worstGap = [gap, priorSeen]
       steady(seen, gap)
       if (Number.isFinite(row[10])) p.jumpGap.push(row[10])
-      if (!p.sent || seen < p.firstSent || seen > p.lastSent + 300 || (taggedStamp && !taggedStamp.measured)) return
+      if (walking && step && p.steps.length === walkIndex && row[11] === walkIndex && seen >= step.at) {
+        step.shown++
+        if (seen - step.last > 100) step.freezes++
+        step.last = seen
+        if (Number.isFinite(row[9])) step.head.push(row[9])
+        if (stamp && offset !== undefined) step.end.push(seen - stamp.at)
+      }
+      if (!p.sent || seen < p.firstSent || seen > p.lastSent + frameMs) return
       // The flash period has its own physical clock reference.
-      if (flashAt !== undefined && seen >= flashAt + 300) return
+      if (flashAt !== undefined && seen >= flashAt) return
       p.shown++
       p.width = row[5]
       p.decodedHeight = row[6]
@@ -210,7 +245,7 @@
         }
       }
       if (Number.isFinite(row[4]) && row[4] >= 0) p.frameDecode.push(row[4] * 1000)
-      if (Number.isFinite(row[8])) p.appendFrames10.push(row[8] * 0.6)
+      if (Number.isFinite(row[8])) p.appendFrames10.push(row[8] * fps / 100)
       if (Number.isFinite(row[9])) p.head.push(row[9])
       if (p.lastSeen !== undefined) {
         const within = row[2] - p.lastPresentation
@@ -226,6 +261,7 @@
     async function sample() {
       const now = performance.now()
       wire.send(control, ['clock', now])
+      if (walking && walkIndex) wire.send(control, ['target', walkIndex])
       if (mse && previousSample && p.sent && flashAt === undefined) {
         p.kbps.push(8 * byteCount / (now - previousSample))
       }
@@ -233,30 +269,36 @@
       byteCount = 0
       const stats = await pc.getStats()
       if (finished) return
+      let framesEncoded = 0, encodeTime = 0, videoKbps = 0, sampled = false
       stats.forEach(row => {
         if (row.type === 'transport' && p.sent && flashAt === undefined) {
           const pair = stats.get(row.selectedCandidatePairId)
           if (pair && pair.currentRoundTripTime >= 0) p.line.push(500 * pair.currentRoundTripTime)
         }
         if (mse || row.type !== 'outbound-rtp' || (row.kind || row.mediaType) !== 'video') return
-        const before = outbound
-        outbound = row
-        if (row.framesEncoded > 0 && stats.get(row.codecId)?.mimeType.toLowerCase() === 'video/h264') codec = 'h264'
+        const before = outbound.get(row.id)
+        outbound.set(row.id, row)
+        if (row.framesEncoded > 0 && stats.get(row.codecId)?.mimeType.toLowerCase() === 'video/' + codecName) codec = codecName
         const implementation = wire.hardware(row, 'encoder')
         if (implementation !== 'unknown') p.encoder = encoder = implementation
         if (!before || !p.sent || flashAt !== undefined) return
         const frames = row.framesEncoded - before.framesEncoded
         const time = row.totalEncodeTime - before.totalEncodeTime
-        if (frames > 0 && time >= 0) p.encode.push(1000 * time / frames)
+        if (frames > 0 && time >= 0) { framesEncoded += frames; encodeTime += time }
         const elapsed = row.timestamp - before.timestamp
-        if (elapsed > 0 && row.bytesSent >= before.bytesSent) p.kbps.push(8 * (row.bytesSent - before.bytesSent) / elapsed)
+        if (elapsed > 0 && row.bytesSent >= before.bytesSent) {
+          videoKbps += 8 * (row.bytesSent - before.bytesSent) / elapsed
+          sampled = true
+        }
       })
+      if (sampled) p.kbps.push(videoKbps)
+      if (framesEncoded) p.encode.push(1000 * encodeTime / framesEncoded)
     }
 
     function encoded(chunk, meta) {
       if (finished) return
       try {
-        const sequence = Math.round(chunk.timestamp * 60 / 1000000) + 1
+        const sequence = Math.round(chunk.timestamp * fps / 1000000) + 1
         if (sequence <= lastEncoded) throw new Error('AVC output reordered')
         const stamp = stamps.get(sequence)
         if (!stamp) throw new Error('unknown AVC timestamp')
@@ -267,7 +309,7 @@
           p.spsRewritten = Math.max(p.spsRewritten || 0, Number(fixed.rewritten))
           p.dpb = fixed.buffer
           profile = Number.parseInt(fixed.codec.slice(5), 16)
-          init = mp4.init(width, height, fixed.avcc)
+          init = mp4.init(width, height, fixed.avcc, fps, duration)
         }
         const sample = new Uint8Array(chunk.byteLength)
         chunk.copyTo(sample)
@@ -275,7 +317,7 @@
         if (!init || (recovery && !picture.idr)) return
         if (stamp.measured) p.encode.push(performance.now() - stamp.queued)
         // Keep the fragment timeline consecutive when the encoder omits an input.
-        const fragment = mp4.fragment(mediaId + 1, picture.data, picture.idr)
+        const fragment = mp4.fragment(mediaId + 1, picture.data, picture.idr, fps)
         const sent = media.send(data, mediaId + 1, sequence, fragment, picture.idr ? init : null, profile)
         if (sent) {
           mediaId++
@@ -289,16 +331,21 @@
 
     function draw(at) {
       if (finished) return
-      if (at >= endAt) return void finish('timeout')
+      if (at >= phaseEnd) return void finish('timeout')
       if (at + 0.8 < nextPaint) { tick = requestAnimationFrame(paint); return }
-      nextPaint = Math.max(at, nextPaint + FRAME)
+      nextPaint = Math.max(at, nextPaint + frameMs)
       const elapsed = at - opened
       if (flashAt === undefined) {
-        if (elapsed > (startup === null ? 8000 : 3600) && lastFrame === undefined) return void finish('no-picture')
+        if (elapsed > (mse || startup === null ? 8000 : 4300) && lastFrame === undefined) return void finish('no-picture')
         if (lastFrame !== undefined && at - lastFrame > 1350) return void finish('stall')
-        if (elapsed > 2100 && p.e2e.length >= 10 && p.e2e.slice(-10).every(n => n > 500)) return void finish('slow')
-        if (finishAt !== undefined && at >= finishAt) {
-          if (probe || flashes || p.shown < 45 || endAt - at < FLASHES * FLASH_PERIOD + 1200) return void finish(p.shown ? 'ok' : 'no-picture')
+        if (walking && step && at - step.at >= WALK_MS) {
+          const status = saveStep(at)
+          if (status !== 'smooth' || walkIndex === wire.walkTargets.length - 1) return void finish(status === 'smooth' ? 'ok' : 'slow')
+          walkIndex++
+          newStep(at)
+        }
+        if (!walking && finishAt !== undefined && at >= finishAt) {
+          if (probe || !lastPart || flashes || p.shown < 15 || phaseEnd - at < FLASHES * FLASH_PERIOD + 1200) return void finish(p.shown ? 'ok' : 'no-picture')
           flashAt = at
         }
       }
@@ -326,10 +373,18 @@
         if (p.sent++ === 0) p.firstSent = stamp.at
         p.lastSent = stamp.at
       }
-      if (!mse) wire.band(g, width, sequence)
+      if (!mse) {
+        if (tiles === 1) wire.band(g, width, sequence)
+        else for (const capture of captures) {
+          const { x, y, width, height } = capture.box
+          capture.ctx.drawImage(canvas, x, y, width, height, 0, 0, width, height)
+          wire.band(capture.ctx, width, sequence)
+          capture.track.requestFrame()
+        }
+      }
       else if (videoEncoder.encodeQueueSize < 3 && data.readyState === 'open') {
-        const frame = new VideoFrame(canvas, { timestamp: Math.round((sequence - 1) * 1000000 / 60) })
-        try { videoEncoder.encode(frame, { keyFrame: recovery || sequence - lastKey >= 60 }) }
+        const frame = new VideoFrame(canvas, { timestamp: Math.round((sequence - 1) * 1000000 / fps) })
+        try { videoEncoder.encode(frame, { keyFrame: recovery || sequence - lastKey >= fps * (walking ? 0.5 : 1) }) }
         finally { frame.close() }
       }
       tick = requestAnimationFrame(paint)
@@ -347,7 +402,7 @@
       if (mse) {
         // A launchd service can't open the Mac's hardware encoder (it says it can, then fails at the first picture), and
         // the processor is as quick: 8 ms a picture at 1080p on an M4, 10 ms at p95.
-        const config = { codec: 'avc1.42002a', width, height, bitrate: rate * 1000000, framerate: 60,
+        const config = { codec: settings.codec === 'high' ? 'avc1.64002a' : 'avc1.42002a', width, height, bitrate: rate * 1000000, framerate: fps,
           latencyMode: 'realtime', hardwareAcceleration: 'prefer-software', avc: { format: 'avc' } }
         if (!root.VideoEncoder || !(await VideoEncoder.isConfigSupported(config)).supported) return void finish('h264')
         if (finished) return
@@ -355,24 +410,35 @@
         videoEncoder.configure(config)
       } else {
         pattern(0)
-        closeTrack = canvas.captureStream(60).getVideoTracks()[0]
-        closeTrack.contentHint = 'motion'
-        const transceiver = pc.addTransceiver(closeTrack, { direction: 'sendonly',
-          sendEncodings: [{ maxFramerate: 60, maxBitrate: rate * 1000000 }] })
-        const supported = RTCRtpSender.getCapabilities('video').codecs.filter(item =>
-          item.mimeType.toLowerCase() === 'video/h264' && /profile-level-id=42e0/i.test(item.sdpFmtpLine))
+        const supported = RTCRtpSender.getCapabilities('video').codecs.filter(item => {
+          if (item.mimeType.toLowerCase() !== 'video/' + codecName) return false
+          if (codecName !== 'h264') return codecName !== 'vp9' || /profile-id=0/.test(item.sdpFmtpLine || 'profile-id=0')
+          return (settings.codec === 'high' ? /profile-level-id=64/i : /profile-level-id=42[ec]0/i).test(item.sdpFmtpLine)
+        })
         if (!supported.length) return void finish('h264')
-        transceiver.setCodecPreferences(supported)
-        const params = transceiver.sender.getParameters()
-        params.degradationPreference = 'maintain-resolution'
-        await transceiver.sender.setParameters(params)
+        for (let i = 0; i < tiles; i++) {
+          const box = wire.tileBox(settings, i)
+          const tileCanvas = tiles === 1 ? canvas : document.createElement('canvas')
+          if (tiles > 1) { tileCanvas.width = box.width; tileCanvas.height = box.height }
+          const ctx = tileCanvas.getContext('2d')
+          const track = tileCanvas.captureStream(tiles === 1 ? fps : 0).getVideoTracks()[0]
+          captures.push({ box, ctx, track })
+          track.contentHint = 'motion'
+          const transceiver = pc.addTransceiver(track, { direction: 'sendonly',
+            sendEncodings: [{ maxFramerate: fps, maxBitrate: rate * 1000000 / tiles }] })
+          transceiver.setCodecPreferences(supported)
+          const params = transceiver.sender.getParameters()
+          params.degradationPreference = 'maintain-resolution'
+          await transceiver.sender.setParameters(params)
+          if (finished) return
+        }
       }
       control.onmessage = receive
       function begin() {
         if (finished || opened !== undefined || control.readyState !== 'open' || (data && data.readyState !== 'open')) return
         clearTimeout(deadline)
         opened = performance.now()
-        deadline = setTimeout(() => finish('timeout'), Math.max(0, endAt - opened))
+        deadline = setTimeout(() => finish('timeout'), Math.max(0, phaseEnd - opened))
         sampleTimer = setInterval(() => sample().catch(() => {}), 240)
         wire.send(control, ['clock', opened])
         tick = requestAnimationFrame(paint)
@@ -385,17 +451,17 @@
       })
       if (finished) return
       await wire.json(key + '/offer', { sdp: pc.localDescription.sdp, phase: index })
-      while (!finished && performance.now() < endAt) {
+      while (!finished && performance.now() < phaseEnd) {
         const answer = await wire.json(key + '/answer')
         if (finished) return
         if (answer.sdp && answer.phase === index) {
-          await pc.setRemoteDescription({ type: 'answer', sdp: mse ? answer.sdp : wire.startFast(answer.sdp, rate) })
+          await pc.setRemoteDescription({ type: 'answer', sdp: mse ? answer.sdp : wire.startFast(answer.sdp, rate / tiles) })
           return
         }
         await new Promise(done => setTimeout(done, 100))
       }
     }
-    deadline = setTimeout(() => finish('timeout'), Math.min(index ? 4800 : 6500, Math.max(0, endAt - performance.now())))
+    deadline = setTimeout(() => finish('timeout'), Math.min(index ? 4300 : 6500, Math.max(0, phaseEnd - performance.now())))
     void setup().catch(() => finish('stage'))
     return result
   }
@@ -425,7 +491,11 @@
       error = 'ok'
       for (const [index, settings] of config.parts.entries()) {
         if (performance.now() > endAt - 700) { error = 'timeout'; break }
-        if (!(await trial(settings, index, config.probe))) { error = 'stage'; break }
+        const later = config.parts.length - index - 1
+        const phaseEnd = endAt - later * 4100
+        const result = await trial(settings, index, config.probe, phaseEnd, later === 0)
+        if (!result) { error = 'stage'; break }
+        if (later && result.next) config.parts[index + 1] = result.next
       }
       if (error === 'ok' && startup === null) error = 'no-picture'
     } catch (_) { error = 'stage' }

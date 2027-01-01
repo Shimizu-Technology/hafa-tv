@@ -43,6 +43,7 @@ import { changeSettings, defaultSettings } from './settings.mjs'
 import { cameraQr, createCameraFile, createHouseCamera } from './house-camera.mjs'
 import { createRoomHub } from './stream.mjs'
 import { takeTvCheck } from './tv-check.mjs'
+import { takeStagePlan } from './stage-plan.mjs'
 import { RECONNECT_MS, createTvLink } from './tv-link.mjs'
 
 export const GUEST_DEFAULT_PORT = 8756
@@ -417,7 +418,7 @@ export async function startGames(config, {
         sockets: screenSockets,
         createRoomForAttempt: () => makeNewRoom(origin),
         takeCheck: () => takeTvCheck(config.stateDir),
-        takeStage: () => takeTvCheck(config.stateDir, 'tv-stage.once'),
+        takeStage: () => takeStagePlan(config.stateDir, report),
         stageOptions: { ...stageOptions, local: initial.address },
         ...(photoReader ? { readPhoto: photoReader.photo } : {}),
         sendDaemon: (type, attemptId) => tvLink.send(type, attemptId),
