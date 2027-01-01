@@ -218,6 +218,7 @@ test('the TV names who is being waited for, and says when there is an extra roun
   table.waitForDeadline()
   last([0])
   table.waitForDeadline()
+  table.skip()
   for (const players of [[1], [1]]) {
     panel.update(view(table))
     assert.ok(!says('Waiting for'))

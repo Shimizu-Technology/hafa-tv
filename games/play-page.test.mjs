@@ -261,6 +261,16 @@ test('another game at any moment: looking stops nothing, one question, and every
   await tap(bear, 'We’re still here')
   for (const page of phones) await page.until(`!document.querySelector('.cover')`)
   assert.equal(room().status, 'results')
+
+  // One of two goes dark in a game for two. The other one hears what it waits for, and can change the game.
+  assert.ok(server.hub.dispatch({ type: 'operator-play', game: 'draw', stage: room().stageNumber }).ok)
+  await lion.until(`!${onScreen('results')}`)
+  await bear.send('Page.navigate', { url: 'about:blank' })
+  await lion.until(`document.querySelector('.cover') && ${says('Waiting for a phone')}`, 'the wait', 30_000)
+  await fits(lion, 'waits')
+  assert.deepEqual([room().status, room().pause.why], ['playing', 'away'])
+  await tap(lion, 'Another game')
+  await lion.until(`document.querySelector('.games-card .menu-item-art')`)
 })
 
 test('a game that can’t start says what it needs, and leads a family phone to the photos for games', { timeout: 90_000 }, async t => {
