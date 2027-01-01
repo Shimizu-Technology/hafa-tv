@@ -2,6 +2,8 @@
 
 Worked out offline from the game's own rules, `world.js`, `audio.js` and sound files, in a muted Chrome. This is the second version. A listening model heard every file of the first one and found that the effects buried the tune. **Nobody has heard this version yet**: what is said here was measured.
 
+**The music is still open.** Four short films to choose from by ear: [`choices/`](choices/README.md).
+
 ## To listen to
 
 | File | What it is |
