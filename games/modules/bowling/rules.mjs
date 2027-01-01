@@ -244,16 +244,18 @@ export function finished(state, { seats, early }) {
   if (state.step !== 'over' && !(early && latest(state))) return null
   const last = latest(state)
   const people = seats.filter(({ remote }) => !remote)
-  const hasRolled = ({ id }) => state.roster.includes(id) && last.cards[state.roster.indexOf(id)].flat().length > 0
+  // The title and the places are about the same ones: whoever is in and has rolled.
+  const hasRolled = i => !last?.cards || last.cards[i]?.flat().length > 0
   const places = people.some(({ person }) => person) && last?.rolls
-    ? placesOf(Object.fromEntries(people.filter(hasRolled).map(({ id }) => [id, last.scores[state.roster.indexOf(id)]]))) : null
+    ? placesOf(Object.fromEntries(people.filter(({ id }) => state.roster.includes(id) && hasRolled(state.roster.indexOf(id))).map(({ id }) => [id, last.scores[state.roster.indexOf(id)]]))) : null
   const entries = state.roster.map((id, i) => ({
     name: seats.find(seat => seat.id === id)?.name || state.names?.[i] || `Player ${i + 1}`,
     score: last?.scores[i] ?? 0,
+    rolled: hasRolled(i),
   })).filter((_, i) => !state.out?.includes(i)).sort((a, b) => b.score - a.score)
-  const title = !last?.rolls || entries.length === 0 ? 'See you at the lane!' : entries[0].score === entries[1]?.score
-    ? 'Tie for first!' : `${entries[0].name} wins!`
-  const text = entries.map(({ name, score }) => `${name} ${score}`).join('  ·  ') || 'Nobody bowled this time'
+  const [first, second] = entries.filter(({ rolled }) => rolled)
+  const title = !last?.rolls || !first ? 'See you at the lane!' : first.score === second?.score ? 'Tie for first!' : `${first.name} wins!`
+  const text = entries.filter(({ rolled }) => rolled || !places).map(({ name, score }) => `${name} ${score}`).join('  ·  ') || 'Nobody bowled this time'
   return {
     moment: { title, text, ids: places?.filter(({ place }) => place === 1).map(({ id }) => id) ?? [] },
     standings: people.sort((a, b) => placeOf(places, a) - placeOf(places, b)).map(({ id }) => {

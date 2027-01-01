@@ -13,6 +13,8 @@
 //   groups(turns)          how many turns it takes until everybody has had one
 //   roundsFor(turns, most), isLastOf(turns, round, most)   where a game has `most` rounds
 //   nextAfter(turns, up, round, most)   who comes once `up` have played round number `round`: nobody after the last one
+//   whose(round)           who had a round that's over. [] when nobody knows
+//   isNobodys(seats, round)   nobody who's in had it, and nobody who has left
 //   firstTime(ids, sides)  all the turns of the first time around, to show before a game
 //
 // Everybody gets as many turns as everybody else, so with an odd number one of them stands alone. Side by side, the next
@@ -93,6 +95,10 @@ export function nextAfter(turns, up, round, most) {
   const next = upNow(turns)
   return isLastOf(turns, round, most) || next.join() === up.join() ? [] : next
 }
+
+// `who` is whose turn it was. Before the first of the house was in there were none, and a thumb was whoever's phone it is.
+export const whose = ({ who = [], camera, by }) => (who.length > 0 || camera ? who : [by])
+export const isNobodys = (seats, round) => whose(round).every(id => seats.find(seat => seat.id === id)?.remote)
 
 // The places of whoever had a turn: [{ id, place, score }], the best first. Equal ones share theirs.
 export function placesOf(best) {

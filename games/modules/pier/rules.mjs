@@ -18,7 +18,7 @@
 // who was seen not doing the move. When the pictures that would have shown it are missing, it goes away, and a move
 // that's told late still counts then.
 
-import { isLastOf, lateTurns, newTurns, nextAfter, placesOf, roundsFor, tookTurn, upNow, withOne, withThumb, without } from '../../turns.mjs'
+import { isLastOf, isNobodys, lateTurns, newTurns, nextAfter, placesOf, roundsFor, tookTurn, upNow, whose, withOne, withThumb, without } from '../../turns.mjs'
 
 export const RUNS = 6
 export const RUN_STEPS = 75 * 30
@@ -260,7 +260,10 @@ export function seat(before, { seats, player, change, now }) {
   if (state.turns && isPlayer(player) && player.id !== HOUSE) {
     if (change === 'joined') state = { ...state, turns: withOne(state.turns, player.id) }
     if (change === 'left' || change === 'removed') state = { ...state, turns: without(state.turns, player.id) }
-  } else if (change === 'joined' && player.person) state = { ...state, turns: lateTurns(seats, player, state.camera, 1) }
+  } else if (change === 'joined' && player.person) {
+    const turns = lateTurns(seats, player, state.camera, 1)
+    state = { ...state, turns, up: turns.order.filter(id => id === state.thumb) } // Whoever runs right now goes on.
+  }
   if (!['left', 'removed', 'away'].includes(change)) return { state }
   if (state.step === 'ready' && state.camera === player.id) return { state: { ...state, camera: null, on: false } }
   // The house's one is only called away when its page had time to come back. It says nothing more, so nobody waits.
@@ -301,14 +304,16 @@ export function lineFor(runs, moves = 'jump') {
 }
 
 const counted = n => `Best run: ${n}`
-function withPlaces(runs, seats, most) {
-  const reached = Object.fromEntries(seats.map(({ id }) => [id, bestOf(runs.filter(({ who }) => who?.includes(id)))]).filter(([, best]) => best !== null))
+function withPlaces(runs, all, most) {
+  const seats = all.filter(isPlayer)
+  const reached = Object.fromEntries(seats.map(({ id }) => [id, bestOf(runs.filter(run => whose(run).includes(id)))]).filter(([, best]) => best !== null))
   const places = placesOf(reached)
+  const top = Math.max(places[0]?.score ?? -1, bestOf(runs.filter(run => isNobodys(all, run))) ?? -1)
   return {
     moment: {
-      title: `${counted(places[0]?.score ?? most)}!`,
+      title: `${counted(top < 0 ? most : top)}!`,
       text: runs.length === 1 ? 'One run on the pier' : `${runs.length} runs on the pier`,
-      ids: places.filter(({ place }) => place === 1).map(({ id }) => id),
+      ids: places.filter(({ place, score }) => place === 1 && score === top).map(({ id }) => id),
     },
     standings: [
       ...places.map(one => ({ ...one, note: counted(one.score) })),
@@ -321,7 +326,7 @@ export function finished(state, { seats, early }) {
   if (state.step !== 'over' && !(early && state.runs.length > 0)) return null
   const { runs } = state
   const best = bestOf(runs)
-  if (state.turns && best !== null) return withPlaces(runs, seats.filter(isPlayer), best)
+  if (state.turns && best !== null) return withPlaces(runs, seats, best)
   const camera = runs.findLast(run => run.camera)?.by
   const note = ({ id }) => {
     const mine = runs.filter(run => run.by === id && !run.camera)
@@ -360,7 +365,7 @@ function common(state, seats, house) {
     off: state.off,
     lost: isLost(state, { seats, house }),
     house: house && { rev: house.rev, name: house.name, doing: house.doing, ...(house.isNew ? { isNew: true } : {}) },
-    pill: ['run', 'rest'].includes(state.step) ? `Run ${state.run} of ${state.turns ? Math.max(state.run, roundsFor(state.turns, RUNS)) : RUNS}` : '',
+    pill: ['run', 'rest'].includes(state.step) ? `Run ${state.run} of ${Math.max(state.run, state.turns ? roundsFor(state.turns, RUNS) : RUNS)}` : '',
   }
 }
 

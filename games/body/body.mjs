@@ -16,7 +16,7 @@
 import { BACK_AGAIN, FAR, FEET, HEAD, MIDDLE, OUT_MS, SLOW, STOPS, canPlay, follow, newCrowd, placeOf, steps, takeMiddles } from './people.mjs'
 import { HOUSE } from '../house-camera.mjs'
 import { STEP_MS } from '../live/world.mjs'
-import { isLastOf, lateTurns, newTurns, nextAfter, placesOf, roundsFor, tookTurn, upNow, withOne, withThumb, without } from '../turns.mjs'
+import { isLastOf, isNobodys, lateTurns, newTurns, nextAfter, placesOf, roundsFor, tookTurn, upNow, whose, withOne, withThumb, without } from '../turns.mjs'
 
 export * from './people.mjs'
 
@@ -237,8 +237,9 @@ export function bodyGame({ sit, seconds, unit, thumb = false, begin, play, show,
       if (change === 'joined') state = { ...state, turns: withOne(state.turns, player.id) }
       if (change === 'left' || change === 'removed') state = { ...state, turns: without(state.turns, player.id) }
     } else if (change === 'joined' && player.person && !continuous) { // No turns yet.
-      // The first who says that they're in, while whoever stood there plays.
-      state = { ...state, turns: lateTurns(seats, player, state.camera, state.people) }
+      // The first who says that they're in, while whoever stood there plays. That round stays theirs.
+      const turns = lateTurns(seats, player, state.camera, state.people)
+      state = { ...state, turns, up: turns.order.filter(id => id === state.thumb) }
     }
     if (!['left', 'removed', 'away'].includes(change)) return { state }
     // The house's camera is only called away when its page had time to come back. So that's as good as gone.
@@ -273,15 +274,16 @@ export function bodyGame({ sit, seconds, unit, thumb = false, begin, play, show,
 
   // What each of them reached in their best turn. In a game where two do it together that's what the two of them did.
   function withPlaces({ results }, seats, best) {
-    const mine = id => results.filter(({ who }) => who?.includes(id))
-      .map(({ who, each, score }) => (who.length > 1 && Number.isInteger(each?.[who.indexOf(id)]) ? each[who.indexOf(id)] : score))
+    const mine = id => results.filter(one => whose(one).includes(id))
+      .map(({ who = [], each, score }) => (who.length > 1 && Number.isInteger(each?.[who.indexOf(id)]) ? each[who.indexOf(id)] : score))
     const reached = Object.fromEntries(seats.filter(isPlayer).map(({ id }) => [id, mine(id)]).filter(([, all]) => all.length > 0).map(([id, all]) => [id, Math.max(...all)]))
     const places = placesOf(reached)
+    const top = Math.max(places[0]?.score ?? -1, bestOf(results.filter(one => isNobodys(seats, one))) ?? -1)
     return {
       moment: {
-        title: `Best: ${counted(places.length > 0 ? places[0].score : best)}!`,
+        title: `Best: ${counted(top < 0 ? best : top)}!`,
         text: results.length === 1 ? 'One round together' : `${results.length} rounds together`,
-        ids: places.filter(({ place }) => place === 1).map(({ id }) => id),
+        ids: places.filter(({ place, score }) => place === 1 && score === top).map(({ id }) => id),
       },
       standings: [
         ...places.map(one => ({ ...one, note: counted(one.score) })),
@@ -325,7 +327,7 @@ export function bodyGame({ sit, seconds, unit, thumb = false, begin, play, show,
       lost: isLost(state, { seats, house }),
       house: house && { rev: house.rev, name: house.name, doing: house.doing, ...(house.isNew ? { isNew: true } : {}) },
       unit,
-      pill: ['play', 'rest'].includes(state.step) ? `Round ${state.round} of ${state.turns ? Math.max(state.round, roundsFor(state.turns, ROUNDS)) : ROUNDS}` : '',
+      pill: ['play', 'rest'].includes(state.step) ? `Round ${state.round} of ${Math.max(state.round, state.turns ? roundsFor(state.turns, ROUNDS) : ROUNDS)}` : '',
       ...turnsView(state),
     }
   }
