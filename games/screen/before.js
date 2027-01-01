@@ -249,11 +249,11 @@
         shown.rows = inLines(who).concat(choices, [last.concat({ key: 'before:start', el: shown.start })])
         return shown.rows
       },
-      // With nobody in, the first thing to do is to say who plays.
+      // With nobody in, the first thing to do is to say who plays. A house that has written nobody down just starts.
       firstKey: function (view) {
         var somebody = (view.players || []).length > 0
         var first = !somebody && shown && shown.rows.length > 1 ? shown.rows[0][0].key : ''
-        return first.indexOf('who:') === 0 ? first : 'before:start'
+        return first.indexOf('who:') === 0 && first !== 'who:guest' ? first : 'before:start'
       },
       press: function (key, view) {
         var parts = key.split(':')

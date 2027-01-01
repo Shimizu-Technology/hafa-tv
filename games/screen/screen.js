@@ -3642,7 +3642,7 @@
       var nobody = Boolean(onPhotos) && isEmpty(view)
       if (shell.nobody !== nobody) {
         if (shell.nobody !== null) {
-          screenEnteredAt = nowMono() // OK was for the buttons before.
+          screenEnteredAt = resultsSince = nowMono() // OK was for the buttons before.
           focusKey = null
         }
         shell.nobody = nobody

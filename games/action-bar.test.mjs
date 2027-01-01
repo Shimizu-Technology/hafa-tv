@@ -11,7 +11,7 @@ import { moveTo } from './try/choose.mjs'
 import { startRelay } from './try/relay.mjs'
 import { TV_ADDRESS, startServer } from './try/server.mjs'
 
-const KEYS = { ArrowUp: 38, ArrowDown: 40, ArrowLeft: 37, ArrowRight: 39, Enter: 13 }
+const KEYS = { ArrowUp: 38, ArrowDown: 40, ArrowLeft: 37, ArrowRight: 39, Enter: 13, Backspace: 8 }
 
 // Whatever is wrong with the bar right now. The bar is as high as two lines, and any higher it's under the cards.
 const LOOK = `(() => {
@@ -73,10 +73,12 @@ for (const more of [[], SIX_MORE]) test(`the TV says in full what OK does, for a
   const choose = async id => {
     await moveTo(remote, `game:${id}`)
     await press('Enter')
-    await tv.until(`document.querySelector('[data-game-id="${id}"]').classList.contains('is-chosen')`)
+    await tv.until(`document.getElementById('stage').getAttribute('data-screen') === 'before'`)
+    await press('Backspace')
+    await tv.until(`document.querySelector('[data-game-id="${id}"]')?.classList.contains('is-chosen')`)
     await check(`game:${id}`, 'Press OK to play')
     await check('action:start', 'Press OK to play')
-    await check('game:charades', 'Press OK to choose')
+    await check('game:charades', 'Press OK to play')
     await check('action:photos', 'Press OK to go back to the photos')
     await moveTo(remote, 'game:charades')
   }
