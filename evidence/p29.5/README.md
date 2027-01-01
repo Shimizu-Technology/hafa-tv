@@ -14,9 +14,11 @@ Everything here is made up: the names, the drawn joints that play, the green pic
 | 09 | TV, everybody's best at the end |
 | 10 | A phone that is nobody's, at 390x844: the games, who plays, during the game, and the one question before it changes the game |
 | 11 | The same at 320x568 (before a game, somebody new, whose phone this is) and at 844x390 |
-| 12, 13 | TV, a game on the phones: whoever is in and has no phone is asked for one, here only. Start leaves them out |
+| 12, 13 | TV, a game on the phones: whoever is in and has no phone is asked for one, here only. Start says who it leaves out |
 | 14 | Phone: whose it is, before the game, and after it |
 | 15 | Family page at 390x844: nobody yet, two and a guest, somebody new, and changing somebody |
 | 16 | TV, after the phone game. Whoever sat out is in for the next one |
+| 17 | TV, eight are in and nobody has a phone. Start can't be used yet, so the ring is on a name |
+| 18 | TV, eight are in and the game has six places: who watches this one, and long names whole |
 
 This is the plain version of the screen before a game. Its final look, the results, and the two lists of games as one come next.
