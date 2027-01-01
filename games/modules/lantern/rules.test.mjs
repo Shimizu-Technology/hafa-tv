@@ -173,8 +173,10 @@ test('a lone camera player keeps either seat after hello and only they earn a me
     const one = runnerCamera(seat, pace)
     const { result: outcome } = playBodyRound(table, {
       a: seat === 0 ? one : PEOPLE.gone, b: seat === 1 ? one : PEOPLE.gone, camera,
-      onStep([kind, [clock], , , data]) {
-        if (kind === 2 && clock > 1) assert.deepEqual(data[2].map(runner => runner[20]), [seat])
+      onStep([kind, [clock], , mirror, data]) {
+        if (kind !== 2 || clock <= 1) return
+        assert.deepEqual(data[2].map(runner => runner[20]), [seat])
+        assert.equal(mirror[seat + 1].length, 26, 'the solo outline uses the same camera seat')
       },
     })
     assert.deepEqual(outcome.runners.map(one => [one.seat, one.delivered]), [[seat, true]])
