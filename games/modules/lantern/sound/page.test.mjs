@@ -4,8 +4,9 @@ import test from 'node:test'
 import { startFixtureServer } from '../../../fixture-server.mjs'
 import { MODULES_DIR } from '../../../modules.mjs'
 import { openBrowser } from '../../../test-browser.mjs'
-import { FILES } from './make.mjs'
+import { pieceOf } from './piece.mjs'
 
+const FILES = ['effects', ...pieceOf().files]
 const TILE = "document.querySelector('.avatar-tile:not([disabled])')?.click(); document.querySelector('.btn-who, .player-bar, .play-shell')", WHO = "document.querySelector('.btn-who')?.click() || document.querySelector('.player-bar, .play-shell')"
 
 test('the TV gets every file of the sound, and opens it', { timeout: 60_000 }, async t => {

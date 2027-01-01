@@ -7,8 +7,9 @@ import { RATE, add, db, filter, loudness, peak, powers, read } from './dsp.mjs'
 const here = dirname(fileURLToPath(import.meta.url))
 export const PLACES = { 'Market Pier': [0, 13.35], 'breath 1': [13.35, 16], 'Mangrove Cut': [16, 30.5], 'breath 2': [30.5, 33.5], 'Storm Wall': [34, 45.4], 'breath 3': [45.4, 48], 'the climb': [48, 52], 'Lantern Tower': [52, 60] }
 // A file as the game has it: from the first sound on, without the click.
-export function piece(name) {
-  const data = read(join(here, `${name}.m4a`))
+export const piece = name => heard(join(here, `${name}.m4a`))
+export function heard(path) {
+  const data = read(path)
   let at = 0
   for (let i = 0; i < 0.19 * RATE; i++) if (Math.abs(data[i]) > Math.abs(data[at])) at = i
   return data.slice(at + Math.round(0.15 * RATE))

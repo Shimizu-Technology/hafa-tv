@@ -11,6 +11,7 @@ import { runInNewContext } from 'node:vm'
 import { openBrowser } from '../../../test-browser.mjs'
 import { judged } from '../look/real.mjs'
 import { RATE, loudest, loudness } from './dsp.mjs'
+import { GAME, pieceOf } from './piece.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url)), FRAME = 1000 / 60
 const script = name => readFileSync(join(here, '..', name), 'utf8')
@@ -20,11 +21,11 @@ export const WHOLE = { seed: 2, profile: 'good' }, LOST = { seed: 5, profile: 'c
 // the count-in come first, below zero. `card`: how long the card stays. `people`, `pause`: [at ms, for ms].
 export function cues(run = {}, { title = 0, card = 8, pause = null } = {}) {
   const realm = { window: {} }
-  runInNewContext(script('world.js'), realm); runInNewContext(script('audio.js'), realm)
+  for (const name of ['world.js', 'music.js', 'audio.js']) runInNewContext(script(name), realm)
   const tape = judged(run), people = run.people ?? 1, all = []
   let now = 0, ticked = -1, again = true
   // As the player in audio.js does it: after an `out` the next picture says at once whether somebody still runs.
-  const note = (name, level = 1) => { if (name === 'out') { ticked = now; again = true } all.push([now / 1000, name, level]) }
+  const note = (name, level = 1) => { if (name === 'out' || name === 'over') { ticked = now; again = true } all.push([now / 1000, name, level]) }
   note.tick = () => { const was = again; ticked = now; again = false; return was }
   const pulse = realm.window.HafaLanternAudio.pulse(note), world = realm.window.HafaLanternWorld.create({ sound: note, beat: pulse.tick, resetBeat: pulse.reset })
   const panel = { stageNumber: 1, courseLength: 907, people, pace: run.pace ?? 'standard' }
@@ -61,13 +62,15 @@ export function cues(run = {}, { title = 0, card = 8, pause = null } = {}) {
   return { cues: all.map(one => one.slice(0, 3)), end: tape.end / 1000, from: first / 1000, to: tape.end / 1000 + card, result: tape.result }
 }
 
-// A page with the real audio.js and the real files. `t` closes it, as in a test.
-export async function openSound(t) {
+// A page with the real audio.js and the real files. `t` closes it, as in a test. `folder`: with the piece that's there, and not the game's own.
+export async function openSound(t, folder = GAME) {
+  const other = pieceOf(folder)
   const server = createServer((request, response) => {
-    const name = /^\/games\/lantern\/(sound\/[a-z]+\.m4a|audio\.js)$/.exec(request.url)?.[1]
-    if (request.url === '/') return response.writeHead(200, { 'content-type': 'text/html' }).end('<!doctype html><script src="/games/lantern/audio.js"></script>')
+    const name = /^\/games\/lantern\/(sound\/[a-z]+\.m4a|audio\.js|music\.js)$/.exec(request.url)?.[1]
+    if (request.url === '/') return response.writeHead(200, { 'content-type': 'text/html' }).end('<!doctype html><script src="/games/lantern/music.js"></script><script src="/games/lantern/audio.js"></script>')
     if (!name) return response.writeHead(404).end()
-    response.writeHead(200, { 'content-type': name.endsWith('.js') ? 'text/javascript' : 'audio/mp4' }).end(readFileSync(join(here, '..', name)))
+    const file = /(\w+)\.m4a$/.exec(name)?.[1], from = other.files.includes(file) ? other.path(file) : join(name === 'music.js' ? folder : GAME, name)
+    response.writeHead(200, { 'content-type': name.endsWith('.js') ? 'text/javascript' : 'audio/mp4' }).end(readFileSync(from))
   })
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
   t.after(() => new Promise(resolve => { server.closeAllConnections(); server.close(resolve) }))

@@ -1392,7 +1392,8 @@
         liveError = error
         render()
       },
-      behind: function () { if (onLiveBehind) onLiveBehind() }
+      behind: function () { if (onLiveBehind) onLiveBehind() },
+      early: function () { return root.HafaSound && root.HafaSound.early || 0 }
     }) : null
 
     function livePanel(panel) {

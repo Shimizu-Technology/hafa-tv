@@ -8,7 +8,8 @@
  *                               the round. `newest` has numbers from the latest frame to arrive, without the wait.
  *   glass()                only in a game that can come as a video (stage/show-tv.js): what moment the video on the
  *                          screen shows, [round, step], or null while there's none. With one, everything here waits for it:
- *                          a frame, a cue and the next round come when their picture is on the screen
+ *                          a frame, a cue and the next round come when their picture is on the screen. With options.early(), frames
+ *                          and cues come that many ms before it: nothing is painted then, and a TV's speaker may be that late
  *   mirror(said)           only in a game with a camera: `said.src` is the address of its newest small picture, and
  *                          without one there's none any more. It comes when it comes, also between two rounds
  *
@@ -38,6 +39,7 @@
     var base = 0 // When step 0 would have arrived, by the way frames have been arriving.
     var first = 0 // The same, for the frame that arrived soonest.
     var head = 0 // The step on the screen.
+    var told = 0 // The step the panel is at: the same, or a little ahead of a video, for the sound.
     var least = options.leastDelay || LEAST_DELAY_MS // The page that draws for the TV's video has no line in between: stage/show.js.
     var calm = options.calm || 100 // How many ms it takes to win back one ms of delay, once frames come evenly again.
     var delay = least
@@ -108,7 +110,7 @@
       if (seen && seen[0] < stage) { paintedAt = at; loop = raf(run); return }
       if (!from) {
         from = waiting[0]
-        head = from.t
+        head = told = from.t
       }
       var passed = paintedAt === null ? 0 : Math.min(at - paintedAt, 1000)
       paintedAt = at
@@ -127,16 +129,17 @@
       delay = Math.max(least, delay - passed / calm)
       if (seen) next = seen[0] === stage ? seen[1] : newest.t
       head = Math.max(head, Math.min(next, newest.t))
+      told = Math.max(told, head, seen && seen[0] === stage && options.early ? Math.min(head + options.early() / STEP_MS, newest.t) : 0)
       // The page that draws the video shows a cue at once, and its picture is up to a step behind what it was told.
-      while (cues.length && (!seen || cues[0].t <= head + 1.1)) say(cues.shift(), at)
+      while (cues.length && (!seen || cues[0].t <= told + 1.1)) say(cues.shift(), at)
 
       var due = 0
       var skip = 0
-      for (; due < waiting.length && waiting[due].t <= head; due++) if (waiting[due].s !== undefined) skip = due
+      for (; due < waiting.length && waiting[due].t <= told; due++) if (waiting[due].s !== undefined) skip = due
       for (var i = skip; i < due; i++) show(waiting[i])
       if (due) waiting.splice(0, due)
       var to = waiting[0] || from
-      panel.draw(from.f, to.f, to === from ? 0 : Math.max(0, head - from.t) / (to.t - from.t), newest.f, head)
+      panel.draw(from.f, to.f, to === from ? 0 : Math.max(0, told - from.t) / (to.t - from.t), newest.f, told)
       loop = raf(run)
     }
 

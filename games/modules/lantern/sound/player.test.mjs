@@ -2,60 +2,8 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
-import { runInNewContext } from 'node:vm'
+import { room } from './room.mjs'
 
-const code = readFileSync(new URL('../audio.js', import.meta.url), 'utf8')
-const settled = () => new Promise(resolve => setImmediate(resolve))
-
-// A browser's audio as far as audio.js needs it. `now` is in seconds and only goes on by pass().
-// `late`: files that only come when the test says so, by arrive().
-async function room({ files = true, bus = true, options, late = [] } = {}) {
-  const sources = [], timers = new Map(), asked = [], gains = [], waiting = new Map()
-  let now = 10, timer = 0, on = bus
-  const param = value => ({ value, last: value, setValueAtTime(to) { this.last = to }, linearRampToValueAtTime(to) { this.last = to }, setTargetAtTime() {}, cancelScheduledValues() {} })
-  const node = more => ({ connect(to) { this.to = to }, disconnect() { this.to = null }, ...more })
-  const audio = {
-    get currentTime() { return now },
-    createGain: () => { const one = node({ gain: param(1) }); gains.push(one); return one },
-    createStereoPanner: () => node({ pan: param(0) }),
-    createDynamicsCompressor: () => node(Object.fromEntries(['threshold', 'knee', 'ratio', 'attack', 'release'].map(name => [name, param(0)]))),
-    createBufferSource: () => {
-      const one = node({ playbackRate: param(1), start(at, from, long) { Object.assign(one, { at, from, end: at + (long ?? Infinity) }) }, stop(at = now) { one.end = Math.min(one.end, at) } })
-      sources.push(one)
-      return one
-    }
-  }
-  const out = node()
-  class Offline {
-    constructor(_, length, rate) { this.rate = rate }
-    decodeAudioData(data, done) { const sound = new Float32Array(this.rate); sound[this.rate / 10] = 0.5; done({ name: data, sampleRate: this.rate, getChannelData: () => sound }) }
-  }
-  class Request {
-    open(_, address) { this.address = address }
-    send() {
-      const name = /(\w+)\.m4a/.exec(this.address)[1], come = () => { Object.assign(this, { status: files ? 200 : 404, response: files ? name : '' }); this.onload() }
-      asked.push(this.address)
-      if (late.includes(name)) waiting.set(name, come); else come()
-    }
-  }
-  const window = { OfflineAudioContext: Offline, performance: { now: () => now * 1000 }, setInterval: (run, ms) => { timers.set(++timer, { run, ms, next: now * 1000 + ms }); return timer }, clearInterval: id => timers.delete(id),
-    HafaSound: { bus: () => on ? { audio, out } : null } }
-  runInNewContext(code, { window, XMLHttpRequest: Request, Promise, Math, Float32Array })
-  const player = window.HafaLanternAudio.player(options), pulse = window.HafaLanternAudio.pulse(player)
-  await settled(); await settled()
-  const pass = ms => { for (let k = 0; k < ms; k += 10) { now += 0.01; for (const one of sources) if (!one.over && one.end <= now) { one.over = true; one.onended?.() } for (const one of timers.values()) if (now * 1000 >= one.next) { one.next += one.ms; one.run() } } }
-  let clock = 0
-  return {
-    audio: window.HafaLanternAudio, player, pulse, sources, timers, asked, pass,
-    run(ms, { streak = 0, lanterns } = {}) { for (let k = 0; k < ms; k += 20) { pulse.tick(clock, 0, streak, false, lanterns); pass(20); clock += 20 } },
-    from(ms) { clock = ms },
-    sound(what) { on = what },
-    async arrive(name) { waiting.get(name)(); for (let i = 0; i < 20; i++) await settled() },
-    gains: () => gains.filter(one => { while (one.to) one = one.to; return one === out }).length, // Those that still lead to the speaker.
-    now: () => now,
-    playing: () => sources.filter(one => one.at <= now && one.end > now).map(one => one.buffer.name).sort()
-  }
-}
 const RUN = ['core', 'glow', 'lead', 'warm']
 
 test('the title plays as soon as it is there, and the run takes over on its first beat', async () => {
@@ -226,4 +174,56 @@ test('the ending is got ready a little at a time, and all before it is needed', 
 test('no fireworks where things are to stay calm', async () => {
   const count = async options => { const one = await room({ options }); one.pulse.reset(); one.run(1000); one.player('finish'); one.pass(1100); return one.sources.length }
   assert.ok(await count({ steady: true }) < await count({}) - 10)
+})
+
+test('a run that ends with a lantern and no light in the tower has its kind ending too, and a medal there has its note', async () => {
+  for (const [medal, notes] of [[1, 1], [0, 0]]) {
+    const one = await room(), bell = one.audio.clips().bell[0][0]
+    one.pulse.reset(); one.run(5000); one.player('@medals', medal + 1); one.player('over')
+    const over = one.now(), before = one.sources.length
+    one.pass(900)
+    const song = one.sources.find(source => source.buffer.name === 'lost')
+    assert.ok(song && Math.abs(song.at - over - 0.57) < 0.03, 'with the picture')
+    assert.equal(one.sources.slice(before).filter(source => source.buffer.name === 'effects' && Math.abs(source.from - 0.25 - bell) < 0.01).length, notes)
+    one.pass(8000)
+    assert.ok(one.playing().includes('title'))
+  }
+})
+
+test('as many bells as medals on the card, whatever the lanterns say', async () => {
+  for (const medals of [2, 3]) {
+    const one = await room(), bell = one.audio.clips().bell[0][0]
+    one.pulse.reset(); one.run(3000); one.player('@medals', medals + 1); one.player('finish'); one.pass(3000)
+    assert.equal(one.sources.filter(source => source.buffer.name === 'effects' && Math.abs(source.from - 0.25 - bell) < 0.01).length, medals)
+  }
+})
+
+test('the tower, the flowers and the medals sound when look/ shows them, also for a speaker that is late', async () => {
+  const look = name => readFileSync(new URL(`../look/${name}.js`, import.meta.url), 'utf8'), number = (text, form) => form.exec(text).slice(1).map(Number)
+  const [lands] = number(look('finish'), /LANDS = ([\d.]+)/), [first, every, sway, turn] = number(look('finish'), /start = ([\d.]+) \+ shot \* ([\d.]+) \+ ([\d.]+) \* sin\( shot \* ([\d.]+) \)/)
+  const [card, lost] = number(look('signs'), /since = age - \(result\.delivered \? ([\d.]+) : ([\d.]+)\)/), [medal, next] = number(look('signs'), /late = t - ([\d.]+) - i \* ([\d.]+)/)
+  for (const early of [0, 120]) {
+    const one = await room({ early }), clips = one.audio.clips(), times = (name, from) => one.sources.filter(source => source.at > from && source.buffer.name === 'effects' && clips[name].some(([at]) => Math.abs(source.from - 0.25 - at) < 0.002)).map(source => source.at - from + early / 1000).sort((a, b) => a - b)
+    const close = (made, wanted, what) => { assert.equal(made.length, wanted.length, what); made.forEach((at, i) => assert.ok(Math.abs(at - wanted[i]) < 0.05, `${what} ${i} at ${at.toFixed(2)}, shown at ${wanted[i].toFixed(2)}`)) }
+    one.pulse.reset(); one.run(3000); one.player('@medals', 4)
+    const end = one.now()
+    one.player('finish'); one.pass(2500)
+    close(times('tower', end), [lands], 'the tower')
+    close(times('burst', end), [0, 1, 2, 3, 4, 5].map(k => first + k * every + sway * Math.sin(k * turn)), 'a flower')
+    close(times('bell', end), [0, 1, 2].map(i => card + medal + i * next), 'a medal')
+    one.pulse.reset(); one.pass(1000); one.from(0); one.run(3000); one.player('@medals', 2)
+    const out = one.now()
+    one.player('over'); one.pass(2000)
+    close(times('bell', out), [lost + medal], 'the kind medal')
+  }
+})
+
+test('how the sound went, for the log: what the browser says about it, and -1 for what it does not', async () => {
+  const one = await room({ early: 80, says: { sampleRate: 48000, baseLatency: 0.0107, outputLatency: 0.19, getOutputTimestamp: () => ({ contextTime: one.now() - 0.21, performanceTime: one.now() * 1000 }) } })
+  one.pulse.reset(); one.run(5000)
+  const [on, files, open, rate, base, output, stamp, coarse, early, begins, off, off95] = one.player.said()
+  assert.deepEqual([on, files, rate, base, output, stamp, early, begins], [1, 8, 48000, 11, 190, 210, 80, 1])
+  assert.ok([open, coarse, off, off95].every(n => Number.isInteger(n) && n >= 0) && off95 < 40)
+  assert.deepEqual(Array.from((await room({ says: { sampleRate: 44100 } })).player.said()).slice(3, 7), [44100, -1, -1, -1])
+  assert.deepEqual(Array.from((await room({ bus: false })).player.said()).slice(0, 7), [0, 8, 0, -1, -1, -1, -1])
 })

@@ -78,10 +78,10 @@ async function house(t, { plan = PLAN, hasChrome = true, isSigned = true, ...con
 }
 
 test('the marker for a demo is one part alone, with its own few options', () => {
-  assert.deepEqual(stagePlan('[{"show":"lantern","seconds":60,"people":1,"pace":"standard"}]'), { demo: { show: 'lantern', seconds: 60, people: 1, pace: 'standard', height: 1080, kill: null, sound: false } })
-  assert.deepEqual(stagePlan('[{"show":"lantern","people":2,"kill":18,"height":720,"sound":true}]').demo, { show: 'lantern', seconds: 60, people: 2, pace: 'standard', height: 720, kill: 18, sound: true })
+  assert.deepEqual(stagePlan('[{"show":"lantern","seconds":60,"people":1,"pace":"standard"}]'), { demo: { show: 'lantern', seconds: 60, people: 1, pace: 'standard', height: 1080, kill: null, sound: false, early: null } })
+  assert.deepEqual(stagePlan('[{"show":"lantern","people":2,"kill":18,"height":720,"sound":true,"early":120}]').demo, { show: 'lantern', seconds: 60, people: 2, pace: 'standard', height: 720, kill: 18, sound: true, early: 120 })
   for (const wrong of ['[{"show":"lantern"},{"seconds":5}]', '[{"seconds":5},{"show":"lantern"}]', '[{"show":"lantern","seconds":61}]', '[{"show":"lantern","seconds":9}]', '[{"show":"lantern","people":3}]',
-    '[{"show":"../x"}]', '[{"show":"lantern","behind":150}]', '[{"show":"lantern","kill":0}]', '[{"show":"lantern","sound":"on"}]', '[{"show":"lantern","height":1440}]']) assert.equal(stagePlan(wrong), null, wrong)
+    '[{"show":"../x"}]', '[{"show":"lantern","behind":150}]', '[{"show":"lantern","kill":0}]', '[{"show":"lantern","sound":"on"}]', '[{"show":"lantern","early":301}]', '[{"show":"lantern","early":-1}]', '[{"show":"lantern","height":1440}]']) assert.equal(stagePlan(wrong), null, wrong)
   assert.equal(Array.isArray(stagePlan('[{"seconds":5}]')), true) // The measuring is as ever.
 })
 
@@ -174,6 +174,13 @@ describe('a demo', { concurrency: 3 }, () => {
       assert.ok(performance.now() - began < (isGone ? 5_000 : 30_000))
       assert.equal(heard.steps.includes('play'), false) // No run began without it.
       await until(() => tv.chromes[0].isGone, 'its Chrome to end')
+    }
+  })
+
+  test('a demo is silent unless its plan says so, and only then it may say how early the sound is', { timeout: 60_000 }, async t => {
+    for (const [more, quiet, early] of [[{}, true, undefined], [{ early: 90 }, true, undefined], [{ sound: true }, undefined, undefined], [{ sound: true, early: 90 }, undefined, 90]]) {
+      const tv = await house(t, { plan: { ...PLAN, ...more } }), reply = await tv.open()
+      assert.deepEqual([reply.demo, reply.quiet, reply.early], [true, quiet, early], JSON.stringify(more))
     }
   })
 

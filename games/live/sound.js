@@ -4,6 +4,7 @@
  *   HafaSound.press()          off, and on again: the bar on the TV, or the button on the party page
  *   HafaSound.hush(yes)        not a sound from now on, whatever anybody presses: a demo on the TV at night. hush(false) ends it
  *   HafaSound.state()          'on', 'off', 'asleep' until someone presses a key, or 'none'
+ *   HafaSound.early            how many ms before its picture a game's music and effects are played: EARLY_MS, or what a demo says
  *
  * A browser only lets a page make sound after someone presses a key. If this one never does, or can't make
  * sound at all, nothing else changes.
@@ -70,6 +71,9 @@
     mixStick: [['triangle', 590, 340, 0, 72, 0.10], ['air', 2200, 1050, 24, 60, 0.07]],
     mixRush: [['triangle', 390, 610, 0, 100, 0.2], ['triangle', 610, 810, 120, 95, 0.18], ['air', 900, 2400, 200, 210, 0.15]]
   }
+  // What the sound of the TV needs to get from this page to the speaker, in ms, found by ear. Until somebody has heard it: none.
+  // To try another one: "early" in the plan of a demo (games/README.md). With a video all of it comes that much earlier. On a game's own canvas only the music and the endings can.
+  var EARLY_MS = 0
   var SAME_AGAIN_MS = 60
   var MOST_AT_ONCE = 8
   var WORDS_MS = 6000
@@ -231,7 +235,7 @@
     }
   }
 
-  var api = { SOUNDS: SOUNDS, createSound: createSound, play: function () {}, press: function () {}, hush: function () {}, state: function () { return 'none' }, bus: function () { return null }, show: function () {} }
+  var api = { SOUNDS: SOUNDS, early: EARLY_MS, createSound: createSound, play: function () {}, press: function () {}, hush: function () {}, state: function () { return 'none' }, bus: function () { return null }, show: function () {} }
   root.HafaSound = api
   if (typeof module === 'object' && module.exports) module.exports = api
   if (typeof document === 'undefined' || !document.getElementById) return

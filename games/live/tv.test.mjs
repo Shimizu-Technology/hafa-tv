@@ -375,6 +375,28 @@ test('with a video on the screen every frame, cue, view and the next round wait 
   assert.deepEqual(s.broke, [])
 })
 
+test('with a speaker that is late, what happens comes that much before its picture on a video, and how late the picture is stays true', () => {
+  let glass = [1, 10], early = 0
+  const cues = [], s = screen({ panel: { glass: () => glass, intent: codes => cues.push(codes[0]) }, options: { early: () => early } })
+  s.player.round(1)
+  s.player.scene(scene(1, 0))
+  for (let t = 1; t <= 30; t++) s.player.frame(at(1, t))
+  s.player.intent({ r: 1, t: 14, i: [3, 0] })
+  s.paint()
+  const { behind } = s.player.stats()
+  assert.deepEqual([s.picture(), cues], [10, []])
+  early = 100 // Three steps.
+  s.paint(0)
+  assert.deepEqual([s.picture(), cues, s.player.stats().behind], [13, [3], behind])
+  early = 2_000 // Never more than there is.
+  s.paint(0)
+  assert.equal(s.picture(), 30)
+  // On the page's own canvas nothing may come before its picture.
+  const own = screen({ panel: { glass: () => null }, options: { early: () => 100 } }), plain = screen()
+  for (const one of [own, plain]) { one.player.round(1); one.player.scene(scene(1, 0)); for (let t = 1; t <= 20; t++) { one.wait(STEP / 2); one.player.frame(at(1, t)); one.paint(STEP / 2) } }
+  assert.equal(own.picture(), plain.picture())
+})
+
 test('what waited for the video came when it came, so a run\'s first delay is how late its picture is', () => {
   let glass = [1, 0]
   const s = screen({ panel: { glass: () => glass } })

@@ -855,6 +855,7 @@
           armWatchdog()
           isDemo = reply.demo === true
           if (root.HafaSound) root.HafaSound.hush(reply.quiet === true)
+          if (root.HafaSound && isDemo && typeof reply.early === 'number') root.HafaSound.early = reply.early
 
           if (reply.state === 'active') {
             active = true

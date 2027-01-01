@@ -266,8 +266,9 @@
         }
         delivered = result.some(function (runner) { return runner.delivered })
         if (!fromPlay) stage = clock >= 52000 ? 3 : clock >= 34000 ? 2 : clock >= 16000 ? 1 : 0
-        if (fromPlay && delivered) { event('delivered'); emit('finish') }
-      }
+        if (fromPlay) emit('@medals', 1 + result.reduce(function (most, one) { return Math.max(most, one.medal || 0) }, 0))
+        if (fromPlay && delivered) { event('delivered'); emit('finish') } else if (fromPlay) emit('over')
+      } else if (fromPlay && next.step !== 'play') emit('@title') // Stopped in the middle.
       view = next
       grade = courseOf(next.pace).grade
     }
