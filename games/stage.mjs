@@ -8,6 +8,7 @@ import { networkInterfaces, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { applySecurityHeaders, readJsonBody } from './http.mjs'
+import { DEFAULT_STAGE_PLAN, STAGE_PROBE_PLAN } from './stage-plan.mjs'
 
 const CHROME = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
 const JS = 'text/javascript; charset=utf-8'
@@ -17,15 +18,9 @@ const TERMINAL = new Set(['ok', 'timeout', 'h264', 'bitrate', 'stage', 'no-pictu
 const HARDWARE = new Set(['yes', 'no', 'unknown'])
 const METRICS = ['e2e', 'ack', 'gaps', 'arrival', 'kbps', 'encode', 'line', 'buffer', 'decode', 'frameDecode', 'read',
   'appendFrames10', 'decoderFrames10', 'head', 'jumpGap']
-const PARTS = [
-  { mode: 'mse', width: 1280, height: 720, rate: 6 },
-  { mode: 'mse', width: 1920, height: 1080, rate: 8 },
-  { mode: 'mse', width: 1920, height: 1080, rate: 12 },
-  { mode: 'rtc', width: 960, height: 540, rate: 4 },
-  { mode: 'rtc', width: 854, height: 480, rate: 3 },
-]
-const PROBE = [{ mode: 'mse', width: 1280, height: 720, rate: 6 }]
 const PHASE_STATUS = new Set(['ok', 'timeout', 'h264', 'encoder', 'stage', 'no-picture', 'slow', 'stall', 'media'])
+const PLAYER_EVENTS = new Set(['loadedmetadata', 'loadeddata', 'canplay', 'playing', 'waiting', 'stalled', 'seeking', 'seeked', 'error'])
+const WALK_TARGETS = [1000, 700, 450, 300, 200, 130, 80, 50]
 
 const own = file => readFileSync(new URL('./stage/' + file, import.meta.url))
 export function loadStageAssets() {
@@ -39,6 +34,7 @@ export function loadStageAssets() {
     receiver: new Map([
       ['/screen/stage-wire.js', { type: JS, bytes: own('common.js') }],
       ['/screen/stage-media.js', { type: JS, bytes: own('media.js') }],
+      ['/screen/stage-tiles.js', { type: JS, bytes: own('tiles.js') }],
       ['/screen/stage-receiver.js', { type: JS, bytes: own('receiver.js') }],
       ['/screen/stage-receiver.css', { type: 'text/css; charset=utf-8', bytes: own('receiver.css') }],
     ]),
@@ -50,28 +46,58 @@ const uint = (n, max) => Number.isInteger(n) && n >= 0 && n <= max
 const measurement = n => n === null || uint(n, 60000)
 const shown = n => n ?? 'unknown'
 
-export function stagePhase(row) {
+function triple(value) {
+  return value === null || (Array.isArray(value) && value.length === 3 && value.every(n => uint(n, 60000)))
+}
+
+function walkLine(row, part) {
+  if (!Array.isArray(row.steps) || row.steps.length > WALK_TARGETS.length ||
+      (part.walk !== 'on' && row.steps.length) ||
+      !row.steps.every((step, i) => Array.isArray(step) && step.length === 6 &&
+        step[0] === WALK_TARGETS[i] && uint(step[1], 6000) && triple(step[2]) &&
+        uint(step[3], 16000) && measurement(step[4]) &&
+        ['smooth', 'lag', 'slow', 'freeze', 'budget'].includes(step[5]))) return null
+  return row.steps.map(([target, fps10, e2e, freezes, head, status]) =>
+    `gamesStage:walk:part=${row.phase + 1}:target=${target}:fps10=${fps10}:e2e=${e2e?.join(',') ?? 'unknown'}:freezes=${freezes}:head=${shown(head)}:${status}`)
+}
+
+export function stagePhase(row, part) {
   if (!row || !['pattern', 'lantern'].includes(row.scene) ||
-      !PARTS.some(part => part.mode === row.mode && part.height === row.height && part.rate === row.rate) ||
+      !part || part.mode !== row.mode || part.height !== row.height || part.rate !== row.rate ||
       !PHASE_STATUS.has(row.status) || !HARDWARE.has(row.decoder) || !HARDWARE.has(row.encoder) ||
-      ![0, 4].includes(row.stride) ||
-      !['sent', 'shown', 'fps10', 'freezes', 'dropped', 'width', 'decodedHeight', 'minWidth', 'minHeight', 'reads', 'jumps']
+      ![0, 1, 4].includes(row.stride) ||
+      !['sent', 'shown', 'fps10', 'freezes', 'width', 'decodedHeight', 'minWidth', 'minHeight', 'reads', 'jumps']
         .every(key => uint(row[key], 16000)) ||
-      !['startup', 'steady', 'worstAt', 'clockRtt', 'rateChanges', 'spsRewritten', 'reorder', 'dpb'].every(key => measurement(row[key])) ||
-      !(row.seekLimit === null || (uint(row.seekLimit, 250) && row.seekLimit >= 80)) ||
-      !METRICS.every(key => row[key] === null || (Array.isArray(row[key]) && row[key].length === 3 && row[key].every(n => uint(n, 60000))))) return null
-  return `gamesStage:${row.scene}:${row.height}:${row.rate}:path=${row.mode}:status=${row.status}:stride=${row.stride}:sent=${row.sent}:shown=${row.shown}:fps10=${row.fps10}:` +
-    `size=${row.width}x${row.decodedHeight}:minSize=${row.minWidth}x${row.minHeight}:freezes=${row.freezes}:dropped=${row.dropped}:reads=${row.reads}:` +
+      !['startup', 'steady', 'worstAt', 'clockRtt', 'rateChanges', 'spsRewritten', 'reorder', 'dpb', 'dropped'].every(key => measurement(row[key])) ||
+      !(row.seekLimit === null || (uint(row.seekLimit, 1500) && row.seekLimit >= 20)) ||
+      !METRICS.every(key => triple(row[key]))) return null
+  return `gamesStage:${row.scene}:${row.height}:${row.rate}:path=${row.mode}:codec=${part.codec}:fps=${part.fps}:tiles=${part.tiles}:status=${row.status}:stride=${row.stride}:sent=${row.sent}:shown=${row.shown}:fps10=${row.fps10}:` +
+    `size=${row.width}x${row.decodedHeight}:minSize=${row.minWidth}x${row.minHeight}:freezes=${row.freezes}:dropped=${shown(row.dropped)}:reads=${row.reads}:` +
     `startup=${shown(row.startup)}:steady=${shown(row.steady)}:worstAt=${shown(row.worstAt)}:clockRtt=${shown(row.clockRtt)}:` +
     `jumps=${row.jumps}:seekLimit=${shown(row.seekLimit)}:rateChanges=${shown(row.rateChanges)}:encoder=${row.encoder}:decoder=${row.decoder}:` +
     `spsRewritten=${shown(row.spsRewritten)}:reorder=${shown(row.reorder)}:dpb=${shown(row.dpb)}:` +
     METRICS.map(key => `${key}=${row[key]?.join(',') ?? 'unknown'}`).join(':')
 }
 
+export function stagePlayer(packet) {
+  if (!packet || !uint(packet.phase, 7) || !uint(packet.serial, 4096) ||
+      !Array.isArray(packet.snapshots) || packet.snapshots.length > 3 ||
+      !packet.snapshots.every((row, i) => Array.isArray(row) && row.length === 6 &&
+        row[0] === [1000, 2000, 4000][i] && uint(row[1], 4) && row.slice(2).every(measurement)) ||
+      !Array.isArray(packet.events) || packet.events.length > 10 ||
+      !packet.events.every((row, i) => Array.isArray(row) && row.length === 3 &&
+        PLAYER_EVENTS.has(row[0]) && uint(row[1], 60000) && uint(row[2], 4) &&
+        (i === 0 || row[1] >= packet.events[i - 1][1])) ||
+      !['idle', 'pending', 'accepted', 'refused'].includes(packet.play) ||
+      !measurement(packet.firstAppend) || !uint(packet.mismatch, 16000)) return null
+  return `gamesStage:player:part=${packet.phase + 1}:snapshots=${packet.snapshots.map(row => row.map(shown).join(',')).join(';') || 'none'}:` +
+    `events=${packet.events.map(row => row.join(',')).join(';') || 'none'}:play=${packet.play}:firstAppend=${shown(packet.firstAppend)}:tileMismatch=${packet.mismatch}`
+}
+
 export function stageResult(packet) {
   if (!packet || !TERMINAL.has(packet.error) ||
       !HARDWARE.has(packet.encoder) || !HARDWARE.has(packet.decoder) ||
-      !['metal', 'other', 'unknown'].includes(packet.graphics) || !['h264', 'unknown'].includes(packet.codec) ||
+      !['metal', 'other', 'unknown'].includes(packet.graphics) || !['h264', 'vp8', 'vp9', 'unknown'].includes(packet.codec) ||
       !['presented', 'sampled'].includes(packet.clock) || !['accelerated', 'software', 'unknown'].includes(packet.videoEncode) ||
       !['startup', 'clockRtt', 'worstGap', 'worstAt'].every(key => measurement(packet[key])) ||
       typeof packet.lantern !== 'boolean' || !uint(packet.flashes, 20) || !uint(packet.clicks, 20) ||
@@ -81,7 +107,7 @@ export function stageResult(packet) {
 
 // Host-only ICE. The caller supplies the already known address of each peer.
 // No SDP, TURN, relay, mDNS lookup or TCP candidate supplies a new destination.
-export function stageSdp(body, tv, mode = 'rtc') {
+export function stageSdp(body, tv, mode = 'rtc', tiles = 1) {
   const sdp = body?.sdp
   if (typeof sdp !== 'string' || sdp.length > STAGE_SIGNAL_BYTES || /[^\x20-\x7e\r\n]/.test(sdp) ||
       !sdp.startsWith('v=0\r\n') || (tv !== undefined && !isIPv4(tv))) return null
@@ -91,7 +117,8 @@ export function stageSdp(body, tv, mode = 'rtc') {
   const media = lines.filter(line => line.startsWith('m='))
   if (mode === 'mse') {
     if (media.length !== 1 || !media[0].startsWith('m=application ')) return null
-  } else if (media.length !== 2 || !media[0].startsWith('m=video ') || !media[1].startsWith('m=application ')) return null
+  } else if (media.length !== tiles + 1 || !media.slice(0, tiles).every(line => line.startsWith('m=video ')) ||
+      !media[tiles].startsWith('m=application ')) return null
   const safe = []
   for (const line of lines) {
     if (line.startsWith('a=candidate:')) {
@@ -177,7 +204,7 @@ function browserPipe(child) {
 }
 
 export function startTvStage({
-  tv, local, assets, tvAssets = new Map(), windowMs, remaining, report, chrome = CHROME, args = [], probe = false,
+  tv, local, assets, tvAssets = new Map(), windowMs, remaining, report, chrome = CHROME, args = [], probe = false, plan,
   onProcess = () => {}, onExit = () => {},
 }) {
   const key = '/' + randomBytes(24).toString('hex')
@@ -188,27 +215,41 @@ export function startTvStage({
   } else lantern.length = 0
   if (probe) {
     browserAssets.set('receiver.js', assets.receiver.get('/screen/stage-receiver.js'))
+    browserAssets.set('tiles.js', assets.receiver.get('/screen/stage-tiles.js'))
     browserAssets.set('receiver.css', assets.receiver.get('/screen/stage-receiver.css'))
     browserAssets.set('probe.js', { type: JS, bytes: Buffer.from("HafaTvStage.start('', 19000, function () {}, location.pathname.replace(/\\/probe$/, ''))") })
   }
   let closed = false, offer = null, answer = null, result = null, error = null
   let stopping
-  const parts = probe ? PROBE : PARTS
+  const parts = probe ? STAGE_PROBE_PLAN : Array.isArray(plan) ? plan : DEFAULT_STAGE_PLAN
   const phaseRows = []
+  let player
   const browsers = []
   let origin
   let videoEncode = 'unknown'
   let done
   const completed = new Promise(resolve => { done = resolve })
-  const current = () => parts[phaseRows.length]
+  function current() {
+    const part = parts[phaseRows.length]
+    if (parts !== DEFAULT_STAGE_PLAN || phaseRows.length !== 2) return part
+    const [live, long] = phaseRows.map(row => row.steps.filter(step => step[5] === 'smooth').at(-1)?.[0] ?? Infinity)
+    return live < Infinity && live <= long ? { ...part, duration: 'live' } : part
+  }
   const tvOffer = () => ({
-    sdp: offer, phase: phaseRows.length, mode: current()?.mode, done: Boolean(result), error,
+    sdp: offer, phase: phaseRows.length, mode: current()?.mode, settings: current(), done: Boolean(result), error,
   })
   function acceptAnswer(body) {
     if (closed || !offer || answer || body?.phase !== phaseRows.length) return false
-    answer = stageSdp(body, tv, current()?.mode)
+    answer = stageSdp(body, tv, current()?.mode, current()?.tiles)
     if (answer) report('gamesStage:answer-ready')
     return Boolean(answer)
+  }
+  function acceptPlayer(body) {
+    if (closed || !offer || body?.phase !== phaseRows.length) return false
+    const line = stagePlayer(body)
+    if (!line) return false
+    if (!player || player.serial < body.serial) player = { line, serial: body.serial }
+    return true
   }
   const server = createServer(async (req, res) => {
     applySecurityHeaders(res)
@@ -217,7 +258,7 @@ export function startTvStage({
         req.socket.remoteAddress !== '127.0.0.1' || (req.url !== key && route === null)) return json(res, {}, 404)
     if (req.method === 'GET') {
       if (req.url === key) return html(res, key, ['wire.js', 'mp4.js', 'media.js', ...lantern, 'sender.js'])
-      if (route === 'probe' && probe) return html(res, key, ['wire.js', 'media.js', 'receiver.js', 'probe.js'])
+      if (route === 'probe' && probe) return html(res, key, ['wire.js', 'media.js', 'tiles.js', 'receiver.js', 'probe.js'])
       if (route === 'config') return json(res, { ms: remaining(), windowMs, probe, videoEncode, parts })
       if (route === 'answer') return json(res, { sdp: answer, phase: phaseRows.length })
       if (route === 'offer' && probe) return json(res, tvOffer())
@@ -230,19 +271,32 @@ export function startTvStage({
     const body = await readJsonBody(req, { maxBytes: STAGE_SIGNAL_BYTES, timeoutMs: 1500 }).catch(() => null)
     if (closed) return json(res, {}, 404)
     if (route === 'offer' && current() && !offer && body?.phase === phaseRows.length) {
-      offer = stageSdp(body, local, current().mode)
+      offer = stageSdp(body, local, current().mode, current().tiles)
       if (offer) report('gamesStage:offer-ready')
       return json(res, {}, offer ? 200 : 400)
     } else if (route === 'answer' && probe) {
       return json(res, {}, acceptAnswer(body) ? 200 : 400)
+    } else if (route === 'player' && probe) {
+      return json(res, {}, acceptPlayer(body) ? 200 : 400)
     } else if (route === 'phase' && !result && current() && body?.phase === phaseRows.length) {
-      const line = stagePhase(body)
       const part = current()
-      if (!line || body.mode !== part.mode || body.height !== part.height || body.rate !== part.rate) return json(res, {}, 400)
+      const line = stagePhase(body, part), steps = walkLine(body, part)
+      if (!line || !steps) return json(res, {}, 400)
+      if (player) report(player.line)
+      player = null
       phaseRows.push(body)
       offer = answer = null
-      report(line)
-      return json(res, {})
+      report(line + `:duration=${part.duration}:group=${part.group}:start=${part.start}:behind=${part.behind}:` +
+        `jump=${part.jump}:steer=${part.steer}:seconds=${part.seconds}:walk=${part.walk}`)
+      for (const step of steps) report(step)
+      if (part.walk === 'on') {
+        const smooth = body.steps.filter(step => step[5] === 'smooth').at(-1)
+        const failed = body.steps.find(step => step[5] !== 'smooth')
+        const stopTarget = failed?.[0] ?? WALK_TARGETS[body.steps.length] ?? null
+        const reason = failed?.[5] ?? (stopTarget === null ? 'complete' : body.status)
+        report(`gamesStage:walk-end:part=${body.phase + 1}:smoothTarget=${shown(smooth?.[0])}:smoothHead=${shown(smooth?.[4])}:stopTarget=${shown(stopTarget)}:reason=${reason}`)
+      }
+      return json(res, { next: current() })
     } else if (route === 'result' && !result) {
       result = stageResult(body)
       if (result) {
@@ -309,10 +363,12 @@ export function startTvStage({
   return {
     offer: tvOffer,
     answer: acceptAnswer,
+    player: acceptPlayer,
     completed,
     stop() {
       if (stopping) return stopping
       closed = true
+      if (player) report(player.line)
       done(null)
       if (!result && !error) report('gamesStage:end:stopped')
       server.close()
