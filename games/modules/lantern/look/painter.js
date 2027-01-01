@@ -65,9 +65,10 @@ export function create(host, options = {}) {
   const stats = { loadMs: 0, frames: 0, calls: 0, triangles: 0 }
   let clock = 0, lastAt = null, first = true, finding = false, flag = null
 
+  const seatOf = (view, index) => view?.seat ?? index // Who it is goes by the seat, where it's drawn by the order: the second runner stays the second when the first one leaves.
   function happened(events, frame) {
     for (const event of events) {
-      const me = Math.max(0, event.runner) + 1, runner = runners[me - 1], { pip } = runner, x = pip.last.x, lamp = () => v.copy(pip.lampAt).add(runner.origin)
+      const me = seatOf(frame.views[Math.max(0, event.runner)], Math.max(0, event.runner)) + 1, runner = runners[me - 1], { pip } = runner, x = pip.last.x, lamp = () => v.copy(pip.lampAt).add(runner.origin)
       const o = runner.origin ?? origin
       if (event.kind === 'landed') bits.puff(o.x + x, o.y + 0.02, o.z, 9, { push: 2.0, size: 0.12 })
       if (event.kind === 'spark') { bits.sparkle(o.x + x, o.y + 1.2, o.z - 0.6, 16, () => lamp(), undefined, me); bits.add({ kind: KIND.ring, rides: me, p: [o.x + x, o.y + 0.08, o.z], life: 0.45, size: 0.5, grow: 2.2, tint: [1.6, 1.0, 0.4], drag: 0 }) }
@@ -77,7 +78,6 @@ export function create(host, options = {}) {
       if (event.kind === 'hit' || event.kind === 'shieldHit') { bits.chips(o.x + x, o.y, o.z - 0.7, 26); bits.puff(o.x + x, o.y + 0.7, o.z - 0.6, 8, { push: 2.6, size: 0.17, up: 2 }) }
       if (event.kind === 'delivered') bits.paper(o.x, o.y, o.z, 90)
     }
-    void frame
   }
 
   function draw(picture2) {
@@ -89,19 +89,20 @@ export function create(host, options = {}) {
     if (first) { things.all(); warm() }
     gl.info.reset()
     runners.forEach(one => { one.place.visible = one.ribbon.mesh.visible = false })
-    frame.views.forEach((view, index) => step(view, index, frame, dt))
+    runners.forEach((one, seat) => { if (!frame.views.some((view, index) => seatOf(view, index) === seat)) { one.shift = null; light.uWaveOn.value[seat] = 0 } })
+    frame.views.forEach((view, index) => step(view, seatOf(view, index), frame, dt))
     happened(frame.events, frame)
     bits.move(dt, runners.map(one => one.shift))
     if (api.stage.skip) return // The studio runs ahead without drawing.
     frame.views.forEach((view, index) => render(view, index, frame))
-    if (options.signs !== false) { signs.show({ frame, people: frame.views.length, still: !frame.ended && !frame.title && picture2.isStill, panel, runners, clock, finding, lostAt: i => runners[i].out === null || runners[i].out === undefined ? null : clock - runners[i].out }); signs.draw(gl) }
+    if (options.signs !== false) { signs.show({ frame, people: frame.views.length, still: !frame.ended && !frame.title && picture2.isStill, panel, runners, clock, finding, lostAt: seat => runners[seat].out === null || runners[seat].out === undefined ? null : clock - runners[seat].out }); signs.draw(gl) }
     stats.frames++; stats.calls = gl.info.render.calls; stats.triangles = gl.info.render.triangles; stats.cpuMs = performance.now() - started
     if (first) { first = false; stats.loadMs = Math.round(performance.now() - began) }
   }
 
   const isRunning = (frame, runner) => !frame.ended && !frame.title && runner.out === null
-  function step(view, index, frame, dt) {
-    const runner = runners[index], { pip, place } = runner, { pose } = view, here = view.distance
+  function step(view, seat, frame, dt) {
+    const runner = runners[seat], { pip, place } = runner, { pose } = view, here = view.distance
     place.position.set(0, 0, 0); place.updateMatrixWorld() // Pip moves in the runner's own frame; render() puts it into the world.
     const before = runner.origin
     runner.origin = new Vector3(World.roadAt(here), World.grade(here), -here)
@@ -118,7 +119,7 @@ export function create(host, options = {}) {
     const ember = runner.out === null ? 0 : 0.55 * smooth(1.7, 3.3, clock - runner.out) // What the fireflies bring back.
     const bright = mood === 'lost' ? 0.06 + ember * (1 + 0.12 * Math.sin(clock * 9)) : 0.8 + 0.35 * view.lightMood + 0.9 * Math.max(0, 1 - (clock - (runner.flash ?? -9)) / 1.2) + (view.hud.armed ? 0.25 : 0)
     const fresh = pip.mood === null
-    weather.step(index, here, clock); wave.step(index, view.wave, dt); setMood(here)
+    weather.step(seat, here, clock); wave.step(seat, view.wave, dt); setMood(here)
     pip.blow = mood.storm
     pip.lantern.group.visible = mood !== 'delivered'
     // Delivered: with the first jump for joy Pip comes to the middle of the way, where the tower stands behind.
@@ -135,20 +136,20 @@ export function create(host, options = {}) {
       if (what !== 'land') bits.puff(runner.origin.x + foot.x, runner.origin.y + pose.deck, runner.origin.z + foot.z, 2, { push: 0.5, size: 0.052, up: 0.7 })
     }
     if (pose.dip > 0.15 && mood === 'run' && bits.random() < dt * 46) bits.puff(runner.origin.x + pose.x + bits.random.between(-0.25, 0.25), runner.origin.y + pose.deck, runner.origin.z + 0.25, 1, { push: 0.7, size: 0.10, up: 1.1, tint: [1.0, 0.78, 0.55] })
-    const struck = wave.state[index], beat = struck.wash > 0.55 ? struck.wash > 1.5 ? 2 : 1 : 0
+    const struck = wave.state[seat], beat = struck.wash > 0.55 ? struck.wash > 1.5 ? 2 : 1 : 0
     if ((beat > (runner.beat ?? 0) || struck.burst) && !options.steady) { runner.drops = clock; runner.seed = ((runner.seed ?? 0) + 1) % 7 }
     runner.beat = beat
     const wash = struck.wash, inSea = mood === 'run' && pose.hop < 0.1 && pose.x > struck.edge && wash > 0.2
     if (inSea && bits.random() < dt * 40) bits.add({ kind: KIND.spray, p: [runner.origin.x + pose.x + bits.random.between(-0.3, 0.3), runner.origin.y + 0.08, runner.origin.z + 0.1], v: [bits.random.between(-2, 2), bits.random.between(1.5, 3.6), bits.random.between(-3, 1)], fall: 9, life: 0.5, size: bits.random.between(0.05, 0.13), drag: 0.5, tint: [0.72, 0.90, 0.88] })
-    const age = clock - (runner.flash ?? -9), halo = light.uWave.value[index], on = age < 1.1
-    light.uWaveOn.value[index] = on ? (1 - age / 1.1) ** 1.3 * 0.85 : 0
+    const age = clock - (runner.flash ?? -9), halo = light.uWave.value[seat], on = age < 1.1
+    light.uWaveOn.value[seat] = on ? (1 - age / 1.1) ** 1.3 * 0.85 : 0
     if (on) halo.set(runner.origin.x + pose.x, runner.origin.y + 1, runner.origin.z, 0.4 + age * 26)
     runner.ribbon.move(pip.lampAt, gone, mood === 'run' ? smooth(0.12, 0.7, view.lightMood) : 0, runner.origin)
   }
 
   function render(view, index, frame) {
-    const runner = runners[index], { pip, place } = runner, people = frame.views.length, at = runner.origin, cam = view.camera
-    runners.forEach((one, i) => { one.place.visible = i === index || one.waits; if (one.waits) one.place.position.copy(at) })
+    const seat = seatOf(view, index), runner = runners[seat], { pip, place } = runner, people = frame.views.length, at = runner.origin, cam = view.camera
+    runners.forEach(one => { one.place.visible = one === runner || one.waits; if (one.waits) one.place.position.copy(at) })
     place.position.copy(at)
     // At the finish the camera goes round Pip on the same path, but far enough away to show the whole dance.
     const show = frame.ended && frame.delivered && !view.actor?.ended ? smooth(0, 1250, frame.at - frame.endAt) : 0
@@ -159,7 +160,7 @@ export function create(host, options = {}) {
     // A lantern that went out: the eye comes close and stays low, beside Pip, and whatever was hit gets out of the way.
     const sad = runner.out === null || runner.out === undefined ? 0 : smooth(0.25, 1.5, clock - runner.out)
     if (sad > 0) {
-      const aside = people > 1 ? 0.75 : 1.15, turn = Math.atan2(aside, people > 1 ? 3.9 : 3.0) + (people > 1 ? 0.21 : 0.20), back = people > 1 ? 3.9 : 3.0
+      const aside = Math.min(people > 1 ? 0.75 : 1.15, 1.35 - view.pose.x), turn = Math.atan2(aside, people > 1 ? 3.9 : 3.0) + (people > 1 ? 0.21 : 0.20), back = people > 1 ? 3.9 : 3.0
       camera.position.set(mix(camera.position.x, at.x + view.pose.x + aside, sad), mix(camera.position.y, at.y + view.pose.deck + 1.02, sad), mix(camera.position.z, at.z + back, sad))
       camera.rotation.set(mix(camera.rotation.x, 0.02, sad), mix(camera.rotation.y, turn, sad), 0, 'YXZ')
     }
@@ -169,19 +170,19 @@ export function create(host, options = {}) {
     setMood(here)
     picture.last.uniforms.uGlowing.value = mood.glow; picture.last.uniforms.uShaft.value = mood.shaft
     leafLight.show(here, camera.position)
-    weather.show(index, camera.position, v.set(0, 0, -runner.speed), clock, smooth(PLACES.storm - 6, PLACES.storm + 30, here) * (1 - smooth(PLACES.tower - 40, PLACES.tower + 10, here)))
-    wave.show(index, World, here, clock, mood.storm); wave.group.visible = wave.group.visible && here > PLACES.storm - 70 && here < PLACES.tower + 20
+    weather.show(seat, camera.position, v.set(0, 0, -runner.speed), clock, smooth(PLACES.storm - 6, PLACES.storm + 30, here) * (1 - smooth(PLACES.tower - 40, PLACES.tower + 10, here)))
+    wave.show(seat, World, here, clock, mood.storm, index === 0); wave.group.visible = wave.group.visible && here > PLACES.storm - 70 && here < PLACES.tower + 20
     light.uTower.value = mood.storm * clamp((view.wave.depth ?? view.wave.rise) * (1 - view.wave.pushback / 5.4))
     const b0 = World.roadAt(here), b1 = World.roadAt(here + 14), b2 = World.roadAt(here + 28); light.uBend.value.set(b0, (4 * b1 - 3 * b0 - b2) / 28, (b2 - 2 * b1 + b0) / 392, here)
     for (const mesh of chunks) mesh.visible = (!mesh.userData.high || panel.pace !== 'easy') && mesh.userData.from < here + mesh.userData.far * (people > 1 && mesh.userData.far < 150 ? 0.84 : 1) && mesh.userData.from + 30 > here - 8
     for (const mesh of chunks) if (mesh.material !== boards) mesh.material = mesh.userData.from < here - 3 && mesh.userData.from + 33 > here - 9 ? nearWood : wood // What comes near the eye dissolves; only the pieces around it pay for that.
     for (const mesh of chunks) if (mesh.userData.whole && mesh.userData.far < 150) mesh.userData.from < here + (people > 1 ? 22 : 45) ? mesh.layers.enable(1) : mesh.layers.disable(1) // In the wood only what is near is seen in the water.
     far.move(clock, here)
-    light.uKindle.value.x = here + (frame.ended ? 60 : 27); finish.show(index, runner.out === null ? since : clock - runner.out, frame.delivered && runner.out === null, v.copy(pip.lampAt).add(at), plaza, frame.delivered ? since : null)
+    light.uKindle.value.x = here + (frame.ended ? 60 : 27); finish.show(seat, runner.out === null ? since : clock - runner.out, frame.delivered && runner.out === null, v.copy(pip.lampAt).add(at), plaza, frame.delivered ? since : null)
     spots.show(frame.title ? 1 + Number(runners[1].waits) : 0, flag, at, here, clock, view.pose.x)
     const obstacles = sad > 0 ? view.obstacles.map(one => one.z < 3 && one.z > -6 ? { ...one, y: one.y - 5 * sad } : one) : view.obstacles
     things.show(obstacles, view.pickups, at, clock, v.copy(pip.lampAt).add(at).clone(), view.pose.x)
-    const lamp = light.uLamps.value[index]; lamp.set(lamp.x + at.x, lamp.y + at.y, lamp.z + at.z, lamp.w); if (people === 1) { const two = light.uLamps.value[1]; if (runners[1].waits) two.set(two.x + at.x, two.y + at.y, two.z + at.z, two.w); else two.set(0, -99, 0, 0) }
+    const lamp = light.uLamps.value[seat]; lamp.set(lamp.x + at.x, lamp.y + at.y, lamp.z + at.z, lamp.w); if (people === 1) { const two = light.uLamps.value[1 - seat]; if (runners[1].waits) two.set(two.x + at.x, two.y + at.y, two.z + at.z, two.w); else two.set(0, -99, 0, 0) }
     pip.feet.forEach((foot, k) => { const up = foot.y - view.pose.deck; light.uFeet.value[k].set(at.x + foot.x, at.y + view.pose.deck, at.z + foot.z, 0.15 + clamp(up) * 0.25) })
     light.uFeet.value[2].set(at.x + pip.waist.x, at.y + view.pose.deck, at.z + pip.waist.z, 0.42 + view.pose.hop * 0.12)
     const ahead = isRunning(frame, runner) ? obstacles.find(one => (one.kind === 'wall' || one.kind === 'barrel') && one.state === 'approaching' && one.z > 0.3 && one.z < 17 && Math.abs(one.x - view.road.sample(one.z).x - view.pose.x) < 0.9) : null
@@ -211,7 +212,7 @@ export function create(host, options = {}) {
     last.uDim.value = view.dim; last.uGrey.value = options.grey ?? 0
     const flash = Math.max(0, 1 - (clock - (runner.flash ?? -9)) / 0.35) ** 2
     last.uFlash.value.setRGB(0.07 * flash, 0.035 * flash, 0.01 * flash)
-    const drops = runners.map((one, i) => i < people ? clamp(1 - (clock - (one.drops ?? -9) - 0.12) / 1.9) * (clock - (one.drops ?? -9) > 0.12 ? 1 : 0) : 0); last.uLens.value.set(drops[0], drops[1], people, runner.seed ?? 0)
+    const drops = frame.views.map((each, i) => clock - (runners[seatOf(each, i)].drops ?? -9)).map(age => clamp(1 - (age - 0.12) / 1.9) * (age > 0.12 ? 1 : 0)); last.uLens.value.set(drops[0], drops[1] ?? 0, people, runner.seed ?? 0)
     picture.finish(people === 1 && sunAt.z < 1 && Math.abs(sunAt.x) < 1.6 ? { x: sunAt.x * 0.5 + 0.5, y: sunAt.y * 0.5 + 0.5 } : null)
   }
 

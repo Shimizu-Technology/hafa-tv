@@ -191,7 +191,7 @@ export function paint({ map = null, colors = true, color = '#ffffff', gloss = 0,
         float slant = pow( 1.0 - max( dot( wide, look ), 0.0 ), 3.0 );
         glowing += skyAt( normalize( vec3( back.x, max( back.y, 0.02 ), back.z ) ) ) * pool * ( 0.10 + 0.62 * slant ) * under;
         for ( int i = 0; i < 2; i ++ ) { vec3 to = uLamps[ i ].xyz - vSpot; float d = length( to ); glowing += uLampColor * uLamps[ i ].w * pool * pow( max( dot( back, to / d ), 0.0 ), 26.0 ) * 0.9 * smoothstep( 7.0, 1.0, d ); }
-        glowing += uLampColor * vGlow * vGlow * pool * 0.16;` : ''}
+        ${fx ? 'glowing += uLampColor * vGlow * vGlow * pool * 0.16;' : ''}` : ''}
         vec3 outgoingLight = flat3 * lit * hidden + flat3 * uEmit + glowing;
         float edge = pow( 1.0 - max( dot( wide, look ), 0.0 ), 3.0 );
         float sunward = smoothstep( -0.25, 0.9, dot( wide, normalize( uSunSpot * vec3( 1.0, 0.3, 1.0 ) + uSunDir ) ) );

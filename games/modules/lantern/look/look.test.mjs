@@ -17,8 +17,8 @@ test('the painted pier loads, holds the interface of the grey one, and closes', 
   assert.equal(has, 'close,copy,draw,intent,isReady,metrics,view')
   const colours = await page.run(`(() => { const c = document.createElement('canvas'); c.width = 48; c.height = 27; const g = c.getContext('2d'); until(12017, { people: 2, end: [11200, true] }); show2().copy(g); return new Set(Array.from({ length: 48 * 27 }, (_, i) => g.getImageData(i % 48, Math.floor(i / 48), 1, 1).data.join())).size })()`)
   assert.ok(colours > 100, `only ${colours} colours in the picture`)
-  // Every shader is built before the run: one that is made on the way holds up the picture.
-  const shaders = 'show2().metrics().look.programs', real = JSON.stringify({ ...small, real: { flare: true, miss: [206] } })
+  // Every shader is built before the run: one that is made on the way holds up the picture. At 45 s the first runner walks out, and the second goes on alone.
+  const shaders = 'show2().metrics().look.programs', real = JSON.stringify({ ...small, real: { flare: true, miss: [206], gone: [0, 45_000] } })
   await page.run(`open2(${real})`); await page.run(`until(17, { people: 2, type: 'image/jpeg' }).length`)
   const before = await page.run(shaders)
   for (const at of [9500, 17800, 39500, 53500, 63500]) await page.run(`until(${at}, { people: 2, quiet: 100, type: 'image/jpeg' }).length`)

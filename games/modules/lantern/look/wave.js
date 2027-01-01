@@ -194,7 +194,7 @@ export class Wave {
     return one
   }
   // Before the picture of one runner: bends the wave along the road that they see.
-  show(index, road, here, time, stormy) {
+  show(index, road, here, time, stormy, lead = index === 0) {
     const one = this.state[index], u = this.uniforms
     this.group.visible = stormy > 0.05
     if (!this.group.visible) return
@@ -202,7 +202,7 @@ export class Wave {
     u.uSurge.value.set(one.up, one.reach, one.back, one.flash); u.uWash.value = one.edge; u.uRun.value = here
     this.body.visible = one.up > 0.01; this.sheet.visible = one.up > 0.4 || one.wash > 0.01
     if (one.burst) { one.burst = false; for (let i = 0; i < PLUMES; i++) u.uPlume.value[i].set(here + 7 + i * 6.5, time + i * 0.07, 1.25, 1); one.next = time + 2.2 }
-    if (index === 0 && time > one.next) { // Another sea against the wall, somewhere ahead.
+    if (lead && time > one.next) { // Another sea against the wall, somewhere ahead.
       const r = this.random
       u.uPlume.value[this.plume++ % PLUMES].set(here + r.between(26, 62), time, r.between(0.75, 1.1) * mix(1, 0.6, one.up), 0); one.next = time + r.between(0.55, 1.5)
     }

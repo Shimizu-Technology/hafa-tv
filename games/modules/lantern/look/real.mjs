@@ -8,8 +8,8 @@ import { PROFILES, pilot } from '../bot.test.mjs'
 import { randomFor } from '../course.mjs'
 
 const { open, jump, duck } = MOVE
-// `flare`: raises both arms at the arch. `miss`: row ids that are run into. `until`: when the last lamp goes out.
-export function record({ people = 1, flare = false, miss = [], pace = 'standard', lanes: wish = [[303, 1]] } = {}) {
+// `gone`: [seat, ms] when that runner walks out of the camera's view. `flare`: raises both arms at the arch. `miss`: row ids that are run into. `until`: when the last lamp goes out.
+export function record({ people = 1, flare = false, miss = [], pace = 'standard', lanes: wish = [[303, 1]], gone = null } = {}) {
   const round = begin({ people, options: { pace, course: 'fixed', seed: 1 } }), frames = [], codes = []
   const bots = Array.from({ length: people }, (_, i) => ({ i, lane: 1, done: new Set(), crouch: 0, hands: false }))
   for (let at = 0; at <= RUN_MS + 1; at += STEP_MS) {
@@ -31,7 +31,7 @@ export function record({ people = 1, flare = false, miss = [], pace = 'standard'
       }
       if (flare && at >= 36_160 && at < 36_800) { place.left = place.right = 96; if (!bot.hands) { bot.hands = true; sent(5) } }
       place.side = [-60, 0, 60][bot.lane]
-      return place
+      return gone && gone[0] === bot.i && at >= gone[1] ? null : place
     })
     play(round, places, { at })
     frames.push(show(round))

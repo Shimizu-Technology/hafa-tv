@@ -1,54 +1,69 @@
-# p30.3, step 1: how Lantern Run looks
+# p30.3: how Lantern Run looks
 
-Pip, 150 metres of Market Pier at golden hour, the three obstacles and the spark, drawn in real time by `games/modules/lantern/look/`. Every picture here comes straight from the painter. Nothing was retouched.
+The whole run, from the title and the first step to the result card, drawn in real time by `games/modules/lantern/look/`. Every picture comes straight from the painter, and nothing was retouched. The runs went through the game's own rules, camera code and `world.js`. Only the players are bots.
+
+## Films
+
+All are 1080p at 60 pictures a second and real speed, with the game's own sound. The sound was worked out offline, and the browser was muted throughout.
 
 | File | What it shows |
 | --- | --- |
-| `pip-sheet.png` | Front, side, back, the second runner. Faces: grin, keen, effort, ouch, sad, joy. Moves: run, fast run, step left, step right, jump, land, slide, flare, hit, stumble, lost, dance |
-| `pier.mp4` | 15 s, 1080p60, real speed: run, jump with a spark, step left, slide with a spark, step right, flare, hit and stumble, delivered |
-| `lost.mp4` | 3.4 s: the lantern goes out. One run can't be both lost and delivered |
-| `still-1-run.png`, `still-2-stack.png`, `still-3-delivered.png` | Stills, 1080p |
-| `far-30m.png` | Rail, beam and stack at 30 m, in colour and in grey: cut from the middle of 1080p pictures, not scaled |
+| `whole.mp4` | The whole run in one piece, 68 s. Fixed Regular, the same bot and the same run as [`../p30.1/lantern-run.mp4`](../p30.1/lantern-run.mp4): 7,020 points |
+| `pier.mp4` | Market Pier, seconds 0 to 15 of that run |
+| `mangrove.mp4` | Mangrove Cut, seconds 17 to 27, with the contact at 21.467 s and the hit at 21.667 s |
+| `storm.mp4` | Storm Wall, seconds 34.5 to 49.5. Nobody raises the light, so the wave washes over the lanes |
+| `finish.mp4` | The Lantern Tower and the delivery, seconds 58 to 68 |
+| `lost.mp4` | The other ending: a clumsy bot loses its last lantern 34 m before the tower |
+| `two.mp4` | Two runners at the wave. The first one raises the light and drives the water back, the second one gets wet |
 
-The run uses pretend data (`look/pretend.js`) fed through the real `world.js`, so camera, poses, obstacles and events are the game's own.
+`whole.mp4` is AV1, because H.264 under 15 MB turned the wood to blocks. It plays in Chrome. QuickTime on an M1 may not open it. The other films are H.264. After `whole.mp4` was made, the "Both hands up" sign got its little figure. `finish.mp4` shows it.
+
+After the last merge with the grey box all four runs used here were compared with the ones that were filmed, frame by frame. They are the same.
+
+## Stills
+
+| File | What it shows |
+| --- | --- |
+| `title.jpg`, `spot-two.jpg` | The title. "Step into your spot" for two |
+| `pier-1.jpg`, `pier-2.jpg` | Market Pier |
+| `mangrove-1.jpg` to `-3.jpg` | Mangrove Cut and its high road |
+| `storm-1.jpg` to `-3.jpg` | Storm Wall: the wave comes, stands over the lanes, and has gone |
+| `finish-1.jpg` to `-3.jpg` | The climb, the delivery and the dance, without words |
+| `card-one.jpg`, `card-two.jpg`, `card-lost.jpg` | The result for one, for two, and for a lantern that went out |
+| `left-alone.jpg` | One of two walks out of view: the sign, then the other one alone in the whole picture, in their own colours to the card |
+| `far-30m.jpg` | Rail, beam, stack and barrel 30 m ahead in every lane and all four places, in colour and in grey |
+| `pip-sheet.jpg` | Pip from all sides, the second runner, faces and moves |
 
 ## Numbers
 
-M1 Max, Chrome with Metal, headless, 1920x1080, one runner.
+M1 Max, Chrome with Metal, headless, 1920x1080, **two runners**, words on. "Busy" is the cost of a picture while the chip has no pause. "Waited for" is one picture drawn and waited for on its own, and includes the wait.
 
-| | |
-| --- | --- |
-| One picture with the graphics chip kept busy | 2.2 ms, slowest stretch of 1.5 s: 2.26 ms |
-| 15 s at real speed | 59.7 pictures a second, longest gap 16.8 ms, none late |
-| Single picture, drawn and waited for, 60 a second of game time | median 7.5 ms, p99 9.6 ms, worst 10.6 ms |
-| Script per picture | about 1 ms |
-| Draw calls, all passes | 172 at most |
-| Triangles, all passes | 2.24 million at most |
-| Load until the first picture | 1.6 to 2.2 s, 3.3 s at worst |
-| Memory | about 100 MB of script heap, 67 geometries, 22 textures. Graphics memory was not measured |
+| Place | Busy, ms | Waited for: median | 95 % | Worst |
+| --- | ---: | ---: | ---: | ---: |
+| Market Pier | 3.8 | 7.7 | 10.5 | 13.8 |
+| Mangrove Cut | 3.9 | 7.9 | 10.2 | 14.2 |
+| Storm Wall | 3.2 | 6.0 | 10.5 | 10.9 |
+| The wave | 3.0 | 6.6 | 11.5 | 12.7 |
+| The wave over two lanes | 3.0 | 6.3 | 9.4 | 11.2 |
+| After the wave | 2.7 | 6.0 | 9.0 | 9.9 |
+| The climb | 3.7 | 7.7 | 10.6 | 13.2 |
+| The gate | 3.2 | 6.3 | 8.6 | 8.7 |
+| The finish | 2.6 | 5.6 | 7.3 | 8.0 |
 
-The two times for one picture differ because of how they are taken. Waiting for each picture lets the chip slow down between pictures, and it includes the wait itself: an empty scene with only the last pass already takes 2.8 ms that way. The first line is the cost of the work.
+- **At most 4 ms with the chip kept busy: met** everywhere, 3.9 at worst.
+- **No picture over 12 ms: not met.** Waited for one at a time, the worst pictures in the pier, the wood, the wave and the climb took 12.7 to 14.2 ms, and up to 19 ms in earlier rounds. With the chip kept busy, tenths of a second in the same places cost an even 4.0 to 4.8 ms a picture. The slow ones come three or four in a row at places that change from run to run. That fits a chip that lowers its clock while it waits, on a machine with a load of 120 to 190 from other work. It wasn't measured on a quiet machine.
+- **First picture within 3 s: met in the timing runs**, 1.7 to 2.2 s. Runs for stills and films, on the same busy machine, took 2.7 to 34 s.
+- **Passages:** each on a fresh page, no shader and no model is made on the way. The page's very first picture takes 230 to 340 ms and belongs to the loading. After it the worst in each was 13.1 to 18.3 ms.
+- The result card used to be painted in one picture, which then took 24.6 ms. Its signs are now painted one by one before they show. In three runs the worst pictures there took 16.7, 20.9 and 18.3 ms, so one picture can still come late.
+- At most 311 draw calls and 8.7 million triangles over all passes, for two.
 
-**Not measured: the M4 mini.** If it has 2 to 2.5 times less graphics power, the first line becomes about 4.5 to 5.5 ms against the budget of 8. That is an estimate. Two runners side by side draw about twice as much (285 calls, 5 million triangles) and were only looked at, not timed.
+**Not measured:** the M4 mini, the TV, and how all of this reads from the sofa.
 
-## Rounds
+## What changed on the way
 
-Looked at in full size, then small, next to `evidence/p27.4/02`.
-
-1. Sky was black, post tops had holes of light, Pip's scarf lagged a whole world behind. Fixed all three. First real colours.
-2. Everything had the same orange. Plum came into the left of the sky, the boards got narrower and paler, curbs got sawn ends, step dust became fainter.
-3. Flags were slivers, sparkles stayed behind, clouds had drawn outlines, the flare was fog. Market folk, gulls and petals moved in. Hut windows were lit.
-4. Folk hid behind their fruit and obstacles went muddy in the shade. Folk grew, obstacles got a little light of their own, paper lanterns became round.
-5. Tail, bag and scarf made one knot on Pip's back. The tail now swings out to the side, the scarf shows its breadth, Pip has a gold rim. A white patch on the coat is gone.
-6. The flare was hardly noticed. It now sends a wave of warm light over the pier. The stack breaks into planks. The finish camera steps back so that the dance can be seen.
-7. Sparks trailed behind Pip, board seams glittered, a pole stood in the finish shot. Fixed. Two runners side by side checked.
-8. Pip got a bit more light to stand out from across the room. A rope that hung in the air was taken off the stack.
-9. Each obstacle alone at 30 m, in grey: the beam was lost among the lights behind it. It got a heavy dark bar and darker posts, and the haze no longer swallows obstacles. Now all three are known by shape (`far-30m.png`). The rail is the thinnest of them.
-
-## Still open
-
-- **The module loader refuses the folder.** `games/modules.mjs` accepts only files listed in `game.json`, 128 KB each at most, and `look/three.js` is 545 KB. Merged as it is, Lantern Run is left off the shelf. See the pull request for the one line that solves it.
-- There is no score, lamp count or text in this painter yet. `scene.js` draws those.
-- The finish shot moves the camera of `world.js` back along the boards, because Pip was cut off at the waist. Everything else uses that camera as it is.
-- Only Market Pier exists. The other places, the wave and the tower from close by are the next step.
-- The painter is an ES module. The TV page loads classic scripts, so the stage has to import it or it has to be bundled.
+- **Storm Wall:** the wave became one body with a crest, foam and a lit edge. Water on the stones ends where the game says it ends. Lamps and strings of lights moved up and out when the camera went higher.
+- **Lantern Tower:** Pip's arms hid the face and the pose stood still. Now there is a dance with jumps, side steps, a spin and a point at the tower, and the face stays in view. The finish brings Pip to the middle of the way, in front of the tower.
+- **Mangrove Cut:** the runner sank into the shade. Pip and the obstacles now get fill and a rim of light of their own there.
+- **Obstacles:** the barrel vanished in grey at 30 m until it got pale bands. A stack straight ahead gets a red lane in front of it, so it isn't hidden behind the runner. What passes the lens dissolves.
+- **Lost card:** a half-dissolved wall stood beside Pip. The camera now stays on its side of it.
+- **Two runners:** lamps stay out of the line of sight. Each runner keeps colour, lantern and points by seat, also when the other one leaves.
