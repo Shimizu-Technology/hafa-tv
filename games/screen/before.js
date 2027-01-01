@@ -4,10 +4,11 @@
 (function (root) {
   'use strict'
 
+  // Under the camera's picture, and the line for whoever has to do something with it first.
   var CAMERA = {
-    ready: ['The ', ' is the camera. Ready.'], on: ['The ', ' is the camera. Ready.'],
-    asleep: ['Open Hafa TV on the ', '. It\u2019s the camera.'], tap: ['Tap the ', ' once. It\u2019s the camera.'],
-    stuck: ['Look at the ', '. Its camera can\u2019t turn on yet.']
+    ready: ['Camera ready'], on: ['Camera ready'],
+    asleep: ['Camera asleep', 'Open Hafa TV on the ', '. It\u2019s the camera.'], tap: ['Camera waits', 'Tap the ', ' once. It\u2019s the camera.'],
+    stuck: ['Camera is stuck', 'Look at the ', '. Its camera can\u2019t turn on yet.']
   }
 
   // Whoever played last time comes first, and a guest or a phone without a name from the list after the house.
@@ -34,7 +35,12 @@
     return names.slice(0, -1).join(', ') + ' and ' + names[names.length - 1]
   }
 
-  // `tools` are the page's own: el, art, name, color, drawing, qr and updateQr, signal, start, notice.
+  // Nobody is in yet, and these played last time: Start offers them, and only its press puts them in.
+  function lastOnes(view) {
+    return (view.players || []).length > 0 ? [] : (view.people || []).filter(function (one) { return one.last })
+  }
+
+  // `tools` are the page's own: el, art, icon, name, color, qr and updateQr, signal, start, notice, warm.
   function create(tools) {
     var el = tools.el
     var shown = null
@@ -50,47 +56,52 @@
 
     function mount(parent, before) {
       var layout = el('div', 'before-layout')
-      var main = el('div', 'before-main')
 
-      var about = el('section', 'before-about')
-      var art = el('div', 'before-art')
-      art.appendChild(tools.drawing(before.game, before.pictures))
-      about.appendChild(art)
-      about.appendChild(el('h1', 'before-title', before.title))
-      about.appendChild(el('p', 'before-goal', before.goal))
-      var camera = el('p', 'before-camera', '')
-      about.appendChild(camera)
-      main.appendChild(about)
-
-      var who = el('section', 'before-who')
-      who.appendChild(el('h2', 'before-ask', 'Who\u2019s playing?'))
-      var chips = el('div', 'before-chips')
-      who.appendChild(chips)
-      var turns = el('div', 'before-turns')
-      who.appendChild(turns)
+      var head = el('header', 'before-head')
+      var picture = el('div', 'before-picture')
+      picture.appendChild(tools.icon({ id: before.game, icon: before.icon }, 'before-icon'))
+      head.appendChild(picture)
+      var words = el('div', 'before-words')
+      words.appendChild(el('h1', 'warm-title before-title' + (before.title.length > 15 ? ' is-longest' : before.title.length > 11 ? ' is-long' : ''), before.title))
+      words.appendChild(el('p', 'before-goal', before.goal))
+      head.appendChild(words)
+      // The camera, or the code for a phone: whichever this game is played with.
+      var camera = el('div', 'before-camera')
+      head.appendChild(camera)
       var join = el('div', 'before-join')
-      var joinSay = el('p', 'before-join-say', '')
       var qr = tools.qr()
       join.appendChild(qr)
-      join.appendChild(joinSay)
-      who.appendChild(join)
-      main.appendChild(who)
-      layout.appendChild(main)
+      head.appendChild(join)
+      layout.appendChild(head)
+
+      layout.appendChild(el('h2', 'warm-title before-ask', 'Who\u2019s playing?'))
+      var chips = el('div', 'before-chips')
+      layout.appendChild(chips)
+      var turns = el('div', 'before-turns')
+      layout.appendChild(turns)
+      var tell = el('p', 'before-tell')
+      var joinSay = el('span', 'before-join-say', '')
+      tell.appendChild(joinSay)
+      // The address, for a phone whose camera doesn't do it: beside the words, not under the code.
+      tell.appendChild(qr.querySelector('.room-address'))
+      layout.appendChild(tell)
 
       var foot = el('div', 'before-foot')
       var choices = el('div', 'before-choices')
       foot.appendChild(choices)
-      var go = el('div', 'before-go')
       var say = el('p', 'before-say', '')
-      var start = button('tv-cta-btn tv-cta-primary before-start', 'before:start', 'Start')
-      go.appendChild(say)
-      go.appendChild(start)
-      foot.appendChild(go)
+      foot.appendChild(say)
+      var start = button('tv-cta-btn tv-cta-primary before-start', 'before:start', '')
+      var startWord = el('span', 'before-start-word', 'Start')
+      var startWho = el('span', 'before-start-who', '')
+      start.appendChild(startWord)
+      start.appendChild(startWho)
+      foot.appendChild(start)
       layout.appendChild(foot)
       parent.appendChild(layout)
       shown = {
-        game: before.game, layout: layout, chips: chips, chipNodes: {}, chipsSig: '', turns: turns, turnsSig: '', join: join, joinSay: joinSay, qr: qr,
-        camera: camera, choices: choices, choicesSig: '', choiceNodes: {}, say: say, start: start, rows: []
+        game: before.game, layout: layout, chips: chips, chipNodes: {}, chipsSig: '', turns: turns, turnsSig: '', join: join, tell: tell, joinSay: joinSay, qr: qr,
+        camera: camera, cameraSig: '', choices: choices, choicesSig: '', choiceNodes: {}, say: say, start: start, startWord: startWord, startWho: startWho, rows: []
       }
     }
 
@@ -103,22 +114,33 @@
         shown.chipNodes = {}
         while (shown.chips.firstChild) shown.chips.removeChild(shown.chips.firstChild)
         var count = list.length + (canAddGuest ? 1 : 0)
-        shown.layout.className = 'before-layout' + (count > 9 ? ' is-many' : '') + (count > 15 ? ' is-most' : '') + (before.camera ? '' : ' is-phones')
+        shown.layout.className = 'before-layout' + (count > 7 ? ' is-many' : '') + (count > 14 ? ' is-most' : '') + (before.camera ? '' : ' is-phones')
         list.forEach(function (one) {
           // Somebody with a phone and no name from the list comes and goes with that phone.
           var node = one.person ? button('before-chip', 'who:' + one.person) : el('div', 'before-chip')
-          node.appendChild(tools.art(faceOf(one), 'before-face', ''))
-          var mark = el('span', 'before-in', '\u2713')
-          mark.setAttribute('aria-hidden', 'true')
-          node.appendChild(mark)
+          var disc = el('span', 'before-disc')
+          disc.appendChild(tools.art(faceOf(one), 'before-face', ''))
+          node.appendChild(disc)
+          ;['before-in', 'before-needs'].forEach(function (what) {
+            var mark = el('span', what, what === 'before-in' ? '\u2713' : '')
+            mark.setAttribute('aria-hidden', 'true')
+            node.appendChild(mark)
+          })
           var name = el('span', 'before-name', '')
           node.appendChild(name)
-          shown.chipNodes[one.key] = { node: node, name: name }
+          shown.chipNodes[one.key] = { node: node, name: name, disc: disc }
           shown.chips.appendChild(node)
         })
-        if (canAddGuest) shown.chips.appendChild(shown.guest = button('before-chip before-guest', 'who:guest', '+ Guest'))
+        if (canAddGuest) {
+          shown.guest = button('before-chip before-guest', 'who:guest', '')
+          shown.guest.appendChild(el('span', 'before-disc', '+'))
+          shown.guest.appendChild(el('span', 'before-name', 'Guest'))
+          shown.guest.setAttribute('aria-label', 'One more guest')
+          shown.chips.appendChild(shown.guest)
+        }
       }
       var focusable = []
+      var isNobodyIn = (view.players || []).length === 0
       list.forEach(function (one) {
         var ref = shown.chipNodes[one.key]
         var isIn = Boolean(one.seat)
@@ -126,8 +148,9 @@
         var looksIn = Object.prototype.hasOwnProperty.call(pressed, one.person) ? pressed[one.person] : isIn
         var text = tools.name(one.who)
         ref.name.textContent = text
-        ref.node.className = 'before-chip' + (looksIn ? ' is-in' : '') + (one.seat && one.seat.away ? ' is-away' : '')
-        ref.node.style.borderColor = looksIn ? tools.color(one.seat || one.who) : ''
+        var needsPhone = looksIn && one.seat && !before.camera && before.noPhone.indexOf(one.seat.id) >= 0
+        ref.node.className = 'before-chip' + (looksIn ? ' is-in' : isNobodyIn && one.last ? ' is-last' : '') + (one.seat && one.seat.away ? ' is-away' : '') + (needsPhone ? ' is-asked' : '')
+        ref.disc.style.borderColor = looksIn ? tools.color(one.seat || one.who) : ''
         if (!one.person) return
         ref.node.setAttribute('aria-pressed', looksIn ? 'true' : 'false')
         ref.node.setAttribute('aria-label', text + (looksIn ? ', plays' : one.last ? ', played last time' : ''))
@@ -164,6 +187,7 @@
     // A game on the phones: who's in and has none is asked for one here, and just starting leaves them out.
     function fillJoin(view, before, game) {
       shown.join.hidden = before.camera
+      shown.tell.hidden = before.camera
       if (before.camera) return
       tools.updateQr(shown.qr, view)
       var names = view.players.filter(function (seat) { return before.noPhone.indexOf(seat.id) >= 0 }).map(tools.name)
@@ -173,7 +197,22 @@
         : missing === 0 ? 'Another phone? Point its camera at the code.'
           : missing === game.min ? 'This one is played on phones. Point a phone\u2019s camera at the code.'
             : 'It needs ' + (missing === 1 ? 'one more phone. Point its camera at the code.' : missing + ' more phones. Point the cameras at the code.')
-      shown.join.className = 'before-join' + (names.length > 0 || missing > 0 ? ' is-asking' : '')
+      shown.tell.className = 'before-tell' + (names.length > 0 || missing > 0 ? ' is-asking' : '')
+    }
+
+    function fillCamera(view, before) {
+      var words = before.camera && view.house ? CAMERA[view.house.doing] : null
+      shown.camera.hidden = !words
+      if (!words) return ''
+      var isAwake = words.length === 1
+      if (shown.cameraSig !== view.house.doing) {
+        shown.cameraSig = view.house.doing
+        shown.camera.className = 'before-camera' + (isAwake ? '' : ' is-waiting')
+        while (shown.camera.firstChild) shown.camera.removeChild(shown.camera.firstChild)
+        shown.camera.appendChild(tools.warm.person(isAwake))
+        shown.camera.appendChild(el('p', 'before-camera-say', words[0]))
+      }
+      return isAwake ? '' : words[1] + view.house.name + words[2]
     }
 
     function fillChoices(setup, before) {
@@ -231,27 +270,32 @@
         var who = fillChips(view, before)
         fillTurns(view, before)
         fillJoin(view, before, game)
-        var words = before.camera && view.house ? CAMERA[view.house.doing] : null
-        shown.camera.hidden = !words
-        shown.camera.textContent = words ? words[0] + view.house.name + words[1] : ''
-        shown.camera.className = 'before-camera' + (view.house && (view.house.doing === 'ready' || view.house.doing === 'on') ? '' : ' is-waiting')
-        var choices = fillChoices(setup, before)
+        var cameraSays = fillCamera(view, before)
+        shown.choiceRows = fillChoices(setup, before)
         var canStart = Boolean(game && game.ok) && setup.chosen === before.game
         shown.start.setAttribute('aria-disabled', !canStart || state.isStarting ? 'true' : 'false')
-        shown.start.textContent = state.isStarting ? 'Starting\u2026' : 'Start'
+        var again = lastOnes(view)
+        var canAgain = again.length > 0 && !state.isStarting
+        if (canAgain) shown.start.setAttribute('aria-disabled', 'false')
+        shown.startWord.textContent = state.isStarting ? 'Starting\u2026' : canAgain && !canStart ? 'Same again' : 'Start'
+        shown.startWho.textContent = !canAgain ? '' : 'with ' + (again.length > 3 ? 'the ' + again.length + ' of last time' : listed(again.map(tools.name)))
+        shown.startWho.hidden = !canAgain
         var sitsOut = !before.camera && canStart && before.noPhone.length > 0
-        var words2 = state.notice || (canStart ? (sitsOut ? 'Or start, and whoever has no phone sits out.' : '')
-          : game && game.why === 'players' ? '' : tools.whyNot(game, setup)) // What's missing stands beside the code already.
-        shown.say.textContent = words2
-        shown.say.hidden = !words2
+        // What's missing stands beside the code already.
+        var words = state.notice || cameraSays || (canStart ? (sitsOut ? 'Or start, and whoever has no phone sits out.' : '')
+          : game && game.why === 'players' ? '' : tools.whyNot(game, setup))
+        shown.say.textContent = words
+        shown.say.hidden = !words
+        var choices = shown.choiceRows
         // Start is beside the last line of them.
         var last = choices.pop() || []
         shown.rows = inLines(who).concat(choices, [last.concat({ key: 'before:start', el: shown.start })])
         return shown.rows
       },
-      // With nobody in, the first thing to do is to say who plays. A house that has written nobody down just starts.
+      // With nobody in, the first thing to do is to say who plays, or to take the ones of last time. A house that has
+      // written nobody down just starts.
       firstKey: function (view) {
-        var somebody = (view.players || []).length > 0
+        var somebody = (view.players || []).length > 0 || lastOnes(view).length > 0
         var first = !somebody && shown && shown.rows.length > 1 ? shown.rows[0][0].key : ''
         return first.indexOf('who:') === 0 && first !== 'who:guest' ? first : 'before:start'
       },
@@ -268,7 +312,12 @@
         } else if (parts[0] === 'set') {
           tools.set(parts[1], parts.slice(2).join(':'))
         } else {
-          tools.start()
+          var again = lastOnes(view)
+          again.forEach(function (one) {
+            pressed[one.person] = true
+            tools.signal('In ' + one.person)
+          })
+          tools.start() // Where phones are missing this does nothing yet.
         }
       },
       // The room said no, or the packet never got there: what it says counts.

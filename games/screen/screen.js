@@ -2150,7 +2150,7 @@
 
     // --- The screen before a game: before.js ---
     var beforeScreen = root.HafaBefore ? root.HafaBefore.create({
-      el: el, art: makeArtImg, name: playerDisplayName, drawing: makeHowToDrawing,
+      el: el, art: makeArtImg, icon: makeGameIconNode, name: playerDisplayName, warm: root.HafaWarm,
       color: function (player) { return playerColorOf(player).hex },
       qr: function () { return buildQrPanel('') },
       updateQr: function (panel, view) { updateQrPanel(panel, '', view) },
@@ -3966,6 +3966,7 @@
         }
       }
 
+      if (root.HafaWarm) root.HafaWarm.show(stageEl, screen === 'before')
       showLeaving(Boolean(screen !== 'ended' && screen !== 'replaced' && currentView && currentView.leaving))
       showPaused(isGameScreen(screen) && currentView ? currentView.paused : null)
       if (prevScreen !== screen && onScreen) onScreen(screen)
