@@ -286,8 +286,26 @@ button.who-chip:active {
   border-width: 6px;
 }
 
-@media (orientation: landscape) and (max-height: 480px) {
+/* A phone on its side: the names are what this screen is for, so they come before everything that only says something. */
+@media (max-height: 480px) and (orientation: landscape) {
+  .before .player-bar {
+    display: none;
+  }
+
+  .before-about {
+    padding-right: 60px; /* "…" is beside it. */
+  }
+
   .before-art {
-    width: 96px;
+    width: 56px;
+  }
+
+  .before-title {
+    font-size: 1.25rem;
+  }
+
+  .before-goal {
+    margin-top: 2px;
+    font-size: 1rem;
   }
 }

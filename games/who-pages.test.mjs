@@ -141,6 +141,15 @@ async function fits(house, page, name) {
     await page.run(`document.documentElement.style.fontSize = '${text}'`)
     await pause(120)
     if (!text) await house.shot(`fit-${name}-${width}x${height}`, page)
+    // What the screen before a game is for is there without scrolling: a whole name, on every size.
+    if (!text && name === 'before') {
+      assert.equal(await page.run(`(() => {
+        scrollTo(0, 0)
+        const first = document.querySelector('.who-chip')
+        const { left, width, top, bottom } = first.getBoundingClientRect()
+        return [top + 2, bottom - 2].every(y => first.contains(document.elementFromPoint(left + width / 2, y)))
+      })()`), true, `the names at ${width}x${height}`)
+    }
     fits.push(...await page.run(`[...document.querySelectorAll('button, input')].filter(node => node.offsetParent).flatMap(node => {
       const { left, right, width, height } = node.getBoundingClientRect()
       const isScrolled = Boolean(node.closest('.phone-filters'))
@@ -170,6 +179,16 @@ test('four people and a game for two: turns in a fair order, “Next” is alway
   await tv.until(says('Next'))
   await house.walk('before:start')
   await house.shot('2-1-four-in-turns')
+  // Also on a TV with twice the dots: letters for three metres away, and nothing outside what a TV shows.
+  for (const [width, height] of [[1920, 1080], [1280, 720]]) {
+    await tv.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false })
+    await pause(300)
+    assert.deepEqual(await tv.run(`[...document.querySelectorAll('.before-layout *')].filter(node => node.offsetParent && !node.hasAttribute('aria-hidden') && [...node.childNodes].some(one => one.nodeType === 3 && one.data.trim())).filter(node => {
+      const { left, right, top, bottom } = node.getBoundingClientRect()
+      return parseFloat(getComputedStyle(node).fontSize) < 24 || left < ${width} * 0.05 || right > ${width} * 0.95 || top < 0 || bottom > ${height} * 0.95 + 1
+    }).map(node => [node.textContent, getComputedStyle(node).fontSize])`), [], `${width}x${height}`)
+    if (height === 1080) await house.shot('2-1-at-1080')
+  }
   await press('Enter')
   const stood = []
   for (let turn = 0; ; turn++) {
