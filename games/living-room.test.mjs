@@ -188,9 +188,9 @@ test('one phone of several leaves a phone game: it goes on for the others', () =
 test('no evening ends while a round is on, however long nobody taps', () => {
   const t = evening()
   t.inFront('bubbles')
-  for (let round = 0; round < 5; round++) {
-    t.wait(4 * MINUTE)
-    assert.deepEqual([t.tv().status, t.tv().leaving], ['playing', undefined])
+  for (let round = 0; round < 3; round++) {
+    t.wait(16 * MINUTE)
+    assert.deepEqual([t.tv().status, t.tv().leaving, t.room.nextDeadline()], ['playing', undefined, null])
     t.over(ROUND.bubbles)
     t.wait(10_000)
     assert.ok(t.house('again').ok)

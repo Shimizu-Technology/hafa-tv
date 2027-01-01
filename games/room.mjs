@@ -448,7 +448,7 @@ export function nextDeadline(state) {
   const waitEnds = waitEndsAt(state)
   if (waitEnds !== null && waitEnds < earliest) earliest = waitEnds
 
-  return earliest
+  return earliest === Infinity ? null : earliest // A live round ends itself.
 }
 
 function advanceSingleDeadline(state, now, random, events) {
