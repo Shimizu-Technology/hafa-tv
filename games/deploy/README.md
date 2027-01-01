@@ -328,6 +328,8 @@ A game that can be drawn with more than the TV can do (now Lantern Run) goes to 
 2. Run `start` and `verify`. `start` ends any game in progress.
 3. Open the game and play. `gamesShow:lantern:ready` and then `gamesShow:lantern:tv:shown` in the log mean that the TV shows the video. `tv:none`, `tv:still` and `tv:gone` say when it didn't ("The picture drawn here" in `games/README.md`). The game goes on without it.
 
+To look at it on the TV with nobody in front of it, also without that line, use the demo: the exact commands are in `evidence/p30.4b/README.md`, and what it does in "A demo on the TV" in `games/README.md`.
+
 To switch it off, take the line out and run `start`. That Chrome runs only while such a game is open. If the game server is killed, it ends by itself, and the next start cleans its temporary folder.
 
 `rollback` to a version from before this section leaves it out and says so, and a newer one brings it back. An installer from before it stops at the new setting with `unknown setting`.

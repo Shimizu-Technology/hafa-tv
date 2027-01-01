@@ -61,7 +61,7 @@ gamesShow:lantern:end:ms=458
 | Is the page of the TV itself slow | `tv:run`, `turn95` and `turnMost`. 17 is every turn of the screen |
 | Did the canvas take over, and why | `lost` and `lostAt` in the last line: `still` (the video stood), `gone` (its line ended), `none` (it didn't come evenly in time) |
 
-Good on the TV is `lost=no`, `delay95` below 400 and `dry` near 0. Delays above 400 ms aren't told to the rules, so from there on people are judged unfairly.
+Good on the TV is `lost=no`, `delay95` below 400 and `dry` near 0. The rules are never told more than 400 ms, so from there on people are judged by what they haven't seen yet.
 
 ## How long a picture takes
 
