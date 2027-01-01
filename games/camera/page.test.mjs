@@ -11,7 +11,7 @@ import { createPicturePair, createPictures, pictureGap } from './picture.mjs'
 import { createLine, createReport, HOME_ONLY, WORDS } from './mirror.mjs'
 
 const read = path => readFileSync(path, 'utf8').replace(/^import .*\n/gm, '').replace(/^export /gm, '')
-const source = read(new URL('./house.mjs', import.meta.url)) + read(process.env.HAFA_CAMERA_PAGE_BEFORE || new URL('./page.js', import.meta.url))
+const source = read(new URL('./house.mjs', import.meta.url)) + read(new URL('./intent.mjs', import.meta.url)) + read(process.env.HAFA_CAMERA_PAGE_BEFORE || new URL('./page.js', import.meta.url))
 const cleanPose = ({ sign = SIGN.good, side = 0, jump = false } = {}) => ({
   sign, side, crouch: 0, lean: 0, left: 0, right: 0, jump,
 })

@@ -28,8 +28,12 @@ function claim(pid, reason) {
 }
 
 function reviewPosture(action, at) {
-  if (process.env.LANTERN_HIGH_FORK === '1') {
-    return at > 14600 && at < 16600 ? { ...action, side: 0.8 } : action
+  if (process.env.LANTERN_IMPACT_TAKE === '1') {
+    return at > 14600 && at < 21650 ? { ...action, side: 0 } : action
+  }
+  if (process.env.LANTERN_HIGH_FORK) {
+    const entry = process.env.LANTERN_HIGH_FORK === '2' ? 48500 : 16400
+    return at > entry - 1800 && at < entry + 180 ? { ...action, side: 0.8 } : action
   }
   const beingReviewed = [[3800, 'jump', -740], [9450, 'duck', -1100], [27000, 'duck', -90], [33500, 'jump', -150]]
     .find(([contact]) => Math.abs(at - contact) <= 1200)
@@ -43,7 +47,7 @@ function frames(profile, strategy = 'natural', seed = start, people = 1, pace = 
   const pictures = []
   const sees = Array.from({ length: people }, createIntent)
   const replay = race({ profile, strategy, seed, people, tier: pace,
-    posture: process.env.LANTERN_TIMING === '1' || process.env.LANTERN_HIGH_FORK === '1' ? reviewPosture : undefined, sample(round, poses, at) {
+    posture: process.env.LANTERN_TIMING === '1' || process.env.LANTERN_HIGH_FORK || process.env.LANTERN_IMPACT_TAKE === '1' ? reviewPosture : undefined, sample(round, poses, at) {
     const draw = show(round)
     const codes = poses.map((pose, i) => !pose?.here ? sees[i](null, at) : sees[i]({ ...pose, jump: pose.jumped, sign: 0 }, pose.seenAt))
     pictures.push([draw, codes, Math.round(at), poses[0]?.here ? Math.round(at - poses[0].seenAt) : 0])
@@ -63,11 +67,11 @@ const BROWSER = `(() => {
   capture.width = ${width}; capture.height = ${height};
   const output = capture.getContext('2d', { alpha: false });
   let notes = [], when = 0, run, lastAt=-1, ending=false, audioStart = 0;
-  window.prepare = (quality, people) => {
+  window.prepare = (quality, people, pace) => {
     if (run) run.close();
     notes = []; ending=false; lastAt=-1;
     run = HafaLanternScene.create(mounted, { quality, sound(name, level) { notes.push([when, name, level || 1]); } });
-    run.view({ step: 'play', stageNumber: 1, courseLength: 907, people });
+    run.view({ step: 'play', stageNumber: 1, courseLength: 907, people, pace });
     return run.isReady();
   };
   window.batch = (items, captureVideo, jpegQuality) => items.map(item => {
@@ -156,7 +160,7 @@ test('Lantern Run draws the production scene in a complete course or selected re
   const people = Number(process.env.LANTERN_PEOPLE ?? 1)
   const recording = frames(target, process.env.LANTERN_STRATEGY ?? 'natural', start, people, tier)
   const last = recording.pictures[recording.pictures.length - 1][2]
-  assert.equal(await page.run(`prepare(${quality},${people})`), true, 'WebGL scene in Chromium')
+  assert.equal(await page.run(`prepare(${quality},${people},${JSON.stringify(tier)})`), true, 'WebGL scene in Chromium')
 
   if (!out) {
     for (const ms of [3100, 17900, 39000, 54900].filter(time => time <= last)) {

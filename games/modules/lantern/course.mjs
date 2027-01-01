@@ -59,7 +59,8 @@ export function stageOf(at) {
   return STAGES.findLastIndex(start => at >= start)
 }
 
-export function distanceAt(at) {
+export function distanceAt(at, tier = 'standard') {
+  const speed = SPEED[tier] ?? SPEED.standard
   const time = Math.min(RUN_MS, Math.max(0, at))
   let metres = 0
   for (let i = 0; i < STAGES.length; i++) {
@@ -67,29 +68,45 @@ export function distanceAt(at) {
     const span = (STAGES[i + 1] ?? RUN_MS) - from
     const used = Math.min(span, time - from)
     if (used <= 0) break
-    const base = SPEED[i], rise = (SPEED[i + 1] ?? base) - base
+    const base = speed[i], rise = (speed[i + 1] ?? base) - base
     metres += (base + rise * used / span / 2) * used / 1000
   }
   return metres
 }
 
-// Four fixed timing phrases. The seed varies the outer-lane decision, with the fork and surge railings fixed.
+const TOWER = [
+  [48500, towerFork[0]],
+  [49850, road([open, block, duck], right, true)],
+  [51200, road([block, open, open], middle)],
+  [52550, road([open, block, jump], right, true)],
+  [53900, channel], [55250, road([jump, jump, open], right)],
+  [56600, road([jump, block, jump], right, true)], [57950, road([open, duck, block], left)], [59300, boom],
+]
+const VARIANTS = [
+  [[0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0, 0, 0], []],
+  [[0, -90, 95, 35, -35, 0], [0, -75, 90, -40, 60, 20, -90, 75, 0], [0, 40, 0, 0, 0, 0, -85, 0], [0, 0, 50, 50, 50, 45, 25, 25, 0]],
+  [[0, -40, -95, -70, 35, 0], [0, 75, 30, 15, -70, -95, 60, -60, 0], [0, -100, 0, 0, 0, 0, 75, 0], [0, 30, 25, 25, 0, 0, 50, 25, 0]],
+]
+
 export function course(seed, tier, chapter, fixed = false) {
   const orientation = fixed ? FIXED : seed
-  return PHRASES[chapter].map(([at, authored], index) => {
+  const variant = fixed ? 0 : Math.floor(randomFor(seed + 143 * chapter)() * VARIANTS.length)
+  const beats = chapter === 3 && tier !== 'easy' ? TOWER : PHRASES[chapter]
+  return beats.map(([at, authored], index) => {
     const onFork = tier !== 'easy' && (chapter === 1 || chapter === 3) && index < 4
     const wave = at === 37900 ? 1 : at === 40000 ? 2 : 0
     const roller = at === 41800
     let row = authored
-    if (chapter === 3 && index === 5) row = tier === 'easy' ? splitLeft : channel
-    if (tier === 'fast' && at === 53750) row = road([block, duck, duck], right, true)
-    if (tier === 'fast' && at === 50060) row = road([duck, block, duck], right, true)
-    if (tier === 'standard' && at === 53750) row = road([block, duck, open], middle)
     if (chapter === 1 && index === 7) row = orientation % 2 ? splitRight : reflect(splitRight)
+    if (tier === 'fast' && at === 55250) row = rail
+    if (tier === 'fast' && at === 57950) row = road([duck, open, block], middle, true)
+    if (tier === 'fast' && at === 51200) row = road([block, open, duck], right, true)
+    if (variant === 1 && (chapter === 0 && index === 1 || chapter === 3 && index === beats.length - 2)) row = reflect(row)
+    if (variant === 2 && (chapter === 0 && index === 4 || chapter === 3 && index === beats.length - 3)) row = road([open, block, open], left)
     if (tier === 'easy') {
       if (chapter === 0 && index === 1 || chapter === 1 && index === 5 || chapter === 3 && index === 1) row = road([open, open, open], right, true)
       else if (index % 2 === 1 && !wave && !roller && authored.lanes.includes(duck)) row = road([open, open, open], middle)
-      else if (authored.lanes.every(move => move === jump || move === duck) && !(chapter === 0 && index === 0)) {
+      else if (authored.lanes.every(move => move === jump || move === duck)) {
         const preferred = index % 3
         const lanes = [open, open, open]
         lanes[preferred] = authored.lanes[0]
@@ -97,9 +114,17 @@ export function course(seed, tier, chapter, fixed = false) {
       }
     }
     const high = onFork ? right + 1 : 0
-    return { ...row, at, id: chapter * 100 + index + 1, archAt: at === 36500 ? at : 0,
+    if (tier === 'easy' && at === 7450) row = road([open, open, open], middle, true)
+    if (tier === 'easy' && at === 55450) row = road([jump, open, open], left)
+    if (tier === 'easy' && at === 45400) row = road([jump, open, open], left, true)
+    if (tier === 'easy' && at === 57250) row = road([open, open, open], left)
+    if (tier === 'easy' && at === 59100) row = road([open, open, duck], right, true)
+    if (tier === 'easy' && at === 48500) row = road([open, open, open], middle)
+    if (wave) row = road(tier === 'easy' && wave === 2 ? [open, open, block] : row.lanes)
+    const time = at + (VARIANTS[variant][chapter][index] || 0)
+    return { ...row, lanes: [...row.lanes], at: time, id: chapter * 100 + index + 1, archAt: at === 36500 ? at : 0,
       phrase: index + 1, high: index === 0 || !high ? high : -high,
-      joinAt: onFork && index === 0 ? PHRASES[chapter][3][0] + 580 : 0,
+      joinAt: onFork && index === 0 ? beats[3][0] + (VARIANTS[variant][chapter][3] || 0) + 450 : 0,
       roller: roller ? left + 1 : 0, wave,
     }
   })
@@ -122,7 +147,7 @@ export function verifyCourse(rows, tier) {
       for (const [lane, move] of row.lanes.entries()) {
         if (route > 0 && lane !== route - 1 || route < 0 && lane === -route - 1) continue
         const stays = lane === before.lane
-        if (Math.abs(lane - before.lane) > 1 || !(move === open || stays && posture)) continue
+        if (Math.abs(lane - before.lane) > 1 || !(move === open || posture && (stays || gap >= pace.recovery))) continue
         const nextRoute = row.high > 0 ? (lane === row.high - 1 ? row.high : -row.high) : route
         next.set(lane, { lane, route: nextRoute })
         canPass = true

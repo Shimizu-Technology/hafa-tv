@@ -13,7 +13,7 @@ import {
 const { left, middle, right } = LANE
 const { open, block, jump, duck } = MOVE
 const { coming, clear, hit, unsure, shield, mercy } = OUTCOME
-const { motion, laneOf } = world.HafaLanternWorld
+const { motion, laneOf, waterEdge } = world.HafaLanternWorld
 
 function newRunner(tier) {
   return {
@@ -21,7 +21,7 @@ function newRunner(tier) {
     lane: middle, route: 0, routeAt: -Infinity, joinAt: 0, candidate: middle, candidateAt: -Infinity, changedAt: -Infinity,
     motion: motion.initial(), tucked: false, downAt: -Infinity, cue: null, previewJumpAt: -Infinity, armsAt: Infinity, armsUsed: false,
     seenAt: -Infinity, here: false, looks: [], jumps: [], jumpCount: 0, slow: false, gaps: [],
-    nextStage: 0, ramps: 0, rows: [], boardwalk: [], profile: [], lastHit: -Infinity, streakLeft: 3600, surge: 0, surgeAt: 0, collected: 0, breathMask: 0,
+    nextStage: 0, rows: [], boardwalk: [], profile: [], lastHit: -Infinity, streakLeft: 3600, surge: 0, surgeAt: 0, collected: 0, breathMask: 0,
     cleared: 0, judged: 0, uncertain: 0, byMove: Array.from({ length: 4 }, () => [0, 0, 0]),
     missesMs: [], recent: [], distance: 0, interrupted: false, endedAt: null,
   }
@@ -30,7 +30,7 @@ function newRunner(tier) {
 export function begin({ people, options }) {
   const tier = TIERS.includes(options.pace) ? options.pace : 'standard'
   const round = {
-    at: 0, seed: options.seed ?? 0, fixed: options.course === 'fixed',
+    at: 0, pace: tier, seed: options.seed ?? 0, fixed: options.course === 'fixed',
     runners: Array.from({ length: people }, () => newRunner(tier)),
   }
   for (const runner of round.runners) appendStage(round, runner)
@@ -98,18 +98,6 @@ function look(runner, place, at) {
 
 function appendStage(round, runner) {
   if (runner.nextStage >= STAGES.length) return
-  if (runner.nextStage > 0 && runner.slow && !round.fixed) runner.tier = 'easy'
-  if (!round.fixed && runner.nextStage > 0 && !runner.slow && runner.ramps < 2 && runner.recent.length >= 4) {
-    const index = TIERS.indexOf(runner.tier)
-    const last = runner.recent.slice(-4)
-    const next = last.every(value => value > 0) && last.includes(2) ? index + 1
-      : last.filter(value => value > 0).length <= 2 ? index - 1 : index
-    const tier = TIERS[Math.max(0, Math.min(next, TIERS.length - 1))]
-    if (runner.tier !== 'easy' && tier !== runner.tier) {
-      runner.tier = tier
-      runner.ramps++
-    }
-  }
   const stage = runner.nextStage++
   const tier = runner.tier
   runner.profile.push(tier)
@@ -117,9 +105,9 @@ function appendStage(round, runner) {
   const rows = course(round.seed, tier, stage, round.fixed)
   const delay = previous ? Math.max(0, previous.at + PACE[tier].recovery - rows[0].at) : 0
   const fork = rows.find(row => row.high > 0)
-  if (fork) runner.boardwalk = [Math.round(distanceAt(fork.at) * 100), Math.round(distanceAt(fork.joinAt) * 100), fork.high]
+  if (fork) runner.boardwalk = [Math.round(distanceAt(fork.at, round.pace) * 100), Math.round(distanceAt(fork.joinAt, round.pace) * 100), fork.high]
   runner.rows.push(...rows.map((row, i) => ({
-    ...row, at: row.at + (i === 0 ? delay : 0), cm: Math.round(distanceAt(row.at + (i === 0 ? delay : 0)) * 100),
+    ...row, at: row.at + (i === 0 ? delay : 0), cm: Math.round(distanceAt(row.at + (i === 0 ? delay : 0), round.pace) * 100),
     tier, status: coming, usedFlare: false, effect: 0,
   })))
 }
@@ -182,8 +170,8 @@ function judge(runner, row, at, distance, pose) {
   }
   if (row.status !== coming) return
   if (!row.contact) {
-    const ahead = (row.cm === undefined ? distanceAt(row.at) : row.cm / 100) - distance
-    if (ahead > motion.contactZ) return
+    const ahead = (row.cm === undefined ? distanceAt(row.at, runner.tier) : row.cm / 100) - distance
+    if (!row.wave && ahead > motion.contactZ) return
     const lane = Math.max(left, Math.min(right, middle + Math.round(pose.x / laneOf(right))))
     const recent = runner.here && at - runner.seenAt <= MAX_AGE_MS + STEP_MS
 
@@ -195,11 +183,14 @@ function judge(runner, row, at, distance, pose) {
     const immune = at - runner.lastHit <= MERCY_MS
     const reward = recent && row.reward === lane && Math.abs(pose.x - laneOf(lane)) < 0.6
     if (row.wave) {
-      if (runner.surge === 1 || lane < 3 - row.wave || immune) {
-        if (reward) scoreClear(runner, row, lane, false, true)
-        else row.status = immune ? mercy : clear
+      const starts = row.wave === 1 ? 36500 : 39000
+      const ends = row.wave === 1 ? 39000 : 41350
+      if (at >= ends || row.wave === 2 && row.tier === 'easy') {
+        row.status = clear
         return
       }
+      if (at < starts || immune || runner.surge === 1 ||
+          pose.x < waterEdge(at, null, row.tier === 'easy') || pose.hop > 0.22) return
       row.contact = [Math.round(at), lane, block, 0]
       if (!runner.surge) { runner.surge = 2; runner.surgeAt = Math.round(at) }
     } else {
@@ -226,14 +217,15 @@ function judge(runner, row, at, distance, pose) {
   const look = runner.looks.findLast(sample => sample.at <= contact + 65 && sample.at >= contact - 120)
   const touched = runner.looks.find(sample => sample.at >= contact)
   if (look && touched && runner.seenAt >= contact + 65) {
-    const hopWindow = row.tier === 'fast' && row.at >= 40_000 ? 110 : 360
-    const clearInTime = row.wave ? look.lane < 3 - row.wave : move === jump ? runner.jumps.some(time => time >= contact - hopWindow && time <= contact + 55)
+    const hopWindow = row.at < 40_000 || row.tier === 'easy' ? 360 : row.tier === 'fast' ? 110 : 235
+    const clearInTime = row.wave ? laneOf(look.lane) < waterEdge(contact, null, row.tier === 'easy') : move === jump ? runner.jumps.some(time => time >= contact - hopWindow && time <= contact + 55)
       : move === duck ? look.tucked && look.downAt >= contact - 360
       : row.lanes[look.lane] === open && look.lane !== lane &&
         look.changedAt >= contact - BRUSH_MS && look.changedAt <= contact + 65
     if (clearInTime) {
       row.status = clear
       row.effect = 1
+      runner.score += POINTS.brush
       return
     }
     missed(runner, row, at)
@@ -246,8 +238,8 @@ function judge(runner, row, at, distance, pose) {
 
 export function play(round, places, { at }) {
   const elapsed = at - round.at
-  const distance = distanceAt(at)
-  const travelled = distance - distanceAt(round.at)
+  const distance = distanceAt(at, round.pace)
+  const travelled = distance - distanceAt(round.at, round.pace)
   round.at = at
   round.runners.forEach((runner, i) => {
     if (runner.endedAt !== null) return
@@ -270,17 +262,18 @@ export function play(round, places, { at }) {
     runner.viewDistance = distance + boost
     for (const row of runner.rows) {
       if (row.roller && !row.rollLocked && row.at - at <= 1600) {
-        const target = Math.max(left, Math.min(right, middle + Math.round(pose.x / laneOf(right))))
+        const occupied = Math.max(left, Math.min(right, middle + Math.round(pose.x / laneOf(right))))
+        const target = row.tier === 'easy' ? occupied === right ? left : right : occupied
         row.roller = target === left ? right + 1 : left + 1
         row.lanes = row.lanes.map((_, lane) => lane === target ? block : open)
         row.rollLocked = true
       }
-      if (row.at > at + ARMS_HOLD_MS || row.at < at - JUDGE_TAIL_MS) continue
+      if (row.wave ? at < 36500 || at > 41700 : row.at > at + ARMS_HOLD_MS || row.at < at - JUDGE_TAIL_MS) continue
       judge(runner, row, at, runner.viewDistance, pose)
     }
     for (const [i, [from, to]] of BREATHS.entries()) {
       const midpoint = (from + to) / 2
-      if (!(runner.breathMask & (1 << i)) && runner.here && Math.abs(distanceAt(midpoint) - distance) <= 0.65 &&
+      if (!(runner.breathMask & (1 << i)) && runner.here && Math.abs(distanceAt(midpoint, round.pace) - distance) <= 0.65 &&
           Math.abs(pose.x - laneOf(i % 2 === 0 ? right : left)) < 0.65) {
         runner.breathMask |= 1 << i
         runner.score += POINTS.lights
@@ -303,14 +296,15 @@ export function isDone(round) {
 // [stage, distance cm, people]. A person has [pips, score, streak, lane, duck, charge, armed, ended, slow, rows, jumps, route, raised boardwalk].
 // A row has [id, impact ms, left/middle/right requirements, reward lane, spark, flare arch ms, outcome, payoff, cm, phrase, high lane, barrel start lane].
 export function show(round) {
-  return [stageOf(round.at), Math.round(distanceAt(round.at) * 100), round.runners.map(runner => [
+  return [stageOf(round.at), Math.round(distanceAt(round.at, round.pace) * 100), round.runners.map(runner => [
     runner.health, runner.score, runner.streak, runner.lane, Number(runner.tucked), runner.sparks, Number(runner.armed),
     Number(runner.endedAt !== null), Number(runner.slow),
-    runner.rows.filter(row => row.at >= round.at - FRAME_TAIL_MS && row.at <= round.at + SHOW_AHEAD_MS).slice(0, 5)
+    runner.rows.filter(row => (row.wave && (row.status === coming && round.at <= 41400 || row.contact && round.at - row.contact[0] <= FRAME_TAIL_MS) ||
+        row.at >= round.at - FRAME_TAIL_MS) && row.at <= round.at + SHOW_AHEAD_MS).slice(0, 5)
       .map(row => [row.id, row.at, ...row.lanes, row.reward, Number(row.spark), row.archAt, row.status,
         row.effect ?? 0, row.cm, row.phrase || 0, row.high || 0, row.roller || 0, row.wave || 0, row.contact || []]),
     runner.jumpCount, runner.route, runner.boardwalk, [runner.surge, runner.surgeAt], Math.round(runner.lastClear || 0), runner.breathMask, runner.motion.slice(), Math.round(runner.streakLeft),
-    BREATHS.map(([from, to]) => Math.round(distanceAt((from + to) / 2) * 100)), Math.round((runner.viewDistance ?? distanceAt(round.at)) * 100),
+    BREATHS.map(([from, to]) => Math.round(distanceAt((from + to) / 2, round.pace) * 100)), Math.round((runner.viewDistance ?? distanceAt(round.at, round.pace)) * 100),
   ])]
 }
 
