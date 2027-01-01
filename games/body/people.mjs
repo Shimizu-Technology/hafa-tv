@@ -184,6 +184,7 @@ function followThumb(crowd, input) {
 
 function followCamera(crowd, input, time, quick) {
   const more = readMore(input?.more)
+  const beforePause = readMore(input?.moreBeforePause)
   crowd.word = more !== null
   // Without news the time of the last list grows by a step. With news it hardly does.
   const isNew = more !== null && input.moreMs - crowd.moreMs < STEP_MS / 2
@@ -202,7 +203,8 @@ function followCamera(crowd, input, time, quick) {
     if (crowd.sit) settle(crowd, person, pose.side, joints, time - crowd.late, quick)
     person.said = pose.side
     Object.assign(person, pose, { joints, side: sideOf(pose.side, person.middle, joints, crowd.wide) })
-    const leaps = person.count === null ? 0 : (jumps - person.count + 100) % 100
+    const previous = beforePause?.both[i].jumps ?? person.count
+    const leaps = previous === null ? 0 : (jumps - previous + 100) % 100
     person.count = jumps
     person.jumped = leaps > 0 && leaps < 50 // More than that is a page that began to count again.
     if (person.jumped) person.jumps += 1

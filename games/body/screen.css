@@ -19,6 +19,11 @@
   justify-content: space-between;
 }
 
+/* Over what the Mac paints, or the still of it. */
+.game-body .is-painted .body-cover {
+  background: rgba(24, 14, 40, 0.78);
+}
+
 .game-body .body-title {
   margin-top: 1vh;
   font-size: 4.2vw;

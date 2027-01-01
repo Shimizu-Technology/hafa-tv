@@ -25,6 +25,7 @@ import {
 import { readTvAddress } from './mirror-picture.mjs'
 import { GUESTS, PEOPLE } from './people.mjs'
 import { PHOTO_ADDRESS } from './photo-names.mjs'
+import { SHOW_TV_FILES } from './show.mjs'
 import { loadStageAssets, STAGE_CSP, STAGE_SIGNAL_BYTES, startTvStage } from './stage.mjs'
 import {
   TV_CHECK_BODY_BYTES, TV_CHECK_CSP, TV_CHECK_MS,
@@ -83,6 +84,7 @@ export function buildScreenSignals(games) {
 const STREAM_PATH_RE = /^\/stream\/([0-9a-f]{32})$/
 const CHECK_PATH_RE = /^\/tv-check\/([0-9a-f]{32})\/(line|ping|bulk|clip)$/
 const STAGE_PATH_RE = /^\/tv-stage\/([0-9a-f]{32})\/(offer|answer|player|leave)$/
+const VIDEO_PATH_RE = /^\/video\/([0-9a-f]{32})\/(offer|answer|said)$/
 const WENT_PATH_RE = /^\/went\/([0-9a-f]{32})$/
 const FINISH_REASONS = new Set(['tv-end-game', 'idle-timeout'])
 const MAX_TIMER_DELAY_MS = 2_147_483_647
@@ -102,7 +104,7 @@ function hasNoBody(req) {
   return !req.headers['transfer-encoding'] && !(len !== undefined && Number(len) > 0)
 }
 
-export function loadTvScreenAssets({ screenDir, art, modules = [] }) {
+export function loadTvScreenAssets({ screenDir, art, modules = [], show = false }) {
   const assets = new Map()
   const files = [
     ['/', 'tv.html', 'text/html; charset=utf-8'],
@@ -121,6 +123,12 @@ export function loadTvScreenAssets({ screenDir, art, modules = [] }) {
     }
   }
   assets.set('/screen/panel-host.js', PANEL_HOST)
+  if (show) {
+    for (const [route, file] of SHOW_TV_FILES) assets.set(route, file)
+    const { type, bytes } = assets.get('/')
+    const scripts = [...SHOW_TV_FILES.keys()].map(route => `  <script src="${route}" defer></script>\n`).join('')
+    assets.set('/', { type, bytes: Buffer.from(bytes.toString('utf8').replace('  <script src="/screen/tv.js"', `${scripts}  <script src="/screen/tv.js"`)) })
+  }
   assets.tvCheck = loadTvCheckAssets()
   const checkHtml = assets.get('/').bytes.toString('utf8')
     .replace('</head>', '  <link rel="stylesheet" href="/screen/check/check.css">\n</head>')
@@ -155,6 +163,8 @@ export function createTvScreenController({
   takeCheck = () => false,
   takeStage = () => false,
   stageOptions,
+  show = null,
+  demos = null, // What a demo needs: { signals, assets(plan), create(plan, over), disarm() }, where assets() gives null if there's no such game. demo.mjs
   readPhoto = null, // (id, step) -> the JPEG of a family photo, or null
   sendDaemon = () => false,
   now = () => performance.now(),
@@ -171,11 +181,56 @@ export function createTvScreenController({
   let destroyed = false
   const stageStops = new Set()
 
-  function stopStage(mine) {
-    if (!mine.stage) return
-    const stopped = mine.stage.stop().catch(() => report('gamesStage:cleanup-error'))
+  // A demo has a room and a show of its own.
+  const hubNow = () => attempt?.demo?.run?.hub ?? hub
+  const showNow = () => (attempt?.demo ? attempt.demo.run?.show ?? null : show)
+
+  function keepUntil(stopped) {
     stageStops.add(stopped)
     stopped.then(() => stageStops.delete(stopped))
+  }
+
+  function stopDemo(mine) {
+    const run = mine.demo?.run
+    if (!run) return
+    mine.demo.run = null
+    keepUntil(run.stop().catch(() => report('gamesDemo:cleanup-error')))
+  }
+
+  function openRoom({ isWarm = false } = {}) {
+    const created = createRoomForAttempt()
+    hub.setRoom(created.room, created.meta)
+    report('gamesRoomOpened')
+    if (!isWarm) show?.warm?.()
+  }
+
+  // Somebody of the family wants the games: the demo is gone, and here they are. One that hasn't begun never does.
+  function leaveDemo() {
+    const mine = attempt
+    if (!mine?.demo || mine.finishing) return
+    stopDemo(mine)
+    mine.demo = null
+    if (!mine.matched) return report('gamesDemo:cancelled')
+    mine.streamKey = nextStreamKey()
+    openRoom({ isWarm: true }) // By the demo's own Chrome, which may still be on its way out.
+  }
+
+  // Also one that's only armed: its marker is used up, so it doesn't come some other evening.
+  function familyActs() {
+    if (destroyed) return
+    if (demos?.disarm()) report('gamesDemo:cancelled')
+    leaveDemo()
+  }
+
+  // The games are open, or about to be, also with nobody in them yet.
+  const isInUse = () => {
+    const state = hub?.getRoom?.()?.getState()
+    return Boolean(state && state.status !== 'closed') || Boolean(attempt && !attempt.demo && !attempt.check && !attempt.finishing)
+  }
+
+  function stopStage(mine) {
+    if (!mine.stage) return
+    keepUntil(mine.stage.stop().catch(() => report('gamesStage:cleanup-error')))
     mine.stage = null
   }
 
@@ -229,6 +284,7 @@ export function createTvScreenController({
     clearTimer()
     prev.trial?.stop()
     stopStage(prev)
+    stopDemo(prev)
     if (hub?.getRoom?.()) {
       hub.closeRoom(reason)
     } else {
@@ -271,7 +327,7 @@ export function createTvScreenController({
   function tick() {
     if (destroyed) return
     sync()
-    hub?.tick?.()
+    hubNow()?.tick?.()
     sync()
     schedule()
   }
@@ -281,19 +337,24 @@ export function createTvScreenController({
     sync()
 
     if (msg.type === 'open') {
+      const wasInUse = isInUse()
       if (attempt) {
         teardownAttempt('replaced-attempt')
       } else {
         onDropSockets(() => true)
       }
       const openedAt = now()
-      const stagePlan = assets.stage && takeStage()
+      const plan = (assets.stage || demos) && takeStage()
+      const demo = plan?.demo && demos ? openDemo(plan.demo, wasInUse) : null
+      const stagePlan = assets.stage && !plan?.demo && plan
       const stageMode = Boolean(stagePlan)
       const check = (stageMode || (assets.tvCheck && takeCheck()))
         ? { until: openedAt + TV_CHECK_MS, log: createTvCheckReport(report), ping: 20, bulk: 1, clip: 1 }
         : null
       attempt = {
         check,
+        demo, // { plan, files, run }, and `run` from when the TV is known until it's over.
+        files: demo?.files ?? null, // What its page is made of. It's the same page if somebody of the family takes over.
         stageMode, stagePlan,
         stage: null,
         id: msg.attempt,
@@ -333,11 +394,9 @@ export function createTvScreenController({
       attempt.streamKey = nextStreamKey()
       if (attempt.check) {
         report(attempt.stageMode ? 'gamesStage:start' : 'gamesTvCan:start')
-      } else {
-        const created = createRoomForAttempt()
-        hub.setRoom(created.room, created.meta)
-        report('gamesRoomOpened')
-      }
+      } else if (attempt.demo) {
+        startDemo(attempt)
+      } else openRoom()
       schedule()
       return
     }
@@ -348,6 +407,34 @@ export function createTvScreenController({
       }
       report('tvAttemptGone')
       teardownAttempt('tv-gone')
+    }
+  }
+
+  // With `files` null there's nothing to show, and the photos are back as soon as the TV is known: whoever armed it isn't a
+  // family that wants to play.
+  function openDemo(plan, isBusy) {
+    if (isBusy) {
+      report('gamesDemo:busy')
+      return null
+    }
+    let files = null
+    try {
+      files = demos.assets(plan)
+      if (!files) report('gamesDemo:no-such-game')
+    } catch { report('gamesDemo:broken') }
+    return { plan, files, run: null }
+  }
+
+  function startDemo(mine) {
+    const { demo } = mine
+    if (!demo.files) return finish('demo-broken')
+    report('gamesDemo:start')
+    try {
+      demo.run = demos.create(demo.plan, word => { if (attempt === mine) finish(`demo-${word}`) })
+      demo.run.start()
+    } catch {
+      demo.run?.stop('broken').catch(() => {}) // finish() waits for it.
+      finish('demo-broken')
     }
   }
 
@@ -365,6 +452,7 @@ export function createTvScreenController({
     attempt.finishSent = true
     attempt.streamKey = null
     stopStage(attempt)
+    stopDemo(attempt)
     sendDaemon('finish', attempt.id)
     report(`tvFinishSent:${reason}`)
     schedule()
@@ -404,9 +492,12 @@ export function createTvScreenController({
 
     const path = req.url
     const checkAsset = attempt.check && (attempt.stageMode ? assets.stage.receiver : assets.tvCheck).get(path)
-    const asset = checkAsset || assets.get(path)
+    const asset = checkAsset || (attempt.demo?.files ?? assets).get(path) || attempt.files?.get(path)
     if (asset) {
       if (req.method !== 'GET' || !hasNoBody(req)) return deny(req, res)
+      // The pictures of a hidden game are for the signed-in TV, while its demo runs.
+      if (asset.type.startsWith('image/') && !checkAsset && !assets.has(path) && !(attempt.demo?.run && attempt.trial?.live())) return deny(req, res)
+      if ((show || attempt.files) && path === '/') res.setHeader('Content-Security-Policy', `${GAME_SECURITY_HEADERS['Content-Security-Policy']}; media-src blob:`)
       if (checkAsset && path === '/') res.setHeader('Content-Security-Policy', attempt.stageMode ? STAGE_CSP : TV_CHECK_CSP)
       res.writeHead(200, { 'Content-Type': asset.type })
       res.end(asset.bytes)
@@ -491,7 +582,7 @@ export function createTvScreenController({
       ) {
         return deny(req, res)
       }
-      hub.openScreenStream(req, res, { closeOnRoomClose: true })
+      hubNow().openScreenStream(req, res, { closeOnRoomClose: true })
       return { isStream: true }
     }
 
@@ -527,6 +618,28 @@ export function createTvScreenController({
       return { isStream: false }
     }
 
+    // The video of a game that this Mac draws, for the page that has the stream: show.mjs.
+    const videoMatch = VIDEO_PATH_RE.exec(path)
+    if (videoMatch) {
+      const mine = attempt, show = showNow(), [, key, what] = videoMatch
+      const isOurs = () => attempt === mine && showNow() === show && mine.streamKey && mine.matched && !mine.finishing && mine.trial?.live() && keysMatch(key, mine.streamKey)
+      const site = req.headers['sec-fetch-site']
+      if ((site !== undefined && site !== 'same-origin') || !isOurs()) return deny(req, res)
+      let data = {}
+      if (what === 'offer') {
+        if (req.method !== 'GET' || !hasNoBody(req)) return deny(req, res)
+        data = show ? show.offer() : { off: true }
+      } else {
+        if (!show || req.method !== 'POST' || req.headers.origin !== origin.origin) return deny(req, res)
+        if (expect) res.writeContinue?.()
+        const body = await readJsonBody(req, { maxBytes: what === 'said' ? 240 : STAGE_SIGNAL_BYTES, timeoutMs: bodyTimeout }).catch(() => null)
+        if (!isOurs() || !(what === 'said' ? show.said(body) : show.answer(body, mine.tv))) return deny(req, res)
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify(data))
+      return { isStream: false }
+    }
+
     // How a game went on this TV: went.mjs. Whoever has the stream may say it.
     const wentMatch = WENT_PATH_RE.exec(path)
     if (wentMatch) {
@@ -534,7 +647,7 @@ export function createTvScreenController({
       const site = req.headers['sec-fetch-site']
       if (req.method !== 'POST' || (site !== undefined && site !== 'same-origin') || req.headers.origin !== origin.origin || !isOurs()) return deny(req, res)
       if (expect) res.writeContinue?.()
-      const game = gameOf(hub.getRoom?.()) // Now: the next one can begin before the numbers are here.
+      const game = gameOf(hubNow().getRoom?.()) // Now: the next one can begin before the numbers are here.
       const numbers = await readJsonBody(req, { allowEmpty: false, allowAnyJson: true, maxBytes: WENT_MAX_BYTES, timeoutMs: bodyTimeout }).catch(() => null)
       if (!isOurs() || !went(game, numbers)) return deny(req, res)
       res.writeHead(200, { 'Content-Type': 'application/json' })
@@ -588,7 +701,7 @@ export function createTvScreenController({
       }
       attempt.began = true
       attempt.beganAt = now()
-      attempt.trial = choiceTrial(origin.origin, now, [], true, screenSignals)
+      attempt.trial = choiceTrial(origin.origin, now, [], true, attempt.demo ? demos.signals : screenSignals)
       const start = attempt.trial.begin()
       if (!start) {
         return deny(req, res)
@@ -651,6 +764,10 @@ export function createTvScreenController({
       } else if (eventName === TAKE_OVER_SIGNAL) {
         // The page that signed in last is the only one that may open the stream.
         attempt.streamKey = nextStreamKey()
+      } else if (attempt.demo) {
+        if (eventName === END_GAME_SIGNAL) finish('demo-end')
+        else if (eventName === 'pulse') hubNow()?.tick()
+        else leaveDemo() // Any key at all.
       } else if (eventName === 'move') {
         hub.dispatch({ type: 'remote-key', key: 'move' })
       } else if (signalCommands.has(eventName)) {
@@ -675,6 +792,10 @@ export function createTvScreenController({
     }
 
     const responseBody = { state: reply.state, challenge: reply.challenge }
+    if (attempt.demo) {
+      responseBody.demo = true // Any key ends it.
+      if (!attempt.demo.plan.sound) responseBody.quiet = true
+    }
     if (reply.state === 'active') {
       if (attempt.finishing) {
         responseBody.closing = true
@@ -709,6 +830,7 @@ export function createTvScreenController({
     if (attempt) {
       attempt.trial?.stop()
       stopStage(attempt)
+      stopDemo(attempt)
       attempt = null
     }
     onDropSockets(() => true)
@@ -720,6 +842,7 @@ export function createTvScreenController({
     handleDaemonMessage,
     handleDaemonDisconnect,
     handleRoomClosed,
+    familyActs, // For the family's page: whatever somebody does there about the games.
     isPeerAllowed,
     tick,
     destroy,

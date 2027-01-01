@@ -133,6 +133,7 @@ export async function startServer({ moduleDirs, random, photosDir, cameraDir, no
       screenPort: 0,
     }, {
       moduleDirs,
+      showsHidden: true,
       ...(cameraDir ? { sharedPeer: '192.0.2.1' } : {}), // All phones here have one address, and yet they're at home.
       ...(random ? { random } : {}),
       ...(nobodyMs ? { nobodyMs } : {}),

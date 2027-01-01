@@ -1,0 +1,61 @@
+{
+  "id": "lantern",
+  "title": "Lantern Run (Try-out)",
+  "goal": "Carry a lantern through the storm!",
+  "group": "everyone",
+  "order": 20,
+  "players": { "min": 1, "max": 8 },
+  "plays": { "most": 2, "how": "at-a-time" },
+  "alone": true,
+  "shelf": false,
+  "icon": "icon.svg",
+  "points": false,
+  "body": { "sit": true },
+  "stage": { "painter": "look/painter.js", "scripts": ["world.js"], "still": ["look/title.jpg", "look/title-two.jpg"] },
+  "thumb": "steer",
+  "doing": {
+    "ready": "Everybody: carry the lantern through the storm",
+    "camera": "Everybody: pick a camera",
+    "meet": "One by one: step into your spot",
+    "meet-two": "Everybody: step into your spots",
+    "play": "One by one: deliver the lantern",
+    "play-two": "Everybody: deliver both lanterns",
+    "thumb-play": "One by one: swipe to steer, jump and duck",
+    "rest": "One by one: raise both hands to run again"
+  },
+  "options": [
+    {
+      "key": "people",
+      "label": "Who plays",
+      "value": "one",
+      "values": [
+        { "value": "one", "label": "One at a time" },
+        { "value": "two", "label": "Two side by side" }
+      ]
+    },
+    {
+      "key": "pace",
+      "label": "Pace",
+      "value": "standard",
+      "values": [
+        { "value": "easy", "label": "Gentle" },
+        { "value": "standard", "label": "Regular" },
+        { "value": "fast", "label": "Fast" }
+      ]
+    },
+    {
+      "key": "course",
+      "label": "Course",
+      "value": "evening",
+      "values": [
+        { "value": "evening", "label": "Tonight's course" },
+        { "value": "fixed", "label": "Fixed course" }
+      ]
+    }
+  ],
+  "needs": [],
+  "kind": "live",
+  "phone": ["phone.js", "phone.css"],
+  "tv": ["mesh.js", "audio.js", "world.js", "scene.js", "screen.js", "screen.css"],
+  "server": ["course.mjs", "pilot.mjs", "run.mjs", "tuning.mjs"]
+}

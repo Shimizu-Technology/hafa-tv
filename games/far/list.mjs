@@ -222,6 +222,7 @@ export const GAMES = Object.freeze({
   eels: AT_HOME,
   golf: AT_HOME,
   keeper: AT_HOME,
+  lantern: AT_HOME,
   leaks: AT_HOME, // It takes a camera in front of this TV.
   mix: AT_HOME, // It takes a camera in front of this TV.
   pier: AT_HOME, // It takes a camera in front of this TV.

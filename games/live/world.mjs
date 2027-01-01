@@ -17,6 +17,7 @@ export const FRAMES_PER_SECOND = STEPS_PER_SECOND
 const FAR_FRAMES_PER_SECOND = 20 // Keep the relay's outgoing picture budget.
 export const MAX_CATCH_UP_STEPS = 3
 export const MAX_ROUND_STEPS = 150 * STEPS_PER_SECOND
+const MAX_WAITING_ROUND_STEPS = 300 * STEPS_PER_SECOND
 export const HANDS_OFF_MS = 500
 export const MAX_STEP_MS = 500 // Of the processor, not of the clock: a server that stood still isn't the game's fault.
 export const MAX_HEAVY_STEPS = 3 // In a row, each over that, and the game ends.
@@ -63,6 +64,7 @@ export function openRound(roomState, seed) {
   let world = live.world(roomState, random)
   if (world === null) return null
   let tick = 0
+  const limit = Math.min(world.hardStepLimit ?? MAX_ROUND_STEPS, MAX_WAITING_ROUND_STEPS)
 
   const wrap = parts => `{"r":${roomState.stageNumber},"t":${tick},${parts}}`
 
@@ -98,11 +100,21 @@ export function openRound(roomState, seed) {
       world = live.step(world, inputs, random, room.game?.state)
       tick += 1
       const outcome = live.over(world)
-      if (outcome === null && tick >= MAX_ROUND_STEPS) throw new Error(`a live round ran for ${tick} steps without ending`)
+      if (outcome === null && tick >= limit) throw new Error(`a live round ran for ${tick} steps without ending`)
       return outcome
     },
     frame,
     scene,
+    // How much later than the TV's own picture people see this one, and whether they see it at all just now.
+    late: (ms, isBlind) => live.late?.(world, ms, isBlind),
+    // This cue never steps or judges the world or enters the interpolation queue.
+    intent(id, input, time) {
+      const codes = live.intent?.(world, id, input, time)
+      if (!Array.isArray(codes) || codes.length !== 2 ||
+          !codes.every(code => Number.isInteger(code) && code >= 0 && code <= 5) || !codes.some(Boolean)) return null
+      const age = input.more?.[0] === 2 && Number.isSafeInteger(input.more[1]) ? Math.max(0, Math.min(250, input.more[1])) : 0
+      return wrap(`"i":${JSON.stringify(codes)},"a":${age}`)
+    },
     // What this player's phone may know of the round right now, as JSON: 'null' or a few numbers. Throws on anything else.
     note: id => (live.note ? noteText(live.note(world, id)) : 'null'),
     // What the room has to hear now, in the middle of the round: a whole number, or null for nothing.
@@ -113,6 +125,10 @@ export function openRound(roomState, seed) {
     },
   }
 }
+
+export const MAX_VIDEO_DELAY_MS = 400
+const MAX_BLIND_MS = 2_000 // The TV has its own picture back long before.
+const FIND_AGAIN_MS = 1_000
 
 const MOST_WAITING = 16 // Eight presses can pile up while a phone waits for a slow answer.
 const AFTER_A_LEAP = 6 // A much bigger jump in the count only keeps the newest three.
@@ -131,41 +147,57 @@ function nextOf(slot) {
 export function createSlots() {
   const slots = new Map() // seat id -> the newest input, and how many changes of its button the world has had
 
+  // The next live packet may still carry the cumulative button or camera count.
+  function suspend(slot) {
+    slot.paused = true
+    slot.seen = slot.button
+    slot.beforePause = { button: slot.button, more: slot.more }
+  }
+
   return {
     // input: { n, x, y, button }. x and y are -100 to 100, or null with no thumb down. `button` counts every
     // change since the phone began, so odd is down, and a quick press between two inputs is never lost.
     // Extra numbers come only from a local input. Their age counts real time, even when the world pauses.
     // Returns why it's refused, or null.
-    put(id, connection, { n, x, y, button, more = null }, time, moreAt = time) {
+    put(id, connection, { n, x, y, button, more = null }, time, moreAt = time, paused = false) {
       const old = slots.get(id)
       const same = old?.connection === connection
       if (same && n <= old.n) return 'old-number'
       // A page closing over a shot may take back its count. See that even if it sends again before a step.
       const seen = same ? Math.min(old.seen, button) : 0
-      slots.set(id, { connection, n, x, y, button, more, moreAt, at: time, seen })
+      const beforePause = same ? old.beforePause : null
+      const slot = { connection, n, x, y, button, more, moreAt, at: time, seen, beforePause, paused }
+      if (paused) suspend(slot)
+      slots.set(id, slot)
       return null
     },
+    pause: () => slots.forEach(suspend),
+    beforePause: id => slots.get(id)?.beforePause,
     // Every seat in the room is in the answer. A seat that isn't there has left. No thumb is longer than 1.
     read(seats, time, moreTime = time) {
       const inputs = {}
       for (const { id, away } of seats) {
         const slot = slots.get(id)
-        const fresh = slot !== undefined && time - slot.at < HANDS_OFF_MS
+        const fresh = slot !== undefined && !slot.paused && time - slot.at < HANDS_OFF_MS
         const held = fresh && slot.x !== null
         const size = held ? Math.max(100, Math.hypot(slot.x, slot.y)) : 100
         const { button, pressed } = fresh ? nextOf(slot) : { button: false, pressed: false }
         if (slot && !fresh) slot.seen = slot.button
-        const moreMs = slot?.more ? Math.max(0, Math.round(moreTime - slot.moreAt)) : null
+        const moreMs = slot?.more && !slot.paused ? Math.max(0, Math.round(moreTime - slot.moreAt)) : null
         const hasMore = moreMs !== null && moreTime - slot.moreAt < HANDS_OFF_MS
         inputs[id] = {
           x: held ? slot.x / size : 0,
           y: held ? slot.y / size : 0,
           held,
-          button,
+          button: button && slot.button !== slot.beforePause?.button,
           pressed,
           away,
           more: hasMore ? slot.more.slice() : null,
           moreMs: hasMore ? moreMs : null, // The same list again from a new request is news: its time starts over.
+        }
+        if (hasMore && slot.beforePause?.more) {
+          inputs[id].moreBeforePause = slot.beforePause.more
+          slot.beforePause = null
         }
       }
       return inputs
@@ -182,11 +214,12 @@ const processorMs = () => {
 
 // tv:     { here(), unsent(), send(event, json), drop() }   the one TV stream. unsent() is bytes still waiting here
 // others: { here(), send(event, json) }   whoever watches besides the TV, all of them at once. No round waits for them
+// show:   { here(), send(event, json) }   the page that draws the game for the TV's video (show.mjs): every frame and cue, like the TV
 // phones: { send(id, json) }   a note for one player's phone. False when it can't be written now
 // finish: takes the room's `world` command, at the end and when a game's tell() has something new
 // noteProblem(game, error)     a game's note() threw or was no note: said once for each game, and the round goes on
 export function createLiveClock({
-  now, processorTime = processorMs, random, tv, others = { here: () => false }, phones = { send: () => false }, finish, noteProblem = () => {}, autoTimer = true,
+  now, processorTime = processorMs, random, tv, others = { here: () => false }, show: painter = { here: () => false }, phones = { send: () => false }, finish, noteProblem = () => {}, autoTimer = true,
 }) {
   const slots = createSlots()
   let room = null
@@ -205,6 +238,8 @@ export function createLiveClock({
   let shown = null // The step the TV has seen. null: it needs a scene.
   let stuckSince = null
   let othersShown = null // The same for the others.
+  let video = { delay: 0, until: -Infinity } // What the TV says of the picture on it, when that is a video.
+  let painterShown = null // And for the page that draws it.
   // seat id -> { text, at }: the last note its phone got, and when. No entry: it got none. A text of null: it was
   // away, and what it knows is old.
   const noted = new Map()
@@ -247,6 +282,13 @@ export function createLiveClock({
     const { event, json } = pictureAfter(othersShown)
     othersShown = round.tick
     others.send(event, json)
+  }
+
+  function showPainter() {
+    if (!painter.here()) return
+    const { event, json } = pictureAfter(painterShown)
+    painterShown = round.tick
+    painter.send(event, json)
   }
 
   function show(time) {
@@ -331,9 +373,11 @@ export function createLiveClock({
       farFramesDue = 0
       shown = null
       othersShown = null
+      painterShown = null
       stuckSince = null
       guard(() => {
         show(time)
+        showPainter()
         showOthers()
       })
       tellPhones(time)
@@ -361,6 +405,7 @@ export function createLiveClock({
     for (let i = 0; i < Math.min(due, MAX_CATCH_UP_STEPS) && outcome === null; i++) {
       const began = now()
       const usedBefore = processorTime()
+      round.late(video.delay, time < video.until)
       outcome = round.step(slots.read(seatsNow(), livedAt, time), room.getState())
       const used = processorTime() - usedBefore
       heavySteps = used > MAX_STEP_MS ? heavySteps + 1 : 0
@@ -374,6 +419,7 @@ export function createLiveClock({
       }
     }
     show(livedAt)
+    showPainter()
     const farFrames = Math.floor(round.tick * FAR_FRAMES_PER_SECOND / STEPS_PER_SECOND)
     if (farFrames > farFramesDue || outcome !== null) showOthers()
     farFramesDue = farFrames
@@ -396,7 +442,7 @@ export function createLiveClock({
       const { pause } = room.getState()
       if (pause) {
         if (pause.why === 'choosing') shown = null // The TV shows the games meanwhile, and needs a scene again.
-        slots.read(seatsNow(), livedAt, time)
+        slots.pause()
         nextStepAt = time + STEP_MS
       }
       lastTickAt = livedAt
@@ -432,7 +478,19 @@ export function createLiveClock({
     input(id, connection, input, time) {
       if (!round) return 'not-live'
       if (input.round !== round.stage) return 'old-round'
-      return slots.put(id, connection, input, lived(time), time)
+      const paused = Boolean(room.getState().pause)
+      const refused = slots.put(id, connection, input, lived(time), time, paused)
+      if (refused === null && !paused) {
+        const beforePause = slots.beforePause(id)
+        guard(() => {
+          const cue = round.intent(id, beforePause ? { ...input, beforePause: beforePause.button } : input, time)
+          if (cue === null) return
+          if (tv.here() && tv.unsent() === 0) tv.send('intent', cue)
+          if (painter.here()) painter.send('intent', cue)
+        })
+        if (broken) schedule()
+      }
+      return refused
     },
     // This player's phone is gone, or another page of theirs took over: it holds nothing, and it needs its note again.
     letGo(id) {
@@ -449,6 +507,22 @@ export function createLiveClock({
     // Somebody new is among the others: the next picture is a whole one.
     newOther() {
       othersShown = null
+    },
+    // The page that draws it is there, maybe in the middle of a round: everything at once.
+    newPainter() {
+      painterShown = null
+      if (round) guard(showPainter)
+      if (broken) schedule()
+    },
+    // From the TV about its video: `delay` ms, `still` while it shows nothing new, or a `word`, and then it's gone or there.
+    // Whoever plays can't be hit by what they couldn't see: from when it stands still until they've found their way again.
+    // False when it's about any other round than the one that's on: then nothing was done.
+    video({ round: of, delay, still, word }, time = now()) {
+      if (!round || of !== round.stage) return false
+      if (delay !== undefined) video.delay = Math.max(0, Math.min(MAX_VIDEO_DELAY_MS, delay))
+      if (still !== undefined) video.until = time + (still ? MAX_BLIND_MS : FIND_AGAIN_MS / 2)
+      if (word !== undefined && word !== 'shown') video = { delay: 0, until: word === 'none' ? -Infinity : time + FIND_AGAIN_MS }
+      return true
     },
     isOn: () => round !== null,
     stop: () => sync(null),

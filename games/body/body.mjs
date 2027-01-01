@@ -13,7 +13,7 @@
 // `meet`, `play` and `rest` are live rounds, so the outline always moves with whoever stands there. None may last over
 // 150 s, so each of them ends itself. A camera that goes away never ends one through `seat`: the world sees it.
 
-import { BACK_AGAIN, FAR, FEET, HEAD, MIDDLE, OUT_MS, SLOW, STOPS, canPlay, follow, newCrowd, placeOf, steps, takeMiddles } from './people.mjs'
+import { BACK_AGAIN, FAR, FEET, HEAD, LEFT_HAND, MIDDLE, OUT_MS, RIGHT_HAND, SLOW, STOPS, canPlay, follow, newCrowd, placeOf, steps, takeMiddles } from './people.mjs'
 import { HOUSE } from '../house-camera.mjs'
 import { STEP_MS } from '../live/world.mjs'
 import { isLastOf, isNobodys, lateTurns, newTurns, nextAfter, placesOf, roundsFor, tookTurn, upNow, whose, withOne, withThumb, without } from '../turns.mjs'
@@ -65,7 +65,8 @@ const clean = value => JSON.parse(JSON.stringify(value))
 
 // Returns everything a rules.mjs must export. The game's own part:
 //
-//   sit       true when somebody on a chair can play all of it. The same as "body": { "sit" } in game.json
+//   sit       true when somebody on a chair can play. The same as "body": { "sit" } in game.json.
+//   seated    optional state predicate for games whose seated calibration depends on a setting
 //   seconds   how long a round is, 30 to 90
 //   unit      ['bubble', 'bubbles'], what the score counts
 //   thumb     true when it can be played with a thumb too
@@ -75,11 +76,13 @@ const clean = value => JSON.parse(JSON.stringify(value))
 //   isDone(round)                                        optional: true ends the round before its time
 //   lastRound(state)                                     optional: a game with a scorecard spanning rounds ends when it's full
 //   continuous                                           optional: keep playing across round boundaries, without a rest
+//   waitForBody(round, places, at, wallAt)              optional: 0 to run, -1 to wait, 1–3 for a resume count
 //   settling(round)                                      optional: an action already made plays out through camera gaps
 //   result(round)                                        -> { score, each: [a, b], ... } plain data for `line` and the TV
 //   line(results)                                        -> one friendly, true line about the last one of them
 //   tv(state)                                            optional: more for the TV's view, such as an option
-export function bodyGame({ sit, seconds, unit, thumb = false, begin, play, show, isDone = () => false, lastRound = state => state.round >= ROUNDS, settling = () => false, continuous = false, result, line, tv: own = () => ({}) }) {
+export function bodyGame({ sit, seated = () => true, seconds, unit, thumb = false, begin, play, show, isDone = () => false, lastRound = state => state.round >= ROUNDS, settling = () => false, waitForBody = null, continuous = false, result, line, retry = null, tv: own = () => ({}) }) {
+  const canSit = state => sit && Boolean(seated(state))
   if (typeof sit !== 'boolean' || !(seconds >= 30 && seconds <= MOST_SECONDS)) throw new TypeError(`a body game needs sit and 30 to ${MOST_SECONDS} seconds`)
   const PLAY_STEPS = seconds * 30
 
@@ -149,7 +152,7 @@ export function bodyGame({ sit, seconds, unit, thumb = false, begin, play, show,
   // The next round. Somebody else comes to the camera first and finds their place.
   const toNext = (state, seats) => (state.turns && state.camera !== null && !isLast(state) && upNow(state.turns).join() !== state.up.join()
     ? toMeet(state) : toPlay(state, seats))
-  const toRest = (state, now, breathMs = state.camera ? CAMERA_BREATH_MS : THUMB_BREATH_MS) => ({ ...state, step: 'rest', breathAt: now + breathMs, breathMs, dueAt: null })
+  const toRest = (state, now, breathMs = (state.camera ? retry?.cameraMs : retry?.thumbMs) ?? (state.camera ? CAMERA_BREATH_MS : THUMB_BREATH_MS)) => ({ ...state, step: 'rest', breathAt: now + breathMs, breathMs, dueAt: null })
   // After the last round nobody needs a camera any more, so the rest just goes on without one.
   const withoutCamera = (state, now) => toRest({ ...state, camera: null, on: false }, now, Math.max(1_000, state.breathAt - now))
   // In a rest its phone went to sleep or lost the Wi-Fi. It may come back, and nobody has to wait for it.
@@ -327,7 +330,7 @@ export function bodyGame({ sit, seconds, unit, thumb = false, begin, play, show,
       lost: isLost(state, { seats, house }),
       house: house && { rev: house.rev, name: house.name, doing: house.doing, ...(house.isNew ? { isNew: true } : {}) },
       unit,
-      pill: ['play', 'rest'].includes(state.step) ? `Round ${state.round} of ${Math.max(state.round, state.turns ? roundsFor(state.turns, ROUNDS) : ROUNDS)}` : '',
+      pill: ['play', 'rest'].includes(state.step) ? (retry ? `Run ${state.round}` : `Round ${state.round} of ${Math.max(state.round, state.turns ? roundsFor(state.turns, ROUNDS) : ROUNDS)}`) : '',
       ...turnsView(state),
     }
   }
@@ -362,7 +365,7 @@ export function bodyGame({ sit, seconds, unit, thumb = false, begin, play, show,
       turning: state.turning,
       byThumb: state.thumb !== null,
       people: peopleOf(state),
-      sit,
+      sit: canSit(state),
       thumb,
       breath: steps(state.breathMs),
     }
@@ -376,7 +379,7 @@ export function bodyGame({ sit, seconds, unit, thumb = false, begin, play, show,
     const step = isChoosing ? 'camera' : state.step
     return {
       step,
-      body: { step, role, people: peopleOf(state), sit },
+      body: { step, role, people: peopleOf(state), sit: canSit(state), ...(retry ? { retry } : {}) },
       ...common(state, seats, house),
       thumb,
       camera: state.camera !== null && state.on,
@@ -392,13 +395,15 @@ export function bodyGame({ sit, seconds, unit, thumb = false, begin, play, show,
     const who = state.camera ?? state.thumb
     const by = state.camera === null ? 'thumb' : 'camera'
     const count = peopleOf(state)
-    const base = { kind: state.step, who, step: 0, crowd: newCrowd({ by, count, sit, middles: state.middles }), end: null }
+    const base = { kind: state.step, who, step: 0, crowd: newCrowd({ by, count, sit: canSit(state), middles: state.middles }), end: null }
     if (state.step === 'meet') return { ...base, part: 0, inPart: 0, first: 0, asked: Array(count).fill(0), middles: null }
-    if (state.step === 'rest') return { ...base, hold: 0, breath: steps(state.breathMs), last: isLast(state) }
+    if (state.step === 'rest') return { ...base, hold: 0, breath: steps(state.breathMs), last: isLast(state), neutral: Array(count).fill(!retry?.neutral) }
     const little = by === 'thumb' ? state.little : seats.some(({ id, little }) => little && (!state.turns || state.up.includes(id)))
+    const countIn = retry && state.round > 1 ? steps(retry.countdownMs) : COUNT_STEPS
     return {
-      ...base,
-      clock: continuous && state.continued ? 0 : -COUNT_STEPS, // Stands still while nobody's there.
+      ...base, countIn, waitSteps: 0,
+      ...(waitForBody ? { hardStepLimit: steps(300_000) } : {}),
+      clock: continuous && state.continued ? 0 : -countIn, // Stands still while nobody's there.
       waited: 0,
       still: false,
       away: 0,
@@ -444,34 +449,52 @@ export function bodyGame({ sit, seconds, unit, thumb = false, begin, play, show,
 
   function playStep(world, random) {
     const { crowd } = world
-    if (world.step >= PLAY_MOST) { world.end = 'time'; return }
-    if (world.wentAt !== null) world.begun ||= crowd.people.some(person => canPlay(person) && world.step * STEP_MS - person.late >= world.wentAt)
-    if (crowd.out > 0) world.away += 1
-    if (world.still) {
-      if (world.away >= GONE) { world.end = 'lost'; return }
-      if (crowd.inPlace >= GLIMPSE) world.away = 0
-      if (crowd.inPlace < BACK) return
-      world.still = false
-    } else if (crowd.out >= OUT && !settling(world.round)) {
-      world.still = true
+    if (world.step - world.waitSteps >= PLAY_MOST || world.step >= world.hardStepLimit) {
+      world.end = 'time'
       return
     }
-    if (crowd.out === 0) world.away = 0
-    if (world.clock === -COUNT_STEPS && world.waited < MIDDLE_MOST && crowd.people.some(person => person.sign === MIDDLE)) { world.waited += 1; return }
+    if (world.wentAt !== null) world.begun ||= crowd.people.some(person => canPlay(person) && world.step * STEP_MS - person.late >= world.wentAt)
+    const at = (world.clock + 1) * STEP_MS
+    let places
+    if (waitForBody) {
+      places = crowd.people.map(person => placeOf(crowd, person, at))
+      world.waitCount = waitForBody(world.round, places, at, world.step * STEP_MS)
+      world.still = world.waitCount !== 0
+      if (world.still) { world.waitSteps += 1; return }
+    } else {
+      if (crowd.out > 0) world.away += 1
+      if (world.still) {
+        if (world.away >= GONE) { world.end = 'lost'; return }
+        if (crowd.inPlace >= GLIMPSE) world.away = 0
+        if (crowd.inPlace < BACK) return
+        world.still = false
+      } else if (crowd.out >= OUT && !settling(world.round)) {
+        world.still = true
+        return
+      }
+      if (crowd.out === 0) world.away = 0
+    }
+    if (world.clock === -world.countIn && world.waited < MIDDLE_MOST && crowd.people.some(person => person.sign === MIDDLE)) { world.waited += 1; return }
     world.clock += 1
     if (world.clock === 0) world.wentAt = world.step * STEP_MS
     if (world.clock <= 0) return
-    const at = world.clock * STEP_MS
-    play(world.round, crowd.people.map(person => placeOf(crowd, person, at)), { at, left: (PLAY_STEPS - world.clock) * STEP_MS, random })
+    play(world.round, places ?? crowd.people.map(person => placeOf(crowd, person, at)), { at, wallAt: world.step * STEP_MS, left: (PLAY_STEPS - world.clock) * STEP_MS, random })
     if (world.clock >= PLAY_STEPS || isDone(world.round)) world.end = 'done'
   }
 
   function restStep(world) {
     const { crowd } = world
     if (crowd.by === 'camera' && crowd.quietMs >= (world.last ? SILENT_MS : GONE_MS)) { world.end = 'gone'; return }
-    const up = crowd.people.some(({ here, left, right }) => here && left >= ARMS_UP && right >= ARMS_UP)
-    world.hold = up && !world.last && world.step > world.breath ? world.hold + 1 : 0
-    if (world.hold >= ARMS_STEPS) world.end = 'again'
+    const up = crowd.people.some((person, i) => {
+      if (!(retry ? canPlay(person) : person.here)) return false
+      const { joints, left, right } = person
+      if (retry?.neutral && !(joints?.[LEFT_HAND] && joints?.[RIGHT_HAND])) return false
+      if (left < 60 && right < 60) world.neutral[i] = true
+      return world.neutral[i] && left >= ARMS_UP && right >= ARMS_UP
+    })
+    const ready = retry ? world.step + steps(retry.holdMs) > world.breath : world.step > world.breath
+    world.hold = up && !world.last && ready ? world.hold + 1 : 0
+    if (world.hold >= (retry ? steps(retry.holdMs) : ARMS_STEPS)) world.end = 'again'
     else if (world.step >= (world.last ? world.breath : REST_MOST)) world.end = 'enough'
   }
 
@@ -505,7 +528,9 @@ export function bodyGame({ sit, seconds, unit, thumb = false, begin, play, show,
     if (world.kind === 'rest') return [3, [world.step, world.hold, Math.max(0, world.breath - world.step), shaky], ...rest, []]
     // It stands still and there's no word just now: until that's long enough to say so, it's the line all the same.
     const why = crowd.people.map(({ sign }) => sign).find(sign => STOPS.includes(sign)) ?? SLOW
-    return [2, [world.clock, world.still ? (crowd.out === 0 ? BACK_AGAIN : why) : 0, PLAY_STEPS, shaky], ...rest, show(world.round)]
+    const head = [world.clock, world.still ? (crowd.out === 0 ? BACK_AGAIN : why) : 0, PLAY_STEPS, shaky]
+    if (world.waitCount) head.push(world.waitCount)
+    return [2, head, ...rest, show(world.round)]
   }
 
   const scene = () => ({}) // Every frame has everything.

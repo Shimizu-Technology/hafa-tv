@@ -3,10 +3,13 @@
 
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { HOUSE } from './house-camera.mjs'
+import { MAX_ROUND_STEPS, openRound } from './live/world.mjs'
 import { MODULES_DIR, loadModules } from './modules.mjs'
 import { DEFAULT_AVATARS } from './packs.mjs'
 import { AWAY_MS, LEAVING_MS, NOBODY_MS, createRoom } from './room.mjs'
 import { WAIT_MS, clockOf, dueAt } from './standstill.mjs'
+import { newCamera, PEOPLE } from './test-body.mjs'
 import { mulberry32 } from './test-helpers.mjs'
 
 const { modules } = await loadModules([MODULES_DIR])
@@ -120,12 +123,43 @@ test('the last phone leaves for good: the one in front of the house’s camera p
   assert.equal(alone.tv().endReason, 'everyone-left')
 })
 
+function playLanternWithTheHouse(t) {
+  if (t.state().game.state.step === 'ready') assert.ok(t.skip().ok)
+  const camera = newCamera()
+  const stand = camera(PEOPLE.stand)
+  const arms = camera(PEOPLE.up())
+
+  function finishWindow(poseAt = () => stand) {
+    const round = openRound(t.state(), 1)
+    assert.ok(round)
+    for (let tick = 0; tick < MAX_ROUND_STEPS; tick++) {
+      const outcome = round.step({ [HOUSE]: { more: poseAt(tick), moreMs: 0, button: 0 } })
+      if (outcome) {
+        if (outcome.why === 'again') {
+          const { f: [, [, hold]] } = JSON.parse(round.frame(round.tick).json)
+          assert.equal(hold, 30, 'the repeat ring fills after one second')
+        }
+        t.over(outcome)
+        return outcome.why
+      }
+    }
+    assert.fail('Lantern Run did not end its live window')
+  }
+
+  assert.equal(finishWindow(), 'done', 'calibrate with the house camera')
+  assert.equal(finishWindow(), 'done', 'the first run reaches rest')
+  assert.equal(finishWindow(tick => tick < 8 ? stand : arms), 'again', 'one hands-up hold starts a second run')
+  assert.equal(finishWindow(), 'done', 'the second run reaches rest')
+  assert.equal(finishWindow(), 'enough', 'the rest times out if nobody asks for another run')
+}
+
 test('every game in front of the camera can be played with nobody’s phone in the room', () => {
   for (const { manifest } of modules.filter(({ manifest }) => !manifest.needs.includes('photos') && (manifest.body || manifest.id === 'pier'))) {
     const t = evening({ players: 0 })
     t.must({ type: 'operator-play', game: manifest.id, stage: t.state().stageNumber })
     t.must({ type: 'house-act', stage: t.state().stageNumber, action: 'camera', fields: { on: 'yes' } })
-    t.toResults()
+    if (manifest.id === 'lantern') playLanternWithTheHouse(t)
+    else t.toResults()
     assert.deepEqual([t.tv().status, t.tv().endReason], ['results', 'completed'], manifest.id)
   }
 })

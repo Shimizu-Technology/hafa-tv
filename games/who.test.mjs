@@ -565,11 +565,16 @@ test('bowling: whoever gets the place of somebody who’s off the list, or of a 
   assert.deepEqual([panel().out, panel().roster[2], panel().later], [[1, 2], lanes[2], [t.id('h1'), t.id('g0')]])
 })
 
-test('bowling never hears a name: the results and the lane of whoever left have them from the room', () => {
-  const heard = []
+// What the rules of a game are given in `heard`, as text.
+function listening(id, heard) {
   const listens = rules => Object.fromEntries(Object.entries(rules).map(([name, rule]) =>
     [name, typeof rule === 'function' ? (...given) => { heard.push(JSON.stringify(given)); return rule(...given) } : rule]))
-  const t = evening({ modules: modules.map(module => (module.manifest.id === 'bowling' ? { ...module, rules: listens(module.rules) } : module)) })
+  return modules.map(module => (module.manifest.id === id ? { ...module, rules: listens(module.rules) } : module))
+}
+
+test('bowling never hears a name: the results and the lane of whoever left have them from the room', () => {
+  const heard = []
+  const t = evening({ modules: listening('bowling', heard) })
   t.comes('h0', 'h1', 'h2')
   t.start('bowling')
   t.toPlay()
@@ -583,6 +588,25 @@ test('bowling never hears a name: the results and the lane of whoever left have 
   assert.deepEqual([t.tv().status, t.tv().moment.title, t.tv().moment.text], ['results', 'Tie for first!', 'Kai 30  ·  Tano 30'])
   assert.ok(heard.length > 10)
   assert.deepEqual(heard.filter(text => /Kai|Lani|Lena|Tano/.test(text)), [])
+})
+
+test('Lantern Run never hears a name either, and its panel, which goes to the Mac’s painter, has none', () => {
+  const heard = []
+  const t = evening({ modules: listening('lantern', heard) })
+  const quiet = [], listen = () => quiet.push(JSON.stringify(t.tv().panel ?? null))
+  t.comes('h0', 'h1')
+  t.start('lantern')
+  listen()
+  t.toPlay()
+  listen()
+  assert.deepEqual(names(t, t.tv().panel.up), ['Kai', 'Lani'], 'the page finds them by their seats')
+  t.must({ type: 'people', people: [PEOPLE[0], person(1, 'Lena'), PEOPLE[2]] })
+  t.must({ type: 'operator-out', person: 'h1' })
+  listen()
+  t.comes('h2')
+  listen()
+  assert.ok(heard.length > 10)
+  assert.deepEqual([...heard, ...quiet].filter(text => /Kai|Lani|Lena|Tano/.test(text)), [])
 })
 
 test('bowling: no place without a roll, and who wins is one of those who are still in', () => {

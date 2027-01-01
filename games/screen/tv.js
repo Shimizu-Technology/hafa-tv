@@ -131,6 +131,7 @@
   var ended = false
   var sending = false
   var moved = false
+  var isDemo = false // Somebody made up plays (games/demo.mjs). Whoever presses anything wants the games.
   var held = false
   var pendingEndGame = false
   var signalQueue = []
@@ -394,6 +395,28 @@
       fetch('/went/' + streamKey, {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(numbers), credentials: 'omit', cache: 'no-store'
       }).catch(function () {})
+    },
+    // Only on the page of a server that draws games. Everything goes to the address of this page's own stream.
+    onVideo: function (parent, tools) {
+      if (!root.HafaShowTv || !root.MediaSource || !root.RTCPeerConnection) return null
+      return root.HafaShowTv.open(parent, {
+        changed: tools.changed,
+        delay: tools.delay,
+        ahead: tools.ahead,
+        ask: function (path, body) {
+          if (ended || closing || !streamKey) return Promise.reject(new Error('no stream'))
+          var request = { credentials: 'omit', cache: 'no-store' }
+          if (body) {
+            request.method = 'POST'
+            request.headers = { 'Content-Type': 'application/json' }
+            request.body = JSON.stringify(body)
+          }
+          return fetch('/video/' + streamKey + '/' + path, request).then(function (reply) {
+            if (!reply.ok) throw new Error('refused')
+            return reply.json()
+          })
+        }
+      })
     },
     onLiveBehind: handleStreamDrop
   })
@@ -695,6 +718,11 @@
       renderer.liveScene(safeParseJson(ev.data))
     })
 
+    es.addEventListener('intent', function (ev) {
+      if (stream !== es || ended || closing) return
+      renderer.liveIntent(safeParseJson(ev.data))
+    })
+
     es.addEventListener('frame', function (ev) {
       if (stream !== es || ended || closing) return
       heard()
@@ -825,6 +853,8 @@
           againTries = null
           session.challenge = reply.challenge
           armWatchdog()
+          isDemo = reply.demo === true
+          if (root.HafaSound) root.HafaSound.hush(reply.quiet === true)
 
           if (reply.state === 'active') {
             active = true
@@ -912,6 +942,14 @@
       if (isBackKey(e) && !e.repeat) check.back()
       return
     }
+    if (isDemo && active && !closing) {
+      e.preventDefault()
+      e.stopImmediatePropagation()
+      if (isEnterKey(e)) held = true
+      moved = true
+      beatNow()
+      return
+    }
     var layer = topLayer()
     if (layer === 'leaving') {
       renderer.stayHere()
@@ -960,7 +998,7 @@
           if (layer === 'paused') return pressPaused()
           var handled = Boolean(renderer.handleKey && renderer.handleKey(e))
           // In a round OK opens the bar, but not when it was still meant for the screen before.
-          if (!handled && renderer.msOnScreen() > ROUND_OK_GUARD_MS && root.HafaGameScreen.isRoundScreen(renderer.getScreen())) {
+          if (!handled && renderer.isOnGlass() && renderer.msOnScreen() > ROUND_OK_GUARD_MS && root.HafaGameScreen.isRoundScreen(renderer.getScreen())) {
             var view = renderer.getView()
             if (root.HafaGameScreen.isRest(view)) skipRound()
             else openRoundBar()

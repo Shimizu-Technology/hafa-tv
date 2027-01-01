@@ -245,27 +245,50 @@ test('from a phone only the one that chooses and runs games changes the list; th
   assert.deepEqual([t.state().players.length, t.state().remotes.length], [0, 2], 'their phone is nobody’s')
 })
 
+// Mom and dad, and mom knew all of it: in `ms` the last answer goes from the screen, and the game is hers.
+function almostWon(ms) {
+  const t = house({ open: false })
+  const room = createRoom({ now: 10_000, random: mulberry32(5), packs: [makeKidsPack(), makeWordsPack()], people: t.people.list(), medals: t.people.medals() })
+  let time = 10_000
+  const does = command => assert.ok(room.dispatch(command, time).ok, command.type)
+  for (const [n, name] of ['mom', 'dad'].entries()) does({ type: 'join', code: room.getState().code, tokenHash: hashToken(name), person: `h${n}` })
+  does({ type: 'choose', game: 'match' })
+  does({ type: 'operator-start', stage: room.getState().stageNumber })
+  for (let tv = room.view({ role: 'tv' }, time); tv.stage !== 'reveal' || tv.questionNumber < tv.totalQuestions; tv = room.view({ role: 'tv' }, time)) {
+    const { stageNumber: stage, game } = room.getState()
+    if (tv.stage === 'question') does({ type: 'answer', tokenHash: hashToken('mom'), stage, choice: game.question.answerIndex })
+    time = room.stepEndsAt()
+    does({ type: 'tick' })
+  }
+  t.hub.setRoom(room, { address: 'https://games.example.test:8756/', code: 'none', qr: [] })
+  t.later(room.stepEndsAt() - 10_000 - ms)
+  assert.deepEqual([t.state().status, t.people.medals()], ['playing', {}])
+  return t
+}
+
 test('a change of the list that comes just when a game is over doesn’t take away the medal for it', () => {
   for (const change of [people => people.edit('change', { person: 'h2', name: 'Xan' }), people => people.edit('remove', { person: 'h2' })]) {
-    const t = house({ open: false })
-    const room = createRoom({ now: 10_000, random: mulberry32(5), packs: [makeKidsPack(), makeWordsPack()], people: t.people.list(), medals: t.people.medals() })
-    let time = 10_000
-    const does = command => assert.ok(room.dispatch(command, time).ok, command.type)
-    for (const [n, name] of ['mom', 'dad'].entries()) does({ type: 'join', code: room.getState().code, tokenHash: hashToken(name), person: `h${n}` })
-    does({ type: 'choose', game: 'match' })
-    does({ type: 'operator-start', stage: room.getState().stageNumber })
-    // Mom knows all of it, up to the last answer on the screen.
-    for (let tv = room.view({ role: 'tv' }, time); tv.stage !== 'reveal' || tv.questionNumber < tv.totalQuestions; tv = room.view({ role: 'tv' }, time)) {
-      const { stageNumber: stage, game } = room.getState()
-      if (tv.stage === 'question') does({ type: 'answer', tokenHash: hashToken('mom'), stage, choice: game.question.answerIndex })
-      time = room.stepEndsAt()
-      does({ type: 'tick' })
-    }
-    t.hub.setRoom(room, { address: 'https://games.example.test:8756/', code: 'none', qr: [] })
-    t.later(room.stepEndsAt() - 10_000)
-    assert.deepEqual([t.state().status, t.people.medals()], ['playing', {}])
+    const t = almostWon(0)
     assert.ok(change(t.hub.people).ok)
     assert.deepEqual([t.state().status, t.people.medals(), t.state().medals], ['results', { h0: 1 }, { h0: 1 }])
+  }
+})
+
+test('nor does one that is being written down while the game ends', () => {
+  for (const [does, change] of [
+    ['change', people => people.edit('change', { person: 'h2', name: 'Xan' })],
+    ['remove', people => people.edit('remove', { person: 'h2' })],
+    ['countMedals', people => people.countMedals(true)],
+  ]) {
+    const t = almostWon(5)
+    const write = t.people[does]
+    t.people[does] = (...given) => { // Writing takes its time, and the end falls into it.
+      t.later(10)
+      return write(...given)
+    }
+    assert.ok(change(t.hub.people).ok)
+    t.hub.tick()
+    assert.deepEqual([t.state().status, t.people.medals(), t.state().medals], ['results', { h0: 1 }, { h0: 1 }], does)
   }
 })
 

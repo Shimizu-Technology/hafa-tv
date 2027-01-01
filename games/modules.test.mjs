@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { PEOPLE_ROW } from './body/body.mjs'
-import { MAX_FILE_BYTES, MAX_SOUND_BYTES, loadModules } from './modules.mjs'
+import { MAX_FILE_BYTES, MAX_PAINTER_BYTES, MAX_STILL_BYTES, MAX_SOUND_BYTES, loadModules } from './modules.mjs'
 
 const SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256"><circle cx="128" cy="128" r="90" fill="#FFD13B"/></svg>'
 const RULES = `const state = {}
@@ -45,6 +45,7 @@ function folder(t, games) {
   t.after(() => rmSync(root, { recursive: true, force: true }))
   for (const [id, files] of Object.entries(games)) {
     mkdirSync(join(root, id, 'data'), { recursive: true })
+    if (files['look/painter.js']) mkdirSync(join(root, id, 'look'))
     for (const [file, text] of Object.entries(files)) if (text !== null) writeFileSync(join(root, id, file), text)
   }
   return root
@@ -60,6 +61,16 @@ test('a game is loaded with its rules, its data and only its own files to serve'
   assert.deepEqual([...reef.files.phone.keys()], ['/games/reef/icon.svg', '/games/reef/phone.js', '/games/reef/phone.css'])
   assert.deepEqual([...reef.files.tv.keys()], ['/games/reef/icon.svg', '/games/reef/screen.js', '/games/reef/screen.css'])
   assert.equal(reef.files.tv.get('/games/reef/screen.js').type, 'text/javascript; charset=utf-8')
+})
+
+test("the folder look is the stage's own: it is left alone, however big, and no page gets it", async t => {
+  const root = folder(t, { reef: filesOf('reef'), other: filesOf('other') })
+  for (const at of [['reef', 'look', 'deep'], ['other', 'data', 'look']]) mkdirSync(join(root, ...at), { recursive: true })
+  writeFileSync(join(root, 'reef', 'look', 'painter.js'), 'x'.repeat(MAX_FILE_BYTES + 1))
+  const { modules: [reef, more], rejected } = await loadModules([root])
+  assert.equal(more, undefined)
+  assert.deepEqual(rejected.map(({ id, code }) => [id, code]), [['other', 'unlisted-file']]) // Only right under the game.
+  assert.ok(![...reef.files.tv.keys(), ...reef.files.phone.keys()].some(name => name.includes('look')))
 })
 
 test('a game may say that it has no points', async t => {
@@ -81,6 +92,7 @@ test('a bad game is left out with its reason, and the others start', async t => 
     'bad-screen': [{ 'screen.js': 'var = 1' }, {}, 'syntax-error'],
     'half-rules': [{ 'rules.mjs': 'export const actions = {}' }, {}, 'bad-rules'],
     'half-live': [{}, { kind: 'live' }, 'bad-rules'],
+    'bad-intent': [{ 'rules.mjs': `${RULES}${['world', 'step', 'frame', 'scene', 'over'].map(name => `export const ${name} = () => null\n`).join('')}export const intent = 1` }, { kind: 'live' }, 'bad-rules'],
     'half-told': [{ 'rules.mjs': `${RULES}${['world', 'step', 'frame', 'scene', 'over', 'tell'].map(name => `export const ${name} = () => null\n`).join('')}` }, { kind: 'live' }, 'bad-rules'],
     'half-photos': [{ 'rules.mjs': `${RULES}export const checkPhotos = () => ({ ok: true })\nexport const photosNeeded = () => null` }, { needs: ['photos'] }, 'bad-rules'],
     'bad-actions': [{ 'rules.mjs': RULES.replace('actions = {}', 'actions = { go: { from: "everyone", fields: {} } }') }, {}, 'bad-rules'],
@@ -133,6 +145,41 @@ test('a look is for a body game and has to be one there is, and only then there 
   assert.match(modules[0].files.tv.get('/games/fine/screen.js').bytes.toString(), /HafaStory/)
   const codes = Object.fromEntries(rejected.map(({ id, code }) => [id, code]))
   assert.deepEqual(codes, { unknown: 'bad-manifest', inherited: 'bad-manifest', plain: 'bad-manifest', silent: 'bad-manifest', loud: 'too-big', both: 'too-big' })
+})
+
+test('a painter for the TV\'s video comes with all it imports, and neither the TV nor a phone gets any of it', async t => {
+  const rules = `export const body = { sit: true }\n${RULES}export const world = () => null, step = world, frame = world, scene = world, over = world\n`
+  const stage = { painter: 'look/painter.js', scripts: ['world.js'] }
+  const painted = (id, more = {}, files = {}) => ({
+    ...filesOf(id, { kind: 'live', body: { sit: true }, thumb: 'none', plays: { most: 2, how: 'at-a-time' }, options: [structuredClone(PEOPLE_ROW)], tv: ['world.js', 'screen.js', 'screen.css'], stage, ...more }),
+    'rules.mjs': rules, 'world.js': '',
+    'look/painter.js': "import { sea } from './sea.js'\nimport './sky.js'\n", 'look/sea.js': "export * from './sky.js'\n", 'look/sky.js': 'export const sky = 1\n', 'look/studio.js': "import fs from 'node:fs'\n", ...files,
+  })
+  const games = {
+    good: [painted('good')],
+    plain: [painted('plain', { stage: undefined })],
+    turns: [painted('turns', { body: undefined }), 'bad-manifest'],
+    more: [painted('more', { stage: { ...stage, sound: true } }), 'bad-manifest'],
+    outside: [painted('outside', { stage: { ...stage, painter: 'look/../screen.js' } }), 'bad-manifest'],
+    script: [painted('script', { stage: { ...stage, scripts: ['rules.mjs'] } }), 'bad-manifest'],
+    screen: [painted('screen', { stage: { ...stage, scripts: ['screen.js'] } }), 'bad-manifest'],
+    missing: [painted('missing', {}, { 'look/sky.js': null }), 'missing-file'],
+    reaches: [painted('reaches', {}, { 'look/sky.js': "import '../screen.js'\n" }), 'bad-painter'],
+    net: [painted('net', {}, { 'look/sky.js': "import 'https://example.test/x.js'\n" }), 'bad-painter'],
+    still: [painted('still', { stage: { ...stage, still: ['look/title.jpg'] } }, { 'look/title.jpg': 'a picture' })],
+    'no-still': [painted('no-still', { stage: { ...stage, still: ['look/title.jpg'] } }), 'missing-file'],
+    'big-still': [painted('big-still', { stage: { ...stage, still: ['look/title.jpg'] } }, { 'look/title.jpg': 'x'.repeat(MAX_STILL_BYTES + 1) }), 'too-big'],
+    'bad-still': [painted('bad-still', { stage: { ...stage, still: ['look/../icon.svg'] } }), 'bad-manifest'],
+    heavy: [painted('heavy', {}, { 'look/sky.js': `//${'x'.repeat(MAX_PAINTER_BYTES)}` }), 'too-big'],
+  }
+  const { modules, rejected } = await loadModules([folder(t, Object.fromEntries(Object.entries(games).map(([id, [files]]) => [id, files])))])
+  assert.deepEqual(Object.fromEntries(rejected.map(({ id, code }) => [id, code])), Object.fromEntries(Object.entries(games).filter(([, [, code]]) => code).map(([id, [, code]]) => [id, code])))
+  const { good, plain, still } = Object.fromEntries(modules.map(module => [module.manifest.id, module]))
+  assert.deepEqual([...good.files.stage.keys()].sort(), ['look/painter.js', 'look/sea.js', 'look/sky.js', 'world.js'])
+  assert.equal(plain.files.stage, undefined)
+  for (const { files } of [good, plain]) for (const path of [...files.tv.keys(), ...files.phone.keys()]) assert.doesNotMatch(path, /look/)
+  assert.deepEqual([...still.files.tv.keys(), ...still.files.phone.keys()].filter(path => /look/.test(path)), ['/games/still/look/title.jpg']) // For the TV alone.
+  assert.equal(still.files.tv.get('/games/still/look/title.jpg').type, 'image/jpeg')
 })
 
 test('a body game is served with the shared parts, under its own name, and has to say the same everywhere', async t => {

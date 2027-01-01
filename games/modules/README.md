@@ -38,6 +38,7 @@ Both come from `game.json`. No page has a line for your game.
 - **How many really play** is said in the same words on every screen (`factsOf()` in `games/shelf.mjs`). With phones it's `players`: "2 to 8 players". In front of the camera a few play and the rest cheer, so a game with `"body"` also needs **`"plays"`**: `{ "most": 2, "how": "at-a-time" }` is "1 or 2 at a time", and `{ "most": 6, "how": "turns" }` is "1 to 6, take turns". Say only what's true: play it once and count.
 - **`"camera": true`** is for a game that uses the camera without `"body"`, as Pier Run does. It needs `"plays"` too. Whether there's a camera decides which of the two parts of the list the game is in.
 - **`"alone": true`** when it's real fun for one person: there's the computer, a best score or something to make. Then it's under "Just me". A quiz with nobody to beat isn't.
+- **`"shelf": false`** hides a game that isn't ready. The server gives it to no room, page, list or remote, so nobody can see, choose or start it, also not by its name. It stays installed for the demo on the TV ("A demo on the TV" in `games/README.md`), for tests and for `games/try`. Take the line out, and it's a game like any other. `games/hidden.test.mjs` tries every door.
 - `games/shelf.test.mjs` has a line for every game with what it says here. Add yours.
 - **`"howTo"`** is optional, for a game with turns: the small moving drawing beside the goal. Without it that's your icon on a phone with a thumb on the button. With it, show the phone and what's tapped on it. `games/art/how-phone-….svg` has a card, choices, a dial, a drawing, people, a button and a text, and `how-thumb` is the thumb:
 
@@ -85,7 +86,7 @@ turns = without(turns, id)   // `seat`, somebody left. null without anybody
 ```
 
 - **Everybody gets as many turns as everybody else.** `roundsFor(turns, most)` is how many rounds that makes, and `isLastOf(turns, round, most)` says which is the last.
-- **Your `tv` view has `up` and `next`**, both lists of ids: who plays now, or just has in a rest, and who comes after them. Take `next` from `nextAfter(turns, up, round, most)`: it's empty after the last round and when the same ones go again. The line at the top of the TV says both by itself. A panel that shows who plays itself, beside them, says `namesUp: true` to `HafaGames.add`, and then that line only says the round. Body games do that by themselves. Say "Next: …" in your own rest as well, large: that's when they have to get up.
+- **Your `tv` view has `up` and `next`**, both lists of ids: who plays now, or just has in a rest, and who comes after them. Take `next` from `nextAfter(turns, up, round, most)`: it's empty after the last round and when the same ones go again. The line at the top of the TV says both by itself. A panel that shows who plays itself, beside them, says `namesUp: true` to `HafaGames.add`, and then that line only says the round. Body games do that by themselves, but for one that draws its whole run itself (`ownsPlay`): there the line at the top says it. Say "Next: …" in your own rest as well, large: that's when they have to get up.
 - **Let the next ones find their place** before their round, as at the beginning. They don't stand where the ones before them stood.
 - **When the camera can't be used** and a thumb plays instead, `withThumb(turns, seats, thumb, took)` gives the turns: everybody with a phone plays on their own, and whoever has none is handed the one that plays. `lateTurns(seats, player, camera, sides)` begins the turns when the first person says that they're in during a game.
 - **Places at the end:** `standings: placesOf(best)` with what each reached, and `place: null` with the note "No turn this time" for whoever had none. Such a standing has a `score`, also in a game without points.
@@ -406,6 +407,25 @@ test('it rings, and the TV shows it', async () => {
 ```
 
 **Test it without a camera** with the made-up people of `games/test-body.mjs`: `playBody(t, { a, b })` plays a whole game, `pretendBodyTv` draws it, and `node games/test-body.mjs reach --two --out some/folder` plays a round on real pages and makes a picture of every step. A game with photos gets made-up ones there, and with `startTable({ ..., photos })`. `--still` is a TV that asked for less motion, and a bot's own `pictures` are taken at the moments it names. Somebody who plays your game well goes into `person(place, count)` of its `bot.test.mjs`. A person of the bench is a function: it gets `{ step, ms, clock, still, show }` and returns how they stand, or `null` for nobody. `ms` starts at 0 in each of `meet`, `play` and `rest`, and `clock` is the round's, in steps, below 0 in the 3-2-1. Rules for all of them: the middle of the picture is the middle, nothing passes through the figure, small children and somebody on a chair can play, and there's no running forward, spinning or diving.
+
+### A painter for the TV's video
+
+A game can also be drawn on the Mac, with more than a TV can do, and go to the TV as a video. `games/show.mjs` opens the painter in a hidden Chrome when somebody opens the game, and closes it with the game. It's off unless the server has `HAFA_GAMES_STAGE`. "The picture drawn here" in `games/README.md` says when people see which picture. `screen.js` still draws the whole game: on a TV without the video, and whenever that is lost.
+
+    "stage": { "painter": "look/painter.js", "scripts": ["world.js"], "still": ["look/title.jpg"] }
+
+`still` is optional: one or two pictures of the title as the painter draws it, .jpg, 150 KB at most each. With them and `still(view)` in the panel of `screen.js`, which says which one, the painter also draws the title and the hello. The picture lies there until the video comes. `scripts` are files of `tv` that the page loads first, in this order. `painter` is a module in the game's `look/` folder. It imports only files beside it, 2 MB in all, and neither the TV nor a phone ever gets them. It exports `create(host, { width, height })`, which returns `isReady()`, `view(panel)`, `intent(codes, at, ages)`, `draw(picture)` and `close()`, as the painter in Lantern Run's `scene.js` does. It gets the same frames and cues as the TV, in the same order, and decides nothing.
+
+The first view that a painter gets may be `{ step: 'ready', people: 1, stageNumber: 0 }` and nothing more: that's the Mac warming up when the games open. It has to draw some title for that.
+
+Two more things make a game ready for it:
+
+- **`away(yes)` in the panel of `screen.js`**: the video is on the screen now, or your own canvas is back. While it's away, paint nothing and keep everything else going: sounds, numbers and what the next picture needs. Without `away` the game never gets the video.
+- **`late(world, ms, isBlind)` in `rules.mjs`**: how much later than usual people see the picture, 0 to 400 ms, before every step. Judge what they do by what they saw then, and go on sending what's ahead of them as early as ever. `isBlind` means that the picture stands still, and nobody may lose anything for it. Change the delay in small steps, so that no moment is judged twice or left out. Test that the same people get the same verdicts with 0 and with 300 ms, as in Lantern Run's `video.test.mjs`.
+
+For a demo on the TV ("A demo on the TV" in `games/README.md`), `rules.mjs` also exports `demo`: `{ settings(plan), player({ place, people, pace, seconds }) }`. `settings` gives the game's settings for it, and `player` somebody who plays: a function that gets the newest frame, the clock of the run in ms and how many ms ago they saw that, and returns how they stand, as in `games/made-up-body.mjs`. Lantern Run's is in `pilot.mjs`.
+
+`node games/test-show.mjs --out folder` plays a real round with a made-up person, with the real page of the TV and the video on it. It compares what both pages were given to draw and says how even the pictures were and how long they took from the server to the TV. `--watch` films the TV's page, `--journey` loses a run first, `--kill 20` ends the Mac's Chrome in the run, and `--film` films both pictures. `--cut` makes the films. `--demo` plays the demo.
 
 ## Computer players
 

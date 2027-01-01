@@ -1,9 +1,11 @@
 // Loads the games in games/modules/, each one a folder that must hold exactly what its game.json lists.
 //
 // - loadModules(folders?) -> { modules, rejected }
-//     modules:  [{ manifest, rules, data, files: { phone, tv } }]   files: Map of web path -> { type, bytes }
+//     modules:  [{ manifest, rules, data, files: { phone, tv, stage } }]   files: Map of web path -> { type, bytes }
+//                                                     `stage` is only there for a game with a painter: show.mjs
 //     rejected: [{ id, code, reason }]   a bad game is left out and the others start
 // - loadModule(dir, id) -> one module, or throws with the reason
+// - onShelf(modules) -> only those somebody may see and choose: without the ones that say `"shelf": false`
 //
 // A game with "body" in its game.json is played in front of a camera and gets the shared parts of games/body/ too, and one
 // with "look": "storybook" gets those of games/storybook/ on the TV.
@@ -32,10 +34,14 @@ export const MAX_DOING_LETTERS = 60
 export const MAX_FILE_BYTES = 128 * 1024
 export const MAX_MODULE_BYTES = 512 * 1024
 export const MAX_SOUND_BYTES = 1024 * 1024 // Music and sounds of one game, on top of that.
+export const MAX_STILL_BYTES = 150 * 1024 // A painter's picture of the title, which the TV has until the video is there.
+export const MAX_PAINTER_BYTES = 2 * 1024 * 1024 // What a game's painter and everything it imports weigh. No TV loads it.
 
 const ID_RE = /^[a-z][a-z0-9-]{1,19}$/
 const KEY_RE = /^[a-z][a-z0-9-]{0,15}$/
 const FILE_RE = /^(?:[a-z0-9-]+\/)?[a-z0-9-]+\.[a-z][a-z0-9]*$/
+const STILL_RE = /^look\/[a-z0-9-]+\.jpg$/
+const PAINTER_RE = /^look\/[a-z0-9-]+\.js$/
 const TEXT_RE = /^[^\p{C}<>&]+$/u
 const SHARED_ART_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
 const MANIFEST_KEYS = ['id', 'title', 'goal', 'group', 'order', 'players', 'icon', 'options', 'needs', 'kind', 'phone', 'tv', 'server']
@@ -66,6 +72,7 @@ const TYPES = {
   css: 'text/css; charset=utf-8',
   svg: 'image/svg+xml; charset=utf-8',
   mp3: 'audio/mpeg',
+  jpg: 'image/jpeg',
 }
 
 class Refusal extends Error {
@@ -83,11 +90,15 @@ const isText = (value, letters) => typeof value === 'string' && value.trim() ===
 const hasKeys = (value, keys) => isObject(value) && Object.keys(value).sort().join() === [...keys].sort().join()
 const ending = file => file.slice(file.lastIndexOf('.') + 1)
 
+// A game that isn't ready for the family yet. A server gives these to its rooms, pages and lists, and the rest to nobody.
+export const onShelf = modules => modules.filter(({ manifest }) => manifest.shelf !== false)
+
 export function validateManifest(manifest, folder) {
   const check = (ok, message) => must(ok, 'bad-manifest', message)
-  const { points = true, howTo, thumb, doing, body, camera, plays, alone = false, look, ...rest } = isObject(manifest) ? manifest : {}
-  check(hasKeys(rest, MANIFEST_KEYS), `game.json must have exactly: ${MANIFEST_KEYS.join(', ')}. It may have howTo, doing, points if it has none, thumb, body, camera, plays, alone and look`)
+  const { points = true, howTo, thumb, doing, body, camera, plays, alone = false, look, stage, shelf = true, ...rest } = isObject(manifest) ? manifest : {}
+  check(hasKeys(rest, MANIFEST_KEYS), `game.json must have exactly: ${MANIFEST_KEYS.join(', ')}. It may have howTo, doing, points if it has none, thumb, body, camera, plays, alone, look, stage and shelf`)
   check(typeof points === 'boolean', 'points must be true or false')
+  check(typeof shelf === 'boolean', 'shelf must be true or false')
   const { id, title, goal, group, order, players, icon, options, needs, kind } = manifest
   must(!RESERVED_IDS.includes(id), 'reserved-id', `"${id}" is taken`)
   check(typeof id === 'string' && ID_RE.test(id) && id === folder, 'id must be the folder name, in small letters')
@@ -104,6 +115,11 @@ export function validateManifest(manifest, folder) {
     (hasKeys(body, ['sit']) || (hasKeys(body, ['sit', 'mirror']) && body.mirror === 'large'))),
     'body needs a live game, a boolean sit, and may ask for a large camera picture')
   check(look === undefined || (typeof look === 'string' && Object.hasOwn(LOOKS, look) && body), `look is for a body game, and one of ${Object.keys(LOOKS).join(', ')}`)
+  const { still = [], ...drawn } = isObject(stage) ? stage : {}
+  check(stage === undefined || (body && hasKeys(drawn, ['painter', 'scripts']) && PAINTER_RE.test(stage.painter) && Array.isArray(stage.scripts) &&
+    stage.scripts.every(file => ending(String(file)) === 'js' && file !== 'screen.js' && manifest.tv?.includes?.(file))),
+  'stage is for a body game: { painter: "look/<name>.js", scripts: [ ] }, and its scripts are some of those in tv')
+  check(Array.isArray(still) && still.length <= 2 && still.every(file => STILL_RE.test(file)), 'still in stage is a list of one or two "look/<name>.jpg"')
   check(Array.isArray(options) && options.length <= 3 && new Set(options.map(row => row?.key)).size === options.length,
     'options must be at most 3 different rows')
   for (const [i, all] of options.entries()) {
@@ -174,6 +190,7 @@ function listFiles(dir, prefix = '') {
     const file = `${prefix}${name}`
     const stat = lstatSync(join(dir, file))
     must(!stat.isSymbolicLink(), 'link', `${file} is a link`)
+    if (prefix === '' && name === 'look' && stat.isDirectory()) return [] // The stage's painter: too big for a TV page, and never sent to one. painterFiles() has it.
     if (stat.isDirectory()) {
       must(prefix === '', 'unlisted-file', `${file} is a folder too deep`)
       return listFiles(dir, `${file}/`)
@@ -184,6 +201,37 @@ function listFiles(dir, prefix = '') {
     must(stat.size <= most, 'too-big', `${file} is over ${most} bytes`)
     return [{ file, size: stat.size }]
   })
+}
+
+// The painter and all it imports, by their place in the game's folder. Its studio and tools, beside it, aren't.
+function painterFiles(dir, painter) {
+  const files = new Map()
+  let size = 0
+  for (const waiting = [painter]; waiting.length > 0;) {
+    const file = waiting.pop()
+    if (files.has(file)) continue
+    const path = join(dir, file)
+    must(existsSync(path) && lstatSync(path).isFile(), 'missing-file', `${file} is part of the painter but isn't there`)
+    const bytes = readFileSync(path)
+    size += bytes.length
+    must(size <= MAX_PAINTER_BYTES, 'too-big', `the painter is over ${MAX_PAINTER_BYTES} bytes`)
+    files.set(file, { type: TYPES.js, bytes })
+    for (const [, , next] of String(bytes).matchAll(/\b(?:from|import)\s*(['"])(.+?)\1/g)) {
+      must(PAINTER_RE.test(next.replace('./', 'look/')), 'bad-painter', `${file} imports ${next}, and a painter only has what lies beside it`)
+      waiting.push(next.replace('./', 'look/'))
+    }
+  }
+  return files
+}
+
+// The stills of its title, for the TV.
+function addStills(dir, { id, stage }, tv) {
+  for (const file of stage.still ?? []) {
+    const path = join(dir, file)
+    must(existsSync(path) && lstatSync(path).isFile(), 'missing-file', `${file} is listed but isn't there`)
+    must(lstatSync(path).size <= MAX_STILL_BYTES, 'too-big', `${file} is over ${MAX_STILL_BYTES} bytes`)
+    tv.set(`/games/${id}/${file}`, { type: TYPES.jpg, bytes: readFileSync(path) })
+  }
 }
 
 function parseJson(bytes, file) {
@@ -232,6 +280,8 @@ export async function loadModule(dir, folder) {
     ...(manifest.needs.includes('photos') ? PHOTO_FUNCTIONS : []),
   ]
   for (const name of needed) must(typeof rules[name] === 'function', 'bad-rules', `rules.mjs must export ${name}()`)
+  must(manifest.kind !== 'live' || ['undefined', 'function'].includes(typeof rules.intent), 'bad-rules', 'intent must be a function')
+  must(manifest.kind !== 'live' || ['undefined', 'function'].includes(typeof rules.late), 'bad-rules', 'late must be a function')
   must(manifest.kind !== 'live' || ['undefined', 'function'].includes(typeof rules.note), 'bad-rules', 'note must be a function')
   must(manifest.kind !== 'live' || (typeof rules.tell === typeof rules.told && ['undefined', 'function'].includes(typeof rules.tell)), 'bad-rules', 'tell and told must both be functions, or neither')
   must(rules.body?.sit === manifest.body?.sit, 'bad-rules', 'game.json and the bodyGame() of rules.mjs must say the same about sitting, and rules.mjs must export body')
@@ -247,7 +297,11 @@ export async function loadModule(dir, folder) {
   const web = files => new Map([...new Set([manifest.icon, ...files])].map(file =>
     [`/games/${manifest.id}/${file}`, { type: TYPES[ending(file)], bytes: bytes.get(file) }]))
   const files = { phone: web(manifest.phone), tv: web(manifest.tv) }
-  if (manifest.body) addBodyFiles(manifest.id, files, LOOKS[manifest.look])
+  if (manifest.stage) {
+    files.stage = new Map([...manifest.stage.scripts.map(file => [file, { type: TYPES.js, bytes: bytes.get(file) }]), ...painterFiles(dir, manifest.stage.painter)])
+    addStills(dir, manifest, files.tv)
+  }
+  if (manifest.body) addBodyFiles(manifest, files, LOOKS[manifest.look])
   // The manifest is the single switch for both ends. Only the camera phone learns its upload format.
   if (manifest.body?.mirror === 'large') {
     const phone = rules.phone
@@ -261,7 +315,8 @@ export async function loadModule(dir, folder) {
   return { manifest, rules, data, files }
 }
 
-function addBodyFiles(id, { phone, tv }, look) {
+function addBodyFiles(manifest, { phone, tv }, look) {
+  const { id } = manifest
   const inFront = (files, name, ...parts) => {
     const path = `/games/${id}/${name}`
     const file = files.get(path)
@@ -269,7 +324,11 @@ function addBodyFiles(id, { phone, tv }, look) {
     files.set(path, { ...file, bytes: Buffer.concat([...parts, file.bytes].flatMap(part => [Buffer.from(part), between])) })
   }
   const styled = css => css.replaceAll('.game-body', `.game-${id}`)
-  inFront(tv, 'screen.js', BODY_FILES.art, BODY_FILES.screen, ...(look ? look.scripts : []))
+  // The TV asks for one screen script. A body game can list its dependencies before that entry.
+  const dependencies = manifest.tv.slice(0, manifest.tv.indexOf('screen.js'))
+    .filter(name => ending(name) === 'js')
+    .map(name => tv.get(`/games/${id}/${name}`).bytes)
+  inFront(tv, 'screen.js', BODY_FILES.art, BODY_FILES.screen, ...(look ? look.scripts : []), ...dependencies)
   inFront(tv, 'screen.css', styled(BODY_FILES.screenStyle), ...(look ? [look.style] : []))
   inFront(phone, 'phone.css', styled(BODY_FILES.phoneStyle))
   phone.set(`/games/${id}/body.js`, { type: TYPES.js, bytes: BODY_FILES.phone })

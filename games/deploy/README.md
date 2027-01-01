@@ -85,7 +85,7 @@ The server reads all its files when it starts: pages, pictures, words, and what 
 
 Looking at a release runs its code, in a dry run too. What keeps bad code out is that only root can change the release folder, which `code` checks first. To limit what a mistake can do, the code runs as `_www`, which owns nothing here and is in none of the groups, and Node's `--permission` lets it read that one folder and no other file, write no file and start no program. It can still use the network. Loading gets a minute at most. `--permission` needs Node 22.13 or later; with an older one `code` and `start` stop before they change anything. Checking the certificate is the one thing that still runs as `_hafagames`, because only that account can read the key. It has the same limits, plus reading `games-tls`.
 
-`games/look/` is on the list because it's shared source: each game has its own copy of the drawings and styles it needs, and the control page's installer takes the icons. A file in it that the server does read when it starts is installed. `code` prints how many were left out because nothing reads them.
+`games/look/` is on the list because it's shared source: each game has its own copy of the drawings and styles it needs, and the control page's installer takes the icons. A file in it that the server does read when it starts is installed. `code` prints how many were left out because nothing reads them. A game's own `look/` folder (`games/modules/<game>/look/`) is on it too: the files of its painter are read and installed, and the studio and tools beside them stay behind.
 
 Installed files belong to `root:wheel` with mode 0644, and folders 0755, whatever Git says. The list of them, with owner, mode and checksum, is `files.sha256` beside them. `verify`, `start` and `rollback` compare what's there with it, and `code` installs a damaged version again. A version from an installer that kept no list is used as it is, with a line that says so.
 
@@ -319,6 +319,20 @@ The camera stays through an update, `rollback` and a restart, because the folder
 To switch it off, take the line out and run `start`. The next `code` from a new release then leaves the model out as well. Every later release needs the two commands again for as long as the page is on: without them `code` stops and says so.
 
 An installer from before this section stops at the new setting with `unknown setting`. `rollback` with this one leaves the page out of a version that was installed without it.
+
+## Games drawn on this Mac
+
+A game that can be drawn with more than the TV can do (now Lantern Run) goes to the TV as a video, drawn by a Chrome that nobody sees. It needs Google Chrome in `/Applications` and is off by default.
+
+1. Add `GAMES_STAGE=1080` to `/private/var/db/hafa-games-install/config`. With `720` the Mac has less to do.
+2. Run `start` and `verify`. `start` ends any game in progress.
+3. Open the game and play. `gamesShow:lantern:ready` and then `gamesShow:lantern:tv:shown` in the log mean that the TV shows the video. `tv:none`, `tv:still` and `tv:gone` say when it didn't ("The picture drawn here" in `games/README.md`). The game goes on without it.
+
+To look at it on the TV with nobody in front of it, also without that line, use the demo: the exact commands are in `evidence/p30.4b/README.md`, and what it does in "A demo on the TV" in `games/README.md`.
+
+To switch it off, take the line out and run `start`. That Chrome runs only while such a game is open. If the game server is killed, it ends by itself, and the next start cleans its temporary folder.
+
+`rollback` to a version from before this section leaves it out and says so, and a newer one brings it back. An installer from before it stops at the new setting with `unknown setting`.
 
 ## Update and go back
 

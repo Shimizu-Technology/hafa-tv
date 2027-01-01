@@ -869,6 +869,7 @@
     var onScreen = typeof options.onScreen === 'function' ? options.onScreen : null
     var onSwitch = typeof options.onSwitch === 'function' ? options.onSwitch : null
     var onWent = typeof options.onWent === 'function' ? options.onWent : null
+    var onVideo = typeof options.onVideo === 'function' ? options.onVideo : null
     var isTvMode = Boolean(stageEl && stageEl.getAttribute('data-mode') === 'tv')
 
     function playSound(name) {
@@ -1403,7 +1404,7 @@
         },
         update: function (view) {
           if (liveError) throw liveError
-          panel.update(view)
+          live.when(function () { panel.update(view) })
         },
         unmount: function () {
           live.detach()
@@ -1470,7 +1471,7 @@
       else stageEl.removeAttribute('data-look-comes')
       if (panel && currentScreen === 'panel') isWhole = Boolean(panel.isWhole && panel.isWhole(currentView.panel))
       if (panel && currentScreen === 'results') isWhole = Boolean(panel.results && !resultsChoosing && endingBroke !== currentView.stageNumber)
-      if (isWhole) stageEl.setAttribute('data-look', '')
+      if (isWhole) stageEl.setAttribute('data-look', currentView.game)
       else stageEl.removeAttribute('data-look')
       if (isWhole && currentScreen === 'results') showEnding(panel.results)
       else dropEnding()
@@ -1562,6 +1563,10 @@
           canvas: root.HafaLive && root.HafaLive.addCanvas,
           sound: function (name) { if (root.HafaSound) root.HafaSound.play(name) },
           stats: live && live.stats,
+          // The video of a game that the Mac draws, behind everything in `parent`, or null: stage/show-tv.js.
+          video: function (parent, changed) {
+            return onVideo ? onVideo(parent, { changed: changed, delay: function () { return live.stats().behind - root.HafaLive.LEAST_DELAY_MS }, ahead: live.ahead }) : null
+          },
           went: function (numbers) { if (onWent) onWent(numbers) }, // How it went on this TV, once, in whole numbers: went.mjs.
           reducedMotion: reducedMotion(),
           // Everyone with their scores along the bottom: a tick for ids in `done`, "+2" for `points`.
@@ -1772,12 +1777,16 @@
         }
       }
       if (backHint) backHint.hidden = !inGame && screen !== 'before'
-      // Between two rounds OK is the way on.
-      if (backKey) backKey.textContent = isRest(view) ? 'OK' : 'Back'
-      if (backText) {
-        backText.textContent = isRest(view) ? 'Next round' : 'Games'
-        backText.hidden = inGame && screen === 'panel' && !isRest(view) && Boolean(view.panel && view.panel.up) // Small: they look at the picture.
+      // Between two rounds OK is the way on: once the end of the round before is on the glass, and not when it's only known here.
+      function writeHint() {
+        if (backKey) backKey.textContent = isRest(view) ? 'OK' : 'Back'
+        if (backText) {
+          backText.textContent = isRest(view) ? 'Next round' : 'Games'
+          backText.hidden = inGame && screen === 'panel' && !isRest(view) && Boolean(view.panel && view.panel.up) // Small: they look at the picture.
+        }
       }
+      if (live) live.when(writeHint)
+      else writeHint()
     }
 
     // Who does what, and with what: always at the top left while a game is on.
@@ -3844,6 +3853,7 @@
       },
       liveScene: function (data) { if (live) live.scene(data) },
       liveFrame: function (data) { if (live) live.frame(data) },
+      liveIntent: function (data) { if (live) live.intent(data) },
       liveMirror: function (data) { if (live) live.mirror(data) },
       far: tellFar,
       setReplaced: function (flag) {
@@ -3873,6 +3883,7 @@
       // What it says over the game, and for how long already. null when the game goes on.
       pausedNow: function () { return pausedWhy && { why: pausedWhy, ms: nowMono() - pausedAt } },
       msOnScreen: function () { return nowMono() - screenEnteredAt },
+      isOnGlass: function () { return !live || !live.isWaiting() }, // Or the TV still shows the round before: live/tv.js.
       clearPending: function () {
         pendingChoose = null
         pendingOption = null
@@ -4160,6 +4171,11 @@
       if (stream !== es) return
       heard()
       renderer.liveScene(safeParseJson(ev.data))
+    })
+
+    es.addEventListener('intent', function (ev) {
+      if (stream !== es) return
+      renderer.liveIntent(safeParseJson(ev.data))
     })
 
     es.addEventListener('frame', function (ev) {

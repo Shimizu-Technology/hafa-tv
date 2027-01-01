@@ -36,7 +36,7 @@ function stream() {
   return { req, res }
 }
 
-function party({ players = 2, rules = {}, screen = true, onProblem, start = true, autoTimer = false, module = dots } = {}) {
+function party({ players = 2, rules = {}, screen = true, onProblem, start = true, autoTimer = false, module = dots, show } = {}) {
   let time = 10_000
   let worked = 0
   let connections = 0
@@ -46,7 +46,7 @@ function party({ players = 2, rules = {}, screen = true, onProblem, start = true
     modules: [{ ...module, rules: { ...module.rules, ...rules } }],
   })
   const hub = createRoomHub({
-    room, now: () => time, processorTime: () => worked, random: mulberry32(5), autoTimer, report: code => reports.push(code),
+    room, now: () => time, processorTime: () => worked, random: mulberry32(5), autoTimer, report: code => reports.push(code), show,
     nextConnectionId: () => `c${++connections}`,
   })
   const tokens = []
@@ -120,6 +120,48 @@ test('30 steps and 30 frames a second, each at most 1 KiB, numbers only, with a 
 })
 
 // Only a game in front of a camera may hear of the house's own. In Eel Feast it would be one more eel, seen by nobody.
+test('input during a pause neither previews nor queues a button press', () => {
+  const heard = []
+  const p = party({
+    rules: {
+      intent(world, id, input) { return input.button % 2 && input.button > (input.beforePause ?? 0) ? [3, 0] : null },
+      step(world, inputs, ...rest) {
+        heard.push({ ...inputs.p1 })
+        return dots.rules.step(world, inputs, ...rest)
+      },
+    },
+  })
+  const game = dots.manifest.id
+  assert.ok(p.hub.dispatch({ type: 'operator-pause', game }).ok)
+  p.pass(100)
+  assert.ok(p.say(0, { button: 1 }).ok) // After the last paused tick.
+  assert.equal(p.tv.of('intent').length, 0)
+  assert.ok(p.hub.dispatch({ type: 'operator-go-on', game }).ok)
+  p.pass(50)
+  assert.equal(heard.at(-1).pressed, false)
+  assert.equal(heard.at(-1).button, false)
+  assert.ok(p.say(0, { button: 2 }).ok)
+  assert.ok(p.say(0, { button: 3 }).ok)
+  p.pass(100)
+  assert.equal(heard.filter(input => input.pressed).length, 1)
+  assert.deepEqual(p.tv.of('intent').map(({ data }) => data.i), [[3, 0]])
+})
+
+test('an intent that throws ends the live game through the room', () => {
+  const problems = []
+  const p = party({
+    rules: { intent() { throw new Error('gesture failed') } },
+    onProblem: (id, error) => problems.push([id, error.message]),
+  })
+  p.tv.writableLength = 1
+  assert.ok(p.say(0).ok)
+  p.tv.read()
+  p.pass(50)
+  assert.deepEqual(problems, [['dots', 'gesture failed']])
+  assert.equal(p.state().status, 'results')
+  assert.equal(p.tv.of('intent').length, 0)
+})
+
 test('a camera that waits under the TV is in no live world but the ones that use it', async () => {
   const { modules } = await loadModules([MODULES_DIR, SAMPLES_DIR])
   const live = modules.filter(({ manifest }) => manifest.kind === 'live')
@@ -518,6 +560,65 @@ test('a TV that misses a little gets one frame with all that changed', () => {
   assert.equal(event, 'frame')
   assert.ok(data.t - before >= 6)
   assert.ok(data.f[2].length >= 4 * 4, 'what every step it missed painted')
+})
+
+test('the page that draws for the TV\'s video gets what the TV gets, also while the TV is stuck, and a whole scene whenever it joins', () => {
+  const sent = []
+  let isHere = true
+  let joins = null
+  const show = { watching: () => isHere, picture: (event, json) => sent.push({ event, data: JSON.parse(json) }), onWatcher: run => { joins = run }, published() {} }
+  const p = party({ show, rules: { intent: (world, id, input) => (input.button % 2 ? [3, 0] : null) } })
+  p.say(0, { x: 90, button: 1 })
+  p.pass(500)
+  const mine = () => p.tv.of('scene', 'frame', 'intent').map(({ event, data }) => ({ event, data }))
+  assert.ok(sent.some(({ event }) => event === 'intent'))
+  assert.ok(sent.length > 15)
+  assert.deepEqual(sent, mine())
+  p.tv.stuck = true
+  p.pass(100) // The first of these still goes out, and then the TV has something unsent.
+  const before = [sent.length, p.tv.of('frame').length]
+  p.pass(200)
+  assert.ok(sent.length - before[0] >= 5)
+  assert.equal(p.tv.of('frame').length, before[1])
+  isHere = false
+  const left = sent.length
+  p.pass(200)
+  assert.equal(sent.length, left)
+  isHere = true
+  joins()
+  assert.equal(sent.length, left + 1)
+  assert.equal(sent.at(-1).event, 'scene')
+  p.pass(40)
+  assert.equal(sent.at(-1).event, 'frame')
+  assert.equal(p.state().game.state.step, 'play')
+})
+
+test('what the TV says of its video reaches the game: the delay, and that nobody can see it, for the round that is on and never for long', () => {
+  const heard = []
+  let say = null
+  const show = { watching: () => false, picture() {}, onWatcher() {}, published() {}, onTv: run => { say = run } }
+  const p = party({ show, rules: { late: (world, ms, isBlind) => heard.push([ms, isBlind]) } }), round = p.stage()
+  const now = () => { p.pass(40); return heard.at(-1) }
+  assert.deepEqual(now(), [0, false])
+  say({ round, word: 'shown' })
+  say({ round, delay: 250 })
+  assert.deepEqual(now(), [250, false])
+  assert.deepEqual([say({ round: round + 1, delay: 90 }), say({ round: round - 1, word: 'gone' }), say({ round, delay: 250 })], [false, false, true])
+  say({ round, delay: 9_999 })
+  assert.deepEqual(now(), [400, false])
+  say({ round, still: true })
+  assert.deepEqual(now(), [400, true])
+  say({ round, still: false })
+  assert.deepEqual(now(), [400, true]) // They have to find their way again.
+  p.pass(600)
+  assert.deepEqual(now(), [400, false])
+  say({ round, still: true })
+  p.pass(2_100)
+  assert.deepEqual(now(), [400, false]) // A TV that says it once and no more doesn't make anybody safe for ever.
+  say({ round, word: 'gone' })
+  assert.deepEqual(now(), [0, true])
+  p.pass(1_100)
+  assert.deepEqual(now(), [0, false])
 })
 
 test('a TV behind by 2 s is cut off, the round waits for it, and it starts again from the scene', () => {

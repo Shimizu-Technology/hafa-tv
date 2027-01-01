@@ -154,6 +154,52 @@ Silly Mirror declares `"body": { "sit": true, "mirror": "large" }` in its manife
 The TV holds one large picture at a time, with up to two seconds of images during the echo trick. Changing tricks or leaving the round clears that history and cancels the pending image. Turning the camera off or choosing Outline only clears the current picture and the echoes. The rest and results use drawn figures.
 
 
+### The picture drawn here
+
+With `HAFA_GAMES_STAGE=1080` (or `720`) in TV mode, a game with a painter is also drawn on this Mac, by a Chrome nobody sees (`show.mjs`; "A painter for the TV's video" in `modules/README.md`). Without it nothing of this starts. It's only on 127.0.0.1, under a name that changes each time, and its page knows no names and no room code.
+
+The picture goes to the TV as video, straight from that Chrome to the TV's page (`stage/show-video.js`, `stage/show-tv.js`). Only the signed-in TV can ask for it, at `/video/<its key>/`. It begins when the game is opened. A game with stills shows one of them until the video comes evenly, so the title and the hello are already the Mac's picture. Otherwise the video takes the place of the game's own canvas at the first step of a count-in. It never does in the middle of a run.
+
+- **Everything waits for the picture.** Each one carries its round and its step. The TV's page shows frames, sounds, quick signs, the next round and the words for OK when their picture is on the screen, and doesn't draw its own scene meanwhile. OK itself waits too.
+- **The rules know the delay.** The TV says once a second how far behind its picture is, at most 400 ms. What somebody does is judged by what they saw when they did it.
+- **It may go away.** No video a second before the count-in: that run is on the canvas. A standstill of more than a second in a run, for whatever reason, also when new pictures keep showing the same moment while the game goes on: the canvas is back at once, without a pause, and the video comes back with the next run at the earliest. Nobody can be hit from 0.3 s into a standstill until a second after the canvas is back.
+
+**It warms up.** The first Chrome in hours takes the Mac about ten seconds, and that would be the first game of an evening. So when the games open on the TV, one is started while they still choose, draws the title once, and is gone. A game with a painter that's opened before that takes this Chrome over. There are never two, it's over after 30 s at the latest or when the games close, and what goes wrong with it is nothing to the next game. It only happens when a game with a painter is on the shelf: a hidden one starts nothing. Its lines are `gamesShow:warm:start`, `ready:…` and `end:…`. When a game took it over, the game's own `start` comes in between.
+
+It's kept 150 ms behind (`BEHIND_MS` in `stage/show-tv.js`, measured on the TV), and at most 300 after it ran dry. The lines of a game:
+
+- `gamesShow:lantern:start`, and `ready:painter=…:ms=…` when the first picture is there: ms of its page, and since the start
+- `run:…` after each run, in ms unless it says otherwise: `pictures` drawn, `fps10` (600 is 60 a second), the usual and longest `gap` between two, `late` (how many came after more than 25 ms), `draw` (work for one picture: half, 95 of 100, most), `feed` (from a frame leaving the server until it's in a picture, the same three), `cues` and `cue` (the same for a jump's quick sign: half, most), `behind` (the most the picture was behind the newest frame), `encode` (from a picture to its video: half, 95 of 100, most), `filled` (moments without a new picture, because the encoder wasn't done: the one before it stays longer), `left` (pictures that were drawn but not encoded, for the same reason) and `full` (encoded, but the line to the TV had no room, or they came after one of those)
+- `tv:run:…`, the same run on the TV, counted only while the video was on the screen: `from` (its first picture, in steps of a thirtieth of a second from the start of the count-in; 0 is from the beginning), `pictures` and `fps10` that its page noticed, `gap` between two (half, 95 of 100, most), `delay` from the server to the screen (the same three), `dry` (how often it ran dry), `drops`, `jumps`, `faster` (how often it played faster to catch up), `turn` (ms between two turns of the page itself: 17 is every one), and what people really saw: `played10` (600 is 60 pictures a second that the TV's player has counted as shown, whether the page noticed them or not), `stops` (how often the video's own clock lost more than 100 ms) and `stopMost` (the longest of those, in ms)
+- `tv:start:offer=…:line=…:picture=…:shown=…:afterPainter=…` when the video first comes: ms since the TV's page began to ask, until it had the Mac's offer, the line, the first picture, and the video on the screen. `afterPainter` is from the Mac's first picture to the last of these
+- `tv:shown`, `tv:none` (no even video at the count-in, so that run is on the canvas), and when it was lost in a run, `tv:still` or `tv:gone` (its line ended) with the usual and the longest `delay` in ms
+- `end:ms=…` when its Chrome is gone
+- `left-over=…`: how many profiles of a server that was killed were cleaned away at the start
+- `chrome-unavailable`, `chrome-gone`, `painter-error`, `behind` (the page didn't read, and starts again from a whole scene) and `profile-cleanup` when something went wrong
+
+### A demo on the TV
+
+Shows a game with a painter on the real TV with nobody in front of it, also one that's hidden. It's armed with the same private marker as the measuring of the Stage, `tv-stage.once` in the state folder, for one time: the next time Games is opened on the TV, the demo is what comes, and then the photos are back. It asks for them about 80 s after the video was there, and 105 s after the TV was known at the latest. The TV service does it at once if it can, and stops trying 9 s later, so 114 s after the TV was known. That's no promise that the photos are there by then: if the TV doesn't hear it, press Home.
+
+    [{"show":"lantern","seconds":60,"people":1,"pace":"standard"}]
+
+It's the only part in its plan. `seconds` (10 to 60) is how long they play well. After that they run into things on purpose, so that a short demo has its fall and its result too. Also possible: `"people": 2`, `"pace": "easy"` or `"fast"`, `"height": 720`, `"kill": 18` (the Mac's Chrome is killed in that second of the run) and `"sound": true`. Without that one there's no sound. It doesn't need `HAFA_GAMES_STAGE`.
+
+`demo.mjs` gives it a room of its own, which no phone and no page can find. Somebody made up plays it: their numbers come in where a camera's do, and everything after that is the real thing. Nothing is kept.
+
+**The family always comes first.** The demo doesn't begin while the games are open, also when nobody is in them yet. Whatever somebody does about the games on the family's page ends it, from the moment it's armed, and so does any key on the TV's remote while it runs: the games are there, with what was asked for. In each of these cases its marker is used up, so it doesn't come some other time. To go back to the photos early, press Back in the demo and once more in the games.
+
+The run begins once the TV has said that it shows the video. If anything goes wrong before that, or there's no video within 20 s, the demo ends, leaves nothing open and asks for the photos. When the video is lost later, the canvas takes over, as in any game. Nobody gets the title picture of a hidden game before the TV has signed in. The scripts of its page are there from when the TV opens it, as for every game.
+
+Its lines:
+
+- `gamesDemo:start`
+- instead of it `busy` (the games were open), `cancelled` (somebody used the family's page first), or `no-such-game` (it isn't there, or has no painter or no `demo`)
+- the lines above, for its one run
+- `gamesDemo:lantern:done:ms=…:people=…:height=…:painter=…:video=…:told=…:toldMost=…:lost=…:score=…` at the end. `done` is after the result, `late` when the time was up before it, `left` when somebody ended it, `broken` after an error in it. ms since it began until the painter's first picture and until the video was on the screen, the usual and the longest delay that the rules were told, and `lost=still`, `gone` or `none` with `lostAt`, when the canvas took over, or `no`
+
+A demo's `gamesLanternRound` line is somebody made up, so leave it out when you look at how people do. `node games/test-show.mjs --out folder --demo '<the plan>'` is the same on your own computer.
+
 ### Choosing and starting a game
 
 Three screens can choose a game, change its settings and start it. They follow the same rules, the last one wins, and every page is sent the result.

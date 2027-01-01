@@ -1,5 +1,6 @@
 // The shelf with more games than fit on one screen, and the moment before a game, both from game.json alone.
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { request } from 'node:http'
 import { tmpdir } from 'node:os'
@@ -14,8 +15,18 @@ import { createGames } from './registry.mjs'
 import { MAX_SEATS } from './room.mjs'
 import { defaultSettings } from './settings.mjs'
 import { HOW_TO_MOVES, againOf, byPlace, factsOf, howToPictures, playedOnce } from './shelf.mjs'
-import { openBrowser } from './test-browser.mjs'
+import { openBrowser as startBrowser } from './test-browser.mjs'
 import { SIX_MORE, openDrawnTv, writeTestGames } from './test-games.mjs'
+
+async function openBrowser(t) {
+  const browser = await startBrowser(t)
+  if (browser && process.env.HAFA_TEST_LIFECYCLE) {
+    for (const [pid, reason] of [[process.pid, 'Games shelf fixture'], [browser.pid, 'Games shelf headless Chromium']]) {
+      execFileSync('dev-lifecycle', ['claim', 'process', String(pid), '--session', process.env.HAFA_TEST_LIFECYCLE, '--reason', reason])
+    }
+  }
+  return browser
+}
 
 const EIGHTEEN = [
   'coconut', 'match', 'splash', 'kites',
@@ -61,6 +72,7 @@ bowling    camera  1 to 6, take turns  alone
 quickdraw  camera  1 or 2 at a time    alone
 foggy      camera  1 or 2 at a time    alone
 silly      camera  1 or 2 at a time    alone
+lantern    camera  1 or 2 at a time    alone
 coconut    phones  1 to 8 players      alone
 match      phones  1 to 8 players
 splash     phones  1 to 8 players      alone
@@ -278,7 +290,7 @@ async function openAll(t) {
   return { browser, server }
 }
 
-test('all games on the TV: two parts, one row of filters, and Party Mix one press away', { timeout: 60_000 }, async t => {
+test('all games on the TV: two parts, one row of filters, and the try-out first', { timeout: 60_000 }, async t => {
   const all = await openAll(t)
   if (!all) return
   const { browser, server } = all
@@ -289,7 +301,7 @@ test('all games on the TV: two parts, one row of filters, and Party Mix one pres
   const again = view.setup.games.map(game => ({ ...game, ...(['pier', 'sumo'].includes(game.id) && { again: true }) }))
   await page.run(`show(${JSON.stringify({ ...view, setup: { ...view.setup, games: again.sort((a, b) => Boolean(b.again) - Boolean(a.again)) } })})`)
   assert.deepEqual(await page.run(`[...document.querySelectorAll('.tv-wall-group')].map(part => [part.querySelector('.tv-wall-group-label').textContent, part.querySelectorAll('.tv-wall-tile').length])`),
-    [['Again?', 2], ['Move: uses the camera', 13], ['Phones: no camera', 17]])
+    [['Again?', 2], ['Move: uses the camera', 14], ['Phones: no camera', 17]]) // All there are in the folder, and Lantern Run too.
   assert.match(await page.run(`document.querySelector('[data-game-id="sumo"]').getAttribute('aria-label')`), /^Crab Sumo, [^,]+, played on phones, 1 to 8 players/)
   const show = chosen => page.run(`show(${JSON.stringify(view)}); show(${JSON.stringify({ ...view, setup: { ...view.setup, chosen } })})`)
   const press = async (...keys) => {
@@ -298,8 +310,8 @@ test('all games on the TV: two parts, one row of filters, and Party Mix one pres
   }
   const ids = () => page.run(`[...document.querySelectorAll('.tv-wall-tile')].map(tile => tile.dataset.gameId)`)
   const games = has => view.setup.games.filter(has).map(game => game.id)
-  await show('mix')
-  assert.equal(await page.run('remote.getFocusKey()'), 'game:mix', 'the first game of the shelf, where the ring begins')
+  await show('dance')
+  assert.equal(await page.run('remote.getFocusKey()'), 'game:dance', 'an explicit choice keeps focus even when it is not first')
   assert.deepEqual(await ids(), games(() => true))
   assert.deepEqual(await page.run(`[...document.querySelectorAll('.tv-wall-group-label')].map(node => [node.textContent, node.querySelectorAll('svg').length])`),
     [['Move: uses the camera', 1], ['Phones: no camera', 1]])
@@ -320,6 +332,7 @@ test('all games on the TV: two parts, one row of filters, and Party Mix one pres
   }).map(tile => tile.textContent)`), [], 'every tile has its mark and how many play')
   const lines = id => page.run(`[...document.querySelectorAll('[data-game-id="${id}"] .tv-wall-count, [data-game-id="${id}"] .tv-wall-reason')].filter(node => node.offsetHeight).map(node => node.textContent)`)
   assert.deepEqual([await lines('charades'), await lines('photo')], [['2 to 8'], ['1 to 8', 'Needs photos']], 'too few players is said by the count, and what else is missing below it')
+  await show('mix')
   const spoken = id => page.run(`document.querySelector('[data-game-id="${id}"]').getAttribute('aria-label')`)
   assert.equal(await spoken('mix'), 'Party Mix, chosen, Copy the move and keep your coconuts!, uses the camera, 1 or 2 at a time')
   assert.match(await spoken('coconut'), /^Coconut Catch, [^,]+, played on phones, 1 to 8 players/)

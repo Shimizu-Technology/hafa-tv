@@ -32,13 +32,14 @@
     return concat(ftyp, box('moov', mvhd, box('trak', tkhd, box('mdia', mdhd, hdlr, minf)), mvex))
   }
 
-  function fragment(id, sample, key, fps = 60) {
+  // `long`: how many pictures' time it stands. One is the usual, and then it's written as ever.
+  function fragment(id, sample, key, fps = 60, long = 1) {
     const mfhd = full('mfhd', 0, u32(id))
     const tfhd = full('tfhd', 0x020000, u32(1))
     const tfdt = full('tfdt', 0, u32((id - 1) * timescale / fps))
-    // 8 for moof, 8 for traf, 28 for trun, and 8 for the mdat header.
-    const offset = 52 + mfhd.length + tfhd.length + tfdt.length
-    const trun = full('trun', 0x000601, u32(1), u32(offset), u32(sample.length), u32(key ? 0x02000000 : 0x01010000))
+    // 8 for moof, 8 for traf, 28 for trun (32 with a duration), and 8 for the mdat header.
+    const offset = (long > 1 ? 56 : 52) + mfhd.length + tfhd.length + tfdt.length
+    const trun = full('trun', long > 1 ? 0x000701 : 0x000601, u32(1), u32(offset), ...(long > 1 ? [u32(long * timescale / fps)] : []), u32(sample.length), u32(key ? 0x02000000 : 0x01010000))
     return concat(box('moof', mfhd, box('traf', tfhd, tfdt, trun)), box('mdat', sample))
   }
 
