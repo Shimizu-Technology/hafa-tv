@@ -803,7 +803,10 @@
               checkDeadline = performance.now() + reply.checkMs - 3000
               if (!check) {
                 // Keep this signed controller running beside the bounded measurement.
-                try { check = root.HafaTvCheck.start(reply.check, reply.checkMs, goToPhotos) }
+                try {
+                  var runner = reply.stage === true ? root.HafaTvStage : root.HafaTvCheck
+                  check = runner.start(reply.check, reply.checkMs, goToPhotos)
+                }
                 catch (_) { goToPhotos(); return }
               }
             } else if (typeof reply.stream === 'string' && STREAM_KEY_RE.test(reply.stream)) {

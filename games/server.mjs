@@ -143,6 +143,7 @@ export async function startGames(config, {
   guestAssets,
   partyAssets,
   tvAssets,
+  stageOptions,
   restartDelayMs = PARTY_RESTART_DELAY_MS,
   socketReconnectMs = RECONNECT_MS,
   watchIntervalMs = 1_000,
@@ -347,13 +348,14 @@ export async function startGames(config, {
       }
       stopWatchingPhotos?.()
       tvLink?.close()
-      screenServer?.controller.destroy()
+      const stageClosed = screenServer?.controller.destroy()
       farLink?.evening.close()
       hub.destroy()
       await Promise.all([
         closeServer(guestServer, guestSockets),
         closeServer(partyServer, partySockets),
         closeServer(screenServer, screenSockets),
+        stageClosed,
         controlLink?.close(),
         farLink?.close(),
       ])
@@ -415,6 +417,8 @@ export async function startGames(config, {
         sockets: screenSockets,
         createRoomForAttempt: () => makeNewRoom(origin),
         takeCheck: () => takeTvCheck(config.stateDir),
+        takeStage: () => takeTvCheck(config.stateDir, 'tv-stage.once'),
+        stageOptions: { ...stageOptions, local: initial.address },
         ...(photoReader ? { readPhoto: photoReader.photo } : {}),
         sendDaemon: (type, attemptId) => tvLink.send(type, attemptId),
         now,
