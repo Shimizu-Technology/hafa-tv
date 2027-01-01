@@ -30,6 +30,15 @@ async function run({ page }, [job, ...rest]) {
     }
     film.stdin.end(); await new Promise(resolve => film.on('close', resolve))
   }
+  if (job === 'load') { // What the making costs, part by part, on a cold page.
+    console.log(JSON.stringify(await page.run(`(async () => {
+      const out = {}, time = async (name, job) => { const t = performance.now(), made = await job(); out[name] = Math.round(performance.now() - t); return made }
+      const [{ makeBody }, { Pier, woodGrain }, { Far }, { Sky }, { Sea }, { Things }] = await Promise.all(['pip-body', 'pier', 'far', 'sky', 'sea', 'things'].map(one => import('./' + one + '.js')))
+      const road = window.HafaLanternWorld.create({}) && window.HafaLanternWorld
+      await time('grain', () => woodGrain()); await time('body', () => makeBody()); const pier = await time('pier', () => new Pier(road)); await time('pour', () => { for (const one of pier.molds.values()) { one.mold.pour(); one.deck.pour() } })
+      const far = await time('far', () => new Far(road, null)); await time('sky', () => new Sky()); await time('sea', () => new Sea({ shores: far.shores, posts: pier.posts, width: 1920, height: 1080 })); await time('things', () => new Things(null))
+      return out })()`)))
+  }
   if (job === 'profile') { // Which part costs what: the same 2 seconds again with one thing left out.
     const without = { all: '', mirror: 's.sea.reflect = () => {}', shadow: 's.sun.castShadow = false', far: 's.far.group.visible = false', sea: 's.sea.mesh.visible = false; s.sea.reflect = () => {}',
       pier: 's.chunks.forEach(one => one.scale.setScalar(0.0001))', finish: 's.picture.finish = () => {}', msaa: 's.picture.main.samples = 0; s.picture.main.dispose()', msaa2: 's.picture.main.samples = 2; s.picture.main.dispose()',

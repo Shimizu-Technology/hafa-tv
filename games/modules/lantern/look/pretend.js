@@ -21,7 +21,7 @@ const LANES = [[0, 1], [3.45, 0], [6.75, 1], [9.9, 1]], JUMPS = [2.08, 12.98], D
 const INTENTS = [[2.07, 3], [3.40, 1], [5.26, 4], [6.70, 2], [8.90, 5], [12.97, 3], [14.68, 4]]
 const last = (list, t) => list.reduce((found, one) => t >= one[0] ? one : found, list[0])
 
-export function frameAt(ms, { clean = false } = {}) {
+export function frameAt(ms, { clean = false, people = 1 } = {}) {
   const t = ms / 1000, hurt = !clean && t >= HIT + 0.03
   const cleared = ROWS.filter(row => row.at + 110 < ms).length, sparks = Math.min(2, ROWS.filter(row => row.spark && row.at + 110 < ms).length), flared = t > FLARE[0] + 0.3
   const streak = hurt ? ROWS.filter(row => row.at + 110 < ms && row.at > HIT * 1000).length : cleared
@@ -30,7 +30,9 @@ export function frameAt(ms, { clean = false } = {}) {
     return [row.id, row.at, ...row.lanes, row.reward, row.spark, 0, miss ? 2 : done ? 1 : 0, done && row.spark ? 2 : 0, Math.round(distanceAt(row.at / 1000) * 100), row.id, 0, 0]
   })
   const runner = [hurt ? 2 : 3, cleared * 140, streak, last(LANES, t)[1], DUCKS.some(([a, b]) => t >= a && t < b) ? 1 : 0, flared ? 0 : sparks, flared && !hurt ? 1 : 0, 0, 0, rows, JUMPS.filter(at => t >= at).length, 0, null]
-  return [0, Math.round(distanceAt(Math.max(0, t)) * 100), [runner], ms]
+  // The second runner keeps to the right-hand lane and never gets hurt.
+  const second = people > 1 ? runner.map((one, i) => i === 0 ? 3 : i === 3 ? 2 : one) : null
+  return [0, Math.round(distanceAt(Math.max(0, t)) * 100), second ? [runner, second] : [runner], ms]
 }
 export function intentsBetween(a, b) { return INTENTS.filter(([t]) => t * 1000 > a && t * 1000 <= b).map(([, code]) => code) }
 

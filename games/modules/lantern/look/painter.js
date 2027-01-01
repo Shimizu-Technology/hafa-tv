@@ -30,7 +30,7 @@ export function create(host, options = {}) {
 
   const gl = picture.renderer, scene = new Scene(), camera = new PerspectiveCamera(60, 1, 0.15, 3000)
   const grain = woodGrain()
-  const wood = paint({ map: grain, fx: true, rim: 0.9, key: 'wood' }), boards = paint({ map: grain, fx: true, feet: true, rim: 0.25, key: 'boards' })
+  const wood = paint({ map: grain, fx: true, rim: 0.9, key: 'wood' }), boards = paint({ map: grain, fx: true, feet: true, rim: 0, key: 'boards' })
   const pier = new Pier(World, { to: LENGTH }), far = new Far(World, wood, { to: LENGTH }), sky = new Sky(), things = new Things(wood)
   const chunks = [...pier.molds.values()].flatMap(({ mold, deck, from }) => [[mold, wood], [deck, boards]].filter(([one]) => !one.empty).map(([one, material]) => {
     const mesh = new Mesh(one.pour(), material)
@@ -127,7 +127,7 @@ export function create(host, options = {}) {
     const here = view.distance
     for (const mesh of chunks) mesh.visible = mesh.userData.from < here + 175 && mesh.userData.from + 30 > here - 8
     far.move(clock, here)
-    things.show(view.obstacles, view.pickups, at, clock, v.copy(pip.lampAt).add(at).clone())
+    things.show(view.obstacles, view.pickups, at, clock, v.copy(pip.lampAt).add(at).clone(), view.pose.x)
     const lamp = light.uLamps.value[index]; lamp.set(lamp.x + at.x, lamp.y + at.y, lamp.z + at.z, lamp.w); if (people === 1) light.uLamps.value[1].set(0, -99, 0, 0)
     pip.feet.forEach((foot, k) => { const up = foot.y - view.pose.deck; light.uFeet.value[k].set(at.x + foot.x, at.y + view.pose.deck, at.z + foot.z, 0.15 + clamp(up) * 0.25) })
     light.uFeet.value[2].set(at.x + pip.waist.x, at.y + view.pose.deck, at.z + pip.waist.z, 0.42 + view.pose.hop * 0.12)

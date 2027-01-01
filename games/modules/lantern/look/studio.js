@@ -87,26 +87,26 @@ const shown = { play: { step: 'play', stageNumber: 1, courseLength: 907, people:
 window.open2 = options => {
   show?.close(); set = null; stage.replaceChildren()
   show = create(stage, options); showed = 0
-  show.view(shown.play)
+  show.view({ ...shown.play, people: options.people ?? 1 })
   return show.isReady()
 }
 const jpeg = (type, quality) => show.stage.canvas.toDataURL(type, quality).split(',')[1]
 // Runs on from where it was to `ms`, sixty pictures a second, drawing only the last ones, and gives back the picture.
 // `end: [when, delivered]` lets the run stop there, with the lantern delivered or out.
-window.until = (ms, { clean = false, quiet = 40, end = null, type = 'image/png' } = {}) => {
+window.until = (ms, { clean = false, people = 1, quiet = 40, end = null, type = 'image/png' } = {}) => {
   while (showed < ms - 0.01) {
     const next = Math.min(ms, showed + 1000 / 60)
     if (end && next >= end[0]) {
       if (showed < end[0]) show.view({ ...shown.play, step: 'rest', result: { runners: [{ delivered: end[1], health: 1, score: 1840, distance: 150, streak: 6, sparks: 2, endedAt: end[0] }] } })
       show.stage.skip = ms - next > quiet
-      show.draw({ ...pictureAt(end[0], next, { clean }), isStill: true })
+      show.draw({ ...pictureAt(end[0], next, { clean, people }), isStill: true })
       showed = next
       continue
     }
     const codes = intentsBetween(showed, next)
-    if (codes.length) show.intent(codes, next, [0])
+    if (codes.length) show.intent(codes, next, people > 1 ? [0, 0] : [0])
     show.stage.skip = ms - next > quiet
-    show.draw(pictureAt(next, next, { clean }))
+    show.draw(pictureAt(next, next, { clean, people }))
     showed = next
   }
   return jpeg(type, 0.96)

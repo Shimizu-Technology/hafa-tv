@@ -60,9 +60,16 @@ export function skin(solid, low, high, cell) {
   const field = new Float32Array(nx * ny * nz), id = new Int32Array(nx * ny * nz).fill(-1)
   const at = (x, y, z) => x + nx * (y + ny * z)
   const q = [0, 0, 0]
-  for (let z = 0; z < nz; z++) for (let y = 0; y < ny; y++) for (let x = 0; x < nx; x++) {
-    q[0] = low[0] + x * cell; q[1] = low[1] + y * cell; q[2] = low[2] + z * cell
-    field[at(x, y, z)] = solid(q)
+  // In blocks of four: where the middle of a block is far from the surface, only inside or outside matters.
+  const step = 4, safe = step * cell * 1.5
+  for (let Z = 0; Z < nz; Z += step) for (let Y = 0; Y < ny; Y += step) for (let X = 0; X < nx; X += step) {
+    q[0] = low[0] + (X + 1.5) * cell; q[1] = low[1] + (Y + 1.5) * cell; q[2] = low[2] + (Z + 1.5) * cell
+    const middle = solid(q), plain = Math.abs(middle) > safe
+    for (let z = Z; z < Math.min(nz, Z + step); z++) for (let y = Y; y < Math.min(ny, Y + step); y++) for (let x = X; x < Math.min(nx, X + step); x++) {
+      if (plain) { field[at(x, y, z)] = middle; continue }
+      q[0] = low[0] + x * cell; q[1] = low[1] + y * cell; q[2] = low[2] + z * cell
+      field[at(x, y, z)] = solid(q)
+    }
   }
   const p = [], n = [], i = []
   const slope = (v, e) => {

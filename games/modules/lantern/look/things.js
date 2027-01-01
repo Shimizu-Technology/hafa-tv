@@ -129,8 +129,8 @@ export class Things {
   }
   take(list, make) { const i = this[`n${list}`]++; if (!this[list][i]) { this[list][i] = make(); this.group.add(this[list][i]) } this[list][i].visible = true; return this[list][i] }
   // obstacles come straight from world.js; `origin` is the place of the runner's course origin.
-  show(obstacles, pickups, origin, time, lamp) {
-    this.lamp = lamp; this.nshards = 0
+  show(obstacles, pickups, origin, time, lamp, x) {
+    this.lamp = lamp; this.runner = x; this.nshards = 0
     this.npool = this.nposts = this.nstars = this.nmotes = 0
     for (const one of obstacles) {
       const { kind, lane, id, z } = one, gone = one.vanishing ?? 0, broken = one.breakAmount ?? 0
@@ -166,11 +166,14 @@ export class Things {
   }
   pick({ kind, x, y, z, flight = 0 }, here, id, origin, time) {
     const seed = id * 1.3, fly = flight * flight, lamp = this.lamp
+    // What Pip runs through is taken in at once, and only then goes up into the lantern.
+    if (!flight && z < 0.25 && Math.abs(x - this.runner) < 0.8) return
+    if (flight) { x = this.runner; z = -0.1; y = y * 0.4 + 0.5 }
     if (kind === 'spark') { // Low for a duck, high for a jump: the star shows the move.
       const star = this.take('stars', () => { const g = new Group(), body = new Mesh(this.shapes.star, this.starPaint), halo = new Mesh(this.halo, this.haloPaint); body.castShadow = true; halo.scale.setScalar(1.75); halo.renderOrder = 4; g.add(body, halo); g.userData.body = body; return g })
       star.position.set(origin.x + x, origin.y + y + (here === 'rail' ? 0.34 : here === 'boom' ? 0.10 : 0.45) + 0.06 * Math.sin(time * 3.2 + seed), origin.z - z + 0.5)
       if (fly) star.position.lerp(lamp, fly)
-      star.scale.setScalar(1 - fly * 0.75)
+      star.scale.setScalar((flight ? 0.72 : 1) * (1 - fly * 0.75))
       star.userData.body.rotation.set(0, (time * 2.6 + seed) * 1, 0.10 * Math.sin(time * 2) + fly * 4); star.userData.body.scale.setScalar(1.12)
     } else for (let i = 0; i < 3; i++) {
       const mote = this.take('motes', () => { const made = new Mesh(this.halo, this.motePaint); made.renderOrder = 4; return made })
