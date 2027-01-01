@@ -70,11 +70,12 @@ const clean = value => JSON.parse(JSON.stringify(value))
 //   isDone(round)                                        optional: true ends the round before its time
 //   lastRound(state)                                     optional: a game with a scorecard spanning rounds ends when it's full
 //   continuous                                           optional: keep playing across round boundaries, without a rest
+//   waitForBody(round, places, at, wallAt)              optional: 0 to run, -1 to wait, 1–3 for a resume count
 //   settling(round)                                      optional: an action already made plays out through camera gaps
 //   result(round)                                        -> { score, each: [a, b], ... } plain data for `line` and the TV
 //   line(results)                                        -> one friendly, true line about the last one of them
 //   tv(state)                                            optional: more for the TV's view, such as an option
-export function bodyGame({ sit, seated = () => true, seconds, unit, thumb = false, begin, play, show, isDone = () => false, lastRound = state => state.round >= ROUNDS, settling = () => false, continuous = false, result, line, retry = null, tv: own = () => ({}) }) {
+export function bodyGame({ sit, seated = () => true, seconds, unit, thumb = false, begin, play, show, isDone = () => false, lastRound = state => state.round >= ROUNDS, settling = () => false, waitForBody = null, continuous = false, result, line, retry = null, tv: own = () => ({}) }) {
   const canSit = state => sit && Boolean(seated(state))
   if (typeof sit !== 'boolean' || !(seconds >= 30 && seconds <= MOST_SECONDS)) throw new TypeError(`a body game needs sit and 30 to ${MOST_SECONDS} seconds`)
   const PLAY_STEPS = seconds * 30
@@ -382,23 +383,31 @@ export function bodyGame({ sit, seated = () => true, seconds, unit, thumb = fals
     const { crowd } = world
     if (world.step >= PLAY_MOST) { world.end = 'time'; return }
     if (world.wentAt !== null) world.begun ||= crowd.people.some(person => canPlay(person) && world.step * STEP_MS - person.late >= world.wentAt)
-    if (crowd.out > 0) world.away += 1
-    if (world.still) {
-      if (world.away >= GONE) { world.end = 'lost'; return }
-      if (crowd.inPlace >= GLIMPSE) world.away = 0
-      if (crowd.inPlace < BACK) return
-      world.still = false
-    } else if (crowd.out >= OUT && !settling(world.round)) {
-      world.still = true
-      return
+    const at = (world.clock + 1) * STEP_MS
+    let places
+    if (waitForBody && world.clock >= 0) {
+      places = crowd.people.map(person => placeOf(crowd, person, at))
+      world.waitCount = waitForBody(world.round, places, at, world.step * STEP_MS)
+      world.still = world.waitCount !== 0
+      if (world.still) return
+    } else {
+      if (crowd.out > 0) world.away += 1
+      if (world.still) {
+        if (world.away >= GONE) { world.end = 'lost'; return }
+        if (crowd.inPlace >= GLIMPSE) world.away = 0
+        if (crowd.inPlace < BACK) return
+        world.still = false
+      } else if (crowd.out >= OUT && !settling(world.round)) {
+        world.still = true
+        return
+      }
+      if (crowd.out === 0) world.away = 0
     }
-    if (crowd.out === 0) world.away = 0
     if (world.clock === -world.countIn && world.waited < MIDDLE_MOST && crowd.people.some(person => person.sign === MIDDLE)) { world.waited += 1; return }
     world.clock += 1
     if (world.clock === 0) world.wentAt = world.step * STEP_MS
     if (world.clock <= 0) return
-    const at = world.clock * STEP_MS
-    play(world.round, crowd.people.map(person => placeOf(crowd, person, at)), { at, left: (PLAY_STEPS - world.clock) * STEP_MS, random })
+    play(world.round, places ?? crowd.people.map(person => placeOf(crowd, person, at)), { at, wallAt: world.step * STEP_MS, left: (PLAY_STEPS - world.clock) * STEP_MS, random })
     if (world.clock >= PLAY_STEPS || isDone(world.round)) world.end = 'done'
   }
 
@@ -447,7 +456,9 @@ export function bodyGame({ sit, seated = () => true, seconds, unit, thumb = fals
     if (world.kind === 'rest') return [3, [world.step, world.hold, Math.max(0, world.breath - world.step), shaky], ...rest, []]
     // It stands still and there's no word just now: until that's long enough to say so, it's the line all the same.
     const why = crowd.people.map(({ sign }) => sign).find(sign => STOPS.includes(sign)) ?? SLOW
-    return [2, [world.clock, world.still ? (crowd.out === 0 ? BACK_AGAIN : why) : 0, PLAY_STEPS, shaky], ...rest, show(world.round)]
+    const head = [world.clock, world.still ? (crowd.out === 0 ? BACK_AGAIN : why) : 0, PLAY_STEPS, shaky]
+    if (world.waitCount) head.push(world.waitCount)
+    return [2, head, ...rest, show(world.round)]
   }
 
   const scene = () => ({}) // Every frame has everything.

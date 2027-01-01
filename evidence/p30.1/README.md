@@ -16,11 +16,11 @@ The 63.2-second 720p60 film (12.67 MB) shows Round 5's Fixed Regular course befo
 
 [390 px still](tv-390.png) · [1280 px still](tv-1280.png)
 
-## Replay and pace in Round 5
+## Replay and pace after the scoring fixes
 
-The 60 fps replay drives 36 bots at each of three paces through the production world model. It checks vertical and lateral speed, obstacle attachment to the road, solid overlap, contact timing, visible rewards, streak resets, obstacle motion and near-lens obstruction. It estimates obstruction from the projected area of the closest obstacles, reduced by their dissolve. Across 368,304 rendered model frames, all nine checks ended at zero. The latest booking in the whole film was 266 ms after contact.
+The 60 fps replay drives 36 bots at each of three paces through the production world model. It checks vertical and lateral speed, obstacle attachment to the road, solid overlap, contact timing, visible rewards, streak resets, obstacle motion and near-lens obstruction. It estimates obstruction from the projected area of the closest obstacles, reduced by their dissolve. All nine checks passed across 371,704 rendered frames. The latest booking in the whole film was 266 ms after contact.
 
-Gentle travels from 9 to 13 m/s. Regular keeps its 11 to 19 m/s ramp. Fast travels from 12 to 22 m/s. The last Regular phrase has nine beats about 1.35 s apart. The second fork trades two upper-route posture challenges for sparks. The lower route relies on lane choices.
+Gentle travels from 9 to 13 m/s. Regular keeps its 11 to 19 m/s ramp. Fast travels from 12 to 22 m/s. The last Regular phrase has nine beats about 1.35 s apart. Fast adds a duck-to-jump sequence on the raised route of the second fork. The lower route relies on lane choices.
 
 Tonight's course keeps its seed for the room and uses up to three variants in each phrase. Fixed uses the same authored timing and route for everyone at the same pace. A flat-miss control bot uses the same error rate and timing model in every phrase so that the last-third comparison measures the course as well as the player.
 
@@ -28,9 +28,9 @@ Tonight's course keeps its seed for the room and uses up to three variants in ea
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | Gentle | 34/36 | 36/36 | 36/36 | 36/36 | 2.1% | 1.9% |
 | Regular | 0/36 | 21/36 | 33/36 | 23/36 | 4.7% | 18.8% |
-| Fast | 0/36 | 21/36 | 29/36 | 18/36 | 4.7% | 19.1% |
+| Fast | 0/36 | 18/36 | 29/36 | 18/36 | 4.7% | 29.6% |
 
-All 15 ordinary Regular losses occurred in the last third. The planned route earned 11,750 points against 4,730 on the safer route in the exact-bot comparison.
+The table uses 36 Fixed runs per pace and bot profile. All 15 ordinary Regular losses and all 18 ordinary Fast losses occurred in the last third. The planned route earned 11,750 points against 4,730 on the safer route in the exact-bot comparison.
 
 ## Round 5 local verification
 
