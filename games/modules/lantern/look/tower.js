@@ -39,13 +39,13 @@ export class Climb extends Wall {
   sides(random) {
     const { roadAt, grade } = this.road
     this.models(random)
-    // A low balustrade with a paper lantern on every second pillar: they come by close and give the climb its beat.
+    // A low balustrade with a paper lantern on every fourth pillar, left and right in turn: enough to give the climb its beat, few enough to leave what stands on the way the brightest thing there.
     this.pillars.forEach((d, i) => {
       for (const side of [-1, 1]) this.on(d, side * (HALF + 0.34), 0, m => {
-        const tone = PALE[(i * 2 + (side > 0 ? 1 : 0)) % 6].map(one => one * 0.86), lit = (i + (side > 0 ? 1 : 0)) % 2 === 0
+        const tone = PALE[(i * 2 + (side > 0 ? 1 : 0)) % 6].map(one => one * 0.86), lit = (i + (side > 0 ? 2 : 0)) % 4 === 0
         m.add(box(0.36, 0.80, 0.36, { bevel: 0.05 }), p => tone.map(one => one * mix(0.68, 1.05, clamp(p[1] / 0.8 + 0.5))), { at: [0, 0.34, 0] })
         m.add(box(0.48, 0.10, 0.48, { bevel: 0.03 }), tone.map(one => one * 1.12), { at: [0, 0.78, 0] })
-        if (lit) lampOn(m, 0, 0.83, 0, 1.35); else m.add(lump(0.15, 0.15, 0.15, { round: 12, tall: 8 }), GOLD, { at: [0, 0.96, 0] })
+        if (lit) lampOn(m, 0, 0.83, 0, 1.25); else m.add(lump(0.15, 0.15, 0.15, { round: 12, tall: 8 }), GOLD, { at: [0, 0.96, 0] })
       })
       if (i) for (const side of [-1, 1]) for (const [y, h, w] of [[0.60, 0.13, 0.26], [0.13, 0.16, 0.24]]) {
         const a = this.pillars[i - 1] + 0.18, b = d - 0.18

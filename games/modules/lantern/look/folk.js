@@ -1,46 +1,48 @@
-// The people of the market: round, simple animals in aprons and straw hats who stand behind their counters and wave. They are passed at a run,
-// so each is one clear outline, two bright eyes and a colour. Made from the same lumps as the stalls, and part of the same mesh.
-import { box, clamp, lump, mix, rgb, rod, shade, sheet, turned } from './mold.js'
+// The people on the way: cousins of Pip. The same big head over a small bell of a coat, two stout boots, and ears that tell who it is. They stand at their counters
+// and on the wall and wave. They are passed at a run, so each is one clear outline, a light muzzle, two eyes and a colour; part of the same mesh as the place.
+import { clamp, lump, mix, rgb, rod, shade, turned } from './mold.js'
 
-const TAU = Math.PI * 2, INK = rgb('#2a1a2c'), WHITE = rgb('#fff6e4'), STRAW = rgb('#e9bf74'), BLUSH = rgb('#f08a74')
+const INK = rgb('#2a1a2c'), WHITE = rgb('#fff3df'), STRAW = rgb('#e9bf74'), BLUSH = rgb('#ee8a70'), BOOT = rgb('#4a3350')
 const KINDS = {
-  turtle: { skin: rgb('#5fae72'), belly: rgb('#f0dd9a') }, frog: { skin: rgb('#8cc152'), belly: rgb('#f4eeb4') }, pig: { skin: rgb('#e79a92'), belly: rgb('#f7c4b4') },
-  gull: { skin: rgb('#fbf0e0'), belly: rgb('#ffffff') }, cat: { skin: rgb('#7d6a9a'), belly: rgb('#f3e2dc') }, crab: { skin: rgb('#e5603f'), belly: rgb('#ffb58a') },
+  bear: { skin: rgb('#a5673d'), belly: rgb('#f0cd9d') }, rabbit: { skin: rgb('#dcbf9f'), belly: rgb('#fdeedb') }, cat: { skin: rgb('#665a80'), belly: rgb('#ecd9cf') },
+  otter: { skin: rgb('#855a45'), belly: rgb('#ecd2ab') }, tanuki: { skin: rgb('#97806b'), belly: rgb('#f2e4cd') },
 }
 export const FOLK = Object.keys(KINDS)
 
-// Stands on (0, 0, 0) and looks towards -x. `wave` lifts an arm.
-export function folk(m, kind, { apron, hat = true, size = 1, wave = true, turn = 0, seed = 1 }) {
-  const { skin, belly } = KINDS[kind], lively = y => Math.max(0, y - 0.3) * 0.030
+// Stands on (0, 0, 0) and looks towards -x. `wave` lifts an arm, `apron` is the colour of the coat.
+export function folk(m, kind, { apron, hat = true, size = 1, wave = true, turn = 0 }) {
+  const { skin, belly } = KINDS[kind], lively = y => Math.max(0, y - 0.3) * 0.030, dark = shade(skin, INK, 0.45), trim = shade(apron, WHITE, 0.72)
   m.push(0, 0, 0, turn, 0, 0, size)
-  const o = { sway: p => lively(p[1]) }, at = (x, y, z, more = {}) => ({ at: [x, y, z], sway: lively(y), ...more })
-  // A pear in an apron.
-  m.add(turned([[0.20, 0.0], [0.27, 0.14], [0.285, 0.34], [0.25, 0.56], [0.19, 0.76], [0.13, 0.88], [0.0, 0.90]], 16), (p, n) => (n[0] < -0.35 && p[1] < 0.66 ? apron : skin).map(one => one * mix(0.80, 1.06, clamp(p[1]))), o)
-  m.add(turned([[0.268, 0.50], [0.272, 0.52], [0.262, 0.55]], 16), shade(apron, WHITE, 0.45), o)
-  const y = 1.12, big = kind === 'frog' || kind === 'pig' ? 1.08 : 1
-  m.add(lump(0.235 * big, 0.215, 0.255 * big, { round: 18, tall: 13 }), (p, n) => shade(skin, belly, clamp((-p[0] - p[1] * 1.2 - 0.06) * 7)).map(one => one * mix(0.86, 1.05, clamp(0.5 + n[1] * 0.5))), at(0, y, 0))
-  const eye = (z, up, r = 0.040) => {
-    m.add(lump(r * 0.55, r * 1.2, r, { round: 10, tall: 7 }), INK, at(-0.222 * big - (up > 0.15 ? -0.06 : 0), y + up, z))
-    m.add(lump(0.012, 0.016, 0.014, { round: 6, tall: 4 }), [1.5, 1.45, 1.35], at(-0.246 * big - (up > 0.15 ? -0.06 : 0), y + up + 0.020, z - 0.012))
+  const at = (x, y, z, more = {}) => ({ at: [x, y, z], sway: lively(y), ...more })
+  for (const s of [-1, 1]) { m.add(lump(0.125, 0.085, 0.085, { round: 10, tall: 6 }), BOOT, { at: [-0.035, 0.07, s * 0.105] }); m.add(rod([[0, 0.09, s * 0.10], [0, 0.30, s * 0.095]], 0.070, 7, 1), BOOT.map(one => one * 1.25)) }
+  // The coat: a bell with a light hem, closed by two big buttons, and a scarf where the head sits on it.
+  m.add(turned([[0.20, 0.25], [0.285, 0.225], [0.292, 0.25], [0.262, 0.42], [0.215, 0.60], [0.165, 0.76], [0.0, 0.80]], 14), (p, n) => apron.map(one => one * mix(0.72, 1.10, clamp(p[1] * 1.1 + n[1] * 0.2))), { sway: p => lively(p[1]) })
+  m.add(turned([[0.272, 0.215], [0.312, 0.235], [0.306, 0.285], [0.266, 0.30]], 14), trim)
+  for (const y of [0.42, 0.57]) m.add(lump(0.018, 0.028, 0.028, { round: 7, tall: 4 }), trim, at(-0.262 + (y - 0.42) * 0.30, y, 0))
+  m.add(turned([[0.13, 0.735], [0.200, 0.755], [0.205, 0.80], [0.13, 0.835]], 12), shade(apron, INK, 0.38), { sway: p => lively(p[1]) })
+  // The head: broad, low and heavy, with a light muzzle in front.
+  const y = 1.055, mask = kind === 'tanuki'
+  m.add(lump(0.285, 0.265, 0.335, { round: 18, tall: 12 }), (p, n) => {
+    const low = clamp((-p[0] - p[1] * 1.5 - 0.17) * 9), eyeBand = mask && p[0] < -0.14 && Math.abs(p[1] - 0.02) < 0.085 && Math.abs(p[2]) > 0.055
+    return (eyeBand ? dark : shade(skin, belly, low)).map(one => one * mix(0.80, 1.07, clamp(0.5 + n[1] * 0.55)))
+  }, at(0, y, 0))
+  m.add(lump(0.105, 0.082, 0.120, { round: 12, tall: 7 }), belly, at(-0.235, y - 0.085, 0))
+  m.add(lump(0.034, 0.030, 0.044, { round: 8, tall: 5 }), INK, at(-0.335, y - 0.050, 0))
+  for (const s of [-1, 1]) {
+    m.add(lump(0.024, 0.060, 0.046, { round: 9, tall: 6 }), INK, at(-0.258, y + 0.030, s * 0.135, { turn: [0, -s * 0.42, 0] }))
+    m.add(lump(0.012, 0.019, 0.016, { round: 6, tall: 4 }), [1.6, 1.55, 1.45], at(-0.281, y + 0.055, s * 0.126))
+    m.add(lump(0.012, 0.028, 0.044, { round: 7, tall: 4 }), BLUSH, at(-0.222, y - 0.070, s * 0.205, { turn: [0, -s * 0.72, 0] }))
+    if (kind === 'rabbit') m.add(rod([[0, 0.21, s * 0.115], [0.02, 0.37, s * 0.150], [0.05, 0.53, s * 0.165], [0.10, 0.62, s * 0.185]], t => 0.064 * Math.sin(Math.PI * (0.16 + 0.72 * t)) + 0.010, 8, 6), (p, n) => n[0] < -0.45 ? BLUSH : skin, at(0, y, 0))
+    else if (kind === 'cat') m.add(turned([[0.120, 0], [0.088, 0.09], [0.035, 0.20], [0, 0.225]], 8), (p, n) => n[0] < -0.5 && p[1] < 0.15 ? BLUSH : skin, at(0, y + 0.17, s * 0.205, { turn: [s * 0.36, 0, 0] }))
+    else { const r = kind === 'otter' ? 0.070 : 0.105; m.add(lump(r * 0.55, r, r, { round: 10, tall: 7 }), (p, n) => n[0] < -0.55 ? belly : mask ? dark : skin, at(0, y + 0.205, s * 0.225)) }
+    // Arms in sleeves: one busy in front, one up in the air.
+    const up = wave && s > 0, hand = up ? [-0.10, 1.28, s * 0.55] : [-0.36, 0.60, s * 0.20], lift = p => lively(p[1]) * (up ? 1.0 + Math.max(0, p[1] - 0.7) * 3.4 : 1)
+    m.add(rod([[0.0, 0.68, s * 0.13], up ? [-0.02, 0.84, s * 0.38] : [-0.17, 0.55, s * 0.30], hand], t => 0.066 + t * 0.014, 8, 5), (p, n, u, v) => apron.map(one => one * mix(0.86, 1.06, clamp(0.5 + n[1] * 0.5))), { sway: lift })
+    m.add(lump(0.082, 0.082, 0.078, { round: 9, tall: 6 }), shade(skin, belly, 0.25), { at: hand, sway: lively(hand[1]) * (up ? 2.8 : 1) })
   }
-  if (kind === 'frog') for (const s of [-1, 1]) { m.add(lump(0.088, 0.088, 0.088), skin, at(-0.10, y + 0.19, s * 0.125)); m.add(lump(0.045, 0.06, 0.058), WHITE, at(-0.155, y + 0.20, s * 0.130)); m.add(lump(0.025, 0.040, 0.034), INK, at(-0.192, y + 0.20, s * 0.126)) } else for (const s of [-1, 1]) eye(s * 0.098, 0.035)
-  for (const s of [-1, 1]) m.add(lump(0.012, 0.026, 0.042, { round: 8, tall: 5 }), BLUSH, at(-0.198 * big, y - 0.050, s * 0.155 * big, { turn: [0, -s * 0.55, 0] }))
-  // A smile, or a beak, or a snout.
-  if (kind === 'gull') m.add(turned([[0.060, 0], [0.050, 0.06], [0.026, 0.13], [0, 0.165]], 9), rgb('#f6a02f'), at(-0.20, y - 0.02, 0, { turn: [0, 0, Math.PI / 2 + 0.12] }))
-  else if (kind === 'pig') { m.add(lump(0.055, 0.060, 0.082), shade(skin, BLUSH, 0.5), at(-0.235, y - 0.035, 0)); for (const s of [-1, 1]) m.add(lump(0.008, 0.020, 0.013, { round: 6, tall: 4 }), INK, at(-0.289, y - 0.03, s * 0.030)) }
-  else m.add(rod(Array.from({ length: 9 }, (_, i) => { const t = i / 8 * 2 - 1; return [-0.226 * big + 0.045 * t * t, y - 0.075 + 0.040 * t * t, t * 0.085] }), 0.0105, 6, 10), INK, { sway: lively(y) })
-  if (kind === 'cat' || kind === 'pig') for (const s of [-1, 1]) m.add(turned([[0.075, 0], [0.060, 0.07], [0.022, 0.15], [0, 0.17]], 9), shade(skin, INK, 0.15), at(0, y + 0.145, s * 0.145, { turn: [s * 0.42, 0, 0] }))
-  if (kind === 'turtle') m.add(lump(0.20, 0.34, 0.30, { round: 14, tall: 10 }), (p) => shade(rgb('#7a5a3a'), rgb('#a8824a'), 0.5 + 0.5 * Math.sin(p[1] * 22) * Math.sin(p[2] * 20)), { at: [0.17, 0.52, 0] })
-  for (const s of [-1, 1]) { // Arms: one on the counter, one up in the air.
-    const up = wave && s > 0, hand = up ? [-0.10, 1.34, s * 0.46] : [-0.36, 0.84, s * 0.19]
-    m.add(rod([[0.0, 0.70, s * 0.20], up ? [-0.02, 0.92, s * 0.37] : [-0.16, 0.66, s * 0.30], hand], t => 0.055 - t * 0.010, 9, 8), skin, { sway: p => lively(p[1]) * (up ? 1.0 + Math.max(0, p[1] - 0.8) * 3.4 : 1) })
-    m.add(lump(0.068, 0.068, 0.068, { round: 9, tall: 7 }), kind === 'crab' ? skin : shade(skin, belly, 0.3), { at: hand, sway: lively(hand[1]) * (up ? 2.8 : 1) })
+  if (hat) { // Pushed back, so that the face stays free; the ears stick out at its sides.
+    m.add(turned([[0.325, -0.030], [0.342, -0.014], [0.245, 0.030], [0.165, 0.052], [0.142, 0.135], [0.080, 0.175], [0, 0.18]], 16), (p, n, u) => STRAW.map(one => one * (0.84 + 0.18 * Math.sin(p[1] * 130 + u * 3))), at(0.065, y + 0.215, 0, { turn: [0, 0, -0.30] }))
+    m.add(turned([[0.166, 0.045], [0.172, 0.066], [0.152, 0.098]], 16), apron, at(0.065, y + 0.215, 0, { turn: [0, 0, -0.30] }))
   }
-  if (hat) {
-    const tip = kind === 'frog' ? 0.17 : 0.13
-    m.add(turned([[0.36, -0.035], [0.375, -0.02], [0.26, 0.03], [0.155, 0.055], [0.135, 0.15], [0.07, 0.19], [0, 0.195]], 18), (p, n, u) => STRAW.map(one => one * (0.86 + 0.16 * Math.sin(p[1] * 130 + u * 3))), at(0.03, y + tip, 0, { turn: [0, 0, -0.14] }))
-    m.add(turned([[0.158, 0.05], [0.162, 0.07], [0.145, 0.10]], 18), apron, at(0.03, y + tip, 0, { turn: [0, 0, -0.14] }))
-  }
-  void box; void sheet; void TAU; void seed
   m.pop()
 }

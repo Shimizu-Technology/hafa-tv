@@ -34,6 +34,17 @@ function star(g, x, y, r, full, tone = GOLD) {
   g.beginPath(); for (let i = 0; i < 8; i++) { const a = i / 8 * Math.PI * 2 - Math.PI / 2, d = i % 2 ? r * 0.40 : r; g[i ? 'lineTo' : 'moveTo'](x + Math.cos(a) * d, y + Math.sin(a) * d) } g.closePath()
   g.lineJoin = 'round'; g.strokeStyle = INK; g.lineWidth = r * 0.42; g.stroke(); g.fillStyle = full ? tone : DIM; g.fill(); if (full) { g.strokeStyle = CREAM; g.lineWidth = r * 0.09; g.stroke() }
 }
+const METAL = [['#ffd2a0', '#c9703a', '#8a4424'], ['#ffffff', '#b9c4d6', '#76829c'], ['#fff3b8', '#ffbe3a', '#d98314']]
+function medal(g, x, y, s, which, won) { // A coin with a star on a ribbon: bronze, silver, gold. Not won yet: only the place where it will hang. x is its middle, y its top, s its height.
+  const r = s * 0.31, cy = y + s * 0.66, [light1, middle, low] = METAL[which]; g.save(); g.lineJoin = g.lineCap = 'round'
+  if (!won) { g.globalAlpha = 0.85; g.setLineDash([s * 0.085, s * 0.085]); g.strokeStyle = '#8d78ae'; g.lineWidth = s * 0.032; g.beginPath(); g.arc(x, cy, r, 0, 7); g.stroke(); g.restore(); return }
+  for (const k of [-1, 1]) { const band = () => { g.beginPath(); g.moveTo(x + k * s * 0.33, y + s * 0.04); g.lineTo(x + k * s * 0.13, y + s * 0.04); g.lineTo(x - k * s * 0.07, y + s * 0.42); g.lineTo(x + k * s * 0.12, y + s * 0.48); g.closePath() }; band(); g.strokeStyle = INK; g.lineWidth = s * 0.07; g.stroke(); g.fillStyle = k < 0 ? '#c8402f' : '#f2604a'; g.fill() }
+  g.fillStyle = INK; g.beginPath(); g.arc(x, cy, r + s * 0.045, 0, 7); g.fill()
+  const fill = g.createLinearGradient(x - r, cy - r, x + r, cy + r); fill.addColorStop(0, light1); fill.addColorStop(0.5, middle); fill.addColorStop(1, low); g.fillStyle = fill; g.beginPath(); g.arc(x, cy, r, 0, 7); g.fill()
+  g.strokeStyle = low; g.lineWidth = s * 0.022; g.beginPath(); g.arc(x, cy, r * 0.80, 0, 7); g.stroke()
+  const points = k => { g.beginPath(); for (let i = 0; i < 10; i++) { const a = i / 10 * Math.PI * 2 - Math.PI / 2, d = (i % 2 ? 0.27 : 0.60) * r; g[i ? 'lineTo' : 'moveTo'](x + Math.cos(a) * d, cy + k + Math.sin(a) * d) } g.closePath(); g.fill() }
+  g.fillStyle = low; points(s * 0.018); g.fillStyle = light1; points(0); g.restore()
+}
 function flame(g, x, y, s) { g.beginPath(); g.moveTo(x, y - s); g.bezierCurveTo(x + s * 0.9, y - s * 0.15, x + s * 0.72, y + s * 0.72, x, y + s * 0.72); g.bezierCurveTo(x - s * 0.72, y + s * 0.72, x - s * 0.85, y, x - s * 0.30, y - s * 0.42); g.bezierCurveTo(x - s * 0.22, y - s * 0.12, x, y - s * 0.3, x, y - s); g.lineJoin = 'round'; g.strokeStyle = INK; g.lineWidth = s * 0.40; g.stroke(); g.fillStyle = AMBER; g.fill(); g.fillStyle = '#ffe08a'; g.beginPath(); g.ellipse(x, y + s * 0.34, s * 0.27, s * 0.34, 0, 0, 7); g.fill() }
 function wave(g, x, y, s) { g.beginPath(); g.moveTo(x - s, y + s * 0.6); g.bezierCurveTo(x - s * 0.5, y + s * 0.5, x - s * 0.5, y - s * 0.8, x + s * 0.25, y - s * 0.8); g.bezierCurveTo(x + s * 0.95, y - s * 0.8, x + s * 0.95, y, x + s * 0.45, y); g.bezierCurveTo(x + s * 0.5, y - s * 0.3, x + s * 0.1, y - s * 0.35, x + s * 0.05, y); g.bezierCurveTo(x, y + s * 0.4, x + s * 0.5, y + s * 0.6, x + s, y + s * 0.6); g.closePath(); g.lineJoin = 'round'; g.strokeStyle = INK; g.lineWidth = s * 0.34; g.stroke(); g.fillStyle = TEAL; g.fill(); g.strokeStyle = CREAM; g.lineWidth = s * 0.10; g.stroke() }
 function armsUp(g, x, y, s) { // Somebody with both hands up, holding a light.
@@ -63,12 +74,12 @@ class Panel { // Everything one runner reads.
   constructor(signs) {
     const sign = (w, h) => new Sign(signs, w, h)
     this.edge = signs.edge()
-    Object.assign(this, { lamps: sign(330, 120), sparks: sign(330, 110), score: sign(560, 140), streak: sign(330, 130), ring: signs.ring(), lesson: sign(1000, 120), word: sign(1180, 190), big: sign(700, 420), arms: sign(900, 210), card: sign(760, 830), medals: [0, 1, 2].map(() => sign(190, 190)), points: sign(700, 190), again: sign(900, 130), turn: signs.ring() })
+    Object.assign(this, { lamps: sign(330, 120), sparks: sign(330, 110), score: sign(560, 140), streak: sign(330, 130), ring: signs.ring(), lesson: sign(1000, 120), word: sign(1180, 190), place: sign(760, 150), big: sign(700, 420), arms: sign(900, 210), card: sign(760, 830), medals: [0, 1, 2].map(() => sign(190, 190)), points: sign(700, 190), again: sign(900, 130), turn: signs.ring() })
     this.again.mesh.renderOrder = 900; this.turn.mesh.renderOrder = 901 // In front of the line between two runners.
-    this.all = [this.lamps, this.sparks, this.score, this.streak, this.lesson, this.word, this.big, this.arms, this.card, ...this.medals, this.points, this.again]
+    this.all = [this.lamps, this.sparks, this.score, this.streak, this.lesson, this.word, this.place, this.big, this.arms, this.card, ...this.medals, this.points, this.again]
     this.reset()
   }
-  reset() { Object.assign(this, { was: null, popped: {}, said: null }) }
+  reset() { Object.assign(this, { was: null, popped: {}, said: null, named: null }) }
   hide() { for (const one of [...this.all, this.edge, this.ring, this.turn]) one.hide() }
 }
 
@@ -143,9 +154,11 @@ export class Signs {
     const arch = !out && !still && view.runnerData?.[9].some(row => row[7] && row[7] - time <= 1500 && row[7] - time > -240) && hud.charge >= 2 && !hud.armed
     const back = !out && still && frame.waitCount > 0 ? frame.waitCount : 0 // The camera has them again: three, two, one, and the run goes on.
     if (back !== one.back) { one.back = back; mark('back') }
-    const counting = !out && (back || time < 420), hit = at - actor.verdictAt, brush = at - actor.brush, stage = frame.place, named = time - STARTS[stage]
+    const counting = !out && (back || time < 420), hit = at - actor.verdictAt, brush = at - actor.brush, stage = frame.place
     let tip = !out && !still && !counting && !arch ? hud.lesson : ''
     let word = null, age = 0
+    const near = view.runnerData?.[9].some(row => !row[8] && (row[2] || row[3] || row[4]) && row[1] - time > -120 && row[1] - time < 850)
+    if (one.said && !one.said[2]) { if (!near || clock - one.said[1] > 1.5) one.said = [one.said[0], clock, true] } // Praise waits too, until the next thing is behind.
     if (out) word = null
     else if (still) word = back ? null : [frame.waitCount < 0 ? 'Step back in' : 'Hold your spot', 'plain']
     else if (arch || counting) word = null
@@ -153,19 +166,26 @@ export class Signs {
     else if (hit < 700 && actor.effect === 2) { word = ['Ouch!', 'coral']; age = hit / 1000 }
     else if (frame.waveWord && time >= 34000 && time < 35300) { word = ['Wave!', 'wave']; age = (time - 34000) / 1000 }
     else if (brush < 800) { word = ['Close!  +60', 'teal']; age = brush / 1000 }
-    else if (one.said && clock - one.said[1] < 1.0) { word = [one.said[0], 'gold']; age = clock - one.said[1] }
-    else if (named >= 0 && named < 1900 && time > 420) { word = [PLACES[stage], 'place']; age = named / 1000 }
-    if (word && word[1] !== 'place' && word[1] !== 'plain') tip = null // One thing to read at a time.
+    else if (one.said?.[2] && clock - one.said[1] < 1.0) { word = [one.said[0], 'gold']; age = clock - one.said[1] }
+    if (word && word[1] !== 'plain') tip = null // One thing to read at a time.
+    // The name of a place stands at the side, never over the way, and it waits until nothing else has to be read: no word, no lesson, nothing right before the runner.
+    if (one.named?.stage !== stage) one.named = { stage, from: null }
+    if (one.named.from === null && time > 420 && time - STARTS[stage] >= 0 && time - STARTS[stage] < 6000 && !out && !still && !word && !tip && !arch && !counting && !near) one.named.from = clock
+    const known = one.named.from === null ? 99 : clock - one.named.from
+    if (known < 2.0 && !out && !still) {
+      one.place.paint(PLACES[stage], (g, w) => { const text = PLACES[stage]; letters(g, text, 18, 88, 78, { edge: 0.15, low: '#ffd98c', most: w - 40 }); g.fillStyle = index ? TEAL : GOLD; g.beginPath(); g.roundRect(20, 112, Math.min(w - 60, g.measureText(text).width), 9, 5); g.fill() })
+      const inward = this.steady ? 0 : 60 * (1 - smooth(0, 0.28, known)); one.place.put(left + (46 + 380) * k - inward, 322 * k, { size: k, alpha: smooth(0, 0.16, known) * (1 - smooth(1.75, 2.0, known)) })
+    } else one.place.hide()
     if (word) {
-      const [text, kind] = word, long = { place: 1.9, wave: 1.3, plain: 99, teal: 0.8, gold: kind === 'gold' && text === 'Shield!' ? 0.7 : 1.0, coral: 0.7 }[kind]
+      const [text, kind] = word, long = { wave: 1.3, plain: 99, teal: 0.8, gold: kind === 'gold' && text === 'Shield!' ? 0.7 : 1.0, coral: 0.7 }[kind]
       one.word.paint(text + kind, (g, w) => {
-        const look = { gold: { low: '#ffb02e' }, coral: { top: '#ffe2d4', low: CORAL }, teal: { top: '#f0fffa', low: TEAL }, wave: { top: '#f0fffa', low: '#7fe3d4' }, place: {}, plain: {} }[kind]
+        const look = { gold: { low: '#ffb02e' }, coral: { top: '#ffe2d4', low: CORAL }, teal: { top: '#f0fffa', low: TEAL }, wave: { top: '#f0fffa', low: '#7fe3d4' }, plain: {} }[kind]
         if (kind === 'plain') { g.font = `900 92px ${FONT}`; const wide2 = g.measureText(text).width + 130; plate(g, (w - wide2) / 2, 20, wide2, 150) }
-        letters(g, text, w / 2 + (kind === 'wave' ? 70 : 0), 130, kind === 'place' ? 104 : kind === 'wave' ? 132 : 108, { align: 'center', edge: 0.17, most: 1040, ...look })
+        letters(g, text, w / 2 + (kind === 'wave' ? 70 : 0), 130, kind === 'wave' ? 132 : 108, { align: 'center', edge: 0.17, most: 1040, ...look })
         if (kind === 'wave') wave(g, w / 2 - 210, 92, 74)
       })
       const fit = Math.min(1, (wide - 60) / 1180 * (people > 1 ? 1.25 : 1)), go = kind === 'plain' ? 1 : smooth(0, 0.06, age) * (1 - smooth(long - 0.22, long, age))
-      one.word.put(mid, tip ? (people > 1 ? 392 : 322) : people > 1 ? 318 : kind === 'plain' ? 300 : 204, { size: fit * (tip ? 0.8 : 1) * (this.steady || kind === 'plain' ? 1 : kind === 'place' ? 0.94 + 0.06 * smooth(0, 0.5, age) : 0.72 + 0.28 * spring(age * 2.2)), alpha: go, turn: kind === 'teal' || kind === 'gold' ? -0.03 : 0 })
+      one.word.put(mid, tip ? (people > 1 ? 392 : 322) : people > 1 ? 318 : kind === 'plain' ? 300 : 204, { size: fit * (tip ? 0.8 : 1) * (this.steady || kind === 'plain' ? 1 : 0.72 + 0.28 * spring(age * 2.2)), alpha: go, turn: kind === 'teal' || kind === 'gold' ? -0.03 : 0 })
     } else one.word.hide()
     if (arch) { one.arms.paint('arms', (g, w) => { plate(g, 10, 12, w - 20, 186, 60); armsUp(g, 130, 122, 78); letters(g, 'Both hands up!', 250, 132, 78, { edge: 0.10, most: 600 }) }); one.arms.put(mid, people > 1 ? 330 : 250, { size: Math.min(1, (wide - 60) / 900) * (this.steady ? 1 : 1 + 0.03 * Math.sin(clock * 11)) }) } else one.arms.hide()
     if (counting) {
@@ -178,7 +198,7 @@ export class Signs {
 
   }
 
-  // What came of it: on a board beside Pip, with the lamps that were earned lit one by one and the points counting up.
+  // What came of it: on a board beside Pip, with the medals that were earned hung up one by one (lanterns are lives, and only lives) and the points counting up.
   card(one, index, view, { frame, people, panel, clock, left, wide, sad, lead }) {
     const result = view.hud.result, all = [one.card, one.points, ...one.medals, one.again], hide = () => { for (const sign of all) sign.hide(); one.turn.hide() }
     if (!frame.ended || !result) return hide()
@@ -186,22 +206,22 @@ export class Signs {
     // Painting the whole card in one picture would hold that picture up. So its signs are painted one by one while nobody sees them yet.
     hide(); const due = turn => since > -0.9 + turn * 0.12 + index * 0.06, unseen = 0.005
     if (!due(0)) return
-    const best = Math.max(result.score, panel.eveningBest || 0), isBest = result.score > 0 && result.score >= (panel.eveningBest || 0), goal = Math.ceil((best + 1) / 500) * 500, next = result.endedAt < 33500 ? 445 : panel.courseLength || 907, k = people > 1 ? 0.70 : 1
+    const best = Math.max(result.score, panel.eveningBest || 0), isBest = result.score > 0 && result.score >= (panel.eveningBest || 0), goal = Math.ceil((best + 1) / 500) * 500, next = result.endedAt < 33500 ? 445 : panel.courseLength || 907, k = people > 1 ? 0.62 : 1 // With two, the card keeps to the left of its half: the tower and the runner have the right.
     const line = result.delivered ? `Next: ${count(goal)}` : `${count(Math.max(1, next - result.distance))} m to the ${next === 445 ? 'storm' : 'tower'}`
     one.card.paint(JSON.stringify([result, best, line, people]), (g, w) => {
       plate(g, 8, 8, w - 16, 800, 54, 'rgba(37,22,58,.90)'); g.strokeStyle = index ? TEAL : GOLD; g.lineWidth = 7; g.beginPath(); g.roundRect(20, 20, w - 40, 776, 44); g.stroke()
-      letters(g, result.delivered ? 'Lantern delivered!' : result.left ? 'Run ended' : 'Good run!', w / 2, 116, 78, { align: 'center', edge: 0.08, low: '#ffc24b', most: w - 110 })
+      letters(g, result.delivered ? 'Lantern delivered!' : result.left ? 'Run ended' : result.endedAt < STARTS[1] ? 'So close! Once more?' : 'What a run!', w / 2, 116, 78, { align: 'center', edge: 0.08, low: '#ffc24b', most: w - 110 })
       letters(g, 'points', w / 2, 508, 50, { align: 'center', edge: 0.06, low: '#ffe7b8' })
       flame(g, 104, 590, 34); letters(g, `${result.streak} in a row`, 152, 610, 54, { edge: 0.06, low: '#fff3d2', most: 262 }); star(g, 478, 592, 34, true); letters(g, `${result.sparks || 0} ${result.sparks === 1 ? 'spark' : 'sparks'}`, 526, 610, 54, { edge: 0.06, low: '#fff3d2', most: 180 })
       g.fillStyle = 'rgba(255,243,210,.22)'; g.fillRect(90, 650, w - 180, 4)
       letters(g, isBest ? 'Best of the evening!' : `Evening best ${count(best)}`, w / 2, 712, 52, { align: 'center', edge: 0.06, low: isBest ? GOLD : '#fff3d2', most: w - 120 }); letters(g, line, w / 2, 772, 52, { align: 'center', edge: 0.06, low: '#ffd98c', most: w - 120 })
     })
-    const come = this.steady ? smooth(0, 0.3, t) : spring(t * 1.7), x = left + (people > 1 ? 30 + 380 * k : 84 + 380), y = (people > 1 ? 500 : 478) + 46 * (1 - come), alpha = Math.max(unseen, smooth(0, 0.18, t))
+    const come = this.steady ? smooth(0, 0.3, t) : spring(t * 1.7), x = left + (people > 1 ? 18 + 380 * k : 84 + 380), y = (people > 1 ? 590 : 478) + 46 * (1 - come), alpha = Math.max(unseen, smooth(0, 0.18, t))
     one.card.put(x, y, { size: k, alpha })
-    one.medals.forEach((sign, i) => { if (!due(1 + i)) return; const on = i < result.medal, late = t - 0.55 - i * 0.32, lit = on && late > 0; sign.paint(lit ? 'lit' : 'out', g => lamp(g, 95, 16, 158, lit, index ? TEAL : GOLD)); sign.put(x + (i - 1) * 178 * k, y - 196 * k - (i === 1 ? 14 : 0) * k, { size: k * (lit ? this.jump(late, 0.5) : 0.94), alpha, bright: lit && !this.steady ? 0.7 * Math.exp(-late * 7) : 0 }) })
+    one.medals.forEach((sign, i) => { if (!due(1 + i)) return; const on = i < result.medal, late = t - 0.55 - i * 0.32, lit = on && late > 0; sign.paint(lit ? 'lit' : 'out', g => medal(g, 95, 14, 164, i, lit)); sign.put(x + (i - 1) * 178 * k, y - 196 * k - (i === 1 ? 14 : 0) * k, { size: k * (lit ? this.jump(late, 0.5) : 0.94), alpha, bright: lit && !this.steady ? 0.7 * Math.exp(-late * 7) : 0 }) })
     const shown = Math.round(result.score * smooth(0.25, 1.35, t) / 10) * 10, now = t > 1.35 ? result.score : Math.min(shown, result.score)
     if (due(4)) { one.points.paint(count(now), (g, w) => letters(g, count(now), w / 2, 152, 168, { align: 'center', edge: 0.10, low: '#ffb83c' })); one.points.put(x, y - 24 * k, { size: k * this.jump(t - 1.35 > 0 ? t - 1.35 : 9, 0.14), alpha }) }
-    if (lead && due(5)) { one.again.paint(`again${people}`, (g, w) => { plate(g, 8, 10, w - 16, 110, 55, people > 1 ? '#25163a' : PLATE); armsUp(g, 72, 70, 30); letters(g, 'Both hands up to run again', 138, 84, 54, { edge: 0.06, low: '#fff3d2', most: w - 180 }) }); const a = Math.max(unseen, smooth(1.6, 1.9, t)), ax = people > 1 ? 960 : x, size = people > 1 ? 1 : 0.9; one.again.put(ax, 980, { size, alpha: a }); if (t > 1.6) one.turn.put(ax - 378 * size, 980, 84 * size, 84 * size, a, clamp(frame.retryProgress || 0)) }
+    if (lead && due(5)) { one.again.paint(`again${people}`, (g, w) => { plate(g, 8, 10, w - 16, 110, 55, people > 1 ? '#25163a' : PLATE); armsUp(g, 72, 70, 30); letters(g, 'Both hands up to run again', 138, 84, 54, { edge: 0.06, low: '#fff3d2', most: w - 180 }) }); const a = Math.max(unseen, smooth(1.6, 1.9, t)), ax = people > 1 ? 960 : x, size = people > 1 ? 0.88 : 0.9; const ay = people > 1 ? 74 : 980; one.again.put(ax, ay, { size, alpha: a }); if (t > 1.6) one.turn.put(ax - 378 * size, ay, 84 * size, 84 * size, a, clamp(frame.retryProgress || 0)) }
   }
 
   warm(gl) { const all = this.scene.children, was = all.map(one => one.visible); for (const one of all) one.visible = true; this.draw(gl); all.forEach((one, i) => { one.visible = was[i] }) } // Every kind of sign once, before the run.
