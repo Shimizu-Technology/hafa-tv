@@ -144,9 +144,9 @@ test('game.json says the goal, the place on the shelf and the moving drawing', a
   }
 })
 
-test('a long group goes into even lines of at most five', () => {
+test('a long group goes into lines of four', () => {
   const sizes = n => Screen.wallLines(Array(n).fill({})).map(line => line.length)
-  assert.deepEqual([1, 5, 6, 7, 9, 10, 11, 13].map(sizes), [[1], [5], [3, 3], [4, 3], [5, 4], [5, 5], [4, 4, 3], [5, 4, 4]])
+  assert.deepEqual([0, 1, 4, 5, 11].map(sizes), [[], [1], [4], [4, 1], [4, 4, 3]])
 })
 
 test('eighteen games on the TV: the remote reaches each one, and it is whole on the screen', { timeout: 90_000 }, async t => {
@@ -175,7 +175,7 @@ test('eighteen games on the TV: the remote reaches each one, and it is whole on 
       await page.run(`remote.handleKey({ key: 'Arrow${key}', keyCode: ${{ Left: 37, Up: 38, Right: 39, Down: 40 }[key]} })`)
       return page.run('remote.getFocusKey()')
     }
-    const lines = [EIGHTEEN.slice(0, 5), EIGHTEEN.slice(5, 10), EIGHTEEN.slice(10, 14), EIGHTEEN.slice(14)]
+    const lines = [0, 4, 8, 12, 16].map(at => EIGHTEEN.slice(at, at + 4))
     for (let n = 0; n < 5; n++) await press('Up')
     assert.match(await press('Down'), /^game:/) // Above them is the row of filters.
     for (let n = 0; n < 5; n++) await press('Left')
@@ -249,6 +249,12 @@ test('all games on the TV: two parts, one row of filters, and Party Mix one pres
   server.addBotPlayer({ name: 'Tasi' })
   const view = server.getRoom().view({ role: 'tv' })
   const page = await openDrawnTv(browser, server, { width: 1280, height: 720 })
+  // What the house has just played comes before the two parts, and isn't in them a second time.
+  const again = view.setup.games.map(game => ({ ...game, ...(['pier', 'sumo'].includes(game.id) && { again: true }) }))
+  await page.run(`show(${JSON.stringify({ ...view, setup: { ...view.setup, games: again.sort((a, b) => Boolean(b.again) - Boolean(a.again)) } })})`)
+  assert.deepEqual(await page.run(`[...document.querySelectorAll('.tv-wall-group')].map(part => [part.querySelector('.tv-wall-group-label').textContent, part.querySelectorAll('.tv-wall-tile').length])`),
+    [['Again?', 2], ['Move: uses the camera', 13], ['Phones: no camera', 17]])
+  assert.match(await page.run(`document.querySelector('[data-game-id="sumo"]').getAttribute('aria-label')`), /^Crab Sumo, played on phones, 1 to 8 players/)
   const show = chosen => page.run(`show(${JSON.stringify(view)}); show(${JSON.stringify({ ...view, setup: { ...view.setup, chosen } })})`)
   const press = async (...keys) => {
     for (const key of keys) await page.run(`remote.handleKey(${JSON.stringify(key === 'OK' ? { key: 'Enter', keyCode: 13 } : { key: 'Arrow' + key, keyCode: { Left: 37, Up: 38, Right: 39, Down: 40 }[key] })})`)
@@ -271,7 +277,7 @@ test('all games on the TV: two parts, one row of filters, and Party Mix one pres
       return { text: node.textContent, fits: box.top === all.top && row.scrollWidth <= row.clientWidth && node.scrollWidth <= node.clientWidth, size: parseFloat(getComputedStyle(node).fontSize) }
     })
   })()`)
-  assert.deepEqual(filters, ['All', 'Camera', 'Phones', 'Just me', 'Little kids', 'Teens and adults'].map(text => ({ text, fits: true, size: 24 })))
+  assert.deepEqual(filters, ['All', 'Camera', 'Phones', 'Kids'].map(text => ({ text, fits: true, size: 24 })))
   assert.deepEqual(await page.run(`[...document.querySelectorAll('.tv-wall-tile')].filter(tile => {
     const lines = [tile.querySelector('.tv-wall-count'), tile.querySelector('.tv-wall-reason:not([hidden])')].filter(Boolean)
     return !tile.querySelector(':scope > svg') || lines.some(line => !line.offsetHeight || !line.textContent || line.scrollWidth > line.clientWidth + 1 || parseFloat(getComputedStyle(line).fontSize) < 24)
@@ -281,9 +287,9 @@ test('all games on the TV: two parts, one row of filters, and Party Mix one pres
   const spoken = id => page.run(`document.querySelector('[data-game-id="${id}"]').getAttribute('aria-label')`)
   assert.equal(await spoken('mix'), 'Party Mix, chosen, uses the camera, 1 or 2 at a time')
   assert.match(await spoken('coconut'), /^Coconut Catch, played on phones, 1 to 8 players/)
-  assert.equal(await page.run(`document.querySelector('.tv-action-head').textContent`), 'Party Mix1 or 2 at a time')
+  assert.equal(await page.run(`document.querySelector('.tv-action-head').textContent`), 'Party MixCopy the move and keep your coconuts!')
 
-  // With Play and Settings beside it, as on the TV itself, nothing of how many play is cut.
+  // With Play and Settings beside it, as on the TV itself, nothing of what one does is cut.
   await page.run(`(() => {
     const node = id => document.getElementById(id)
     node('stage').setAttribute('data-mode', 'tv')
@@ -292,10 +298,9 @@ test('all games on the TV: two parts, one row of filters, and Party Mix one pres
       cornerQrEl: node('corner-qr'), cornerQrCanvas: node('corner-qr-canvas'), cornerQrCode: node('corner-qr-code'),
     }, { onSignal() {} })
   })()`)
-  for (const { id, plays, ok } of view.setup.games) {
+  for (const { id, goal } of view.setup.games) {
     await show(id)
-    const [said, cut] = await page.run(`(head => [document.querySelector('.tv-action-plays').textContent, head.scrollWidth - head.clientWidth])(document.querySelector('.tv-action-head'))`)
-    if (ok) assert.deepEqual([said, cut], [plays, 0], id)
+    assert.deepEqual(await page.run(`(node => [node.textContent, node.scrollWidth - node.clientWidth])(document.querySelector('.tv-action-goal'))`), [goal, 0], id)
   }
   await show('mix')
 
@@ -303,8 +308,8 @@ test('all games on the TV: two parts, one row of filters, and Party Mix one pres
   assert.equal(await press('Up'), 'filter:all')
   assert.equal(await press('Right'), 'filter:camera')
   assert.equal(await press('Down'), 'game:mix')
-  for (const [n, id, has] of [[1, 'camera', game => game.uses === 'camera'], [2, 'phones', game => game.uses === 'phones'], [3, 'alone', game => game.alone],
-    [4, 'little', game => game.group === 'little'], [5, 'grown', game => game.group === 'grown']]) {
+  for (const [n, id, has] of [[1, 'camera', game => game.uses === 'camera'], [2, 'phones', game => game.uses === 'phones'],
+    [3, 'little', game => game.group === 'little']]) {
     while (!(await page.run('remote.getFocusKey()')).startsWith('filter:')) await press('Up')
     await press(...Array(5).fill('Left'), ...Array(n).fill('Right'))
     assert.equal(await press('OK'), 'filter:' + id)
@@ -314,16 +319,16 @@ test('all games on the TV: two parts, one row of filters, and Party Mix one pres
   }
 
   // It stays, whoever chooses what, and the ring where somebody left it. Play names what's chosen.
-  const grown = games(game => game.group === 'grown')
+  const kids = games(game => game.group === 'little')
   const choose = (chosen, more) => page.run(`show(${JSON.stringify({ ...view, ...more, setup: { ...view.setup, chosen } })})`)
   const now = async () => [await ids(), await page.run(`document.querySelector('.tv-wall-filter[aria-pressed="true"]').textContent`), await page.run('remote.getFocusKey()')]
   await press('Right')
   await choose('golf')
-  assert.deepEqual(await now(), [grown, 'Teens and adults', 'game:' + grown[1]])
+  assert.deepEqual(await now(), [kids, 'Kids', 'game:' + kids[1]])
   assert.ok(await page.run(`[...document.querySelectorAll('.tv-action-bar button')].some(node => node.textContent === 'Play Island Mini Golf')`))
   // A game that is there takes the ring along, as before.
-  await choose(grown[2])
-  assert.equal(await page.run('remote.getFocusKey()'), 'game:' + grown[2])
+  await choose(kids[2])
+  assert.equal(await page.run('remote.getFocusKey()'), 'game:' + kids[2])
 
   // The same after a game, with the ring on the first one there is.
   await choose('golf')
@@ -333,14 +338,14 @@ test('all games on the TV: two parts, one row of filters, and Party Mix one pres
   await page.run(`show(${JSON.stringify(server.getRoom().view({ role: 'tv' }))})`)
   assert.equal(await page.run(`document.querySelector('.tv-wall-filter')`), null, 'a game is on')
   await choose('golf')
-  assert.deepEqual(await now(), [grown, 'Teens and adults', 'game:' + grown[0]])
-  assert.equal(await page.run(`document.querySelector('.tv-action-title').textContent`), view.setup.games.find(game => game.id === grown[0]).title, 'the bar is about where the ring is')
+  assert.deepEqual(await now(), [kids, 'Kids', 'game:' + kids[0]])
+  assert.equal(await page.run(`document.querySelector('.tv-action-title').textContent`), view.setup.games.find(game => game.id === kids[0]).title, 'the bar is about where the ring is')
 
   // Letters twice as big: still one line with nothing cut, and the row goes along with the ring.
   await page.run(`document.querySelectorAll('.tv-wall-filter').forEach(node => { node.style.fontSize = '48px' })`)
   assert.equal(await page.run(`(row => row.scrollWidth > row.clientWidth)(document.querySelector('.tv-wall-filters'))`), true, 'more than fits')
   await press('Up', ...Array(5).fill('Left'))
-  for (let n = 0; n < 6; n++) {
+  for (let n = 0; n < 4; n++) {
     assert.deepEqual(await page.run(`(() => {
       const row = document.querySelector('.tv-wall-filters')
       const chips = [...row.children]
@@ -360,10 +365,10 @@ test('all games on the TV: two parts, one row of filters, and Party Mix one pres
   }
 
   // Only a filter that has no game any more gives way to all of them, and a ring on it goes to All.
-  assert.equal(await page.run('remote.getFocusKey()'), 'filter:grown')
+  assert.equal(await page.run('remote.getFocusKey()'), 'filter:little')
   await page.run(`document.querySelector('.tv-wall-filter.is-focused').focus()`)
-  await page.run(`show(${JSON.stringify({ ...view, setup: { ...view.setup, chosen: 'golf', games: view.setup.games.filter(game => game.group !== 'grown') } })})`)
-  assert.deepEqual(await now(), [games(game => game.group !== 'grown'), 'All', 'filter:all'])
+  await page.run(`show(${JSON.stringify({ ...view, setup: { ...view.setup, chosen: 'golf', games: view.setup.games.filter(game => game.group !== 'little') } })})`)
+  assert.deepEqual(await now(), [games(game => game.group !== 'little'), 'All', 'filter:all'])
   assert.equal(await page.run(`document.activeElement.textContent`), 'All')
 })
 

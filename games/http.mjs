@@ -138,6 +138,7 @@ const LIVE_FILES = Object.freeze({
     ['/screen/far.js', liveFile('../screen/far.js', 'javascript')],
     ['/screen/paint.js', liveFile('../storybook/paint.js', 'javascript')],
     ['/screen/warm.js', liveFile('../screen/warm.js', 'javascript')], ['/screen/warm.css', liveFile('../screen/warm.css', 'css')],
+    ['/screen/wall.css', liveFile('../screen/wall.css', 'css')],
     ['/screen/before.js', liveFile('../screen/before.js', 'javascript')], ['/screen/before.css', liveFile('../screen/before.css', 'css')],
     ['/screen/after.js', liveFile('../screen/after.js', 'javascript')], ['/screen/after.css', liveFile('../screen/after.css', 'css')],
     ['/screen/house-camera.js', liveFile('../screen/house-camera.js', 'javascript')], ['/screen/house-camera.css', liveFile('../screen/house-camera.css', 'css')]],

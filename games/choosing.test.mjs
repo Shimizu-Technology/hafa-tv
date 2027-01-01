@@ -152,8 +152,8 @@ test('TV helpers: 2 & 12 games order, v1/v2 signals, roomFullCopy, no-points res
   assert.deepEqual(parts.map(part => part.heading), ['Move: uses the camera', 'Phones: no camera'])
   assert.deepEqual(parts.map(part => part.games.map(g => g.id)), [['canoe', 'photo'], ['year', 'coconut', 'match', 'sumo', 'splash', 'draw', 'charades', 'fake', 'imposter', 'likely']])
   assert.deepEqual(Screen.filtersOf(twelve.games).map(filter => [filter.label, twelve.games.filter(filter.has).length]),
-    [['All', 12], ['Camera', 2], ['Phones', 10], ['Just me', 1], ['Little kids', 3], ['Teens and adults', 4]])
-  assert.deepEqual(Screen.filtersOf(two.games).map(filter => filter.label), ['All', 'Phones', 'Little kids'], 'none without a game')
+    [['All', 12], ['Camera', 2], ['Phones', 10], ['Kids', 3]])
+  assert.deepEqual(Screen.filtersOf(two.games).map(filter => filter.label), ['All', 'Phones', 'Kids'], 'none without a game')
   assert.equal(Screen.signalForChoose(twelve, 'splash'), 'Choose splash')
   assert.equal(Screen.signalForOption(twelve, 'splash', 'speed', 'gentle'), 'Set splash speed gentle')
   assert.equal(Screen.signalForStart(twelve, 'splash'), 'Start splash')
@@ -695,6 +695,8 @@ test('real fixture server TV layout & invariants (720p & 1080p): QR size + full 
         if (cs.display === 'none' || cs.visibility === 'hidden' || Number(cs.opacity) === 0) continue
         const r = el.getBoundingClientRect()
         if (r.width === 0 || r.height === 0) continue
+        const wall = el.closest('.tv-wall-window') // What's below its edge is for when it has moved.
+        if (wall && r.top >= wall.getBoundingClientRect().bottom) continue
         if (parseFloat(cs.fontSize) < 23.5) badText.push({ text: n.nodeValue.trim().slice(0, 20), fs: cs.fontSize })
         if (r.left < minX || r.right > maxX || r.top < minY || r.bottom > maxY) badBounds.push(n.nodeValue.trim().slice(0, 20))
       }

@@ -1749,10 +1749,11 @@ test('real TV page in headless Chrome at 1920x1080 signs in, shows Starting then
   assert.ok(lobbyText.includes(roomCode), 'lobby shows room code')
   assert.ok(lobbyText.includes('On the home Wi-Fi'))
 
-  // Verify 5% safe zone at 1920x1080 for header and screen-root!
+  // Verify 5% safe zone at 1920x1080 for the header and what's under it!
   const bounds = await evalJs(`(() => {
     const top = document.querySelector('.topbar').getBoundingClientRect();
-    const root = document.getElementById('screen-root').getBoundingClientRect();
+    const parts = [...document.querySelectorAll('.tv-join-qr, .tv-join-copy, .tv-join-games, .tv-join-foot')].map(node => node.getBoundingClientRect());
+    const root = { left: Math.min(...parts.map(box => box.left)), right: Math.max(...parts.map(box => box.right)), bottom: Math.max(...parts.map(box => box.bottom)) };
     return {
       topY: top.top, topLeft: top.left, topRight: 1920 - top.right,
       rootLeft: root.left, rootRight: 1920 - root.right, rootBottom: 1080 - root.bottom,
@@ -1796,7 +1797,7 @@ test('tv-mode 1920x1080 renders all 18+ states with 8 max-length players >= 24 p
   const { createServer: createHttpServer } = await import('node:http')
   const tvHtml = readFileSync(join(DEFAULT_SCREEN_DIR, 'tv.html'), 'utf8')
     .replace('<script src="/screen/tv.js" defer></script>', '')
-  const files = new Map([...['screen', 'warm', 'before', 'after'].flatMap(name => [`${name}.js`, `${name}.css`]), '../storybook/paint.js']
+  const files = new Map([...['screen', 'warm', 'before', 'after'].flatMap(name => [`${name}.js`, `${name}.css`]), 'wall.css', '../storybook/paint.js']
     .map(file => ['/screen/' + file.split('/').at(-1), readFileSync(join(DEFAULT_SCREEN_DIR, file), 'utf8')]))
   const assetServer = createHttpServer((req, res) => {
     if (req.url === '/') {
@@ -1902,6 +1903,10 @@ test('tv-mode 1920x1080 renders all 18+ states with 8 max-length players >= 24 p
         const cs = getComputedStyle(el);
         if (cs.display === 'none' || cs.visibility === 'hidden' || el.closest('[hidden]')) continue;
         if (el.classList.contains('modal-backdrop') || el.classList.contains('warm-world') || el.id === 'round-bar') continue;
+        // Nothing to see: what's in them is looked at by itself. And what's below the edge of the wall is for when it has moved.
+        if (el.matches('.tv-lobby-layout, .tv-join-layout, .tv-wall-filters, .tv-wall-groups')) continue;
+        const wall = el.closest('.tv-wall-window');
+        if (wall && wall !== el && el.getBoundingClientRect().bottom > wall.getBoundingClientRect().bottom && !el.matches('.tv-wall-more')) continue;
         if (el.id === 'screen-root' && document.getElementById('stage').hasAttribute('data-warm')) continue; // The scene is behind all of it.
         const rect = el.getBoundingClientRect();
         if (rect.width === 0 || rect.height === 0) continue;
