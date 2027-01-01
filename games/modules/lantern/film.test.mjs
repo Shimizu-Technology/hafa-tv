@@ -27,10 +27,23 @@ function claim(pid, reason) {
   ])
 }
 
+function reviewPosture(action, at) {
+  if (process.env.LANTERN_HIGH_FORK === '1') {
+    return at > 14600 && at < 16600 ? { ...action, side: 0.8 } : action
+  }
+  const beingReviewed = [[3800, 'jump', -740], [9450, 'duck', -1100], [27000, 'duck', -90], [33500, 'jump', -150]]
+    .find(([contact]) => Math.abs(at - contact) <= 1200)
+  if (!beingReviewed) return action
+  const [contact, move, lead] = beingReviewed
+  const duration = move === 'duck' ? 170 : 155
+  return { side: 0, jump: 0, duck: 0, [move]: Number(at >= contact + lead && at < contact + lead + duration) }
+}
+
 function frames(profile, strategy = 'natural', seed = start, people = 1, pace = 'standard') {
   const pictures = []
   const sees = Array.from({ length: people }, createIntent)
-  const replay = race({ profile, strategy, seed, people, tier: pace, sample(round, poses, at) {
+  const replay = race({ profile, strategy, seed, people, tier: pace,
+    posture: process.env.LANTERN_TIMING === '1' || process.env.LANTERN_HIGH_FORK === '1' ? reviewPosture : undefined, sample(round, poses, at) {
     const draw = show(round)
     const codes = poses.map((pose, i) => !pose?.here ? sees[i](null, at) : sees[i]({ ...pose, jump: pose.jumped, sign: 0 }, pose.seenAt))
     pictures.push([draw, codes, Math.round(at), poses[0]?.here ? Math.round(at - poses[0].seenAt) : 0])
@@ -159,9 +172,10 @@ test('Lantern Run draws the production scene in a complete course or selected re
   const path = join(out, `${target}-silent.mp4`)
   const windows = [2500, Math.min(17_100, last * 0.52), Math.min(34_300, last * 0.83), last - 700]
   const partLength = 3600
-  const length = clipAt !== null ? 5000 : cut ? partLength * windows.length : last + 3200
+  const length = clipAt !== null ? Number(process.env.LANTERN_CLIP_MS ?? 5000)
+    : cut ? partLength * windows.length : last + 3200
   if (clipAt !== null) {
-    assert.ok(!cut && Number.isFinite(clipAt) && clipAt >= 0 && clipAt + length <= last + 3200)
+    assert.ok(!cut && Number.isFinite(clipAt) && clipAt >= 0 && length > 0 && clipAt + length <= last + 3200)
     for (let time = 0; time < clipAt; time += 400) {
       const pictures = []
       for (let j = 0; j < 12 && time + j * 1000 / 30 < clipAt; j++) {

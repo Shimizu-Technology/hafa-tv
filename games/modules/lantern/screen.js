@@ -40,8 +40,8 @@
         scene.draw(picture)
       }
     },
-    drawRest: function (at) {
-      if (scene.isReady()) scene.draw({ at: at, ms: 0, mix: 0, newest: read && read.newest })
+    drawRest: function (at, head) {
+      if (scene.isReady()) scene.draw({ at: at, ms: 0, mix: 0, newest: read && read.newest, retryProgress: head ? head[1] / 30 : 0 })
     },
     unmount: function () {
       report()

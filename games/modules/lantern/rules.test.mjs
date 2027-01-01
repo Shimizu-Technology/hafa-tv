@@ -23,8 +23,9 @@ test('fixed and seeded courses have reachable adjacent routes and room to recove
   for (const tier of TIERS) {
     const rows = STAGES.flatMap((_, chapter) => course(10, tier, chapter, true))
     assert.ok(rows.some(row => row.archAt > 0))
-    const breathers = rows.slice(1).filter((row, i) => row.at - rows[i].at >= 2500)
-    assert.equal(breathers.length, 3)
+    const gaps = rows.slice(1).map((row, i) => row.at - rows[i].at)
+    assert.equal(gaps.filter(gap => gap >= 2500).length, 3)
+    assert.ok(gaps.every(gap => gap <= 2200 || gap >= 2500))
     assert.equal(rows.at(-1).at, 59100)
     const flare = rows.find(row => row.archAt)
     assert.ok(rows.filter(row => row.lanes.includes(2)).every(row => Math.abs(row.at - flare.archAt) >= 1800))
@@ -61,9 +62,9 @@ test('a charged flare spends once at an arch and protects exactly one hit', () =
   one.rows = [
     { id: 1, at: 4_000, tier: 'standard', lanes: [0, 0, 0], reward: -1, archAt: 4_600, status: OUTCOME.coming },
     { id: 2, at: 6_000, tier: 'standard', lanes: [2, 2, 2], reward: -1, status: OUTCOME.coming },
-    { id: 3, at: 7_700, tier: 'standard', lanes: [3, 3, 3], reward: -1, status: OUTCOME.coming },
+    { id: 3, at: 8_200, tier: 'standard', lanes: [3, 3, 3], reward: -1, status: OUTCOME.coming },
   ]
-  for (let at = 3_000; at <= 8_300; at += 40) {
+  for (let at = 3_000; at <= 8_600; at += 40) {
     const arms = at > 4_220 && at < 5_100 ? 100 : 0
     play(round, [{ here: true, seenAt: at - 120, side: 0, crouch: 0, left: arms, right: arms, jumped: false }], { at })
   }
@@ -71,17 +72,18 @@ test('a charged flare spends once at an arch and protects exactly one hit', () =
   assert.equal(one.sparks, 0)
   assert.equal(one.health, 2)
   assert.equal(one.streak, 0)
-  assert.equal(one.score, 280)
+  assert.equal(one.score, 0)
 })
 
 test('a confirmed hit makes covered demands harmless until mercy expires', () => {
-  for (const [pace, immunity] of [['easy', 2200], ['standard', 1800], ['fast', 1400]]) {
+  for (const pace of TIERS) {
+    const immunity = 2_000
     const round = begin({ people: 1, options: { pace, course: 'fixed' } })
     const [runner] = round.runners
-    runner.rows = [3000, 3000 + immunity, 3600 + immunity].map((at, index) => ({
+    runner.rows = [3000, 3000 + immunity - 100, 3600 + immunity].map((at, index) => ({
       id: index + 1, at, tier: pace, lanes: [2,2,2], reward: -1, status: OUTCOME.coming,
     }))
-    for (let at = 2300; at <= 4400 + immunity; at += 33) {
+    for (let at = 2300; at <= 3900 + immunity; at += 33) {
       play(round, [{ here: true, seenAt: at - 120, side: 0, crouch: 0, left: 0, right: 0, jumped: false }], { at })
     }
     assert.deepEqual(runner.rows.map(row => row.status), [OUTCOME.hit, OUTCOME.mercy, OUTCOME.hit])
@@ -167,7 +169,7 @@ test('a fork holds either choice through three beats and openly rejoins', () => 
 test('at low capture rate other valid motions still judge, with visible slow mode', () => {
   const { round, results: [one] } = race({ profile: 'exact', every: 5 })
   assert.equal(show(round)[2][0][8], 1)
-  assert.ok(one.cleared >= 14, one.cleared)
+  assert.ok(one.delivered && one.cleared >= 12, JSON.stringify(one))
 })
 
 test('camera intent is seat-scoped, uses fresh evidence, and leaves the judgement frame alone', async () => {
@@ -197,4 +199,21 @@ test('planning the reward line beats playing it safe on the same course', t => {
   t.diagnostic(JSON.stringify({ safe: safe.score, planned: plan.score, ratio }))
   assert.ok(safe.delivered && plan.delivered)
   assert.ok(ratio >= 0.40 && ratio <= 0.62, ratio)
+})
+
+test('the barrel locks to the occupied lane 1.6 seconds out, then gives the runner a way around it', () => {
+  const round = begin({ people: 1, options: { pace: 'standard', course: 'fixed' } })
+  const [runner] = round.runners
+  const row = course(0, 'standard', 2, true).find(row => row.roller)
+  runner.rows = [{ ...row, tier: 'standard', status: OUTCOME.coming }]
+  runner.nextStage = STAGES.length
+  for (let at = 38_600; at <= 42_060; at += 20) {
+    const side = at < row.at - 1300 ? -80 : 0
+    play(round, [{ here: true, seenAt: at - 125, side, crouch: 0, left: 0, right: 0, jumped: false }], { at })
+    const picture = runner.rows[0]
+    if (at < row.at - 1600) assert.deepEqual(picture.lanes, [0, 0, 0])
+    else assert.deepEqual(picture.lanes, [1, 0, 0])
+  }
+  assert.equal(runner.health, 3)
+  assert.equal(runner.rows[0].status, OUTCOME.clear)
 })

@@ -6,7 +6,12 @@
     kick: [['sine', 118, 42, 0, 0.19, 0.095]],
     tick: [['triangle', 480, 294, 0, 0.043, 0.025], ['air', 4300, 3100, 0, 0.04, 0.034]],
     wind: [['air', 510, 820, 0, 0.80, 0.044]],
-    stormWind: [['air', 1290, 550, 0, 0.79, 0.074], ['sine', 68, 47, 0.05, 0.61, 0.031]],
+    stormWind: [['air', 350, 160, 0, 1.28, 0.12], ['sine', 68, 47, 0.05, 1.05, 0.042]],
+    bass: [['triangle', 98, 98, 0, 0.30, 0.032], ['sine', 49, 49, 0, 0.34, 0.036]],
+    bassTurn: [['triangle', 110, 110, 0, 0.29, 0.034], ['sine', 55, 55, 0, 0.3, 0.029]],
+    pluck: [['triangle', 523, 523, 0, 0.18, 0.039], ['sine', 784, 784, 0.08, 0.16, 0.018]],
+    pluckHigh: [['triangle', 659, 659, 0, 0.15, 0.034], ['sine', 988, 988, 0.04, 0.14, 0.025]],
+    tom: [['sine', 166, 77, 0, 0.22, 0.086], ['air', 520, 155, 0, 0.18, 0.031]],
     lift: [['triangle', 147, 147, 0, 0.12, 0.044], ['sine', 294, 294, 0.025, 0.22, 0.042]],
     glow: [['sine', 392, 392, 0, 0.20, 0.040], ['triangle', 587, 587, 0.068, 0.26, 0.032]],
     rim: [['triangle', 220, 115, 0, 0.09, 0.051], ['air', 1600, 800, 0, 0.08, 0.049]],
@@ -17,7 +22,7 @@
     warnBlock: [['triangle', 142, 104, 0, 0.071, 0.06], ['air', 700, 410, 0.085, 0.13, 0.065]],
     streak: [['sine', 659, 659, 0.067, 0.10, 0.08], ['triangle', 880, 880, 0.125, 0.18, 0.082]],
     rise: [['triangle', 147, 246, 0, 0.15, 0.075], ['air', 400, 970, 0.035, 0.09, 0.036]],
-    duck: [['air', 1160, 280, 0, 0.17, 0.075]],
+    duck: [['air', 380, 140, 0, 0.18, 0.084], ['air', 1450, 340, 0, 0.12, 0.032]],
     clear: [['sine', 494, 494, 0, 0.11, 0.075], ['triangle', 659, 659, 0.045, 0.14, 0.066]],
     spark: [['triangle', 587, 587, 0, 0.13, 0.091], ['sine', 880, 880, 0.065, 0.24, 0.105]],
     brush: [['air', 2750, 850, 0, 0.20, 0.119], ['sine', 330, 550, 0.065, 0.19, 0.072]],
@@ -46,7 +51,8 @@
     master.connect(compressor)
     compressor.connect(output)
     bed.connect(master)
-    var music = { kick: true, rim: true, tick: true, lift: true, glow: true }
+    var music = { kick: true, rim: true, tick: true, lift: true, glow: true,
+      bass: true, bassTurn: true, pluck: true, pluckHigh: true, tom: true }
     var noise = null
     function air() {
       if (noise) return noise
@@ -59,12 +65,12 @@
       return noise
     }
     function voiceAt(name, start, level) {
-      if (name === 'musicDip') {
+      if (name === 'musicDip' || name === 'flare') {
         bed.gain.cancelScheduledValues(start)
         bed.gain.setValueAtTime(0.045, start)
         bed.gain.setValueAtTime(0.045, start + 0.118)
         bed.gain.linearRampToValueAtTime(1, start + 0.48)
-        return
+        if (name === 'musicDip') return
       }
       var voice = VOICES[name]
       if (!voice) return
@@ -77,7 +83,7 @@
         var channel = music[name] ? bed : master
         if (typeof context.createStereoPanner === 'function') {
           pan = context.createStereoPanner()
-          pan.pan.value = name === 'wave' || name === 'surge' ? (index % 2 ? -0.30 : 0.52) : index % 2 ? 0.18 : -0.14
+          pan.pan.value = name === 'wave' || name === 'surge' || name === 'stormWind' ? (index % 2 ? -0.30 : 0.52) : index % 2 ? 0.18 : -0.14
           gain.connect(pan); pan.connect(channel)
         } else gain.connect(channel)
         if (part[0] === 'air') {
@@ -145,12 +151,19 @@
           if (beat === 4) emit('lift', 0.45)
           return
         }
-        if (beat === 0 || beat === 4) emit('kick')
-        else if ((beat === 2 || beat === 6) && stage > 0) emit('rim')
-        else emit('tick')
-        if (beat === 0 || stage >= 2 && beat === 4) emit(stage >= 2 ? 'stormWind' : 'wind')
-        if (streak >= 3 && (beat === 1 || beat === 5)) emit('lift')
-        if (streak >= 6 && (beat === 3 || beat === 7)) emit('glow')
+        var drive = 0.84 + stage * 0.10
+        if (beat === 0 || beat === 4) emit('kick', drive)
+        else if ((beat === 2 || beat === 6) && stage > 0) emit('rim', drive)
+        else emit('tick', drive)
+        if (beat === 0 || stage >= 2 && beat === 4) {
+          if (ms >= 32000 && ms < 42500) emit('stormWind', 0.38 + Math.min(1, (ms - 32000) / 4300) * 0.62)
+          else if (beat === 0 && stage < 2) emit('wind', 0.65)
+        }
+        if (stage > 0 && (beat === 0 || beat === 4 || stage >= 2 && beat === 6)) emit(beat === 4 ? 'bassTurn' : 'bass', drive)
+        if (streak >= 3 && (beat === 1 || beat === 5)) emit('lift', 0.72)
+        if (stage >= 2 && (beat === 2 || beat === 7)) emit('tom', stage === 2 ? 0.85 : 1.1)
+        if (stage >= 2 && streak >= 3 && (beat === 3 || beat === 5 || beat === 7)) emit(beat === 5 ? 'pluckHigh' : 'pluck')
+        if (streak >= 6 && (beat === 3 || beat === 7)) emit('glow', 0.73)
       }
     }
   }

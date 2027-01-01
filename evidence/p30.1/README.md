@@ -1,39 +1,53 @@
-# Lantern Run · Round 3
+# Lantern Run · Round 4
 
-[Whole run](lantern-run.mp4) · [Hit and recovery](hit.mp4) · [Wave and flare](wave.mp4) · [Fork](fork.mp4) · [Finish](finish.mp4)
+[Whole run](lantern-run.mp4) · [Hit and recovery](hit.mp4) · [Wave and flare](wave.mp4) · [Both forks](fork.mp4) · [Finish](finish.mp4) · [Early and late gestures](duck-jump.mp4)
 
-The whole run is 720p60, fixed Regular, route-planning bot seed 8. The four detail clips are 1080p60. Each has stereo 48 kHz game audio. The 63.2-second full film is 12.48 MB and measures −18.3 LUFS integrated with a −2.3 dBTP true peak. [390 px view](tv-390.png) · [1280 px view](tv-1280.png). Pip finishes with 13,480 points, 18 best streak, five sparks and two pips. The film shows the raised path, the flare repelling the wave, a late wall hit, and the tower delivery.
+The whole run is a 63.2-second fixed Regular course with a route-planning bot, seed 1. The 720p60 file is 12.66 MB. The five details are 1080p60. All six files have stereo 48 kHz game audio rendered offline. The whole run measures −16.5 LUFS integrated and −1.3 dBTP. [390 px frame](tv-390.png) · [1280 px frame](tv-1280.png)
 
-## Film passes
+## Film review
 
-| Pass | What showed up | Change |
-| --- | --- | --- |
-| Baseline | At 1.55 s in the previous hit clip the runner's silhouette and the crate shared space before any impact. At 2.24 s in the previous phrase clip the head was up while the boom crossed it. | Hold the wall in front of the runner until a late verdict, and keep the duck down at the boom. Capture time still decides the result. |
-| 1 | The jump was quick enough to register, and the raised lane read as a separate choice. The wave rose into view and moved after the flare. The stretch before the flare was over three seconds without a beat, and the last few decisions were too forgiving for the ordinary bot. | Put a sideways pickup beat into the wave approach, keep the three actual breathers, and make the last center route a choice with consequences. |
-| 2 | The shade of the advancing wave was clear. The hit paused the road, but the chase camera could still move during the stop. The finish card covered the runner and the lamp. | Hold the camera and pose together at impact, clear the top of the finish arch after delivery, and move the solo result card away from the tower. |
-| 3 | The detail clips show the wall contact and the surf moving back after the flare. At the finish, a spare gate post still crossed the lens shot and the next goal sat outside the card. | Drop the finish posts after delivery and keep the goal on the same panel as the score. |
-| 4 | The clip keeps the tower, Pip and the result in view. | Save this take for the outside judge. |
+| Moment in the full run | What to look for |
+| --- | --- |
+| 0:09.40 and 0:13.30 | Pip is already low as the beam passes. The beam, posts and floor keep moving together. |
+| 0:21.47 | The crate breaks in the frame that shows the hit. The road and runner briefly stop together. The lantern goes out after the camera books the hit. The following rail is lowered. Pip scores on the next crate lane at 0:25.27. |
+| 0:33.47 | A late jump hits as the rail reaches Pip. The camera confirms an in-time jump and the picture settles on a close call with no pip lost. |
+| 0:36.60 | The flare slows the picture briefly, pushes the wave back and leaves the shield ring. The separate wave clip first shows the passage without a flare, with water on the right lane and then the middle. |
+| 0:41.77 | The barrel follows the orange track into Pip's previous lane. The step clears it while it is still visible. |
+| 0:16.37 and 0:48.47 | The approach names the high route's rewards. The fork clip shows both routes on the first fork and the approach to the second. The upper-route take uses a camera step to steer onto the raised boards and collects both sparks. |
+| 1:00.05 | Pip turns toward the camera as the chase view glides forward. The verdict card eases in as the lantern rises to the tower. |
 
-## Pace and challenge
+The gesture montage supplies early and late camera samples through the same rules. The early duck releases before the beam reaches Pip and the avatar stays down through the crossing. The early jump stretches its hang by 250 ms in one arc. Both late motions show contact and then a close call without a lost pip. The repeat ring uses the actual hold duration from the room, so the film of the end card shows an empty ring until a player raises both hands.
 
-There are four phrases. The gaps between them are 3.05 s, 3.0 s and 3.1 s. Each break has a light to pick up by leaning, with no hit to avoid. The first fork trades the high route's duck and jump for sparks. The later fork lets the runner take the upper bypass or follow the lower line for rewards. The barrel crosses visibly before it settles. In the storm, wet boards warn 1.5 s ahead of the wave closing the right lane, then the middle. Raising both arms at the charged arch repels the wave. Without the flare, a wet lane can cost a pip and the dry route gives up the streak.
+## Motion replay
 
-| Pace | Clumsy | Ordinary | Good |
-| --- | --- | --- | --- |
-| Gentle | 25/36 delivered | 36/36 delivered | 36/36 delivered |
-| Regular | 0/36 delivered | 20/36 delivered | 32/36 delivered |
-| Fast | 0/36 delivered | 18/36 delivered | 25/36 delivered |
+The 60 fps regression ran on Round 3 before the fixes. Counts are failing frame observations or events, depending on the row.
 
-All 16 ordinary Regular losses came in the last third, with a median of 54 s. The good Fast bot lost 11 of 36 runs, all in the last third. A good bot planning the routes delivered 34 of 36 Regular runs. In the exact fixed-route comparison, the safe route scored 7,630 and the planned route 13,480. Bots sample at 15 looks per second with delay, missed reads, timing jitter and late fatigue. These runs measure the rules and the choices. The three-to-four-attempt learning target needs household play.
+| Check | Round 3 failures | Round 4 failures |
+| --- | ---: | ---: |
+| Vertical movement faster than the animation allows | 1,829 | 0 |
+| Lateral movement faster than the animation allows | 781 | 0 |
+| Obstacle drifts against the pier | 237,960 | 0 |
+| Solid overlap without an impact within 50 ms | 397 | 0 |
+| Visually late impact | 151 | 0 |
+| Points without an object within 2 m | 1,119 | 0 |
+| Streak reset without a miss | 102 | 0 |
 
-A confirmed hit creates 2.2 s of mercy on Gentle, 1.8 s on Regular and 1.4 s on Fast. Posture targets use the capture clock. The jump begins on the early movement cue with a 35 ms squat. The world frame carries the pose, obstacle locations, camera, wave and events to either painter. Gentle uses seated calibration. Regular and Fast keep standing capture. The renderer's on-screen prompts are remembered by that browser for the evening.
+Round 4 replayed 36 bots at each of three paces. The 108 runs covered 363,710 frames. I inspected seven consecutive 60 fps frames around all 30 authored contacts in the full film. The three booked impact outcomes in the film appeared within 266 ms of contact.
 
-## Checks
+## Course checks
 
-`world.js` is the documented painter interface. The same model is available to the grey painter and the stage painter. The MacBook was used for headless WebGL 2 and browser fixtures. The warmed 1080p WebGL 2 test drew 60 seconds in headless Chrome on the M1 Max. It recorded 3,602 gaps, a 16.8 ms maximum, and no gap over 34 ms. The final focused suite passed 68 tests. The separate seated-calibration check and all-player-count simulation passed too. Household play, the video path and the outside judge remain open.
+| Pace | Clumsy delivered | Ordinary delivered | Good delivered |
+| --- | ---: | ---: | ---: |
+| Gentle | 26/36 | 34/36 | 36/36 |
+| Regular | 0/36 | 20/36 | 35/36 |
+| Fast | 0/36 | 13/36 | 25/36 |
+
+All 16 ordinary Regular losses and all 11 good Fast losses were in the last third. The three scenic breaks last 3.05 s, 3.0 s and 3.1 s. Each offers a light. Elsewhere the authored contacts are at most 2.2 s apart, with an early read for the opening hurdle. The streak timer pauses outside scorable stretches. Obstacles within two seconds of a booked impact open for recovery. The next live obstacle can score again.
+
+## Local checks
+
+The MacBook ran the headless WebGL and signed TV fixtures with Chrome muted. The focused suite passed 167 tests. A separate warmed 1080p WebGL 2 run on the M1 Max measured 3,602 frame gaps, with a 16.8 ms maximum and none over 34 ms. Household play and the stage-to-TV video path still need verification.
 
 ```sh
-LANTERN_RENDER=1 LANTERN_PEOPLE=2 nice -n 5 node --test --test-concurrency=1 games/modules/lantern/{rules,pages,film}.test.mjs games/{went,modules,screen,tv-check}.test.mjs games/camera/intent.test.mjs games/live/world.test.mjs games/body/{body,screen}.test.mjs games/storybook/storybook.test.mjs
-LANTERN_MASTER=1 LANTERN_REALTIME=1 LANTERN_QUALITY=3 nice -n 5 node --test --test-concurrency=1 games/modules/lantern/film.test.mjs
-LANTERN_NATIVE_FILM=1 LANTERN_MASTER=1 LANTERN_QUALITY=3 LANTERN_FILM=/tmp/lantern-round3 LANTERN_STYLE=good LANTERN_STRATEGY=plan LANTERN_SEED=8 nice -n 5 node --test --test-concurrency=1 games/modules/lantern/film.test.mjs
+HAFA_CHROME_MUTE_AUDIO=1 LANTERN_RENDER=1 LANTERN_PEOPLE=2 nice -n 5 node --test --test-concurrency=1 games/modules/lantern/{presentation,rules,pages,film}.test.mjs games/{modules,went,screen,stage}.test.mjs games/body/{body,screen}.test.mjs games/live/world.test.mjs games/camera/intent.test.mjs games/storybook/storybook.test.mjs
 ```

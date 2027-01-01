@@ -804,7 +804,7 @@
     var at = now()
     var fresh = newest || to
     if (game.ownsPlay && game.ownsPlay() && (to[0] === 2 || to[0] === 3)) {
-      if (to[0] === 3) game.drawRest(at)
+      if (to[0] === 3) game.drawRest(at, fresh[0] === 3 ? fresh[1] : to[1])
       else {
         var clock = from[0] === 2 ? mix(from[1][0], to[1][0], mixed) : to[1][0]
         game.draw(g, {
