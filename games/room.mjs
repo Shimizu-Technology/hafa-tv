@@ -342,7 +342,9 @@ function missingFor(game, { packs, players, photos, far, house }) {
     if (missing) return { why: 'photos', ...(missing.short ? { short: missing.short } : {}) }
   }
   if (needs.includes('words') && ![...packs.values()].some(pack => pack.kind === 'words')) return { why: 'words' }
-  return { why: howMany(game, { players, house }, p => p.connected) < min ? 'players' : null }
+  // To begin in front of the camera there has to be one: the house's, or a phone that's here.
+  const here = house ? howMany(game, { players, house }, p => p.connected) : players.filter(p => p.connected).length
+  return { why: here < min ? 'players' : null }
 }
 
 // Every game with whether it can start now, and if not, what is missing. In the order every screen shows them.

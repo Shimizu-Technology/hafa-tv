@@ -21,7 +21,7 @@
       </div>
       <div class="topbar-right">
         <span id="join-line" class="join-line" hidden>Join with these letters <span id="join-letters" class="join-letters"></span></span>
-        <span id="back-hint" class="back-hint" hidden><span class="back-key">Back</span> Photos</span>
+        <span id="back-hint" class="back-hint" hidden><span class="back-key">Back</span><span class="back-text">Games</span></span>
         <span id="round-pill" class="round-pill" hidden></span>
       </div>
     </header>
@@ -36,17 +36,29 @@
     <div id="end-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="end-modal-title" hidden>
       <div class="modal-card">
         <h2 id="end-modal-title" class="modal-title">Stop playing?</h2>
-        <p class="modal-copy">The game stops for everybody.</p>
+        <p class="modal-copy">Nothing stops until you choose.</p>
         <div class="modal-actions">
           <button id="modal-keep-btn" type="button" class="modal-btn modal-btn-primary">Keep playing</button>
-          <button id="modal-another-btn" type="button" class="modal-btn modal-btn-danger">Another game</button>
+          <button id="modal-another-btn" type="button" class="modal-btn modal-btn-quiet">Another game</button>
           <button id="modal-photos-btn" type="button" class="modal-btn modal-btn-danger">Back to photos</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="switch-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="switch-modal-title" hidden>
+      <div class="modal-card">
+        <h2 id="switch-modal-title" class="modal-title"></h2>
+        <p class="modal-copy">Everybody in the room comes along.</p>
+        <div class="modal-actions">
+          <button id="switch-play-btn" type="button" class="modal-btn modal-btn-primary"></button>
+          <button id="switch-keep-btn" type="button" class="modal-btn modal-btn-quiet">Keep playing</button>
         </div>
       </div>
     </div>
 
     <div id="round-bar" class="round-bar" role="dialog" aria-label="During the game" hidden>
       <button id="bar-photos-btn" type="button" class="modal-btn modal-btn-quiet">Back to photos</button>
+      <button id="bar-another-btn" type="button" class="modal-btn modal-btn-quiet">Another game</button>
       <button id="bar-sound-btn" type="button" class="modal-btn modal-btn-quiet">Turn sound off</button>
       <button id="bar-skip-btn" type="button" class="modal-btn modal-btn-quiet">Skip</button>
     </div>

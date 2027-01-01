@@ -388,7 +388,9 @@ export function createLiveClock({
         nextStepAt = time + STEP_MS
       }
       // The game stands still (standstill.mjs), and what's pressed meanwhile counts for nothing after it.
-      if (room.getState().pause) {
+      const { pause } = room.getState()
+      if (pause) {
+        if (pause.why === 'choosing') shown = null // The TV shows the games meanwhile, and needs a scene again.
         slots.read(seatsNow(), livedAt, time)
         nextStepAt = time + STEP_MS
       }
