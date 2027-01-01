@@ -28,17 +28,17 @@ jobs:
         with:
           persist-credentials: false
       # Without these files, node --test finds and runs every other test.
-      - run: rm control/deploy/install-control.test.mjs games/deploy/install-games.test.mjs
-      - name: No test file is left out of both jobs
+      - run: rm control/deploy/install-control.test.mjs games/deploy/install-games.test.mjs games/tv-check.test.mjs
+      - name: No test file is left out of every job
         run: |
           for file in $(git ls-files --deleted); do
-            grep -E "^ +- run: node --test .*install-" .github/workflows/test.yml | grep -qwF "$file" || { echo "No job runs $file."; exit 1; }
+            grep -E "^ +- run: node --test (control|games)/" .github/workflows/test.yml | grep -qwF "$file" || { echo "No job runs $file."; exit 1; }
           done
       - uses: actions/setup-node@v4
         with:
           node-version: 22
       - run: node --test --test-shard=${{ matrix.part }}/${{ strategy.job-total }} --test-skip-pattern="real HTTPS game server"
-  # The long one plays both games in four browser pages and times them, so nothing else runs beside it.
+  # These time what a browser draws (two games in four pages, the TV's picture check), so nothing else runs beside them.
   long:
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -46,6 +46,7 @@ jobs:
       - { uses: actions/checkout@v4, with: { persist-credentials: false } }
       - { uses: actions/setup-node@v4, with: { node-version: 22 } }
       - run: node --test games/fixture-server.test.mjs
+      - run: node --test games/tv-check.test.mjs
   # Merging asks for this one. It's green only when every part is.
   test:
     needs: [part, long]
