@@ -24,6 +24,7 @@ import {
 } from './http.mjs'
 import { readTvAddress } from './mirror-picture.mjs'
 import { PHOTO_ADDRESS } from './photo-names.mjs'
+import { SHOW_TV_FILES } from './show.mjs'
 import { loadStageAssets, STAGE_CSP, STAGE_SIGNAL_BYTES, startTvStage } from './stage.mjs'
 import {
   TV_CHECK_BODY_BYTES, TV_CHECK_CSP, TV_CHECK_MS,
@@ -72,6 +73,7 @@ export function buildScreenSignals(games) {
 const STREAM_PATH_RE = /^\/stream\/([0-9a-f]{32})$/
 const CHECK_PATH_RE = /^\/tv-check\/([0-9a-f]{32})\/(line|ping|bulk|clip)$/
 const STAGE_PATH_RE = /^\/tv-stage\/([0-9a-f]{32})\/(offer|answer|player|leave)$/
+const VIDEO_PATH_RE = /^\/video\/([0-9a-f]{32})\/(offer|answer|said)$/
 const WENT_PATH_RE = /^\/went\/([0-9a-f]{32})$/
 const FINISH_REASONS = new Set(['tv-end-game', 'idle-timeout'])
 const MAX_TIMER_DELAY_MS = 2_147_483_647
@@ -91,7 +93,7 @@ function hasNoBody(req) {
   return !req.headers['transfer-encoding'] && !(len !== undefined && Number(len) > 0)
 }
 
-export function loadTvScreenAssets({ screenDir, art, modules = [] }) {
+export function loadTvScreenAssets({ screenDir, art, modules = [], show = false }) {
   const assets = new Map()
   const files = [
     ['/', 'tv.html', 'text/html; charset=utf-8'],
@@ -110,6 +112,12 @@ export function loadTvScreenAssets({ screenDir, art, modules = [] }) {
     }
   }
   assets.set('/screen/panel-host.js', PANEL_HOST)
+  if (show) {
+    for (const [route, file] of SHOW_TV_FILES) assets.set(route, file)
+    const { type, bytes } = assets.get('/')
+    const scripts = [...SHOW_TV_FILES.keys()].map(route => `  <script src="${route}" defer></script>\n`).join('')
+    assets.set('/', { type, bytes: Buffer.from(bytes.toString('utf8').replace('  <script src="/screen/tv.js"', `${scripts}  <script src="/screen/tv.js"`)) })
+  }
   assets.tvCheck = loadTvCheckAssets()
   const checkHtml = assets.get('/').bytes.toString('utf8')
     .replace('</head>', '  <link rel="stylesheet" href="/screen/check/check.css">\n</head>')
@@ -144,6 +152,7 @@ export function createTvScreenController({
   takeCheck = () => false,
   takeStage = () => false,
   stageOptions,
+  show = null,
   readPhoto = null, // (id, step) -> the JPEG of a family photo, or null
   sendDaemon = () => false,
   now = () => performance.now(),
@@ -395,6 +404,7 @@ export function createTvScreenController({
     const asset = checkAsset || assets.get(path)
     if (asset) {
       if (req.method !== 'GET' || !hasNoBody(req)) return deny(req, res)
+      if (show && path === '/') res.setHeader('Content-Security-Policy', `${GAME_SECURITY_HEADERS['Content-Security-Policy']}; media-src blob:`)
       if (checkAsset && path === '/') res.setHeader('Content-Security-Policy', attempt.stageMode ? STAGE_CSP : TV_CHECK_CSP)
       res.writeHead(200, { 'Content-Type': asset.type })
       res.end(asset.bytes)
@@ -512,6 +522,28 @@ export function createTvScreenController({
       if (!bytes) return deny(req, res)
       res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Content-Length': bytes.length })
       res.end(bytes)
+      return { isStream: false }
+    }
+
+    // The video of a game that this Mac draws, for the page that has the stream: show.mjs.
+    const videoMatch = VIDEO_PATH_RE.exec(path)
+    if (videoMatch) {
+      const mine = attempt, [, key, what] = videoMatch
+      const isOurs = () => attempt === mine && mine.streamKey && mine.matched && !mine.finishing && mine.trial?.live() && keysMatch(key, mine.streamKey)
+      const site = req.headers['sec-fetch-site']
+      if ((site !== undefined && site !== 'same-origin') || !isOurs()) return deny(req, res)
+      let data = {}
+      if (what === 'offer') {
+        if (req.method !== 'GET' || !hasNoBody(req)) return deny(req, res)
+        data = show ? show.offer() : { off: true }
+      } else {
+        if (!show || req.method !== 'POST' || req.headers.origin !== origin.origin) return deny(req, res)
+        if (expect) res.writeContinue?.()
+        const body = await readJsonBody(req, { maxBytes: what === 'said' ? 80 : STAGE_SIGNAL_BYTES, timeoutMs: bodyTimeout }).catch(() => null)
+        if (!isOurs() || !(what === 'said' ? show.said(body) : show.answer(body, mine.tv))) return deny(req, res)
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify(data))
       return { isStream: false }
     }
 

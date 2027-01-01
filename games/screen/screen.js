@@ -869,6 +869,7 @@
     var onScreen = typeof options.onScreen === 'function' ? options.onScreen : null
     var onSwitch = typeof options.onSwitch === 'function' ? options.onSwitch : null
     var onWent = typeof options.onWent === 'function' ? options.onWent : null
+    var onVideo = typeof options.onVideo === 'function' ? options.onVideo : null
     var isTvMode = Boolean(stageEl && stageEl.getAttribute('data-mode') === 'tv')
 
     function playSound(name) {
@@ -1410,7 +1411,7 @@
         },
         update: function (view) {
           if (liveError) throw liveError
-          panel.update(view)
+          live.when(function () { panel.update(view) })
         },
         unmount: function () {
           live.detach()
@@ -1567,6 +1568,10 @@
           canvas: root.HafaLive && root.HafaLive.addCanvas,
           sound: function (name) { if (root.HafaSound) root.HafaSound.play(name) },
           stats: live && live.stats,
+          // The video of a game that the Mac draws, behind everything in `parent`, or null: stage/show-tv.js.
+          video: function (parent, changed) {
+            return onVideo ? onVideo(parent, { changed: changed, delay: function () { return live.stats().behind - root.HafaLive.LEAST_DELAY_MS } }) : null
+          },
           went: function (numbers) { if (onWent) onWent(numbers) }, // How it went on this TV, once, in whole numbers: went.mjs.
           reducedMotion: reducedMotion(),
           // Everyone with their scores along the bottom: a tick for ids in `done`, "+2" for `points`.

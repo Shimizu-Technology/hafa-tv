@@ -1,12 +1,14 @@
 /* Video data messages and the ES5 media-element receiver. */
 (function (root, wire, catchUp) {
   'use strict'
-  var HEADER = 16
+  // id, frame id (4 bytes each), index, count, size of the init part (2), size (4), codec (4), and the moment of the game
+  // in the picture: its round (4) and its step (4, in hundredths). The measuring has none, and sends zeros.
+  var HEADER = 28
   var CHUNK = 12000
   var MAX_PIECE = 256000
   var MAX_PENDING = 16
 
-  function send(channel, id, frameId, media, init, codec) {
+  function send(channel, id, frameId, media, init, codec, moment) {
     var initSize = init ? init.length : 0
     var size = media.length + initSize
     if (size > MAX_PIECE || channel.readyState !== 'open' || channel.bufferedAmount + size > MAX_PIECE) return false
@@ -15,13 +17,17 @@
       var start = i * CHUNK, end = Math.min(size, start + CHUNK)
       var packet = new Uint8Array(HEADER + end - start)
       var head = new DataView(packet.buffer)
-      head.setUint16(0, id)
-      head.setUint8(2, i)
-      head.setUint8(3, count)
-      head.setUint16(4, initSize)
-      head.setUint32(6, size)
-      head.setUint32(10, codec)
-      head.setUint16(14, frameId)
+      head.setUint32(0, id)
+      head.setUint32(4, frameId)
+      head.setUint8(8, i)
+      head.setUint8(9, count)
+      head.setUint16(10, initSize)
+      head.setUint32(12, size)
+      head.setUint32(16, codec)
+      if (moment) {
+        head.setUint32(20, moment[0])
+        head.setUint32(24, Math.round(moment[1] * 100))
+      }
       if (start < initSize) packet.set(init.subarray(start, end), HEADER)
       if (end > initSize) {
         packet.set(media.subarray(Math.max(0, start - initSize), end - initSize), HEADER + Math.max(0, initSize - start))
@@ -34,13 +40,14 @@
   function pieceHeader(packet) {
     if (!(packet instanceof ArrayBuffer) || packet.byteLength <= HEADER || packet.byteLength > HEADER + CHUNK) return null
     var head = new DataView(packet)
-    var id = head.getUint16(0), index = head.getUint8(2), count = head.getUint8(3)
-    var init = head.getUint16(4), total = head.getUint32(6), codec = head.getUint32(10), frameId = head.getUint16(14)
-    if (!id || id > frameId || frameId > 3600 || !total || total > MAX_PIECE || init > 4096 || init >= total ||
+    var id = head.getUint32(0), frameId = head.getUint32(4), index = head.getUint8(8), count = head.getUint8(9)
+    var init = head.getUint16(10), total = head.getUint32(12), codec = head.getUint32(16)
+    if (!id || id > frameId || !total || total > MAX_PIECE || init > 4096 || init >= total ||
         index >= count || count !== Math.ceil(total / CHUNK) ||
         packet.byteLength !== HEADER + Math.min(CHUNK, total - index * CHUNK) ||
         (codec >>> 16) !== 0x42 && (codec >>> 16) !== 0x64) return null
-    return { id: id, frameId: frameId, index: index, count: count, init: init, total: total, codec: codec }
+    return { id: id, frameId: frameId, index: index, count: count, init: init, total: total, codec: codec,
+      moment: [head.getUint32(20), head.getUint32(24) / 100] }
   }
 
   function open(video, control, fail, settings) {
@@ -232,7 +239,7 @@
         if (appendAt === null) appendAt = at
         for (var k = n; k < n + batch.length; k++) {
           var queued = pieces[k]
-          marks[k % 512] = { id: k, frameId: queued.head.frameId, at: at, received: queued.received }
+          marks[k % 512] = { id: k, frameId: queued.head.frameId, at: at, received: queued.received, moment: queued.head.moment }
           if (queued.head.init) {
             keyAt = (k - 1) / fps
             keys.push(keyAt)
@@ -262,6 +269,14 @@
             if (settings.jump === 'on' && head + 0.002 < start) video.currentTime = start
             play = 'pending'
             Promise.resolve(video.play()).then(function () { play = 'accepted' }, function () { play = 'refused' })
+          }
+          // Pieces were lost, and it goes on from a fresh picture after the hole. Nothing plays over a hole by itself.
+          if (presented && method === 'rate' && head + 0.002 < start && !video.seeking && (end - start) * 1000 >= target) {
+            jumps++
+            recoveryTarget = null
+            refilling = false
+            video.currentTime = start
+            Promise.resolve(video.play()).catch(function () { play = 'refused' })
           }
           var tolerance = wire.targetSlop ? wire.targetSlop(target, fps) : 1000 / fps
           if (recoveryTarget !== null && start <= head + 0.002 && behind >= recoveryTarget) {
@@ -340,7 +355,7 @@
         freeze = shown - (previous === null ? seekAt : previous)
         seekAt = null
       }
-      return { id: mark ? mark.frameId : null, appended: mark ? mark.at : null, received: mark ? mark.received : 0,
+      return { id: mark ? mark.frameId : null, moment: mark ? mark.moment : null, appended: mark ? mark.at : null, received: mark ? mark.received : 0,
         head: head, freeze: freeze, step: walkStep, target: target,
         reached: controller ? !!controller.reached() : null }
     }

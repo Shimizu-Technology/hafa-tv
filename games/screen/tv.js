@@ -384,6 +384,27 @@
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(numbers), credentials: 'omit', cache: 'no-store'
       }).catch(function () {})
     },
+    // Only on the page of a server that draws games. Everything goes to the address of this page's own stream.
+    onVideo: function (parent, tools) {
+      if (!root.HafaShowTv || !root.MediaSource || !root.RTCPeerConnection) return null
+      return root.HafaShowTv.open(parent, {
+        changed: tools.changed,
+        delay: tools.delay,
+        ask: function (path, body) {
+          if (ended || closing || !streamKey) return Promise.reject(new Error('no stream'))
+          var request = { credentials: 'omit', cache: 'no-store' }
+          if (body) {
+            request.method = 'POST'
+            request.headers = { 'Content-Type': 'application/json' }
+            request.body = JSON.stringify(body)
+          }
+          return fetch('/video/' + streamKey + '/' + path, request).then(function (reply) {
+            if (!reply.ok) throw new Error('refused')
+            return reply.json()
+          })
+        }
+      })
+    },
     onLiveBehind: handleStreamDrop
   })
 

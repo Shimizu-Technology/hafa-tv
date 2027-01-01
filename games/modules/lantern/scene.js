@@ -44,6 +44,7 @@
     var g = hud.getContext('2d'), mesh = root.HafaLanternMesh.create(canvas, quality)
     var emit = options.sound || root.HafaLanternAudio.player(), pulse = root.HafaLanternAudio.pulse(emit)
     var play = root.HafaLanternWorld.create({ steady: options.steady, sound: emit, beat: pulse.tick, resetBeat: pulse.reset })
+    var isAway = false
     var valid = !!mesh, view = {}, at = 0, clock = 0, stage = 0, metres = 0
     var visualClock = 0, ended = false, endAt = -Infinity, delivered = false, waveWord = false, retryProgress = 0
     hud.width = Math.max(1280, Math.round(quality.height * 16 / 9)); hud.height = Math.max(720, quality.height)
@@ -590,6 +591,7 @@
     function paint(picture) {
       if (!valid || mount.hidden) return
       var frame = play.draw(picture)
+      if (isAway) return
       at = frame.at; clock = frame.clock; metres = frame.metres; stage = frame.place
       ended = frame.ended; endAt = frame.endAt; delivered = frame.delivered; waveWord = frame.waveWord; retryProgress = frame.retryProgress
       var title = frame.title, persons = frame.views.length
@@ -658,6 +660,11 @@
 
     return {
       isReady: function () { return valid },
+      // The video is on the screen. What happens still makes its sounds here, and nothing is painted.
+      away: function (yes) {
+        isAway = yes
+        mount.style.visibility = yes ? 'hidden' : ''
+      },
       view: sceneView,
       intent: play.intent,
       draw: paint,

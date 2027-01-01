@@ -251,7 +251,7 @@ export async function startGames(config, {
     ? (partyAssets ?? checkStartup('missing-party-assets', () => loadPartyAssets({ screenDir, art: content.art, modules })))
     : null
   const resolvedTvAssets = isTv
-    ? (tvAssets ?? checkStartup('missing-tv-assets', () => tvScreenModule.loadTvScreenAssets({ screenDir, art: content.art, modules })))
+    ? (tvAssets ?? checkStartup('missing-tv-assets', () => tvScreenModule.loadTvScreenAssets({ screenDir, art: content.art, modules, show: stageHeight !== null })))
     : null
 
   const guestSockets = new Set()
@@ -306,7 +306,7 @@ export async function startGames(config, {
     return { room, meta }
   }
 
-  const show = isTv && stageHeight !== null ? createShow({ modules, height: stageHeight, report, ...showOptions }) : null
+  const show = isTv && stageHeight !== null ? createShow({ modules, height: stageHeight, local: initial.address, report, ...showOptions }) : null
   const hub = createRoomHub({
     room: null,
     roomMeta: null,
@@ -428,6 +428,7 @@ export async function startGames(config, {
         takeCheck: () => takeTvCheck(config.stateDir),
         takeStage: () => takeStagePlan(config.stateDir, report),
         stageOptions: { ...stageOptions, local: initial.address },
+        ...(show && { show }),
         ...(photoReader ? { readPhoto: photoReader.photo } : {}),
         sendDaemon: (type, attemptId) => tvLink.send(type, attemptId),
         now,

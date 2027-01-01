@@ -114,10 +114,15 @@
     var lastPiece, freshAt, time, movedAt, waitAt, counterAt, total = null, drops = null
     var freezes = 0, worst = 0, worstAt = null, activeGap = false, maxStep = 0, motion = 0
     var timeSteps = [], counterSteps = [], gaps = []
+    // A game goes on for hours. This many is more than any measuring has.
+    function keep(list, value) {
+      list.push(value)
+      if (list.length > 4000) list.shift()
+    }
     function gap(at, duration) {
       if (!activeGap) freezes++
       if (duration > worst) { worst = duration; worstAt = at }
-      if (!activeGap) gaps.push(duration)
+      if (!activeGap) keep(gaps, duration)
       else gaps[gaps.length - 1] = Math.max(duration, gaps[gaps.length - 1])
       activeGap = true
     }
@@ -126,7 +131,7 @@
         if (piece !== lastPiece) { lastPiece = piece; freshAt = at }
         if (quality && typeof quality.totalVideoFrames === 'number') {
           if (total !== null && quality.totalVideoFrames > total) {
-            if (counterAt !== undefined) counterSteps.push(at - counterAt)
+            if (counterAt !== undefined) keep(counterSteps, at - counterAt)
             counterAt = at
           }
           total = quality.totalVideoFrames
@@ -144,7 +149,7 @@
           if (fresh && stalled > FREEZE_LIMIT) gap(movedAt, stalled)
           // Exclude seeks from the media clock's observed step sizes.
           if (step <= elapsed * 2 + FREEZE_LIMIT) {
-            timeSteps.push(step)
+            keep(timeSteps, step)
             maxStep = Math.max(maxStep, expected)
           }
           time = mediaTime

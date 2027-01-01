@@ -148,6 +148,7 @@ export function createRoomHub({
     },
   })
   show?.onWatcher(() => live.newPainter())
+  show?.onTv?.(said => live.video(said))
 
   // The camera's picture for the TV. In a live round its number goes out together with the next frame, so it never
   // holds one up. Without a round it goes by itself, and a TV that's behind hears of a later one.

@@ -2,8 +2,10 @@
  * the TV's page gets: each view of the game, and each scene, frame and cue of the round. The same player as on the TV
  * (games/live/tv.js) puts them in time, and the game's painter draws them. Nothing is decided here.
  *
+ * Each picture goes to the TV as video (show-video.js), with the moment of the game that's in it.
+ *
  *   HafaShow.canvas()    the painter's canvas, once its first picture is there
- *   HafaShow.onPicture   called right after each picture with the canvas and the picture's time. Take it then: once the
+ *   HafaShow.onPicture   for a test: called right after each picture with the canvas and the picture's time. Take it then: once the
  *                        page's turn is over, the browser may clear the canvas
  */
 (function (root) {
@@ -25,6 +27,8 @@
   let pictureAt = null
   let hasDrawn = false
   let isBroken = false
+  let video = null
+  let step = 0 // Of the round, in the picture that's being drawn.
   let run = null // What's counted of the run that's on.
   const sent = new Map() // A frame's numbers -> when they left the server, until they're in a picture.
   let cueSent = null
@@ -59,7 +63,8 @@
   const panel = {
     scene() {},
     intent: (codes, at, ages) => painter.intent(codes, at, ages),
-    draw(from, to, mix, newest) {
+    draw(from, to, mix, newest, moment) {
+      step = moment
       const [kind, head] = to
       if (kind === 2) {
         const clock = from[0] === 2 ? blend(from[1][0], head[0], mix) : head[0]
@@ -83,6 +88,7 @@
     if (isNew) {
       tell()
       sent.clear()
+      step = 0
       if (next.step === 'play') {
         last = null
         run = { first: null, at: null, gaps: [], draws: [], feeds: [], cues: [], behind: 0 }
@@ -111,6 +117,7 @@
         isThere = true
         void say({ ready: Math.round(now()) })
       }
+      video.picture(canvas, at, [view.stageNumber, step])
       if (api.onPicture) api.onPicture(canvas, at)
     } catch (error) { broke(error) }
     pictureAt = null
@@ -154,6 +161,7 @@
     on('view', show)
     on('scene', (data, at) => { sent.set(data.f, at); live.scene(data) })
     on('frame', (data, at) => { sent.set(data.f, at); live.frame(data) })
+    on('answer', ({ n, sdp }) => { if (video) video.answer(n, sdp) })
     on('intent', (data, at) => { if (run) cueSent = at; live.intent(data) })
   }
 
@@ -161,9 +169,15 @@
     connect()
     const { create } = await import(new URL(file, document.baseURI).href)
     const host = document.body.appendChild(document.createElement('div'))
-    painter = create(host, { width: Math.round(height * 16 / 9), height: Number(height) })
+    const width = Math.round(height * 16 / 9)
+    painter = create(host, { width, height: Number(height) })
     if (!painter.isReady()) throw new Error('no WebGL 2')
     canvas = host.querySelector('canvas')
+    // Without the video there's nothing to draw for, so that ends the page too, and the TV has its own canvas.
+    video = root.HafaShowVideo.create({
+      width, height: Number(height), broke: word => broke(new Error(word)),
+      offer: (n, sdp) => { void fetch('offer', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ n, sdp }) }).catch(broke) }
+    })
     if (view) painter.view(view)
     live.attach(panel)
     requestAnimationFrame(tick)

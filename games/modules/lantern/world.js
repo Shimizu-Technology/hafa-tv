@@ -658,6 +658,6 @@
 
   root.HafaLanternWorld = { create: create, roadAt: roadAt, grade: grade, raised: raised, laneOf: laneOf,
     waterEdge: waterEdge,
-    motion: { initial: function () { return IDLE_MOTION.slice() }, at: movement, update: updateMotion,
+    motion: { times: [2, 5, 6, 7, 9], initial: function () { return IDLE_MOTION.slice() }, at: movement, update: updateMotion,
       contactZ: CONTACT_Z, collides: collides, width: collisionWidth } }
 }(typeof window !== 'undefined' ? window : this))

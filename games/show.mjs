@@ -3,6 +3,7 @@
 // draws them with the painter. It decides nothing, and the game never waits for it.
 //
 //   const show = createShow({ modules, height, report })   give it to createRoomHub({ show })
+//   show.offer(), show.answer(body, tv), show.said(body)   the TV's part, which screen.mjs asks for the signed TV alone
 //   await show.close()                                      and nothing of it is left
 //
 // It starts when somebody opens the game, so that the painter is ready long before the run, and ends with the game. Whatever
@@ -13,11 +14,16 @@ import { randomBytes } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { applySecurityHeaders, readJsonBody } from './http.mjs'
+import { STAGE_SIGNAL_BYTES, stageSdp } from './stage.mjs'
 import { launchStageChrome } from './stage-chrome.mjs'
 
 const JS = 'text/javascript; charset=utf-8'
 const own = file => ({ type: JS, bytes: readFileSync(new URL(file, import.meta.url)) })
-const OWN_FILES = [['live.js', own('./live/tv.js')], ['show.js', own('./stage/show.js')]]
+const OWN_FILES = [['live.js', own('./live/tv.js')], ['mp4.js', own('./stage/mp4.js')], ['media.js', own('./stage/media.js')],
+  ['show-video.js', own('./stage/show-video.js')], ['show.js', own('./stage/show.js')]]
+// What the TV's page loads besides, on a server that draws games.
+export const SHOW_TV_FILES = new Map([['wire', 'common'], ['catch-up', 'catch-up'], ['media', 'media'], ['show-tv', 'show-tv']]
+  .map(([name, file]) => [`/screen/stage-${name}.js`, own(`./stage/${file}.js`)]))
 const CSP = "default-src 'none'; script-src 'self'; connect-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'"
 export const SHOW_HEIGHTS = [1080, 720]
 const MOST_WAITING_BYTES = 256 * 1024
@@ -35,11 +41,22 @@ export function showLine(said) {
   return null
 }
 
-function startShow({ game, painter, files, height, report, launch, onWatcher, options }) {
+// What the TV may say: the delay of its video, that it stands still or goes on, or one of these words.
+const WORDS = ['shown', 'none', 'still', 'gone']
+export function tvSaid(said) {
+  const { round, ...one } = said ?? {}
+  const [[key, value] = [], more] = Object.entries(one)
+  if (!Number.isSafeInteger(round) || more) return null
+  const isFine = key === 'delay' ? Number.isInteger(value) && value >= 0 && value <= 400
+    : key === 'still' ? typeof value === 'boolean' : key === 'word' && WORDS.includes(value)
+  return isFine ? { round, [key]: value } : null
+}
+
+function startShow({ game, painter, files, height, local, report, launch, onWatcher, options }) {
   const key = '/' + randomBytes(24).toString('hex') + '/'
   const began = performance.now()
   const assets = new Map([...OWN_FILES, ...[...files].map(([file, asset]) => ['game/' + file, asset])])
-  const scripts = ['live.js', ...[...files.keys()].filter(file => !file.startsWith('look/')).map(file => 'game/' + file), 'show.js']
+  const scripts = ['live.js', 'mp4.js', 'media.js', ...[...files.keys()].filter(file => !file.startsWith('look/')).map(file => 'game/' + file), 'show-video.js', 'show.js']
   const page = '<!doctype html><meta charset="utf-8"><title>Games stage</title>' +
     `<body data-painter="game/${painter}" data-height="${height}">${scripts.map(file => `<script src="${file}" defer></script>`).join('')}`
   const say = line => report(`gamesShow:${game}:${line}`)
@@ -48,6 +65,8 @@ function startShow({ game, painter, files, height, report, launch, onWatcher, op
   let feed = null
   let view = null
   let stopping = null
+  let offer = null // The newest one of the page, until the TV has answered it.
+  let answer = null // Said again to a page whose line was away.
 
   const write = (event, json) => {
     if (!feed) return
@@ -62,25 +81,33 @@ function startShow({ game, painter, files, height, report, launch, onWatcher, op
 
   const server = createServer(async (req, res) => {
     applySecurityHeaders(res)
-    const answer = (status, type = 'text/plain', bytes = '') => res.writeHead(status, { 'Content-Type': type }).end(bytes)
-    if (stopping || !origin || req.headers.host !== origin.host || req.socket.remoteAddress !== '127.0.0.1' || !req.url.startsWith(key)) return answer(404)
+    const reply = (status, type = 'text/plain', bytes = '') => res.writeHead(status, { 'Content-Type': type }).end(bytes)
+    if (stopping || !origin || req.headers.host !== origin.host || req.socket.remoteAddress !== '127.0.0.1' || !req.url.startsWith(key)) return reply(404)
     const route = req.url.slice(key.length)
     if (req.method === 'POST' && route === 'said' && req.headers.origin === origin.origin) {
       const said = await readJsonBody(req, { maxBytes: 400, timeoutMs: 1_500 }).catch(() => null)
-      if (stopping) return answer(404)
+      if (stopping) return reply(404)
       if (said?.broke === true) {
-        answer(204)
+        reply(204)
         say('painter-error')
         return void stop()
       }
       const line = showLine(said)
       if (line) say(isCount(said.ready) ? `${line}:ms=${Math.round(performance.now() - began)}` : line)
-      return answer(line ? 204 : 400)
+      return reply(line ? 204 : 400)
     }
-    if (req.method !== 'GET') return answer(404)
+    if (req.method === 'POST' && route === 'offer' && req.headers.origin === origin.origin) {
+      const body = await readJsonBody(req, { maxBytes: STAGE_SIGNAL_BYTES, timeoutMs: 1_500 }).catch(() => null)
+      const sdp = Number.isSafeInteger(body?.n) ? stageSdp(body, local, 'mse') : null
+      if (stopping || !sdp) return reply(404)
+      offer = { n: body.n, sdp }
+      answer = null
+      return reply(204)
+    }
+    if (req.method !== 'GET') return reply(404)
     if (route === '') {
       res.setHeader('Content-Security-Policy', CSP)
-      return answer(200, 'text/html; charset=utf-8', page)
+      return reply(200, 'text/html; charset=utf-8', page)
     }
     if (route === 'feed') {
       feed?.end()
@@ -90,10 +117,11 @@ function startShow({ game, painter, files, height, report, launch, onWatcher, op
       res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' })
       res.write('retry: 200\n\n')
       if (view) write('view', view)
+      if (answer) write('answer', answer)
       return onWatcher()
     }
     const asset = assets.get(route)
-    return asset ? answer(200, asset.type, asset.bytes) : answer(404)
+    return asset ? reply(200, asset.type, asset.bytes) : reply(404)
   })
 
   async function start() {
@@ -140,6 +168,15 @@ function startShow({ game, painter, files, height, report, launch, onWatcher, op
     stop,
     watching: () => feed !== null,
     picture: write,
+    offer: () => (stopping ? null : offer),
+    answer(body, tv) {
+      const sdp = !stopping && offer && body?.n === offer.n ? stageSdp(body, tv, 'mse') : null
+      if (!sdp) return false
+      answer = JSON.stringify({ n: offer.n, sdp })
+      offer = null
+      write('answer', answer)
+      return true
+    },
     view(next) {
       if (next === view) return
       view = next
@@ -148,12 +185,14 @@ function startShow({ game, painter, files, height, report, launch, onWatcher, op
   }
 }
 
-export function createShow({ modules, height = SHOW_HEIGHTS[0], report = () => {}, launch = launchStageChrome, ...options }) {
+export function createShow({ modules, height = SHOW_HEIGHTS[0], local = '127.0.0.1', report = () => {}, launch = launchStageChrome, ...options }) {
   const painters = new Map(modules.filter(({ files }) => files.stage).map(({ manifest, files }) => [manifest.id, { painter: manifest.stage.painter, files: files.stage }]))
   let on = null // { game, show }: also when its show has failed.
   let last = Promise.resolve() // One at a time: the next one waits until this is over.
   let closed = false
   let onWatcher = () => {}
+  let onTv = () => {}
+  let delays = [] // Since the last word.
 
   function end() {
     const { show } = on
@@ -173,7 +212,7 @@ export function createShow({ modules, height = SHOW_HEIGHTS[0], report = () => {
         const mine = on = { game, view, now: null, show: null }
         mine.show = last.then(() => {
           if (on !== mine) return null // Closed again before it could begin.
-          mine.now = startShow({ game, ...painters.get(game), height, report, launch, onWatcher: () => onWatcher(), options })
+          mine.now = startShow({ game, ...painters.get(game), height, local, report, launch, onWatcher: () => onWatcher(), options })
           mine.now.view(mine.view)
           return mine.now
         })
@@ -183,6 +222,21 @@ export function createShow({ modules, height = SHOW_HEIGHTS[0], report = () => {
     },
     watching: () => on?.now?.watching() ?? false,
     picture: (event, json) => on?.now?.picture(event, json),
+    // --- The TV's part ---
+    // { n, sdp } of a video that waits for the TV's answer, or {} while there's none.
+    offer: () => on?.now?.offer() ?? {},
+    answer: (body, tv) => on?.now?.answer(body, tv) ?? false,
+    // What the TV says of the video on its screen. The rules of the game hear it too: live/world.mjs.
+    said(body) {
+      const said = on && tvSaid(body)
+      if (!said) return false
+      if (said.word) report(`gamesShow:${on.game}:tv:${said.word}${delays.length ? `:delay=${delays.sort((a, b) => a - b)[delays.length >> 1]}:most=${delays.at(-1)}` : ''}`)
+      if (said.word) delays = []
+      else if (said.delay !== undefined && delays.length < 600) delays.push(said.delay)
+      onTv(said)
+      return true
+    },
+    onTv(run) { onTv = run },
     onWatcher(run) { onWatcher = run },
     close() {
       closed = true

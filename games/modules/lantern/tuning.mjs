@@ -5,6 +5,7 @@ export const SWIPE_DISTANCE = 24
 export const THUMB_DUCK_MS = 425
 export const THUMB_FLARE_MS = 510
 export const INTENT_REPEAT_MS = 120
+export const LATE_STEP_MS = 4 // How much the delay of the TV's video may change in a step of 33 ms.
 export const THUMB_THRESHOLD = 42
 export const STAGES = [0, 16_000, 34_000, 52_000]
 export const SPEED = {

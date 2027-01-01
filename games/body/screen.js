@@ -27,6 +27,7 @@
   var people // What a game gets for each place, painted a little smoother than the numbers are.
   var glass // The mirror: how wide the picture is, and when its last joints came.
   var film // The picture in it, when the phone sends one.
+  var video // The same game as the Mac draws it, or null: stage/show-tv.js.
   var told // What has been said already, so a scene never says it twice.
   var drew = null // The last frame on the stage, to paint it once more.
   var look = null // What a game with a look of its own paints in place of this file: games/storybook/stage.js.
@@ -1086,24 +1087,40 @@
     painted = null
     turnedAt = -Infinity
     nobodySince = null
+    // A game that the Mac can draw says how its own canvas goes away: away(yes).
+    video = game.away && ctx.video ? ctx.video(stage, onVideo) : null
     kit = { art: art, still: still, sound: sound, name: ctx.name, write: write, fit: fit, drawn: drawn, stage: stage, went: ctx.went }
     if (game.mount) game.mount(kit)
     scene()
     game.back(g, 0)
   }
 
+  // The video is on the screen, or the canvas is back.
+  function onVideo(isShown) {
+    game.away(isShown)
+    showCanvas()
+  }
+
+  function showCanvas() {
+    var isBehind = !cover.hidden && Boolean(look) && game.isWhole(view)
+    g.canvas.style.visibility = (cover.hidden || isBehind) && !(video && video.isShown()) ? '' : 'hidden'
+    return isBehind
+  }
+
   function update(next) {
     if (next.turning && !(view && view.turning)) turnedFrom = now()
     if (next.turning || (view && view.turning)) turnedAt = now()
     var was = view && view.step
+    var isNew = !view || view.stageNumber !== next.stageNumber
     view = next
     art.warm(view.slots[0])
     if (view.people > 1) requestAnimationFrame(warmSecond) // In a picture of its own, or this one would take too long.
     if (game.view && game.view(view)) forgetAll()
     cover.hidden = view.step !== 'camera'
-    var isBehind = !cover.hidden && Boolean(look) && game.isWhole(view)
-    g.canvas.style.visibility = cover.hidden || isBehind ? '' : 'hidden'
-    if (!isBehind) stopWaiting()
+    // Only a count-in takes the video, and it stays until something else than a run comes.
+    if (video && view.step === 'play' && isNew) video.take(view.stageNumber)
+    else if (video && view.step !== 'play' && view.step !== 'rest') video.leave()
+    if (!showCanvas()) stopWaiting()
     else if (waiting === null) runWaiting()
     if (view.step === 'camera') showSetUp()
     else {
@@ -1122,10 +1139,11 @@
   function unmount() {
     stopDemo()
     stopWaiting()
+    if (video) video.close()
     dropFilm() // Nothing of the family's picture stays behind.
     if (game.unmount) game.unmount()
     art.forget()
-    view = g = reel = cover = stage = ctx = glass = people = kit = drew = null
+    view = g = reel = cover = stage = ctx = video = glass = people = kit = drew = null
     pictures = wordCache = null
   }
 
@@ -1135,7 +1153,8 @@
       root.HafaGames.add(id, {
         mount: mount, update: update, scene: scene, frame: frame, draw: draw, mirror: mirror, unmount: unmount,
         // The page gives a game with a look of its own the whole screen, but not while a camera is being chosen.
-        isWhole: theirs.isWhole, results: theirs.results, intent: theirs.intent
+        isWhole: theirs.isWhole, results: theirs.results, intent: theirs.intent,
+        glass: function () { return video ? video.glass() : null }
       })
     }
   }

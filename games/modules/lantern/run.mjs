@@ -209,7 +209,7 @@ function madeTheMove(runner, row, contact, lane, move) {
   })
 }
 
-function judge(runner, row, at, distance, pose) {
+function judge(runner, row, at, distance, pose, isBlind) {
   if (row.archAt && !row.usedFlare && !runner.armed && runner.sparks >= SPARKS_PER_FLARE &&
       runner.here && !runner.armsUsed && runner.seenAt >= row.archAt - ARCH_EARLY_MS && runner.seenAt <= row.archAt + ARCH_LATE_MS &&
       runner.seenAt - runner.armsAt >= ARMS_HOLD_MS) {
@@ -218,6 +218,7 @@ function judge(runner, row, at, distance, pose) {
     runner.surge = 1; runner.surgeAt = Math.round(at)
   }
   if (row.status !== coming) return
+  if (row.contact && isBlind) { row.status = mercy; return }
   if (!row.contact) {
     const ahead = (row.cm === undefined ? distanceAt(row.at, runner.tier) : row.cm / 100) - distance
     if (!row.wave && ahead > motion.contactZ) return
@@ -229,7 +230,7 @@ function judge(runner, row, at, distance, pose) {
       runner.routeAt = at
       runner.joinAt = row.joinAt
     }
-    const immune = at - runner.lastHit <= MERCY_MS
+    const immune = isBlind || at - runner.lastHit <= MERCY_MS
     const reward = recent && row.reward === lane && Math.abs(pose.x - laneOf(lane)) < 0.6
     if (row.wave) {
       const starts = row.wave === 1 ? 36500 : 39000
@@ -279,7 +280,9 @@ function judge(runner, row, at, distance, pose) {
   }
 }
 
+// `round.late` is how much later than usual people see the run. What's still ahead of them comes that much earlier.
 export function play(round, places, { at, wallAt = at }) {
+  const late = round.late ?? 0
   const elapsed = at - round.at
   const distance = distanceAt(at, round.pace)
   const travelled = distance - distanceAt(round.at, round.pace)
@@ -311,7 +314,7 @@ export function play(round, places, { at, wallAt = at }) {
     const jumped = cue === INTENT.jump || runner.jumpCount !== jumps && at - runner.previewJumpAt >= 300
     if (cue === INTENT.jump && !motion.at(runner.motion, at).airborne) runner.previewJumpAt = at
     const ducked = runner.here && (runner.tucked || cue === INTENT.duck)
-    if (runner.nextStage < STAGES.length && at >= STAGES[runner.nextStage] - SWITCH_AHEAD_MS) appendStage(round, runner)
+    if (runner.nextStage < STAGES.length && at >= STAGES[runner.nextStage] - SWITCH_AHEAD_MS - late) appendStage(round, runner)
     const beam = runner.rows.find(row => row.at >= at && row.at <= at + 1400 &&
       row.lanes[runner.lane] === duck)
     const rail = runner.rows.find(row => row.at >= at && row.at <= at + 760 && row.lanes[runner.lane] === jump)
@@ -321,7 +324,7 @@ export function play(round, places, { at, wallAt = at }) {
     const boost = onRamp ? 1.35 * Math.sin(Math.PI * (at - runner.routeAt) / 1350) ** 2 : 0
     runner.viewDistance = distance + boost
     for (const row of runner.rows) {
-      if (row.roller && !row.rollLocked && row.at - at <= 1600) {
+      if (row.roller && !row.rollLocked && row.at - at <= 1600 + late) {
         const occupied = Math.max(left, Math.min(right, middle + Math.round(pose.x / laneOf(right))))
         const target = row.tier === 'easy' ? occupied === right ? left : right : occupied
         row.roller = target === left ? right + 1 : left + 1
@@ -329,7 +332,7 @@ export function play(round, places, { at, wallAt = at }) {
         row.rollLocked = true
       }
       if (row.wave ? at < 36500 || at > 41700 : row.at > at + ARMS_HOLD_MS || row.at < at - JUDGE_TAIL_MS) continue
-      if (runner.here) judge(runner, row, at, runner.viewDistance, pose)
+      if (runner.here) judge(runner, row, at, runner.viewDistance, pose, round.isBlind)
       else if (row.status === coming && !row.wave && (row.contact || row.cm / 100 - runner.viewDistance <= motion.contactZ)) {
         row.status = unsure
         runner.uncertain++
@@ -379,19 +382,21 @@ export function isDone(round) {
 // Fields 20 and 21 identify the camera seat and whether it is briefly out of view.
 // A row has [id, impact ms, left/middle/right requirements, reward lane, spark, flare arch ms, outcome, payoff, cm, phrase, high lane, barrel start lane].
 export function show(round) {
-  return [stageOf(round.at), Math.round(distanceAt(round.at, round.pace) * 100), round.runners.filter(runner => !round.started || runner.active).map(runner => [
+  const late = round.late ?? 0, now = round.at + late, metres = distanceAt(now, round.pace)
+  const ahead = metres - distanceAt(round.at, round.pace)
+  return [stageOf(now), Math.round(metres * 100), round.runners.filter(runner => !round.started || runner.active).map(runner => [
     runner.health, runner.score, runner.streak, runner.lane, Number(runner.tucked), runner.sparks, Number(runner.armed),
     Number(runner.endedAt !== null), Number(runner.slow),
     runner.rows.filter(row => (row.wave && (row.status === coming && round.at <= 41400 || row.contact && round.at - row.contact[0] <= FRAME_TAIL_MS) ||
-        row.at >= round.at - FRAME_TAIL_MS) && row.at <= round.at + SHOW_AHEAD_MS).slice(0, 5)
+        row.at >= round.at - FRAME_TAIL_MS) && row.at <= now + SHOW_AHEAD_MS).slice(0, 5)
       .map(row => {
         const fields = [row.id, row.at, ...row.lanes, row.reward, Number(row.spark), row.archAt, row.status,
           row.effect ?? 0, row.cm, row.phrase || 0, row.high || 0, row.roller || 0, row.wave || 0]
         if (row.contact) fields.push(row.contact)
         return fields
       }),
-    runner.jumpCount, runner.route, runner.boardwalk, [runner.surge, runner.surgeAt], Math.round(runner.lastClear || 0), runner.breathMask, runner.motion.map(n => Math.round(n * 1000) / 1000), Math.round(runner.streakLeft),
-    BREATHS.map(([from, to]) => Math.round(distanceAt((from + to) / 2, round.pace) * 100)), Math.round((runner.viewDistance ?? distanceAt(round.at, round.pace)) * 100),
+    runner.jumpCount, runner.route, runner.boardwalk, [runner.surge, runner.surge ? Math.round(runner.surgeAt + late) : runner.surgeAt], Math.round(runner.lastClear || 0), runner.breathMask, runner.motion.map((n, i) => Math.round((motion.times.includes(i) && Math.abs(n) < 1e5 ? n + late : n) * 1000) / 1000), Math.round(runner.streakLeft),
+    BREATHS.map(([from, to]) => Math.round(distanceAt((from + to) / 2, round.pace) * 100)), Math.round((runner.viewDistance === undefined ? metres : runner.viewDistance + ahead) * 100),
     runner.seat, Number(runner.missingAt !== null),
   ])]
 }
