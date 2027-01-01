@@ -135,6 +135,29 @@ window.flow = (from, to) => {
   showed = to
   return +((performance.now() - began) / n).toFixed(2)
 }
+// The run at real speed on the page's own clock: how evenly the pictures come.
+window.live = seconds => new Promise(resolve => {
+  const gaps = []
+  let began = null, last = 0
+  const next = now => {
+    began ??= now
+    const ms = now - began, codes = intentsBetween(last, ms)
+    if (codes.length) show.intent(codes, ms, [0])
+    show.draw(pictureAt(ms, ms))
+    if (last) gaps.push(ms - last)
+    last = ms
+    if (ms < seconds * 1000) return requestAnimationFrame(next)
+    const sorted = gaps.slice(30).sort((a, b) => a - b)
+    resolve({ pictures: gaps.length, perSecond: +(1000 * gaps.length / ms).toFixed(1), medianGap: +sorted[sorted.length >> 1].toFixed(2), worstGap: +sorted[sorted.length - 1].toFixed(1), late: sorted.filter(one => one > 25).length })
+  }
+  requestAnimationFrame(next)
+})
+// The heaviest picture of the run, in draw calls and triangles over all passes.
+window.most = () => {
+  let calls = 0, triangles = 0
+  for (let ms = 0; ms < 15000; ms += 250) { show.draw(pictureAt(ms, ms)); const [a, b] = show.metrics().batch; calls = Math.max(calls, a); triangles = Math.max(triangles, b) }
+  return { mostCalls: calls, mostTriangles: triangles, scriptMemoryMB: Math.round(performance.memory.usedJSHeapSize / 1e6) }
+}
 window.show2 = () => show
 window.stats = () => show.metrics()
 window.ready = true

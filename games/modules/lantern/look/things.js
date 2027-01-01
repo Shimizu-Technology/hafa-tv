@@ -72,9 +72,8 @@ function pile(seed) {
     for (const y of [0.10, 0.37]) m.add(turned([[0.235, y - 0.03], [0.258, y - 0.02], [0.262, y + 0.02], [0.24, y + 0.03]], 14), DARK.map(one => one * 1.3))
     m.pop()
   }
-  // A round float leaning on the shoulder of the pile, and a rope that holds everything.
+  // A round float leaning on the shoulder of the pile, and a coil of rope at its foot.
   m.add(lump(0.20, 0.20, 0.20, { round: 14, tall: 10 }), p => Math.abs(p[1]) < 0.055 ? PALE : C.gold, { at: [0.42 * flip, 1.14, 0.05], turn: [0.5, 0, 0.6] })
-  m.add(rod([[0.70 * flip, 0.90, 0.47], [0.30 * flip, 1.02, 0.50], [-0.10 * flip, 1.66, 0.42], [-0.45 * flip, 1.63, 0.40], [-0.64 * flip, 0.96, 0.47], [-0.72 * flip, 0.30, 0.50]], 0.026, 6, 24), C.rope)
   m.add(rod(Array.from({ length: 25 }, (_, i) => { const a = i / 24 * TAU * 2.6, r = 0.22 - i * 0.003; return [0.62 * flip + Math.cos(a) * r, 0.03 + i * 0.0045, 0.62 + Math.sin(a) * r * 0.8] }), 0.030, 6, 60), C.rope)
   return m.pour()
 }

@@ -104,5 +104,6 @@ export class Picture {
     for (const one of [this.downs, this.ups, this.shafts, this.last]) one.dispose()
     this.quad.geometry.dispose()
     this.renderer.dispose()
+    this.renderer.forceContextLoss() // The memory of the graphics chip goes back now, not whenever the page is tidied up.
   }
 }

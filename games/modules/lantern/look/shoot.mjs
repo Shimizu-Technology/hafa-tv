@@ -23,7 +23,7 @@ async function run({ page }, [job, ...rest]) {
   if (job === 'film') { // from, to, out.mp4, options: every picture of a stretch, sixty a second, straight into ffmpeg.
     const [from, to, out] = rest, options = { ...JSON.parse(rest[3] ?? '{}'), type: 'image/jpeg' }
     await page.run(`open2(${JSON.stringify(options)})`)
-    const film = spawn('ffmpeg', ['-v', 'error', '-y', '-f', 'image2pipe', '-framerate', '60', '-c:v', 'mjpeg', '-i', '-', '-c:v', 'libx264', '-crf', options.crf ?? '18', '-preset', 'medium', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', out], { stdio: ['pipe', 'inherit', 'inherit'] })
+    const film = spawn('ffmpeg', ['-v', 'error', '-y', '-f', 'image2pipe', '-framerate', '60', '-c:v', 'mjpeg', '-i', '-', '-c:v', 'libx264', '-crf', options.crf ?? '18', '-preset', 'veryfast', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', out], { stdio: ['pipe', 'inherit', 'inherit'] })
     for (let i = 1; i <= Math.round((to - from) * 0.06); i++) {
       const data = Buffer.from(await page.run(`until(${+from + i * 1000 / 60}, ${JSON.stringify(options)})`), 'base64')
       if (!film.stdin.write(data)) await new Promise(resolve => film.stdin.once('drain', resolve))
@@ -54,7 +54,14 @@ async function run({ page }, [job, ...rest]) {
   }
   if (job === 'time') {
     await page.run(`open2(${rest[0] ?? '{}'})`)
-    console.log(JSON.stringify(await page.run('time(0, 15000)')), JSON.stringify((await page.run('stats()')).look))
+    await page.run('flow(0, 500)')
+    console.log('each picture waited for  ', JSON.stringify(await page.run('time(500, 15000)')))
+    const parts = []
+    for (let from = 0; from < 15000; from += 1500) parts.push(await page.run(`flow(${from}, ${from + 1500})`))
+    console.log('chip kept busy, per 1.5 s', JSON.stringify(parts))
+    await page.run(`open2(${rest[0] ?? '{}'})`)
+    console.log('at real speed            ', JSON.stringify(await page.run('live(15)')))
+    console.log(JSON.stringify((await page.run('stats()')).look), JSON.stringify(await page.run('most()')))
   }
 }
 
