@@ -246,24 +246,27 @@
 
     function sceneView(next) {
       if (next.step === 'play' && (view.step !== 'play' || next.stageNumber !== view.stageNumber)) reset()
-      if (view.step === 'play' && next.step === 'rest') {
+      var fromPlay = view.step === 'play'
+      if (next.step === 'rest' && (fromPlay || !ended && next.result)) {
         ended = true
-        endAt = at
+        endAt = fromPlay ? at : -Infinity
         var result = next.result && next.result.runners || []
         for (var i = 0; i < result.length; i++) {
           var one = result[i], actor = actors[one.seat === undefined ? i : one.seat]
-          if (!one.delivered && one.health < actor.pips) {
+          if (fromPlay && !one.delivered && one.health < actor.pips) {
             lastHit(actor)
             if (one.health === 0) { emit('musicDip'); emit('out') }
           }
           actor.pips = one.health
           actor.score = one.score
           actor.ended = !one.delivered
-          actor.stopAt = actor.visualDistance
+          actor.stopAt = fromPlay ? actor.visualDistance : one.distance
           metres = Math.max(metres, one.distance)
+          if (!fromPlay) clock = Math.max(clock, one.endedAt)
         }
         delivered = result.some(function (runner) { return runner.delivered })
-        if (delivered) { event('delivered'); emit('finish') }
+        if (!fromPlay) stage = clock >= 52000 ? 3 : clock >= 34000 ? 2 : clock >= 16000 ? 1 : 0
+        if (fromPlay && delivered) { event('delivered'); emit('finish') }
       }
       view = next
       grade = courseOf(next.pace).grade

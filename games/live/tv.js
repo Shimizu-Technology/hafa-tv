@@ -192,7 +192,12 @@
       },
       intent: function (data) {
         if (!data || data.r !== stage || !panel || !panel.intent) return
-        panel.intent(data.i, now(), [data.a || 0, data.a || 0])
+        try {
+          panel.intent(data.i, now(), [data.a || 0, data.a || 0])
+        } catch (error) {
+          reset()
+          options.broke(error)
+        }
       },
       mirror: function (said) {
         mirror = said && said.src ? said : null

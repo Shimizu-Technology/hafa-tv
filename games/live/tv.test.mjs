@@ -52,6 +52,17 @@ function screen({ panel: more } = {}) {
 const at = (r, t) => ({ r, t, f: { x: t } })
 const scene = (r, t) => ({ ...at(r, t), s: { floor: t } })
 
+test('a throwing intent resets the player and reports the panel failure', () => {
+  const s = screen({ panel: { intent() { throw new Error('bad cue') } } })
+  s.player.round(3)
+  s.player.scene(scene(3, 0))
+  s.player.intent({ r: 3, i: [3, 0] })
+  assert.deepEqual(s.broke, ['bad cue'])
+  assert.ok(s.asleep())
+  s.player.frame(at(3, 1))
+  assert.ok(s.asleep(), 'waits for a new scene')
+})
+
 test('the picture glides between frames, every frame counts once in order, and it stays close behind', () => {
   const s = screen()
   s.player.round(3)

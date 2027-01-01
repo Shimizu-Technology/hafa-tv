@@ -5,7 +5,9 @@
 
 export const WENT_MAX_BYTES = 160
 const MOST = [10_000_000, 250, 250, 4]
-const LANTERN_MOST = [10000, 5000, 5000, 3, 5000, 10000, 5000, 5000, 200, 5000, 5000]
+// Frame and input timings use wall time, including pauses while the display is suspended.
+const GAP_MAX = Number.MAX_SAFE_INTEGER
+const LANTERN_MOST = [10000, GAP_MAX, GAP_MAX, 3, GAP_MAX, 10000, GAP_MAX, GAP_MAX, 200, 5000, 5000]
 const AGAIN_MS = 3_000 // A page says it once a game. Anything quicker isn't one.
 
 export function createWent({ report, now = () => performance.now() }) {

@@ -101,7 +101,7 @@ for (const people of [1, 2]) {
       for (const one of run.outcomes) {
         const seat = run.round.runners[one.seat]
         const goneAtFinish = seat.missingAt !== null && run.round.presenceAt - seat.missingAt > CAMERA_BLINK_MS
-        if (!one.left && !goneAtFinish) assert.ok(one.delivered, `${label} seat ${one.seat} hp ${one.health}`)
+        if (!one.left) assert.equal(one.delivered, !goneAtFinish, `${label} seat ${one.seat} hp ${one.health}`)
       }
       assert.ok(run.outcomes.length, label)
     }

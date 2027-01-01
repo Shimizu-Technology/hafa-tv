@@ -52,6 +52,7 @@
     function lost(event) {
       event.preventDefault()
       valid = false
+      mount.hidden = true
     }
     function restored() {
       mesh = root.HafaLanternMesh.create(canvas, quality)

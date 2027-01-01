@@ -81,7 +81,7 @@ export function create(host, options = {}) {
   const pipLamp = light.uLamps.value
   const there = [false, false] // Who stood in their ring at the last view().
   const stats = { loadMs: 0, frames: 0, calls: 0, triangles: 0 }
-  let clock = 0, lastAt = null, first = true, finding = false, flag = null
+  let clock = 0, lastAt = null, first = true, opened = null, finding = false, flag = null
 
   const seatOf = (view, index) => view?.seat ?? index // Who it is goes by the seat, where it's drawn by the order: the second runner stays the second when the first one leaves.
   function happened(events, frame) {
@@ -108,6 +108,7 @@ export function create(host, options = {}) {
     const started = performance.now(), frame = play.draw(picture2)
     const dt = lastAt === null ? 1 / 60 : clamp((frame.at - lastAt) / 1000, 0, 0.05)
     lastAt = frame.at; clock += dt
+    if (!frame.ended) opened = null; else if (frame.endAt === -Infinity) frame.endAt = (opened ??= frame.at) - 8000 // Opened on a finished run: the feast is on already, and it goes on.
     light.uTime.value = clock
     if (!road) lay()
     if (first) things.all()

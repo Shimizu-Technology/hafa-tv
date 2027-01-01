@@ -13,7 +13,7 @@
 // `meet`, `play` and `rest` are live rounds, so the outline always moves with whoever stands there. None may last over
 // 150 s, so each of them ends itself. A camera that goes away never ends one through `seat`: the world sees it.
 
-import { BACK_AGAIN, FAR, FEET, HEAD, MIDDLE, OUT_MS, SLOW, STOPS, canPlay, follow, newCrowd, placeOf, steps, takeMiddles } from './people.mjs'
+import { BACK_AGAIN, FAR, FEET, HEAD, LEFT_HAND, MIDDLE, OUT_MS, RIGHT_HAND, SLOW, STOPS, canPlay, follow, newCrowd, placeOf, steps, takeMiddles } from './people.mjs'
 import { HOUSE } from '../house-camera.mjs'
 import { STEP_MS } from '../live/world.mjs'
 import { isLastOf, isNobodys, lateTurns, newTurns, nextAfter, placesOf, roundsFor, tookTurn, upNow, whose, withOne, withThumb, without } from '../turns.mjs'
@@ -487,7 +487,8 @@ export function bodyGame({ sit, seated = () => true, seconds, unit, thumb = fals
     if (crowd.by === 'camera' && crowd.quietMs >= (world.last ? SILENT_MS : GONE_MS)) { world.end = 'gone'; return }
     const up = crowd.people.some((person, i) => {
       if (!(retry ? canPlay(person) : person.here)) return false
-      const { left, right } = person
+      const { joints, left, right } = person
+      if (retry?.neutral && !(joints?.[LEFT_HAND] && joints?.[RIGHT_HAND])) return false
       if (left < 60 && right < 60) world.neutral[i] = true
       return world.neutral[i] && left >= ARMS_UP && right >= ARMS_UP
     })
