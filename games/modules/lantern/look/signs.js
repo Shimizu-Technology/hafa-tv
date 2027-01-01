@@ -196,6 +196,7 @@ export class Signs {
     if (index === 0) { one.again.paint(`again${people}`, (g, w) => { plate(g, 8, 10, w - 16, 110, 55, people > 1 ? '#25163a' : PLATE); letters(g, 'Both hands up to run again', 138, 84, 54, { edge: 0.06, low: '#fff3d2', most: w - 180 }) }); const a = smooth(1.6, 1.9, t), ax = people > 1 ? 960 : x, size = people > 1 ? 1 : 0.9; one.again.put(ax, 980, { size, alpha: a }); one.turn.put(ax - 378 * size, 980, 84 * size, 84 * size, a, clamp(frame.retryProgress || 0)) }
   }
 
+  warm(gl) { const all = this.scene.children, was = all.map(one => one.visible); for (const one of all) one.visible = true; this.draw(gl); all.forEach((one, i) => { one.visible = was[i] }) } // Every kind of sign once, before the run.
   draw(gl) { gl.setRenderTarget(null); gl.render(this.scene, this.camera) }
   close() { for (const one of this.panels) for (const sign of one.all) sign.close(); this.logo.close(); this.spot.close(); for (const one of this.extra) one.close(); this.plane.dispose() }
 }

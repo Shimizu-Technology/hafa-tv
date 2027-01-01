@@ -63,6 +63,12 @@ async function run({ page }, [job, ...rest]) {
       console.log(name.padEnd(15), 'busy', list.join(' '), ' waited for: median', each.median, '95 %', each.p95, 'worst', each.worst, ` (${each.slow})`, ' calls', stats.batch[0], 'triangles', (stats.batch[1] / 1e6).toFixed(2) + 'M', 'load', stats.look.loadMs)
     }
   }
+  if (job === 'passages') { // From one place into the next, each on a fresh page and seen for the first time: whatever is loaded or built late stands out.
+    for (const [name, from, to] of [['start', 0, 2000], ['pier to grove', 14500, 18500], ['grove to storm', 32000, 36000], ['storm to tower', 50000, 54000], ['into the plaza', 58500, 63000]]) {
+      await page.run(`open2(${JSON.stringify({ ...JSON.parse(rest[0] ?? '{}'), from })})`); const one = await page.run(`time(${from}, ${to})`), look = (await page.run('stats()')).look
+      console.log(name.padEnd(15), 'median', one.median, '95 %', one.p95, 'worst', one.worst, `(${one.slow})`, 'shaders', look.programs, 'load', look.loadMs)
+    }
+  }
   if (job === 'time') {
     await page.run(`open2(${rest[0] ?? '{}'})`)
     await page.run('flow(0, 500)')

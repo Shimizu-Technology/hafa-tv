@@ -218,7 +218,8 @@ export function create(host, options = {}) {
     scene.traverse(one => { if (!one.visible) { hide.push(one); one.visible = true } if (one.isMesh && one.frustumCulled) { all.push(one); one.frustumCulled = false } })
     setMood(500); camera.position.set(0, 2, 0); camera.updateMatrixWorld(); camera.layers.set(0)
     picture.main.viewport.set(0, 0, 64, 36); gl.setRenderTarget(picture.main); gl.shadowMap.needsUpdate = true; gl.render(scene, camera); picture.main.viewport.set(0, 0, width, height)
-    const first = chunks.find(one => one.material === wood); first.material = nearWood; gl.shadowMap.needsUpdate = true; gl.render(scene, camera); first.material = wood
+    const woods = chunks.filter(one => one.material === wood); for (const with2 of [nearWood, wood]) { for (const one of woods) one.material = with2; gl.shadowMap.needsUpdate = true; gl.render(scene, camera) } // Twice: three.js makes the shaders of a shadow for the number of lights of the picture before.
+    signs.warm(gl)
     for (const one of all) one.frustumCulled = true
     for (const one of hide) one.visible = false
   }

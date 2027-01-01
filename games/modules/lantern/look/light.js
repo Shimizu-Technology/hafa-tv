@@ -205,7 +205,7 @@ export function paint({ map = null, colors = true, color = '#ffffff', gloss = 0,
         ${lens ? 'float off = clamp( ' + LENS[ lens ] + ', 0.0, 1.0 ); diffuseColor.a = clamp( off * off * ( 3.0 - 2.0 * off ) * 1.25 - 0.25 * fract( 52.9829189 * fract( dot( gl_FragCoord.xy, vec2( 0.06711056, 0.00583715 ) ) ) ), 0.0, 1.0 );' : ''}
         #include <opaque_fragment>`)
   }
-  material.alphaToCoverage = Boolean(lens)
+  material.alphaToCoverage = Boolean(lens) || key === 'pip' // Also gives Pip a shadow material of its own: sharing one with things that have no bones makes three.js build shaders during the run.
   material.customProgramCacheKey = () => [key, fx, feet, air, fill, clear, lens, head.length, body.length, vertexBody.length, Boolean(map)].join()
   return material
 }
