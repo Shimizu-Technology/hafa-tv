@@ -17,25 +17,29 @@ import { rm } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-function findChrome() {
+const MAC_CHROME = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
+
+function findChrome(gpu) {
+  // The installed browser can use Metal in headless mode on macOS.
+  if (gpu && process.platform === 'darwin' && existsSync(MAC_CHROME)) return MAC_CHROME
   const cache = join(homedir(), 'Library/Caches/ms-playwright')
   const shells = existsSync(cache)
     ? readdirSync(cache).filter(name => name.startsWith('chromium_headless_shell-')).sort().reverse()
       .map(name => join(cache, name, 'chrome-headless-shell-mac-arm64/chrome-headless-shell'))
     : []
   return [...shells, '/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser',
-    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'].find(existsSync) ?? null
+    MAC_CHROME].find(existsSync) ?? null
 }
 
 const START_MS = 60_000 // Only against hanging: a busy runner may need more than 15 s.
 const STOPS = ['SIGTERM', 'SIGINT']
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms))
 
-export async function openBrowser(t, { args = [] } = {}) {
-  const chrome = findChrome()
+export async function openBrowser(t, { args = [], gpu = false } = {}) {
+  const chrome = findChrome(gpu)
   if (!chrome) return null
   const profile = mkdtempSync(join(tmpdir(), 'hafa-browser-'))
-  const child = spawn(chrome, ['--headless=new', '--no-sandbox', '--disable-gpu', '--mute-audio', '--no-first-run',
+  const child = spawn(chrome, ['--headless=new', '--no-sandbox', ...(gpu ? [] : ['--disable-gpu']), '--mute-audio', '--no-first-run',
     '--disable-background-networking', '--remote-debugging-port=0', `--user-data-dir=${profile}`, ...args, 'about:blank'],
   { stdio: ['ignore', 'ignore', 'pipe'], detached: true }) // In a process group of its own.
   const gone = new Promise(resolve => child.once('exit', resolve))

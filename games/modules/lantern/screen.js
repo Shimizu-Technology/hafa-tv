@@ -1,28 +1,49 @@
-/* A waiting panel for the rules and input try-out. The course renderer has its own phase. */
+/* The signed TV adapter. The portable scene depends on pictures and cues, not on the room. */
 (function (root) {
   'use strict'
-
-  var kit, cue
-  var words = ['', 'Left', 'Right', 'Jump', 'Duck', 'Arms up']
+  var kit, scene, view, read
+  function report() {
+    if (!view || view.step !== 'play' || !scene || !kit.went) return
+    var one = scene.metrics()
+    if (one.gaps[0] <= 0) return
+    kit.went([one.gaps[0], one.gaps[1], one.gaps[2], one.tier, one.gaps[3],
+      one.cues, one.input[1], one.input[2], one.outcomes, one.decision[1], one.decision[2]])
+  }
   root.HafaBody.add('lantern', {
     title: 'Lantern Run',
-    mount: function (tools) { kit = tools },
+    ownsPlay: function () { return scene && scene.isReady() },
+    mount: function (tools) {
+      kit = tools
+      scene = root.HafaLanternScene.create(tools.stage, { steady: tools.still })
+    },
     back: function (g) {
       g.fillStyle = '#283845'
       g.fillRect(0, 0, 960, 540)
     },
-    demo: function () { kit.write('Carry the lantern', 480, 270, 54) },
-    view: function (view) { if (view.step !== 'play') cue = null },
-    intent: function (codes, at) { cue = { codes: codes, until: at + 220 } },
+    demo: function (g, at) {
+      if (!scene.isReady()) kit.write('Lantern Run needs WebGL', 480, 270, 45)
+      else scene.draw({ at: performance.now(), ms: 0, mix: 0 })
+    },
+    view: function (next) {
+      if (view && view.step === 'play' && next.step !== 'play') report()
+      view = next
+      scene.view(next)
+    },
+    intent: function (codes, at, ages) { scene.intent(codes, at, ages) },
     draw: function (g, picture) {
-      var round = picture.newest
-      if (!round || !round[2]) return
-      round[2].forEach(function (runner, i) {
-        var x = round[2].length === 1 ? 480 : 270 + i * 420
-        kit.write('Lantern ' + runner[0] + ' / 3', x, 92, 38)
-        kit.write(Math.round(round[1] / 100) + ' m', x, 438, 38)
-        if (cue && picture.at <= cue.until && cue.codes[i]) kit.write(words[cue.codes[i]], x, 486, 38)
-      })
+      if (!scene.isReady()) kit.write('Lantern Run needs WebGL', 480, 180, 40)
+      else {
+        read = picture
+        scene.draw(picture)
+      }
+    },
+    drawRest: function (at) {
+      if (scene.isReady()) scene.draw({ at: at, ms: 0, mix: 0, newest: read && read.newest })
+    },
+    unmount: function () {
+      report()
+      if (scene) scene.close()
+      scene = view = read = kit = null
     }
   })
 }(typeof window !== 'undefined' ? window : this))

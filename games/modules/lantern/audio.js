@@ -1,0 +1,112 @@
+/* Lantern Run's original percussion and feedback, using the game's existing Web Audio bus. */
+(function (root) {
+  'use strict'
+  // Shape, start and end Hz, offset and duration seconds, peak.
+  var VOICES = {
+    kick: [['sine', 118, 42, 0, 0.19, 0.095]],
+    tick: [['triangle', 480, 294, 0, 0.043, 0.025], ['air', 4300, 3100, 0, 0.04, 0.034]],
+    rim: [['triangle', 220, 115, 0, 0.09, 0.051], ['air', 1600, 800, 0, 0.08, 0.049]],
+    step: [['air', 440, 190, 0, 0.12, 0.061], ['sine', 103, 63, 0, 0.088, 0.056]],
+    land: [['sine', 148, 57, 0, 0.14, 0.109], ['air', 840, 460, 0.025, 0.12, 0.098]],
+    warnRail: [['air', 1500, 1170, 0, 0.061, 0.06], ['triangle', 176, 136, 0.051, 0.089, 0.042]],
+    warnBoom: [['air', 800, 410, 0, 0.14, 0.078], ['triangle', 127, 92, 0.03, 0.12, 0.041]],
+    warnBlock: [['triangle', 142, 104, 0, 0.071, 0.06], ['air', 700, 410, 0.085, 0.13, 0.065]],
+    streak: [['sine', 659, 659, 0.067, 0.10, 0.08], ['triangle', 880, 880, 0.125, 0.18, 0.082]],
+    rise: [['triangle', 147, 246, 0, 0.15, 0.075], ['air', 400, 970, 0.035, 0.09, 0.036]],
+    duck: [['air', 1160, 280, 0, 0.17, 0.075]],
+    clear: [['sine', 494, 494, 0, 0.11, 0.075], ['triangle', 659, 659, 0.045, 0.14, 0.066]],
+    spark: [['triangle', 587, 587, 0, 0.13, 0.091], ['sine', 880, 880, 0.065, 0.24, 0.105]],
+    brush: [['air', 2750, 850, 0, 0.20, 0.119], ['sine', 330, 550, 0.065, 0.19, 0.072]],
+    hit: [['sine', 122, 47, 0, 0.26, 0.22], ['air', 1880, 420, 0, 0.18, 0.18], ['triangle', 332, 130, 0.05, 0.23, 0.08]],
+    shield: [['sine', 588, 215, 0, 0.27, 0.13], ['air', 1600, 530, 0, 0.21, 0.07]],
+    flare: [['sine', 100, 47, 0, 0.44, 0.19], ['triangle', 292, 450, 0.05, 0.30, 0.12], ['triangle', 587, 784, 0.15, 0.48, 0.084]],
+    wave: [['air', 130, 640, 0, 0.78, 0.15], ['sine', 72, 38, 0.27, 0.58, 0.18], ['air', 960, 220, 0.52, 0.44, 0.10]],
+    ready: [['triangle', 294, 294, 0, 0.09, 0.08]],
+    go: [['triangle', 392, 392, 0, 0.13, 0.12], ['sine', 587, 587, 0.08, 0.24, 0.09]],
+    out: [['triangle', 196, 76, 0, 0.56, 0.12], ['air', 360, 180, 0.03, 0.30, 0.075]],
+    finish: [['triangle', 392, 392, 0, 0.43, 0.088], ['sine', 494, 494, 0.15, 0.47, 0.1], ['triangle', 587, 587, 0.24, 0.58, 0.105]]
+  }
+  var IN_BEATS = [60 / 110, 60 / 122, 60 / 134, 60 / 142]
+
+  function synth(context, output) {
+    var noise = null
+    function air() {
+      if (noise) return noise
+      noise = context.createBuffer(1, context.sampleRate, context.sampleRate)
+      var samples = noise.getChannelData(0), n = 91077
+      for (var i = 0; i < samples.length; i++) {
+        n = (Math.imul(n, 1664525) + 1013904223) >>> 0
+        samples[i] = n / 2147483648 - 1
+      }
+      return noise
+    }
+    return function (name, start) {
+      var voice = VOICES[name]
+      if (!voice) return
+      voice.forEach(function (part) {
+        var at = start + part[3], end = at + part[4]
+        var gain = context.createGain(), source, pitch, filter
+        gain.gain.setValueAtTime(0.0001, at)
+        gain.gain.linearRampToValueAtTime(part[5], at + 0.008)
+        gain.gain.exponentialRampToValueAtTime(0.0001, end)
+        gain.connect(output)
+        if (part[0] === 'air') {
+          source = context.createBufferSource()
+          source.buffer = air()
+          filter = context.createBiquadFilter()
+          filter.type = 'bandpass'
+          pitch = filter.frequency
+          source.connect(filter)
+          filter.connect(gain)
+        } else {
+          source = context.createOscillator()
+          source.type = part[0]
+          pitch = source.frequency
+          source.connect(gain)
+        }
+        pitch.setValueAtTime(part[1], at)
+        pitch.exponentialRampToValueAtTime(part[2], end)
+        source.onended = function () {
+          source.disconnect()
+          if (filter) filter.disconnect()
+          gain.disconnect()
+        }
+        source.start(at)
+        source.stop(end)
+      })
+    }
+  }
+
+  function player() {
+    var last = null, play = null
+    return function (name) {
+      var bus = root.HafaSound && root.HafaSound.bus && root.HafaSound.bus()
+      if (!bus) return
+      if (last !== bus.audio) {
+        last = bus.audio
+        play = synth(bus.audio, bus.out)
+      }
+      play(name, last.currentTime + 0.018)
+    }
+  }
+
+  function pulse(emit) {
+    var next = 0, n = 0
+    return {
+      reset: function () { next = n = 0 },
+      tick: function (ms, stage) {
+        if (ms < next) return
+        var gap = IN_BEATS[stage] * 500
+        // After a long pause, begin on the next live beat rather than playing a backlog.
+        if (ms - next > gap * 2) next = ms
+        next += gap
+        var beat = n++ % 8
+        if (beat === 0 || beat === 4) emit('kick')
+        else if ((beat === 2 || beat === 6) && stage > 0) emit('rim')
+        else emit('tick')
+      }
+    }
+  }
+
+  root.HafaLanternAudio = { synth: synth, player: player, pulse: pulse }
+}(typeof window !== 'undefined' ? window : this))

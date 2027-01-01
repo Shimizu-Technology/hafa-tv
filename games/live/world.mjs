@@ -107,7 +107,8 @@ export function openRound(roomState, seed) {
       const codes = live.intent?.(world, id, input, time)
       if (!Array.isArray(codes) || codes.length !== 2 ||
           !codes.every(code => Number.isInteger(code) && code >= 0 && code <= 5) || !codes.some(Boolean)) return null
-      return wrap(`"i":${JSON.stringify(codes)}`)
+      const age = input.more?.[0] === 2 && Number.isSafeInteger(input.more[1]) ? Math.max(0, Math.min(250, input.more[1])) : 0
+      return wrap(`"i":${JSON.stringify(codes)},"a":${age}`)
     },
     // What this player's phone may know of the round right now, as JSON: 'null' or a few numbers. Throws on anything else.
     note: id => (live.note ? noteText(live.note(world, id)) : 'null'),

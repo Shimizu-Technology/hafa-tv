@@ -5,9 +5,9 @@ import { startTable } from '../../table.mjs'
 import { newCamera, openCamera, playBodyRound, PEOPLE } from '../../test-body.mjs'
 import { loadModule, MODULES_DIR } from '../../modules.mjs'
 import { begin, isDone, play, result, show } from './run.mjs'
-import { checkCourses, course, distanceAt, randomFor } from './course.mjs'
-import { pilot, PROFILES } from './bot.test.mjs'
-import { LANE, MOVE, OUTCOME, PACE, RUN_MS, STAGES, TIERS } from './tuning.mjs'
+import { checkCourses, course, distanceAt } from './course.mjs'
+import { race } from './replay.test.mjs'
+import { OUTCOME, RUN_MS, STAGES, TIERS } from './tuning.mjs'
 
 const folder = new URL('.', import.meta.url)
 
@@ -31,29 +31,6 @@ test('fixed and seeded courses have reachable adjacent routes and room to recove
   }
 })
 
-function race({ people = 1, seed = 1, profile = 'ordinary', fixed = true, tier = 'standard', every = 2, gap = () => false } = {}) {
-  const round = begin({ people, options: { seed, pace: tier, course: fixed ? 'fixed' : 'evening' } })
-  const rng = randomFor(seed + 100)
-  const bots = Array.from({ length: people }, (_, i) => pilot(PROFILES[i === 0 ? profile : 'good'], seed * 137 + i))
-  const last = Array(people).fill(null)
-  const rising = Array(people).fill(false)
-  for (let tick = 0; tick <= 1_800 && !isDone(round); tick++) {
-    const at = tick * STEP_MS
-    const places = round.runners.map((runner, i) => {
-      if (gap(at, i)) return { here: false }
-      if (tick % every !== 0) return last[i] && { ...last[i], jumped: false }
-      const age = Math.round(115 + rng() * 40) + (every >= 5 ? 12 : 0)
-      const seenAt = at - age
-      const visible = runner.rows.filter(row => row.at - seenAt <= PACE[row.tier].lead + age && row.at >= seenAt - 120)
-      const action = bots[i](visible, seenAt)
-      const jumped = !rising[i] && Boolean(action.jump)
-      rising[i] = Boolean(action.jump)
-      return last[i] = { here: true, seenAt, side: action.side * 100, crouch: action.duck * 100, left: 0, right: 0, jumped }
-    })
-    play(round, places, { at })
-  }
-  return { round, results: result(round).runners }
-}
 
 test('the idle runner loses promptly while the second body still gets a full run', () => {
   const { results: [idle, other] } = race({ people: 2, profile: 'idle' })
@@ -88,7 +65,7 @@ test('a charged flare spends once at an arch and protects exactly one hit', () =
   assert.equal(one.sparks, 0)
   assert.equal(one.health, 2)
   assert.equal(one.streak, 0)
-  assert.equal(one.score, 150)
+  assert.equal(one.score, 280)
 })
 
 test('a duo on the same seed sees the same opening, regardless of the phone seats', async () => {
@@ -124,6 +101,8 @@ test('fixed pace bot results spread by skill, with the median ordinary loss in t
   assert.ok(rows['standard:ordinary'].loss > 18)
   assert.ok(rows['standard:ordinary'].late > rows['standard:ordinary'].loss / 2)
   assert.ok(rows['standard:ordinary'].early <= 3)
+  assert.ok(rows['fast:good'].loss >= 10 && rows['fast:good'].loss <= 14)
+  assert.equal(rows['fast:good'].late, rows['fast:good'].loss)
 })
 
 test('at low capture rate other valid motions still judge, with visible slow mode', () => {
@@ -144,10 +123,19 @@ test('camera intent is seat-scoped, uses fresh evidence, and leaves the judgemen
   const base = clock.frame(0)
   const ask = { ...seen, x: 1, y: 4 }
   assert.equal(clock.intent('p2', ask, 5_000), null)
-  assert.deepEqual(JSON.parse(clock.intent('p1', ask, 5_000)), { r: stageNumber, t: 92, i: [1, 4] })
+  assert.deepEqual(JSON.parse(clock.intent('p1', ask, 5_000)), { r: stageNumber, t: 92, i: [1, 4], a: 125 })
   assert.equal(clock.intent('p1', ask, 5_010), null)
   assert.deepEqual(JSON.parse(clock.intent('p1', { ...ask, more: pose({}, null) }, 5_200)).i, [1, 0])
   assert.deepEqual(clock.frame(0), base)
   const late = newCamera({ count: 2, age: 500 })
   assert.equal(clock.intent('p1', { ...ask, more: late({}, {}) }, 6_000), null)
+})
+
+test('planning the reward line beats playing it safe on the same course', t => {
+  const safe = race({ profile: 'exact', strategy: 'safe' }).results[0]
+  const plan = race({ profile: 'exact', strategy: 'plan' }).results[0]
+  const ratio = safe.score / plan.score
+  t.diagnostic(JSON.stringify({ safe: safe.score, planned: plan.score, ratio }))
+  assert.ok(safe.delivered && plan.delivered)
+  assert.ok(ratio >= 0.44 && ratio <= 0.58, ratio)
 })

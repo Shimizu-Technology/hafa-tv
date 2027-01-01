@@ -137,7 +137,15 @@ export function createRoomHub({
       },
     },
     noteProblem: game => report(`liveNoteProblem:${game}`),
-    finish: command => dispatch(command),
+    finish: command => {
+      if (room?.getState().game?.kind === 'lantern' && command.outcome?.result) {
+        const runners = command.outcome.result.runners
+        const counts = runners.map(({ byMove, late, endedAt, distance, delivered }) =>
+          [byMove, late, endedAt, distance, Number(delivered)])
+        report(`gamesLanternRound:${JSON.stringify(counts)}`)
+      }
+      return dispatch(command)
+    },
   })
 
   // The camera's picture for the TV. In a live round its number goes out together with the next frame, so it never

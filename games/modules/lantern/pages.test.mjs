@@ -12,7 +12,35 @@ const claim = (pid, reason) => {
   execFileSync('dev-lifecycle', ['claim', 'process', String(pid), '--session', process.env.LANTERN_LIFECYCLE, '--reason', reason])
 }
 
-const watch = `window.lantern = { cues: [], frame: null, errors: [] }
+const watch = `window.lantern = { cues: [], frame: null, errors: [], firstDraw: [], went: [] }
+  const requests = window.fetch;
+  window.fetch = async (url, options) => {
+    const response = await requests(url, options);
+    if (url === '/went') lantern.went.push([response.status, JSON.parse(options.body)]);
+    return response;
+  };
+  let scene;
+  Object.defineProperty(window, 'HafaLanternScene', {
+    get: () => scene,
+    set(value) {
+      scene = value;
+      const create = value.create;
+      value.create = (...args) => {
+        const renderer = create(...args), originalCue = renderer.intent, originalDraw = renderer.draw;
+        let pending = null;
+        renderer.intent = (codes, ...rest) => {
+          pending = { code: codes[0], count: renderer.metrics().cues };
+          originalCue(codes, ...rest);
+        };
+        renderer.draw = picture => {
+          originalDraw(picture);
+          if (pending) lantern.firstDraw.push([pending.code, renderer.metrics().cues - pending.count]);
+          pending = null;
+        };
+        return renderer;
+      };
+    }
+  });
   addEventListener('error', ev => lantern.errors.push(ev.message))
   const Stream = EventSource;
   window.EventSource = class extends Stream {
@@ -25,7 +53,7 @@ const watch = `window.lantern = { cues: [], frame: null, errors: [] }
 
 test('swipe and the try-out keyboard send cues before the next server step, then retry', { timeout: 35_000 }, async t => {
   claim(process.pid, 'Lantern Run loopback page fixture')
-  const browser = await openBrowser(t)
+  const browser = await openBrowser(t, { args: ['--enable-unsafe-swiftshader', '--use-angle=swiftshader'] })
   if (!browser) return t.skip('no headless Chrome')
   claim(browser.pid, 'Lantern Run headless Chromium')
   const server = await startFixtureServer({ moduleDirs: [MODULES_DIR], manualClock: true, restartDelayMs: null })
@@ -56,6 +84,7 @@ test('swipe and the try-out keyboard send cues before the next server step, then
   }
   await advance(96)
   await tv.until(`lantern.frame.r === ${stage} && lantern.frame.f[1][0] > 0`)
+  await tv.until("document.querySelector('.lantern-scene:not([hidden]) canvas')?.getContext('webgl') !== null && !!document.querySelector('.lantern-scene:not([hidden]) canvas')", 'served WebGL 1 scene')
 
   for (const [width, height] of [[320, 568], [390, 844], [844, 390]]) {
     await phone.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: true })
@@ -72,6 +101,8 @@ test('swipe and the try-out keyboard send cues before the next server step, then
   const before = await tv.run('lantern.frame.t')
   await phone.key('ArrowLeft')
   await tv.until('lantern.cues.some(cue => cue.i[0] === 1)')
+  await tv.until('lantern.firstDraw.length > 0', 'first draw after the early input')
+  assert.deepEqual(await tv.run('lantern.firstDraw[0]'), [1, 1])
   assert.equal(await tv.run('lantern.frame.t'), before, 'preview did not wait for another 30 Hz step')
   const swipe = await phone.run(`(() => { const rect = document.querySelector('.body-pad').getBoundingClientRect(); return [rect.left + 65, rect.top + 65] })()`)
   await phone.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: swipe[0], y: swipe[1] }] })
@@ -83,11 +114,26 @@ test('swipe and the try-out keyboard send cues before the next server step, then
   await phone.key('ArrowDown')
   await tv.until('lantern.cues.some(cue => cue.i[0] === 4)', 'duck before the next tick', 5_000)
   assert.equal(await tv.run('lantern.frame.t'), before)
-  if (process.env.LANTERN_PICTURES) await tv.shot(join(process.env.LANTERN_PICTURES, 'tv-controls.png'))
+  if (process.env.LANTERN_PICTURES) {
+    await advance(50)
+    await tv.run("document.querySelector('.topbar').style.visibility = 'hidden'")
+    for (const [width, height] of [[1280, 720], [390, 220]]) {
+      await tv.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false })
+      await tv.run('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))')
+      await tv.shot(join(process.env.LANTERN_PICTURES, `tv-${width}.png`))
+    }
+    await tv.send('Emulation.clearDeviceMetricsOverride')
+    await tv.run("document.querySelector('.topbar').style.visibility = ''")
+  }
 
   await advance(480, () => state().game.state.step === 'rest')
   assert.equal(state().game.state.step, 'rest')
   assert.equal(state().game.state.results.at(-1).runners[0].health, 0)
+  await tv.until('lantern.went.length > 0', 'the rendered round reached the service')
+  const [[status, numbers]] = await tv.run('lantern.went')
+  assert.equal(status, 200)
+  assert.equal(numbers.length, 11)
+  assert.ok(numbers[5] >= 1, 'the service heard measured input cues')
   const loss = server.now()
   await advance(20)
   await phone.until(press('Play again'), 'warmed retry button', 5_000)

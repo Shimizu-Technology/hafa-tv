@@ -341,7 +341,7 @@ test('only a game that says so gets it, and all others are served as they were',
   const body = ['art.js', 'screen.js'].map(name => readFileSync(new URL(`../body/${name}`, import.meta.url), 'utf8'))
   const bodyCss = readFileSync(new URL('../body/screen.css', import.meta.url), 'utf8')
   let bodies = 0
-  for (const { manifest: { id, look, body: isBody }, files } of modules) {
+  for (const { manifest: { id, look, body: isBody, tv }, files } of modules) {
     const [script, style] = ['js', 'css'].map(end => files.tv.get(`/games/${id}/screen.${end}`)?.bytes.toString() ?? '')
     if (look) {
       for (const file of FILES) assert.ok(script.includes(read(file)), file)
@@ -353,7 +353,9 @@ test('only a game that says so gets it, and all others are served as they were',
     for (const text of own) assert.doesNotMatch(text, LOOKS_OF_IT, id)
     if (isBody) bodies += 1
     const [bodyScripts, bodyStyle] = isBody ? [body, [bodyCss.replaceAll('.game-body', `.game-${id}`)]] : [[], []]
-    assert.equal(script, bodyScripts.length ? [...bodyScripts, own[0], ''].join('\n;\n') : own[0], id)
+    const dependencies = tv.slice(0, tv.indexOf('screen.js')).filter(name => name.endsWith('.js'))
+      .map(name => readFileSync(new URL(`../modules/${id}/${name}`, import.meta.url), 'utf8'))
+    assert.equal(script, bodyScripts.length ? [...bodyScripts, ...dependencies, own[0], ''].join('\n;\n') : own[0], id)
     assert.equal(style, bodyStyle.length ? [...bodyStyle, own[1], ''].join('\n') : own[1], id)
     assert.ok([...files.tv.keys()].every(name => !name.endsWith('.mp3')), id)
   }

@@ -2,7 +2,7 @@ import { STEP_MS } from '../../live/world.mjs'
 import { course, distanceAt, stageOf } from './course.mjs'
 import {
   ARCH_EARLY_MS, ARCH_LATE_MS, ARMS_DOWN, ARMS_HOLD_MS, ARMS_UP, BRUSH_MS, CROUCH_DOWN, CROUCH_UP, DUCK_EARLY_MS, DUCK_HOLD_MS, HIT_IMMUNE_MS,
-  EARLIEST_CLEAR_MS, FRAME_TAIL_MS, JUDGE_TAIL_MS, JUDGE_WAIT_MS, JUMP_EARLY_MS, LANE, LANE_HOLD_MS, LOOK_GAP_MS,
+  EARLIEST_CLEAR_MS, FAST_STORM_AT, FAST_STORM_JUMP_EARLY_MS, FRAME_TAIL_MS, JUDGE_TAIL_MS, JUDGE_WAIT_MS, JUMP_EARLY_MS, LANE, LANE_HOLD_MS, LOOK_GAP_MS,
   LOOK_MEMORY_MS, LOST_MS, LOW_RATE_GAP_MS, LOW_RATE_LOOKS, MAX_AGE_MS,
   MOVE, OUTCOME, PACE, PIPS, POINTS, RUN_MS, SAMPLE_MS, SIDE_IN, SIDE_OUT, SPARKS_PER_FLARE, STAGES, STEP_EARLY_MS,
   SWITCH_AHEAD_MS, TIERS,
@@ -17,7 +17,7 @@ function newRunner(tier) {
     tier, health: PIPS, score: 0, streak: 0, bestStreak: 0, sparks: 0, armed: false,
     lane: middle, candidate: middle, candidateAt: -Infinity, changedAt: -Infinity,
     tucked: false, downAt: -Infinity, armsAt: Infinity, armsUsed: false,
-    seenAt: -Infinity, here: false, looks: [], jumps: [], slow: false, gaps: [],
+    seenAt: -Infinity, here: false, looks: [], jumps: [], jumpCount: 0, slow: false, gaps: [],
     nextStage: 0, ramps: 0, rows: [], profile: [], lastHit: -Infinity,
     cleared: 0, judged: 0, uncertain: 0, byMove: Array.from({ length: 4 }, () => [0, 0, 0]),
     missesMs: [], recent: [], distance: 0, interrupted: false, endedAt: null,
@@ -69,11 +69,11 @@ function look(runner, place, at) {
   if (up >= ARMS_UP && runner.armsAt === Infinity) runner.armsAt = seenAt
   const armLift = !runner.armsUsed && seenAt - runner.armsAt >= ARMS_HOLD_MS
   // A slow camera may miss a whole hop. The same two held hands can clear a rail in Gentle or after a low rate is detected.
-  if (place.jumped) runner.jumps.push(seenAt)
+  if (place.jumped) { runner.jumps.push(seenAt); runner.jumpCount++ }
   if (armLift && !place.thumb && (runner.slow || runner.tier === 'easy')) {
     const arch = runner.sparks >= SPARKS_PER_FLARE && runner.rows.some(row => row.archAt &&
       seenAt >= row.archAt - ARCH_EARLY_MS - ARMS_HOLD_MS && seenAt <= row.archAt + ARCH_LATE_MS)
-    if (!arch) { runner.jumps.push(seenAt); runner.armsUsed = true }
+    if (!arch) { runner.jumps.push(seenAt); runner.jumpCount++; runner.armsUsed = true }
   }
 
   runner.looks.push({ at: seenAt, lane: runner.lane, tucked, downAt: runner.downAt, changedAt: runner.changedAt })
@@ -102,7 +102,8 @@ function appendStage(round, runner) {
   const rows = course(round.seed, tier, stage, round.fixed)
   const delay = previous ? Math.max(0, previous.at + PACE[tier].recovery - rows[0].at) : 0
   runner.rows.push(...rows.map((row, i) => ({
-    ...row, at: row.at + (i === 0 ? delay : 0), tier, status: coming, usedFlare: false,
+    ...row, at: row.at + (i === 0 ? delay : 0), cm: Math.round(distanceAt(row.at + (i === 0 ? delay : 0)) * 100),
+    tier, status: coming, usedFlare: false, effect: 0,
   })))
 }
 
@@ -124,6 +125,7 @@ function covers(looks, from, end) {
 function clearWith(runner, row) {
   const { at, lanes, tier } = row
   const late = PACE[tier].late
+  const jumpEarly = tier === 'fast' && at >= FAST_STORM_AT && !runner.slow ? FAST_STORM_JUMP_EARLY_MS : JUMP_EARLY_MS
   const contact = runner.looks.findLast(sample => sample.at <= at)
   const after = runner.looks.find(sample => sample.at >= at)
   if (!contact || at - contact.at > LOOK_GAP_MS || !after || after.at - at > LOOK_GAP_MS) return null
@@ -132,7 +134,7 @@ function clearWith(runner, row) {
     const move = lanes[sample.lane]
     if (move === open && (sample === contact || sample.changedAt >= at - STEP_EARLY_MS)) return { sample, move }
     if (move === jump) {
-      const lifted = runner.jumps.find(time => time > at - JUMP_EARLY_MS && time <= at + late)
+      const lifted = runner.jumps.find(time => time > at - jumpEarly && time <= at + late)
       if (lifted !== undefined) return { sample, move, delta: lifted - at }
     }
   }
@@ -151,7 +153,9 @@ function scoreClear(runner, row, { sample, move }) {
   runner.bestStreak = Math.max(runner.streak, runner.bestStreak)
   const multiplier = runner.streak >= 6 ? 3 : runner.streak >= 3 ? 2 : 1
   const reward = row.reward === sample.lane
-  runner.score += POINTS.clear * multiplier + (near(row, sample) ? POINTS.brush : 0)
+  const brush = near(row, sample)
+  row.effect = brush ? 1 : reward && row.spark ? 2 : 0
+  runner.score += POINTS.clear * multiplier + (brush ? POINTS.brush : 0)
   if (reward) {
     runner.score += row.spark ? POINTS.spark : POINTS.lights
     if (row.spark) runner.sparks = Math.min(SPARKS_PER_FLARE, runner.sparks + 1)
@@ -230,14 +234,16 @@ export function isDone(round) {
   return round.runners.every(runner => runner.endedAt !== null)
 }
 
-// [stage, distance cm, people]. A person has [pips, score, streak, lane, duck, charge, armed, ended, slow, rows].
-// A row has [id, impact ms, left/middle/right requirements, reward lane, spark, flare arch ms, outcome].
+// [stage, distance cm, people]. A person has [pips, score, streak, lane, duck, charge, armed, ended, slow, rows, jumps].
+// A row has [id, impact ms, left/middle/right requirements, reward lane, spark, flare arch ms, outcome, payoff, cm, preview].
 export function show(round) {
   return [stageOf(round.at), Math.round(distanceAt(round.at) * 100), round.runners.map(runner => [
     runner.health, runner.score, runner.streak, runner.lane, Number(runner.tucked), runner.sparks, Number(runner.armed),
     Number(runner.endedAt !== null), Number(runner.slow),
-    runner.rows.filter(row => row.at >= round.at - FRAME_TAIL_MS && row.at <= round.at + PACE[row.tier].lead)
-      .map(row => [row.id, row.at, ...row.lanes, row.reward, Number(row.spark), row.archAt, row.status]),
+    runner.rows.filter(row => row.at >= round.at - FRAME_TAIL_MS && row.at <= round.at + PACE[row.tier].lead + 750)
+      .map(row => [row.id, row.at, ...row.lanes, row.reward, Number(row.spark), row.archAt, row.status,
+        row.effect ?? 0, row.cm, Number(row.at > round.at + PACE[row.tier].lead)]),
+    runner.jumpCount,
   ])]
 }
 

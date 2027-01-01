@@ -1,5 +1,6 @@
 import { INTENT } from '../../camera/intent.mjs'
 import { bodyGame, readMore, STOPS } from '../../body/body.mjs'
+import { distanceAt } from './course.mjs'
 import { begin, isDone, play, result, show } from './run.mjs'
 import { INTENT_REPEAT_MS, MAX_AGE_MS, RETRY, RUN_MS, SWIPE_DISTANCE, THUMB_DUCK_MS, THUMB_FLARE_MS, THUMB_THRESHOLD } from './tuning.mjs'
 
@@ -27,7 +28,10 @@ const game = bodyGame({
     const { runners } = results.at(-1)
     return runners.some(runner => runner.delivered) ? 'Lantern delivered!' : 'Lantern out!'
   },
-  tv(state) { return { pace: state.options.pace, fixed: state.options.course === 'fixed' } },
+  tv(state) {
+    const distances = state.results.flatMap(round => round.runners.filter(one => !one.interrupted).map(one => one.distance))
+    return { pace: state.options.pace, fixed: state.options.course === 'fixed', bestDistance: Math.max(0, ...distances), courseLength: Math.round(distanceAt(RUN_MS)) }
+  },
 })
 
 export const { body, actions, deadline, act, seat, skip, tv, finished, world, scene, frame, over } = game

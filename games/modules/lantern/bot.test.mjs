@@ -14,7 +14,7 @@ export const PROFILES = {
   exact: { miss: [0, 0, 0], delay: 320, jitter: 0, greed: 0 },
 }
 
-export function pilot(profile, seed) {
+export function pilot(profile, seed, strategy = 'natural') {
   const random = randomFor(seed)
   let latest = 0, target = middle
   let plan = { row: null }
@@ -30,8 +30,14 @@ export function pilot(profile, seed) {
       const tired = stage === 2 ? Math.min(1, (clock - 34_000) / 20_000) : 0
       const time = (random() * 2 - 1) * profile.jitter + tired * profile.delay * 0.2
       const possible = [target, middle, 0, 2].filter(lane => Math.abs(lane - target) <= 1 && row.lanes[lane] === open)
-      const chooseReward = row.reward >= 0 && random() < profile.greed && Math.abs(row.reward - target) <= 1
-      const lane = skip ? target : chooseReward ? row.reward : possible[0] ?? target
+      const after = rows.find(one => one.at > row.at)
+      const reward = row.reward >= 0 && Math.abs(row.reward - target) <= 1
+      const tempted = row.reward >= 0 && random() < profile.greed
+      const chooseReward = reward && (strategy === 'plan' ? (row.spark || row.lanes[row.reward] === open) : strategy === 'natural' && tempted)
+      const future = after?.spark ? after.reward : row.spark ? row.reward : -1
+      const toward = strategy === 'plan' && future >= 0 ? [...possible].sort((a, b) => Math.abs(a - future) - Math.abs(b - future))[0] : undefined
+      const conservative = strategy === 'safe' ? possible.find(lane => lane !== row.reward || row.lanes[lane] === open) : undefined
+      const lane = skip ? target : chooseReward ? row.reward : toward ?? conservative ?? possible[0] ?? target
       const move = skip ? open : row.lanes[lane]
       plan = { row, lane, move, time, readAt: row.at - speed.lead + profile.delay + Math.max(0, time) }
     }

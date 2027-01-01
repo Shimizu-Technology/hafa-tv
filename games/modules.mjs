@@ -248,7 +248,7 @@ export async function loadModule(dir, folder) {
   const web = files => new Map([...new Set([manifest.icon, ...files])].map(file =>
     [`/games/${manifest.id}/${file}`, { type: TYPES[ending(file)], bytes: bytes.get(file) }]))
   const files = { phone: web(manifest.phone), tv: web(manifest.tv) }
-  if (manifest.body) addBodyFiles(manifest.id, files, LOOKS[manifest.look])
+  if (manifest.body) addBodyFiles(manifest, files, LOOKS[manifest.look])
   // The manifest is the single switch for both ends. Only the camera phone learns its upload format.
   if (manifest.body?.mirror === 'large') {
     const phone = rules.phone
@@ -262,7 +262,8 @@ export async function loadModule(dir, folder) {
   return { manifest, rules, data, files }
 }
 
-function addBodyFiles(id, { phone, tv }, look) {
+function addBodyFiles(manifest, { phone, tv }, look) {
+  const { id } = manifest
   const inFront = (files, name, ...parts) => {
     const path = `/games/${id}/${name}`
     const file = files.get(path)
@@ -270,7 +271,11 @@ function addBodyFiles(id, { phone, tv }, look) {
     files.set(path, { ...file, bytes: Buffer.concat([...parts, file.bytes].flatMap(part => [Buffer.from(part), between])) })
   }
   const styled = css => css.replaceAll('.game-body', `.game-${id}`)
-  inFront(tv, 'screen.js', BODY_FILES.art, BODY_FILES.screen, ...(look ? look.scripts : []))
+  // The TV asks for one screen script. A body game can list its dependencies before that entry.
+  const dependencies = manifest.tv.slice(0, manifest.tv.indexOf('screen.js'))
+    .filter(name => ending(name) === 'js')
+    .map(name => tv.get(`/games/${id}/${name}`).bytes)
+  inFront(tv, 'screen.js', BODY_FILES.art, BODY_FILES.screen, ...(look ? look.scripts : []), ...dependencies)
   inFront(tv, 'screen.css', styled(BODY_FILES.screenStyle), ...(look ? [look.style] : []))
   inFront(phone, 'phone.css', styled(BODY_FILES.phoneStyle))
   phone.set(`/games/${id}/body.js`, { type: TYPES.js, bytes: BODY_FILES.phone })

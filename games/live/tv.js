@@ -192,7 +192,7 @@
       },
       intent: function (data) {
         if (!data || data.r !== stage || !panel || !panel.intent) return
-        panel.intent(data.i, now())
+        panel.intent(data.i, now(), [data.a || 0, data.a || 0])
       },
       mirror: function (said) {
         mirror = said && said.src ? said : null

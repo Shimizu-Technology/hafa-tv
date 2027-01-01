@@ -803,10 +803,24 @@
     drew = { stage: view.stageNumber, from: from, to: to, mixed: mixed, newest: newest }
     var at = now()
     var fresh = newest || to
+    if (game.ownsPlay && game.ownsPlay() && (to[0] === 2 || to[0] === 3)) {
+      if (to[0] === 3) game.drawRest(at)
+      else {
+        var clock = from[0] === 2 ? mix(from[1][0], to[1][0], mixed) : to[1][0]
+        game.draw(g, {
+          from: from[0] === 2 ? from[4] : to[4], to: to[4], mix: mixed, newest: fresh[4],
+          ms: clock * STEP_MS, at: at, view: view, isStill: fresh[1][1] !== 0
+        })
+      }
+      return
+    }
     follow(fresh, at)
     if (to[0] === 1) drawMeet(fresh, at)
     if (to[0] === 2) drawPlay(from, to, mixed, fresh, at)
-    if (to[0] === 3) drawRest(fresh, at)
+    if (to[0] === 3) {
+      drawRest(fresh, at)
+      if (game.drawRest) game.drawRest(at)
+    }
   }
 
   function scene() {
@@ -816,6 +830,7 @@
 
   // What has changed since the last frame makes the sounds. The same numbers twice say nothing twice.
   function frame(f) {
+    if (game.ownsPlay && game.ownsPlay() && (f[0] === 2 || f[0] === 3)) return
     var head = f[1]
     var signs = f[2].slice(0, view.people).map(function (place) { return place[1] })
     if (!signs.every(function (sign) { return sign === NOBODY })) nobodySince = null
@@ -1071,7 +1086,7 @@
     painted = null
     turnedAt = -Infinity
     nobodySince = null
-    kit = { art: art, still: still, sound: sound, name: ctx.name, write: write, fit: fit, drawn: drawn }
+    kit = { art: art, still: still, sound: sound, name: ctx.name, write: write, fit: fit, drawn: drawn, stage: stage, went: ctx.went }
     if (game.mount) game.mount(kit)
     scene()
     game.back(g, 0)

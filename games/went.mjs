@@ -1,11 +1,11 @@
-// How a game went on the TV, as its page says once at the end: four whole numbers, and nothing about anybody.
-//
-//   [pictures painted, the middle gap between two, the gap that 95 of 100 are under (both in ms), how much lighter the scene got]
-//
-// games/storybook/stage.js counts them. The service writes one line of it.
+// The signed TV submits whole numbers once per game. These contain no player information.
+// The common fields are frame count, median gap and p95 gap, both in ms.
+// Storybook adds a light setting. Lantern adds its quality setting, max gap and counts,
+// median and p95 for input cues and verdicts.
 
-export const WENT_MAX_BYTES = 64
+export const WENT_MAX_BYTES = 160
 const MOST = [10_000_000, 250, 250, 4]
+const LANTERN_MOST = [10000, 5000, 5000, 3, 5000, 10000, 5000, 5000, 200, 5000, 5000]
 const AGAIN_MS = 3_000 // A page says it once a game. Anything quicker isn't one.
 
 export function createWent({ report, now = () => performance.now() }) {
@@ -13,12 +13,15 @@ export function createWent({ report, now = () => performance.now() }) {
   // `game` is what the room says was played, never what the page says. True when a line was written.
   return (game, numbers) => {
     if (typeof game !== 'string' || !/^[a-z][a-z0-9-]{1,19}$/.test(game)) return false
-    if (!Array.isArray(numbers) || numbers.length !== MOST.length) return false
-    if (!numbers.every((n, i) => Number.isInteger(n) && n >= 0 && n <= MOST[i])) return false
+    const shape = game === 'lantern' && numbers?.length === LANTERN_MOST.length ? LANTERN_MOST : MOST
+    if (!Array.isArray(numbers) || numbers.length !== shape.length) return false
+    if (!numbers.every((n, i) => Number.isInteger(n) && n >= 0 && n <= shape[i])) return false
     if (now() - last < AGAIN_MS) return false
     last = now()
-    const [frames, median, p95, light] = numbers
-    report(`gamesTvWent:${game}:frames=${frames}:median=${median}:p95=${p95}:light=${light}`)
+    const [frames, median, p95, light, max, cues, cueMedian, cueP95, verdicts, verdictMedian, verdictP95] = numbers
+    const metrics = shape === MOST ? `light=${light}`
+      : `quality=${light}:max=${max}:cues=${cues}:cueMedian=${cueMedian}:cueP95=${cueP95}:verdicts=${verdicts}:verdictMedian=${verdictMedian}:verdictP95=${verdictP95}`
+    report(`gamesTvWent:${game}:frames=${frames}:median=${median}:p95=${p95}:${metrics}`)
     return true
   }
 }

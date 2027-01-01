@@ -1315,11 +1315,12 @@ test('everything the server sends to a screen is heard on both of its pages', ()
     ...found('stream.mjs', /writeScreenEvent\(\w+, '([\w-]+)'/g), ...found('stream.mjs', /formatSSE\('([\w-]+)'/g),
     ...found('far/evening.mjs', /\btoTv\('([\w-]+)'/g),
     ...found('live/world.mjs', /\bevent: '([\w-]+)'/g),
+    ...found('live/world.mjs', /\btv\.send\('([\w-]+)'/g),
   ])
   // Whatever goes out without its name in that place would be missed above: only the line that sends evening.mjs' own.
   assert.equal([...read('stream.mjs').matchAll(/writeScreenEvent\(\w+, (?!')/g)].length, 1)
   assert.equal([...read('far/evening.mjs').matchAll(/\btoTv\((?!')/g)].length, 0)
-  for (const event of ['state', 'camera-code', 'drawing', 'scene', 'frame', 'mirror', 'replaced', 'guests', 'wave']) assert.ok(sent.has(event), `${event} is found`)
+  for (const event of ['state', 'camera-code', 'drawing', 'scene', 'frame', 'intent', 'mirror', 'replaced', 'guests', 'wave']) assert.ok(sent.has(event), `${event} is found`)
 
   // The only ones that one of the pages doesn't hear, and why that's right.
   const ONE_PAGE = {
