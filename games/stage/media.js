@@ -4,7 +4,7 @@
   var HEADER = 16
   var CHUNK = 12000
   var MAX_PIECE = 256000
-  var MAX_PENDING = 8
+  var MAX_PENDING = 16
 
   function send(channel, id, frameId, media, init, codec) {
     var initSize = init ? init.length : 0
@@ -39,20 +39,37 @@
     if (!id || id > frameId || frameId > 3600 || !total || total > MAX_PIECE || init > 4096 || init >= total ||
         index >= count || count !== Math.ceil(total / CHUNK) ||
         packet.byteLength !== HEADER + Math.min(CHUNK, total - index * CHUNK) ||
-        codec < 0x420000 || codec > 0x42ffff) return null
+        (codec >>> 16) !== 0x42 && (codec >>> 16) !== 0x64) return null
     return { id: id, frameId: frameId, index: index, count: count, init: init, total: total, codec: codec }
   }
 
-  function open(video, control, fail) {
+  function open(video, control, fail, settings) {
+    settings = settings || { fps: 60, behind: 40, start: 1, jump: 'on', steer: 'on', duration: 'live', group: 1 }
     if (!root.MediaSource) throw new Error('no media source')
     var source = new MediaSource()
     var url = URL.createObjectURL(source)
     var pieces = {}, marks = [], pending = 0, newest = 0, next = 0, buffer, codec, closed = false, initialized = false
     var requestAt = -Infinity, gapAt = null, seekAt = null, reset = 0, jumps = 0, failSent = false
-    var lastJumpAt = -Infinity, keyAt = -Infinity, usedKey = -Infinity, seekLimit = 80, rateChanges = 0
+    var fps = settings.fps, walking = settings.walk === 'on'
+    var target = walking ? wire.walkTargets[0] : settings.behind
+    var method = settings.catch === 'prefill' ? 'rate' : settings.catch
+    var pendingLimit = settings.catch === 'prefill' ? fps + MAX_PENDING : MAX_PENDING
+    var lastJumpAt = -Infinity, keyAt = -Infinity, usedKey = -Infinity, keys = []
+    var seekLimit = Math.min(1500, Math.max(80, target + 40)), rateChanges = 0
+    var appended = 0, appendAt = null, presented = false, play = 'idle', walkStep = 0
+    var stepSeek = method === 'jump' && settings.jump === 'on'
+    var reacquire = false, refilling = false, fastDrops = null, fastBase = null
+    var startPictures = walking ? Math.max(settings.start, Math.ceil(target * fps / 1000)) : settings.start
+
+    function dropped() {
+      var quality = video.getVideoPlaybackQuality && video.getVideoPlaybackQuality()
+      return quality && typeof quality.droppedVideoFrames === 'number' ? quality.droppedVideoFrames : null
+    }
 
     function report() {
-      wire.send(control, ['playback', jumps, seekLimit, rateChanges])
+      var current = dropped()
+      wire.send(control, ['playback', jumps, seekLimit, rateChanges,
+        fastBase !== null && current !== null ? (fastDrops || 0) + Math.max(0, current - fastBase) : fastDrops])
     }
 
     function problem() {
@@ -77,7 +94,7 @@
       var h = pieceHeader(packet)
       if (!h || h.id < next) return
       if (!pieces[h.id]) {
-        if (pending >= MAX_PENDING) discard(Math.min.apply(null, Object.keys(pieces)))
+        if (pending >= pendingLimit) discard(Math.min.apply(null, Object.keys(pieces)))
         pieces[h.id] = { head: h, data: new Uint8Array(h.total), chunks: [], left: h.count }
         pending++
       }
@@ -112,6 +129,15 @@
       }
       gapAt = null
       var piece = pieces[n], head = piece.head
+      var batch = [], size = 0
+      for (var id = n; id < n + settings.group; id++) {
+        var item = pieces[id]
+        if (!item || item.left) break
+        var bytes = id === n && !initialized ? item.data : item.data.subarray(item.head.init)
+        size += bytes.length
+        batch.push(bytes)
+      }
+      if (batch.length < settings.group && newest < n + settings.group + 2) return
       try {
         if (!buffer) {
           codec = head.codec
@@ -122,11 +148,27 @@
           buffer.addEventListener('error', problem)
         }
         if (head.codec !== codec) return problem()
-        marks[n % 512] = { id: n, frameId: head.frameId, at: performance.now(), received: piece.received }
-        buffer.appendBuffer(initialized ? piece.data.subarray(head.init) : piece.data)
-        if (head.init) keyAt = (n - 1) / 60
-        discard(n)
-        next = n + 1
+        var payload = batch[0]
+        if (batch.length > 1) {
+          payload = new Uint8Array(size)
+          var offset = 0
+          batch.forEach(function (bytes) { payload.set(bytes, offset); offset += bytes.length })
+        }
+        var at = performance.now()
+        if (appendAt === null) appendAt = at
+        for (var k = n; k < n + batch.length; k++) {
+          var queued = pieces[k]
+          marks[k % 512] = { id: k, frameId: queued.head.frameId, at: at, received: queued.received }
+          if (queued.head.init) {
+            keyAt = (k - 1) / fps
+            keys.push(keyAt)
+            if (keys.length > 20) keys.shift()
+          }
+        }
+        buffer.appendBuffer(payload)
+        for (var drop = n; drop < n + batch.length; drop++) discard(drop)
+        appended += batch.length
+        next = n + batch.length
       } catch (_) { problem() }
     }
 
@@ -135,27 +177,77 @@
       try {
         if (!initialized) {
           initialized = true
-          source.duration = Infinity
+          source.duration = settings.duration === 'live' ? Infinity : 120
         }
         var ranges = buffer.buffered
         if (ranges.length) {
           var last = ranges.length - 1
           var start = ranges.start(last), end = ranges.end(last)
-          var head = video.currentTime, behind = end - head
+          var head = video.currentTime, behind = (end - head) * 1000
+          if (play === 'idle' && appended >= startPictures && end - start >= (startPictures - 0.5) / fps) {
+            if (settings.jump === 'on' && head + 0.002 < start) video.currentTime = start
+            play = 'pending'
+            Promise.resolve(video.play()).then(function () { play = 'accepted' }, function () { play = 'refused' })
+          }
+          var tolerance = wire.targetSlop ? wire.targetSlop(target, fps) : 1000 / fps
+          if (presented && reacquire && behind < target - tolerance && !refilling) {
+            refilling = true
+            video.pause()
+          } else if (reacquire && behind >= target - tolerance) {
+            reacquire = false
+            if (refilling) {
+              refilling = false
+              Promise.resolve(video.play()).catch(function () { play = 'refused' })
+            }
+          }
+          if (presented && !method && stepSeek && !video.seeking && seekAt === null) {
+            stepSeek = false
+            var stepAt = Math.max(start, end - target / 1000)
+            if (stepAt > head + 0.002) {
+              seekAt = performance.now()
+              jumps++
+              video.currentTime = stepAt
+              report()
+            }
+          }
+          if (presented && method === 'jump' && stepSeek && !video.seeking && seekAt === null) {
+            if (behind <= target + tolerance) stepSeek = false
+            else {
+              var wanted = end - target / 1000
+              var near = keys.find(function (key) {
+                return key > head + 0.002 && key + 0.002 >= start && key < end &&
+                  Math.abs(key - wanted) * 1000 <= tolerance
+              })
+              if (near !== undefined) {
+                stepSeek = false
+                seekAt = performance.now()
+                jumps++
+                video.currentTime = Math.max(start, near)
+                report()
+              } else askKey(performance.now())
+            }
+          }
           // Seek straight to a fresh IDR so the decoder cannot restart by replaying the old GOP.
-          if (!video.seeking && seekAt === null && (behind * 1000 > seekLimit || head + 0.002 < start) &&
+          if (presented && !method && settings.jump === 'on' && !video.seeking && seekAt === null &&
+              ((!walking && behind > seekLimit) || head + 0.002 < start) &&
               keyAt > usedKey && keyAt > head + 0.002 && keyAt + 0.002 >= start &&
               keyAt < end && end - keyAt < 0.067) {
             seekAt = performance.now()
-            if (seekAt - lastJumpAt < 2500) seekLimit = Math.min(250, seekLimit + 40)
+            if (seekAt - lastJumpAt < 2500 && seekLimit < 250) seekLimit = Math.min(250, seekLimit + 40)
             lastJumpAt = seekAt
             usedKey = keyAt
             jumps++
             video.currentTime = Math.max(start, keyAt)
             report()
           }
-          var rate = behind > 0.052 ? 1.06 : behind < 0.026 ? 0.97 : 1
-          if (!video.seeking && video.playbackRate !== rate) {
+          var drift = behind - target
+          var rate = method === 'rate' && drift > tolerance ? 2 :
+            !method && walking && drift > 100 ? 1.3 : drift > 12 ? 1.06 : drift < -12 ? 0.97 : 1
+          if (presented && (settings.steer === 'on' || method === 'rate') &&
+              !video.seeking && !refilling && video.playbackRate !== rate) {
+            var drops = dropped()
+            if (fastBase !== null && drops !== null) fastDrops = (fastDrops || 0) + Math.max(0, drops - fastBase)
+            fastBase = rate === 2 ? drops : null
             video.playbackRate = rate
             rateChanges++
           }
@@ -169,17 +261,22 @@
       } catch (_) { problem() }
     }
 
-    function timing(mediaTime, shown, previous) {
+    function timing(mediaTime, shown, previous, polled) {
       if (typeof mediaTime !== 'number') return null
-      var id = Math.round(mediaTime * 60) + 1, mark = marks[id % 512]
-      if (!mark || mark.id !== id) return null
-      var head = Math.max(0, (newest / 60 - video.currentTime) * 1000)
+      presented = true
+      var frame = mediaTime * fps
+      var id = (polled ? Math.floor(frame) : Math.round(frame)) + 1
+      if (polled) id = Math.min(id, next - 1)
+      var mark = marks[id % 512]
+      if (!mark || mark.id !== id) mark = null
+      var head = Math.max(0, (newest / fps - video.currentTime) * 1000)
       var freeze = null
       if (seekAt !== null && !video.seeking && shown >= seekAt) {
         freeze = shown - (previous === null ? seekAt : previous)
         seekAt = null
       }
-      return { id: mark.frameId, appended: mark.at, received: mark.received, head: head, freeze: freeze }
+      return { id: mark ? mark.frameId : null, appended: mark ? mark.at : null, received: mark ? mark.received : 0,
+        head: head, freeze: freeze, step: walkStep, target: target }
     }
     video.addEventListener('error', problem)
     video.src = url
@@ -187,6 +284,15 @@
     var timer = setInterval(drain, 35)
     return {
       part: part, timing: timing, report: report,
+      state: function () { return { appendAt: appendAt, play: play } },
+      target: function (step, nextTarget, hold) {
+        if (!walking || !Number.isInteger(step) || step <= walkStep || step > wire.walkTargets.length ||
+            !Number.isInteger(nextTarget) || wire.walkTargets.indexOf(nextTarget) < 0) return
+        walkStep = step
+        target = nextTarget
+        reacquire = hold
+        stepSeek = settings.jump === 'on' && (!method || method === 'jump')
+      },
       close: function () {
         closed = true
         clearInterval(timer)

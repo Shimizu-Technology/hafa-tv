@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { networkInterfaces, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -8,7 +8,8 @@ import { runInNewContext } from 'node:vm'
 import { HOST, startTvServer, until, call } from './live/tv-server.mjs'
 import { loadTvScreenAssets } from './screen.mjs'
 import { DEFAULT_SCREEN_DIR } from './server.mjs'
-import { stagePhase, stageSdp, stageResult } from './stage.mjs'
+import { stagePhase, stagePlayer, stageSdp, stageResult } from './stage.mjs'
+import { DEFAULT_STAGE_PLAN, stagePlan, takeStagePlan } from './stage-plan.mjs'
 import { openBrowser } from './test-browser.mjs'
 
 const CHROME = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
@@ -24,12 +25,68 @@ function track(pid, action, name) {
   execFileSync('dev-lifecycle', args)
 }
 
-function prepare(t) {
+function prepare(t, text = '') {
   const dir = mkdtempSync(join(tmpdir(), 'stage-test-'))
   t.after(() => rmSync(dir, { force: true, recursive: true }))
-  writeFileSync(join(dir, 'tv-stage.once'), '', { mode: 0o600 })
+  writeFileSync(join(dir, 'tv-stage.once'), text, { mode: 0o600 })
   return dir
 }
+
+test('the Stage consumes only private markers and logs invalid plans without echoing them', t => {
+  const planText = JSON.stringify([{
+    path: 'mse', codec: 'high', height: 1080, rate: 12, fps: 30, behind: 450, start: 30,
+    jump: 'off', steer: 'on', duration: 'long', group: 8, tiles: 1, seconds: 8, walk: 'on', catch: 'prefill', gap: 150,
+  }, { path: 'rtc', codec: 'vp8', height: 540, tiles: 2, fps: 60 }])
+  const log = []
+  const dir = prepare(t, planText + '\n')
+  const file = join(dir, 'tv-stage.once')
+  const read = () => takeStagePlan(dir, line => log.push(line))
+  assert.deepEqual(read(), stagePlan(planText))
+  assert.equal(read(), null)
+  assert.equal(DEFAULT_STAGE_PLAN.length, 4)
+  assert.deepEqual(DEFAULT_STAGE_PLAN.slice(0, 3).map(part => part.catch), ['rate', 'jump', 'prefill'])
+  for (const text of ['[{ "behind":1501 }]', '[{"extra":"private"}]', '[{"path":"mse","codec":"vp9"}]',
+    '[{"path":"rtc","height":480,"tiles":4}]', '[{},\n{}]', '[]',
+    JSON.stringify(Array(9).fill({})), '[{"gap":501}]', '[{"gap":150},{"gap":30}]', 'x'.repeat(4097)]) {
+    writeFileSync(file, text, { mode: 0o600 })
+    assert.equal(read(), DEFAULT_STAGE_PLAN)
+    assert.equal(existsSync(file), false)
+  }
+  assert.deepEqual(new Set(log), new Set(['gamesStage:plan:invalid']))
+  assert.equal(log.length, 10)
+  const target = join(dir, 'another-file')
+  writeFileSync(target, planText, { mode: 0o600 })
+  symlinkSync(target, file)
+  assert.equal(read(), null)
+  assert.equal(readFileSync(target, 'utf8'), planText)
+  rmSync(file)
+  writeFileSync(file, planText, { mode: 0o644 })
+  assert.equal(read(), null)
+  chmodSync(file, 0o600)
+  assert.deepEqual(read(), stagePlan(planText))
+})
+
+test('the tile combiner only presents matching picture tags', () => {
+  runInNewContext(readFileSync(new URL('./stage/tiles.js', import.meta.url), 'utf8'), wireScope)
+  const shown = []
+  const joined = wireScope.window.HafaStageTiles.align(4, id => shown.push(id))
+  joined.add(0, 10)
+  joined.add(1, 10)
+  joined.add(2, 11)
+  joined.add(3, 10)
+  assert.deepEqual(shown, [])
+  for (const slot of [3, 0, 1]) joined.add(slot, 11)
+  assert.deepEqual(shown, [11])
+  assert.equal(joined.mismatches(), 1)
+})
+
+test('Stage diagnostics accept only fixed player events and bounded counters', () => {
+  const player = { phase: 0, serial: 2, events: [['canplay', 150, 0], ['playing', 200, 0]],
+    snapshots: [[1000, 4, 600, 300, 29, 1]], play: 'accepted', firstAppend: 200, mismatch: 0 }
+  assert.match(stagePlayer(player), /snapshots=1000,4,600,300,29,1:events=canplay,150,0;playing,200,0/)
+  assert.equal(stagePlayer({ ...player, events: [['arbitrary', 100, 0]] }), null)
+  assert.equal(stagePlayer({ ...player, snapshots: [[6000, 5, 20, 10, 0, 0]] }), null)
+})
 
 test('stage signalling strips candidates from the offer and restricts the answer to signed-host UDP', () => {
   const sdp = 'v=0\r\nm=video 9 UDP/TLS/RTP/SAVPF 102\r\nc=IN IP4 192.0.2.7\r\na=candidate:1 1 udp 100 test.local 39001 typ host generation 0\r\n' +
@@ -47,6 +104,9 @@ test('stage signalling strips candidates from the offer and restricts the answer
   assert.match(stageSdp({ sdp: data }, '192.0.2.9', 'mse'), /m=application/)
   assert.equal(stageSdp({ sdp: data }, '192.0.2.9', 'rtc'), null)
   assert.equal(stageSdp({ sdp }, '192.0.2.9', 'mse'), null)
+  const tiled = sdp.replace('m=application ', 'm=video 9 UDP/TLS/RTP/SAVPF 102\r\nm=application ')
+  assert.match(stageSdp({ sdp: tiled }, '192.0.2.9', 'rtc', 2), /m=application/)
+  assert.equal(stageSdp({ sdp: tiled }, '192.0.2.9', 'rtc'), null)
   assert.equal(stageResult({ error: 'an address in a log', rows: [] }), null)
 })
 
@@ -65,6 +125,8 @@ test('the AVC muxer adds zero-reorder VUI and writes a one-sample live fragment'
   const init = Buffer.from(mp4.init(1280, 720, low.avcc))
   assert.equal(init.readUInt32BE(init.indexOf('mvhd') + 20), 0)
   assert.equal(init.readUInt32BE(init.indexOf('mehd') + 8), 0)
+  const long = Buffer.from(mp4.init(1280, 720, low.avcc, 30, 'long'))
+  assert.equal(long.readUInt32BE(long.indexOf('mehd') + 8), 120 * 90000)
   const idr = Uint8Array.of(0, 0, 0, 2, 0x65, 0xb0)
   assert.equal(mp4.lowDelaySample(idr).idr, true)
   assert.throws(() => mp4.lowDelaySample(Uint8Array.of(0, 0, 0, 2, 0x61, 0xa0)), /B picture/)
@@ -74,7 +136,7 @@ test('the AVC muxer adds zero-reorder VUI and writes a one-sample live fragment'
   assert.deepEqual(fragment.subarray(offset), Buffer.from(idr))
 })
 
-function mediaFixture(video, sourceBuffer) {
+function mediaFixture(video, sourceBuffer, settings) {
   const signals = []
   let update, timeout, now = 0
   sourceBuffer.addEventListener = (name, fn) => { if (name === 'updateend') update = fn }
@@ -85,13 +147,14 @@ function mediaFixture(video, sourceBuffer) {
     addSourceBuffer() { return sourceBuffer }
   }
   Object.assign(video, { addEventListener() {}, removeEventListener() {}, removeAttribute() {}, load() {} })
+  if (!video.play) video.play = async () => {}
   const scope = { ArrayBuffer, DataView, Uint8Array, MediaSource: Source,
     URL: { createObjectURL() {}, revokeObjectURL() {} }, window: { MediaSource: Source, HafaStageWire: { send: (_, row) => signals.push(Array.from(row)) } },
     performance: { now: () => now }, setInterval: fn => { timeout = fn }, clearInterval() {},
   }
   runInNewContext(readFileSync(new URL('./stage/media.js', import.meta.url), 'utf8'), scope)
   const media = scope.window.HafaStageMedia
-  const pipeline = media.open(video, null, () => assert.fail('MSE append should not fail'))
+  const pipeline = media.open(video, null, () => assert.fail('MSE append should not fail'), settings)
   const packets = []
   const data = { readyState: 'open', bufferedAmount: 0, send: packet => packets.push(packet) }
   const init = Uint8Array.of(0x12, 0x34)
@@ -176,14 +239,96 @@ test('a slow MSE decoder keeps presenting after a few seeks to fresh key picture
   pipeline.close()
 })
 
-test('the TV inactivity timer follows presented pictures and keeps the absolute deadline', async () => {
+test('MSE appends configured groups and asks the player to start after the buffer fills', async () => {
+  const sizes = []
+  let end = 0, playCalls = 0
+  const video = { currentTime: 0, play: async () => { playCalls++ } }
+  const { pipeline, send, update, init, picture } = mediaFixture({
+    get currentTime() { return video.currentTime },
+    set currentTime(time) { video.currentTime = time },
+    play: video.play,
+  }, {
+    buffered: { length: 1, start: () => 0.05, end: () => end },
+    appendBuffer: bytes => { sizes.push(bytes.length) },
+  }, { fps: 30, behind: 100, start: 4, group: 2, duration: 'long', jump: 'off', steer: 'off' })
+  send(1, true)
+  assert.deepEqual(sizes, [])
+  send(2, false)
+  end = 0.05 + 2 / 30
+  update()
+  assert.deepEqual(sizes, [init.length + 2 * picture.length])
+  assert.equal(playCalls, 0)
+  send(3, false)
+  send(4, false)
+  end = 0.05 + 4 / 30
+  update()
+  assert.deepEqual(sizes, [init.length + 2 * picture.length, 2 * picture.length])
+  assert.equal(playCalls, 1)
+  assert.equal(video.currentTime, 0)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(pipeline.state().play, 'accepted')
+  pipeline.close()
+})
+
+test('MSE polling rounds down, catches at double rate and records drops during catch-up', () => {
+  let drops = 0
+  const video = { currentTime: 0, playbackRate: 1,
+    getVideoPlaybackQuality: () => ({ droppedVideoFrames: drops }),
+  }
+  const { pipeline, send, update, signals } = mediaFixture(video, {
+    buffered: { length: 1, start: () => 0, end: () => 1 },
+    appendBuffer() {}, remove() {},
+  }, { fps: 60, behind: 200, start: 2, group: 1, duration: 'live', jump: 'on', steer: 'on', catch: 'rate' })
+  send(1, true, 3)
+  send(2, false, 5)
+  update()
+  assert.equal(pipeline.timing(0.014, 100, null, true).id, 3)
+  update()
+  assert.equal(video.playbackRate, 2)
+  drops = 4
+  video.currentTime = 0.8
+  update()
+  assert.equal(video.playbackRate, 1)
+  drops = 6
+  pipeline.report()
+  assert.equal(signals.at(-1)[4], 4)
+  pipeline.close()
+})
+
+test('MSE jump catch-up seeks once to a buffered key picture at the requested lag', () => {
+  const seeks = []
+  let head = 0
+  const video = { playbackRate: 1, get currentTime() { return head },
+    set currentTime(value) { seeks.push(value); head = value },
+  }
+  const { pipeline, send, update } = mediaFixture(video, {
+    buffered: { length: 1, start: () => 0, end: () => 1 },
+    appendBuffer() {}, remove() {},
+  }, { fps: 60, behind: 500, start: 2, group: 1, duration: 'live', jump: 'on', steer: 'off', catch: 'jump' })
+  for (let id = 1; id <= 60; id++) {
+    send(id, (id - 1) % 15 === 0)
+    update()
+  }
+  head = 0.1
+  pipeline.timing(head, 100, null, true)
+  update()
+  update()
+  assert.deepEqual(seeks, [0.5])
+  pipeline.close()
+})
+
+for (const polled of [false, true]) test(`the TV inactivity timer follows ${polled ? 'polled' : 'callback'} pictures and keeps the absolute deadline`, async () => {
   const callbacks = new Map()
-  let timer = 0, now = 0, frame, returned = 0
+  let timer = 0, now = 0, frame, animation, returned = 0
+  let totalVideoFrames = 0, droppedVideoFrames = 0
+  const reports = []
   const parent = { removeChild() {} }
   const body = { appendChild() {}, insertBefore() {} }
+  const listeners = {}
   const video = { parentNode: parent, readyState: 2, videoWidth: 1280,
-    setAttribute() {}, pause() {}, cancelVideoFrameCallback() {},
+    setAttribute() {}, addEventListener(name, fn) { listeners[name] = fn }, pause() {}, cancelVideoFrameCallback() {},
     requestVideoFrameCallback: handler => { frame = handler },
+    getVideoPlaybackQuality: () => ({ totalVideoFrames, droppedVideoFrames }),
   }
   class Peer {
     iceGatheringState = 'complete'
@@ -192,12 +337,14 @@ test('the TV inactivity timer follows presented pictures and keeps the absolute 
     async setLocalDescription(description) { this.localDescription = description }
     close() {}
   }
-  const wire = { send() {}, json: async path => path.endsWith('/offer') ? { phase: 0, mode: 'mse', sdp: 'fixture' } : {} }
+  const wire = { send(_, row) { if (row[0] === 'frame') reports.push(row) },
+    json: async path => path.endsWith('/offer') ? { phase: 0, mode: 'mse', sdp: 'fixture' } : {} }
   const window = { HafaStageWire: wire }
   const scope = { window, RTCPeerConnection: Peer, performance: { now: () => now },
-    document: { body, createElement: tag => tag === 'video' ? video : { setAttribute() {}, parentNode: parent } },
+    document: { body, createElement: tag => tag === 'video' ? video : { setAttribute() {}, parentNode: parent, getContext: () => ({}) } },
     setTimeout: (fn, after) => { callbacks.set(++timer, { fn, after }); return timer },
     clearTimeout: id => callbacks.delete(id), clearInterval() {},
+    requestAnimationFrame: callback => { animation = callback }, cancelAnimationFrame() {},
   }
   runInNewContext(readFileSync(new URL('./stage/receiver.js', import.meta.url), 'utf8'), scope)
   const settle = () => new Promise(resolve => setImmediate(resolve))
@@ -212,11 +359,30 @@ test('the TV inactivity timer follows presented pictures and keeps the absolute 
     await settle()
   }
   now = 6500
-  frame(now, { presentedFrames: 1, presentationTime: now })
+  listeners.playing()
+  if (polled) {
+    now += 300
+    const [id, entry] = [...callbacks].find(([, item]) => item.after === 300)
+    callbacks.delete(id)
+    entry.fn()
+    totalVideoFrames = 15
+    droppedVideoFrames = 3
+    animation(now)
+    assert.equal(reports[0][12], 'polled')
+    assert.equal(reports[0][13], 12)
+  } else frame(now, { presentedFrames: 1, presentationTime: now })
   await poll(19500)
   assert.equal(returned, 0)
   now = 21000
-  frame(now, { presentedFrames: 2, presentationTime: now })
+  if (polled) {
+    totalVideoFrames++
+    droppedVideoFrames++
+    animation(now)
+    assert.equal(reports.length, 1, 'A dropped picture must not refresh the inactivity clock')
+    totalVideoFrames++
+    animation(now)
+    assert.equal(reports[1][13], 13)
+  } else frame(now, { presentedFrames: 2, presentationTime: now })
   await poll(38500)
   assert.equal(returned, 0)
   await poll(39100)
@@ -251,16 +417,17 @@ test('stage logs the reported rate, clock RTT, decoder delay and playback correc
     sent: 174, shown: 72, fps10: 248, freezes: 0, dropped: 0, width: 1280, decodedHeight: 720,
     minWidth: 1280, minHeight: 720, reads: 0, jumps: 3, startup: 6500, steady: null, worstAt: 8200,
     seekLimit: 160, rateChanges: 8, clockRtt: 18, spsRewritten: 0, reorder: 0, dpb: 5,
+    clock: 'polled', targetMs: 950, fastDrops: 1, prefillMs: null, gapRecovery: 180, pixels: 'black', pixelMs: null,
     decoder: 'unknown', encoder: 'unknown', decoderFrames10: [4, 9, 14],
     e2e: null, ack: null, gaps: null, arrival: null, kbps: null, encode: null, line: null,
     buffer: null, decode: null, frameDecode: null, read: null, appendFrames10: null, head: null, jumpGap: null,
   }
-  const line = stagePhase(row)
+  const line = stagePhase(row, DEFAULT_STAGE_PLAN[0])
   assert.match(line, /:sent=174:shown=72:fps10=248:/)
   assert.doesNotMatch(line, /presentedFps/)
   assert.match(line, /:clockRtt=18:jumps=3:seekLimit=160:rateChanges=8:/)
   assert.match(line, /:decoderFrames10=4,9,14:/)
-  assert.equal(stagePhase({ ...row, seekLimit: 251 }), null)
+  assert.equal(stagePhase({ ...row, seekLimit: 1501 }, DEFAULT_STAGE_PLAN[0]), null)
 })
 
 test('Chromium 87 video stats use the track jitter counters and detect software fallback', () => {
@@ -316,7 +483,7 @@ test('a stage marker selects a single check but a visitor or an unsigned TV cann
   assert.doesNotMatch((await get('/')).bytes.toString(), /stage-receiver\.js/)
 })
 
-test('the signed TV receives the H.264 matrix from an owned stage process', { timeout: 115_000 }, async t => {
+test('the signed TV plays a custom Stage plan with MSE, VP9, VP8 and matching H.264 tiles', { timeout: 115_000 }, async t => {
   if (process.platform !== 'darwin' || !existsSync(CHROME)) return t.skip('requires Mac Chrome with Metal')
   const lan = Object.values(networkInterfaces()).flat().find(entry => entry?.family === 'IPv4' && !entry.internal)
   if (!lan) return t.skip('requires a local IPv4 interface for the two peers')
@@ -327,7 +494,15 @@ test('the signed TV receives the H.264 matrix from an owned stage process', { ti
   if (!browser) return t.skip('no receiver Chromium')
   track(browser.pid, 'claim', 'TV receiver Chromium')
   t.after(() => track(browser.pid, 'release'))
-  const stateDir = prepare(t)
+  const stateDir = prepare(t, JSON.stringify([
+    { walk: 'on', catch: 'rate' },
+    { height: 540, codec: 'high', fps: 30, duration: 'long', group: 3, behind: 200, start: 6, jump: 'off', steer: 'on',
+      catch: 'prefill', gap: 150, seconds: 2 },
+    { height: 1080, rate: 8, duration: 'long', start: 30, behind: 250, catch: 'jump', seconds: 2 },
+    { path: 'rtc', codec: 'vp9', seconds: 2 },
+    { path: 'rtc', tiles: 4, rate: 8, seconds: 2 },
+    { path: 'rtc', codec: 'vp8', tiles: 2, height: 540, fps: 30, seconds: 2 },
+  ]))
   const lines = []
   let started = 0, stopped = 0
   const stageOptions = {
@@ -358,6 +533,15 @@ test('the signed TV receives the H.264 matrix from an owned stage process', { ti
   t.after(() => house.close())
   const page = await browser.page({ width: 1280, height: 720, url: house.games.screenOrigin + '/' })
   await until(() => house.said.some(msg => msg.type === 'shown'), 'signed initial focus')
+  // The affected TV advertises the method but MSE frames never call it.
+  await page.run(`(() => {
+    const original = HTMLVideoElement.prototype.requestVideoFrameCallback
+    HTMLVideoElement.prototype.requestVideoFrameCallback = function (callback) {
+      return original.call(this, (now, metadata) => {
+        if (!this.src.startsWith('blob:')) callback(now, metadata)
+      })
+    }
+  })()`)
   assert.equal(started, 0)
   house.matched()
   try {
@@ -366,24 +550,34 @@ test('the signed TV receives the H.264 matrix from an owned stage process', { ti
     await until(() => lines.some(line => line.startsWith('gamesStage:end:')), 'the bounded result', 58_000)
     await until(() => house.said.some(msg => msg.type === 'finish'), 'return to photos', 5000)
     const rows = lines.filter(line => /^gamesStage:(pattern|lantern):/.test(line))
-    assert.equal(rows.length, 5)
+    assert.equal(rows.length, 6)
     for (const row of rows) assert.match(row, /:shown=[1-9]\d*:.+:e2e=\d+,\d+,\d+:/)
     assert.deepEqual(rows.map(row => row.split(':').slice(2, 5).join(':')),
-      ['720:6:path=mse', '1080:8:path=mse', '1080:12:path=mse', '540:4:path=rtc', '480:3:path=rtc'])
+      ['720:6:path=mse', '540:6:path=mse', '1080:8:path=mse', '720:6:path=rtc', '720:8:path=rtc', '540:6:path=rtc'])
     for (const row of rows.slice(0, 3)) {
       assert.match(row, /:reads=0:.*:decoder=unknown:.*:reorder=0:dpb=\d+:/)
       assert.match(row, /:clockRtt=\d+:jumps=\d+:seekLimit=\d+:rateChanges=\d+:/)
-      assert.match(row, /:appendFrames10=\d+,\d+,\d+:decoderFrames10=\d+,\d+,\d+:head=\d+,\d+,\d+:/)
+      assert.match(row, /:clock=polled:.*:pixels=yes:pixelMs=\d+:/)
+      assert.match(row, /:appendFrames10=\d+,\d+,\d+:decoderFrames10=unknown:head=\d+,\d+,\d+:/)
     }
-    for (const row of rows.slice(3)) assert.match(row, /:stride=4:.*:reads=[1-9]\d*:/)
-    assert.equal(lines.filter(line => line === 'gamesStage:answer-ready').length, 5)
-    assert.match(lines.find(line => line.startsWith('gamesStage:end:')), /:ok:graphics=metal:codec=h264:.*:flashes=20:clicks=20:/)
+    assert.match(rows[1], /:prefillMs=\d+:gapRecovery=/)
+    assert.match(rows[3], /:stride=4:.*:reads=[1-9]\d*:/)
+    for (const row of rows.slice(4)) assert.match(row, /:stride=1:.*:reads=[1-9]\d*:/)
+    assert.ok(lines.some(line => line.startsWith('gamesStage:walk:part=1:target=1000:')))
+    assert.ok(lines.some(line => /^gamesStage:player:part=1:snapshots=1000,.*:events=.*playing.*:play=accepted:firstAppend=\d+:/.test(line)))
+    assert.match(rows[3], /:codec=vp9:fps=60:tiles=1:/)
+    assert.match(rows[4], /:codec=baseline:fps=60:tiles=4:/)
+    assert.match(rows[5], /:codec=vp8:fps=30:tiles=2:/)
+    assert.equal(lines.filter(line => line === 'gamesStage:answer-ready').length, 6)
+    assert.match(lines.find(line => line.startsWith('gamesStage:end:')), /:ok:graphics=metal:codec=vp8:.*:flashes=20:clicks=20:/)
     assert.equal(started, 1)
     await until(() => stopped === 1, 'stage process shut down')
     {
       const earlyLines = []
       const early = await startTvServer({
-        tv: lan.address, config: { stateDir: prepare(t) }, report: line => earlyLines.push(line),
+        tv: lan.address, config: { stateDir: prepare(t, JSON.stringify([
+          { start: 6, behind: 200, seconds: 2 }, { height: 1080, rate: 8, start: 6, behind: 200, seconds: 2 }, {},
+        ])) }, report: line => earlyLines.push(line),
         options: {
           address: () => ({ address: lan.address, netmask: lan.netmask }),
           allowedPeer: peer => peer === lan.address,
@@ -402,9 +596,9 @@ test('the signed TV receives the H.264 matrix from an owned stage process', { ti
           }
         })()`)
         early.matched()
-        await until(() => earlyLines.some(line => line.includes(':1080:8:path=mse:status=ok:')),
+        await until(() => earlyLines.some(line => /:1080:8:path=mse:.*:status=ok:/.test(line)),
           'the next peer played after the first failed', 30_000)
-        assert.ok(earlyLines.some(line => line.includes(':720:6:path=mse:status=media:')))
+        assert.ok(earlyLines.some(line => /:720:6:path=mse:.*:status=media:/.test(line)))
         assert.ok(!earlyLines.some(line => line.startsWith('gamesStage:end:')))
         await viewer.key('Escape')
         await until(() => early.said.some(msg => msg.type === 'finish'), 'Back returns to photos', 7000)
