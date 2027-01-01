@@ -1,6 +1,6 @@
 # The TV shows the picture of Lantern Run that the Mac draws
 
-`tv-page.mp4` (48 s, no sound) is the whole page of the TV, as Chrome shows it, in a demo with two made-up people. `moments.jpg` has moments of it.
+`tv-page.mp4` (47 s, no sound) is the whole page of the TV, as Chrome shows it, in a demo with two made-up people. `moments.jpg` has moments of it.
 
 1. The title is the Mac's picture from the start: a still of it until the video comes, then the video. So is the hello, with a small camera picture in the corner.
 2. The run begins in the same video.
