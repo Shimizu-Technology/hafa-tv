@@ -182,6 +182,7 @@ test('another evening: OK on the game of last time and OK on Start, and the two 
   await pause(GUARD)
   assert.equal(await room.ring(), 'game:bubbles')
   assert.ok(await tv.run(says('Again?')))
+  await room.shot('1-0-the-games-of-last-time')
   await press('Enter')
   await room.at('before')
   await tv.until(startSays('Start with Lani and Tano'))
