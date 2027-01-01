@@ -485,14 +485,14 @@
       }
     }
 
-    function display(actor, runner, index, total, time, stopped, reads) {
+    function display(actor, runner, index, total, time, stopped, reads, seat) {
       var left = index * W / total
       var width = W / total
       var mid = left + width / 2
       var small = total === 2
       var f = 22
       for (var i = 0; i < 3; i++) {
-        g.fillStyle = i < actor.pips ? (index === 0 ? '#ffca67' : '#70dce2') : '#687485'
+        g.fillStyle = i < actor.pips ? (seat === 0 ? '#ffca67' : '#70dce2') : '#687485'
         var lx = left + 50 + i * 19
         g.fillRect(lx, 33, 11, 15); g.fillRect(lx + 3, 29, 5, 5)
       }
@@ -618,7 +618,7 @@
           if (bead.collected) continue
           mesh.oval(bead.x, bead.y, bead.z, 0.12, 0.060, 0.16, SAFE)
         }
-        hero(actor, index, animTime, title, partView.pose)
+        hero(actor, partView.seat, animTime, title, partView.pose)
         mesh.draw()
         if (index) {
           var roomLeft = index * W / persons
@@ -646,7 +646,7 @@
           text('through the storm.', 75, 274, 24)
           text('OK to play', 75, 312, 18, '#bee8de')
         } else {
-          display(actor, data, index, persons, clock, picture.isStill, partView.hud.lesson)
+          display(actor, data, index, persons, clock, picture.isStill, partView.hud.lesson, partView.seat)
         }
       }
     }

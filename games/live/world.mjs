@@ -138,41 +138,57 @@ function nextOf(slot) {
 export function createSlots() {
   const slots = new Map() // seat id -> the newest input, and how many changes of its button the world has had
 
+  // The next live packet may still carry the cumulative button or camera count.
+  function suspend(slot) {
+    slot.paused = true
+    slot.seen = slot.button
+    slot.beforePause = { button: slot.button, more: slot.more }
+  }
+
   return {
     // input: { n, x, y, button }. x and y are -100 to 100, or null with no thumb down. `button` counts every
     // change since the phone began, so odd is down, and a quick press between two inputs is never lost.
     // Extra numbers come only from a local input. Their age counts real time, even when the world pauses.
     // Returns why it's refused, or null.
-    put(id, connection, { n, x, y, button, more = null }, time, moreAt = time) {
+    put(id, connection, { n, x, y, button, more = null }, time, moreAt = time, paused = false) {
       const old = slots.get(id)
       const same = old?.connection === connection
       if (same && n <= old.n) return 'old-number'
       // A page closing over a shot may take back its count. See that even if it sends again before a step.
       const seen = same ? Math.min(old.seen, button) : 0
-      slots.set(id, { connection, n, x, y, button, more, moreAt, at: time, seen })
+      const beforePause = same ? old.beforePause : null
+      const slot = { connection, n, x, y, button, more, moreAt, at: time, seen, beforePause, paused }
+      if (paused) suspend(slot)
+      slots.set(id, slot)
       return null
     },
+    pause: () => slots.forEach(suspend),
+    beforePause: id => slots.get(id)?.beforePause,
     // Every seat in the room is in the answer. A seat that isn't there has left. No thumb is longer than 1.
     read(seats, time, moreTime = time) {
       const inputs = {}
       for (const { id, away } of seats) {
         const slot = slots.get(id)
-        const fresh = slot !== undefined && time - slot.at < HANDS_OFF_MS
+        const fresh = slot !== undefined && !slot.paused && time - slot.at < HANDS_OFF_MS
         const held = fresh && slot.x !== null
         const size = held ? Math.max(100, Math.hypot(slot.x, slot.y)) : 100
         const { button, pressed } = fresh ? nextOf(slot) : { button: false, pressed: false }
         if (slot && !fresh) slot.seen = slot.button
-        const moreMs = slot?.more ? Math.max(0, Math.round(moreTime - slot.moreAt)) : null
+        const moreMs = slot?.more && !slot.paused ? Math.max(0, Math.round(moreTime - slot.moreAt)) : null
         const hasMore = moreMs !== null && moreTime - slot.moreAt < HANDS_OFF_MS
         inputs[id] = {
           x: held ? slot.x / size : 0,
           y: held ? slot.y / size : 0,
           held,
-          button,
+          button: button && slot.button !== slot.beforePause?.button,
           pressed,
           away,
           more: hasMore ? slot.more.slice() : null,
           moreMs: hasMore ? moreMs : null, // The same list again from a new request is news: its time starts over.
+        }
+        if (hasMore && slot.beforePause?.more) {
+          inputs[id].moreBeforePause = slot.beforePause.more
+          slot.beforePause = null
         }
       }
       return inputs
@@ -399,7 +415,7 @@ export function createLiveClock({
       const { pause } = room.getState()
       if (pause) {
         if (pause.why === 'choosing') shown = null // The TV shows the games meanwhile, and needs a scene again.
-        slots.read(seatsNow(), livedAt, time)
+        slots.pause()
         nextStepAt = time + STEP_MS
       }
       lastTickAt = livedAt
@@ -435,10 +451,15 @@ export function createLiveClock({
     input(id, connection, input, time) {
       if (!round) return 'not-live'
       if (input.round !== round.stage) return 'old-round'
-      const refused = slots.put(id, connection, input, lived(time), time)
-      if (refused === null && tv.here() && tv.unsent() === 0) {
-        const cue = round.intent(id, input, time)
-        if (cue !== null) tv.send('intent', cue)
+      const paused = Boolean(room.getState().pause)
+      const refused = slots.put(id, connection, input, lived(time), time, paused)
+      if (refused === null && !paused && tv.here() && tv.unsent() === 0) {
+        const beforePause = slots.beforePause(id)
+        guard(() => {
+          const cue = round.intent(id, beforePause ? { ...input, beforePause: beforePause.button } : input, time)
+          if (cue !== null) tv.send('intent', cue)
+        })
+        if (broken) schedule()
       }
       return refused
     },

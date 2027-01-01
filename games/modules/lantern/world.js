@@ -22,7 +22,8 @@
  * on visual impact. runner[16] is [step x from, step x to, step ms, tuck
  * from, tuck to, duck ms, rise ms, jump ms, extra hang ms, beam clear ms].
  * runner[17] is the streak timer, runner[18] break light cm, and runner[19]
- * the seat's course distance in cm including the ramp push.
+ * the seat's course distance in cm including the ramp push. runner[20] is
+ * its camera seat (0 or 1). runner[21] is 1 while that seat is out of view.
  * Empty motion tuples are valid for a version 1 host.
  *
  * Load world.js before a painter. HafaLanternWorld.create({steady, sound})
@@ -216,7 +217,7 @@
         endAt = at
         var result = next.result && next.result.runners || []
         for (var i = 0; i < result.length; i++) {
-          var actor = actors[i], one = result[i]
+          var one = result[i], actor = actors[one.seat === undefined ? i : one.seat]
           if (!one.delivered && one.health < actor.pips) {
             actor.impact = at
             actor.hitDistance = actor.visualDistance
@@ -340,7 +341,7 @@
         }
       }
       var foot = Math.floor(metres / (stage > 1 ? 3.15 : 2.55))
-      if (time >= 0 && foot !== actor.foot && !actor.ended && actor === actors[0] && !body.airborne && at - actor.lastCue > 170) emit('step')
+      if (time >= 0 && foot !== actor.foot && !actor.ended && runnerIndex === 0 && !body.airborne && at - actor.lastCue > 170) emit('step')
       actor.foot = foot
     }
 
@@ -509,6 +510,7 @@
       var frontFrame = picture.from || picture.newest
       var nextFrame = picture.to || frontFrame
       var runnerData = frontFrame && frontFrame[2] || []
+      var results = view.result && view.result.runners || []
       var drawing = view.step === 'play' || view.step === 'rest'
       var title = view.step === 'ready'
       var active = drawing && !ended
@@ -529,21 +531,30 @@
         }
         stage = chapter
         countAt(clock)
-        for (var i = 0; i < runnerData.length; i++) { runnerIndex = i; animate(actors[i], runnerData[i], dt, clock) }
+        for (var i = 0; i < runnerData.length; i++) {
+          runnerIndex = i
+          var seat = runnerData[i][20] === undefined ? i : runnerData[i][20]
+          animate(actors[seat], runnerData[i], dt, clock)
+        }
         runnerIndex = -1
-        if (!picture.isStill && clock >= 0) pulse.tick(clock, stage, Math.max(actors[0].streak, actors[1].streak))
+        if (!picture.isStill && clock >= 0) pulse.tick(clock, stage, runnerData.reduce(function (streak, data) { return Math.max(streak, data[2]) }, 0))
       } else if (title) {
         if (titleAt === null) titleAt = at
         metres = 0
       }
-      var persons = title ? 1 : (view.people || runnerData.length || 1)
+      var persons = title ? 1 : (ended && results.length || runnerData.length || view.people || 1)
+      var nextRunners = nextFrame && nextFrame[2] || []
 
       var views = []
       for (var index = 0; index < persons; index++) {
-        var actor = actors[index], data = runnerData[index]
+        var data = runnerData[index]
+        var one = ended && results[index]
+        var seat = one && one.seat !== undefined ? one.seat : data && data[20] !== undefined ? data[20] : index
+        if (ended && data && data[20] !== undefined && data[20] !== seat) data = null
+        var actor = actors[seat]
         var animTime = title ? at - titleAt : ended ? 0 : clock
         runnerIndex = index
-        var next = nextFrame && nextFrame[2] && nextFrame[2][index]
+        var next = nextRunners.find(function (runner, i) { return (runner[20] === undefined ? i : runner[20]) === seat })
         var pathDistance = data && next && data[19] !== undefined && next[19] !== undefined
           ? mix(data[19], next[19], picture.mix) / 100 : metres
         if (data && active && !picture.isStill) contact(data[9], pathDistance, actor)
@@ -627,9 +638,9 @@
         views.push({ camera: camera, distance: distance, visualClock: visualClock, animTime: animTime,
           stopped: stopped, lightMood: actor.light, dim: dim, speed: speed, road: { sample: road },
           pose: pose, obstacles: obstacles, pickups: pickups,
-          wave: wave, hud: { pips: actor.pips, score: actor.score, streak: actor.streak,
-            charge: actor.charge, armed: actor.armed, streakRemainingMs: actor.streakLeft, lesson: title ? '' : lesson(data, index, clock),
-            result: view.result && view.result.runners && view.result.runners[index] },
+          wave: wave, seat: seat, hud: { pips: actor.pips, score: actor.score, streak: actor.streak,
+            charge: actor.charge, armed: actor.armed, streakRemainingMs: actor.streakLeft, lesson: title ? '' : data && data[21] ? 'Step back into view' : lesson(data, seat, clock),
+            result: one || null },
           actor: actor, runnerData: data, boards: boards })
       }
       var frame = { version: 2, at: at, clock: clock, place: stage, metres: metres, title: title,

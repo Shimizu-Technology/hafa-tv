@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { openRound, STEP_MS } from '../../live/world.mjs'
+import { createLiveClock, MAX_FRAME_BYTES, openRound, STEP_MS } from '../../live/world.mjs'
 import { startTable } from '../../table.mjs'
 import { newCamera, openCamera, playBodyRound, PEOPLE } from '../../test-body.mjs'
 import { loadModule, MODULES_DIR } from '../../modules.mjs'
 import { begin, isDone, play, result, show } from './run.mjs'
 import { checkCourses, course, distanceAt } from './course.mjs'
+import { pilot, PROFILES } from './bot.test.mjs'
 import { race } from './replay.test.mjs'
 import world from './world.js'
 import { LAST_GATE_MS, MOVE, OUTCOME, RUN_MS, STAGES, TIERS } from './tuning.mjs'
@@ -123,6 +124,156 @@ test('a duo on the same seed sees the same opening, regardless of the phone seat
   assert.equal(room.state().step, 'rest')
 })
 
+function runnerCamera(seat, pace, strategy = 'plan') {
+  const choose = pilot(PROFILES.exact, seat + 23, strategy)
+  return ({ step, show, clock }) => {
+    if (step !== 'play' || clock <= 0) return PEOPLE.stand()
+    const runner = show[2]?.find(one => one[20] === seat)
+    const rows = runner?.[9].map(([id, at, a, b, c, reward, spark, , , , , , high, roller]) => ({
+      id, at, lanes: [a, b, c], reward, spark, high, roller, tier: pace,
+    })) ?? []
+    return choose(rows, clock * STEP_MS - 120, runner?.[11])
+  }
+}
+
+test('two moving camera players complete a live round with room in every frame', async t => {
+  const pace = 'standard'
+  const table = await startTable({ folder, options: { people: 'two', course: 'fixed', pace } })
+  openCamera(table)
+  const camera = newCamera({ count: 2, age: 120 })
+  const a = runnerCamera(0, pace)
+  const b = runnerCamera(1, pace, 'safe')
+  const sizes = []
+  playBodyRound(table, { a, b, camera })
+  const { result: outcome } = playBodyRound(table, {
+    a, b, camera,
+    onStep(numbers, tick, round) {
+      const frame = round.frame(tick - 1)
+      assert.equal(frame.event, 'frame')
+      sizes.push(Buffer.byteLength(frame.json))
+      assert.equal(numbers[4][2].length, 2)
+    },
+  })
+  const max = Math.max(...sizes)
+  t.diagnostic(`${sizes.length} frames, mean ${Math.round(sizes.reduce((sum, size) => sum + size, 0) / sizes.length)} bytes, max ${max}`)
+  assert.ok(max <= MAX_FRAME_BYTES - 80, max)
+  assert.deepEqual(outcome.runners.map(one => one.seat), [0, 1])
+  assert.ok(outcome.runners.every(one => one.delivered && one.score > 2000), JSON.stringify(outcome))
+})
+
+test('a lone camera player keeps either seat after hello and only they earn a medal', async () => {
+  for (const seat of [0, 1]) {
+    const pace = 'easy'
+    const table = await startTable({ folder, options: { people: 'two', course: 'fixed', pace } })
+    openCamera(table)
+    const camera = newCamera({ count: 2, age: 120 })
+    const stand = PEOPLE.stand
+    // The other seat is either missing throughout hello or leaves before the start.
+    playBodyRound(table, { a: stand, b: seat === 0 ? PEOPLE.gone : stand, camera })
+    const one = runnerCamera(seat, pace)
+    const { result: outcome } = playBodyRound(table, {
+      a: seat === 0 ? one : PEOPLE.gone, b: seat === 1 ? one : PEOPLE.gone, camera,
+      onStep([kind, [clock], , , data]) {
+        if (kind === 2 && clock > 1) assert.deepEqual(data[2].map(runner => runner[20]), [seat])
+      },
+    })
+    assert.deepEqual(outcome.runners.map(one => [one.seat, one.delivered]), [[seat, true]])
+    assert.ok(outcome.runners[0].medal >= 2)
+  }
+})
+
+test('a camera dropout gives the other runner a short wait and a solo finish', async () => {
+  const pace = 'easy'
+  const table = await startTable({ folder, options: { people: 'two', course: 'fixed', pace } })
+  openCamera(table)
+  const camera = newCamera({ count: 2, age: 120 })
+  playBodyRound(table, { a: PEOPLE.stand, b: PEOPLE.stand, camera })
+  const a = runnerCamera(0, pace)
+  const b = runnerCamera(1, pace)
+  const gone = now => {
+    const ms = now.clock * STEP_MS
+    return ms >= 8_000 && ms < 8_600 || ms >= 18_000 ? null : a(now)
+  }
+  const seen = []
+  const { result: outcome } = playBodyRound(table, {
+    a: gone, b, camera,
+    onStep([kind, [clock], , , data]) {
+      if (kind === 2 && clock >= 0) seen[clock] = data[2].map(runner => [runner[20], runner[21]])
+    },
+  })
+  assert.deepEqual(seen[250], [[0, 1], [1, 0]], 'lost briefly')
+  assert.deepEqual(seen[285], [[0, 0], [1, 0]], 'both back')
+  assert.deepEqual(seen[550], [[0, 1], [1, 0]], 'waiting for the first runner')
+  assert.deepEqual(seen[580], [[1, 0]], 'the remaining runner has the full view')
+  assert.deepEqual(outcome.runners.map(one => [one.seat, one.delivered]), [[1, true]])
+})
+
+function isolatedGesture({ pace, gate, start, delay, jitter, stepHop = false }) {
+  const round = begin({ people: 1, options: { pace, course: 'fixed' } })
+  const [runner] = round.runners
+  const gateTime = 48_000
+  const row = { id: 1, at: gateTime, cm: Math.round(distanceAt(gateTime, pace) * 100), tier: pace,
+    lanes: gate === MOVE.block ? [0, gate, 0] : [gate, gate, gate], reward: -1, status: OUTCOME.coming }
+  runner.rows = [row]
+  runner.nextStage = STAGES.length
+  const looks = []
+  let fired = false
+  for (let i = 0, seenAt = gateTime - 1400; seenAt <= gateTime + 400; i++, seenAt += 29 + (i % 3) * 6) {
+    const since = seenAt - gateTime
+    const moved = since >= start
+    const jumped = !fired && (gate === MOVE.jump && moved || stepHop && since >= start + 24)
+    fired ||= jumped
+    looks.push({ arrival: seenAt + delay + (i * 23 % (jitter + 1)), seenAt, here: true,
+      side: gate === MOVE.block && moved ? 75 : 0, crouch: gate === MOVE.duck && moved ? 90 : 0, left: 0, right: 0, jumped })
+  }
+  let last = null
+  for (let at = gateTime - 1080; at <= gateTime + 500; at += STEP_MS) {
+    while (looks[0]?.arrival <= at) {
+      last = looks.shift()
+      play(round, [last], { at })
+    }
+    if (last) play(round, [{ ...last, jumped: false }], { at })
+  }
+  return row.status
+}
+
+test('sidesteps, small hop-steps, ducks and jumps survive capture delays across all three paces', t => {
+  const misses = []
+  let trials = 0
+  for (const pace of TIERS) {
+    for (const delay of [60, 100, 120, 160, 200]) {
+      for (const jitter of [0, 10, 20, 30, 40]) {
+        for (const [gate, stepHop, earliest] of [[MOVE.block, false, -800], [MOVE.block, true, -800], [MOVE.duck, false, -800], [MOVE.jump, false, -500]]) {
+          for (let start = earliest; start <= -50; start += 25) {
+            const trial = { pace, gate, stepHop, start, delay, jitter }
+            const outcome = isolatedGesture(trial)
+            trials++
+            if (outcome !== OUTCOME.clear) misses.push({ ...trial, outcome })
+          }
+        }
+      }
+    }
+  }
+  t.diagnostic(`${trials} gesture trials`)
+  assert.equal(misses.length, 0, JSON.stringify(misses.slice(0, 16)))
+  for (const pace of TIERS) {
+    assert.equal(isolatedGesture({ pace, gate: MOVE.jump, start: -1100, delay: 120, jitter: 30 }), OUTCOME.hit)
+    assert.equal(isolatedGesture({ pace, gate: MOVE.jump, start: 300, delay: 120, jitter: 30 }), OUTCOME.hit)
+  }
+})
+
+test('a one-time takeoff inside the pose sampling interval still counts', () => {
+  const round = begin({ people: 1, options: { pace: 'fast' } })
+  const [runner] = round.runners
+  const place = { here: true, side: 0, crouch: 0, left: 0, right: 0 }
+  play(round, [{ ...place, seenAt: 100 }], { at: 250 })
+  play(round, [{ ...place, seenAt: 115, jumped: true }], { at: 250 + STEP_MS })
+  assert.equal(runner.seenAt, 100)
+  assert.equal(runner.jumpCount, 1)
+  play(round, [{ ...place, seenAt: 115, jumped: true }], { at: 250 + 2 * STEP_MS })
+  assert.deepEqual(runner.jumps, [115])
+})
+
 test('only Gentle uses seated camera calibration', async () => {
   const { rules } = await loadModule(MODULES_DIR + '/lantern', 'lantern')
   for (const pace of TIERS) {
@@ -218,6 +369,45 @@ test('camera intent is seat-scoped, uses fresh evidence, and leaves the judgemen
   assert.deepEqual(clock.frame(0), base)
   const late = newCamera({ count: 2, age: 500 })
   assert.equal(clock.intent('p1', { ...ask, more: late({}, {}) }, 6_000), null)
+})
+
+test('a camera jump during a room pause produces neither a cue nor a delayed takeoff', async () => {
+  const table = await startTable({ folder })
+  openCamera(table)
+  const pose = newCamera({ age: 120 })
+  playBodyRound(table, { a: PEOPLE.stand, camera: pose })
+  let time = 10_000, paused = null, n = 0
+  const events = []
+  const live = createLiveClock({
+    now: () => time, random: () => 0, autoTimer: false,
+    tv: { here: () => true, unsent: () => 0, send(event, json) { events.push([event, JSON.parse(json)]) } },
+    finish() {},
+  })
+  live.sync({ getState: () => ({ ...table.room.getState(), pause: paused }) })
+  const input = (body, code = 0) => assert.equal(live.input('p1', 'camera', {
+    round: table.room.getState().stageNumber, n: ++n, x: code, y: 0, button: 0, more: pose(body),
+  }, time), null)
+  const tick = () => { time += 34; live.tick() }
+  const latest = () => events.findLast(([event]) => event === 'frame')[1].f[4][2][0]
+  for (let i = 0; i < 98; i++) { input({}); tick() }
+  assert.equal(latest()[10], 0)
+
+  paused = { why: 'asked' }
+  tick()
+  input({ jump: 1 }, 3)
+  assert.ok(events.every(([event]) => event !== 'intent'))
+  paused = null
+  tick() // Nothing from the suspended slot is stepped.
+  input({}) // The camera's next packet still includes the old jump count.
+  tick()
+  assert.equal(latest()[10], 0)
+  assert.equal(latest()[16][7], -1e6)
+
+  input({ jump: 1 }, 3)
+  tick()
+  assert.deepEqual(events.filter(([event]) => event === 'intent').map(([, { i }]) => i), [[3, 0]])
+  assert.equal(latest()[10], 1)
+  assert.ok(latest()[16][7] > 0)
 })
 
 test('planning the reward line beats playing it safe on the same course', t => {

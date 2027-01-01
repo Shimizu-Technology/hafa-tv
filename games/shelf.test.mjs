@@ -54,7 +54,6 @@ test('every screen gets the games by group, then by their own number, and then b
 // Every game in the repo, in the order of the shelf: what it's played with, for how many, and whether it's fun alone.
 // Whoever adds a game says it in its game.json, and here once more, after a look at what really happens in the game.
 const FACTS = `
-lantern    camera  1 or 2 at a time    alone
 mix        camera  1 or 2 at a time    alone
 dance      camera  1 or 2 at a time    alone
 splat      camera  1 or 2 at a time    alone
@@ -69,6 +68,7 @@ bowling    camera  1 to 6, take turns  alone
 quickdraw  camera  1 or 2 at a time    alone
 foggy      camera  1 or 2 at a time    alone
 silly      camera  1 or 2 at a time    alone
+lantern    camera  1 or 2 at a time    alone
 coconut    phones  1 to 8 players      alone
 match      phones  1 to 8 players
 splash     phones  1 to 8 players      alone
@@ -95,7 +95,7 @@ test('every game says what it is played with and by how many, and has a picture'
   const line = ({ id, uses, plays, alone }) => [id.padEnd(10), uses.padEnd(7), plays.padEnd(19), alone ? 'alone' : ''].join(' ').trimEnd()
   assert.equal('\n' + games.map(game => line({ id: game.id, ...factsOf(game, MAX_SEATS) }) + '\n').join(''), FACTS)
   const all = createGames({ modules })
-  assert.deepEqual([defaultSettings(all, { hasCamera: true }).chosen, defaultSettings(all).chosen], ['lantern', 'match'], 'where the remote begins, with a camera in the house and without')
+  assert.deepEqual([defaultSettings(all, { hasCamera: true }).chosen, defaultSettings(all).chosen], ['mix', 'match'], 'where the remote begins, with a camera in the house and without')
   for (const { manifest: { id, icon }, files } of modules) assert.ok(files.phone.has(`/games/${id}/${icon}`) && files.tv.has(`/games/${id}/${icon}`), id)
 })
 
@@ -243,8 +243,8 @@ test('all games on the TV: two parts, one row of filters, and the try-out first'
   }
   const ids = () => page.run(`[...document.querySelectorAll('.tv-wall-tile')].map(tile => tile.dataset.gameId)`)
   const games = has => view.setup.games.filter(has).map(game => game.id)
-  await show('mix')
-  assert.equal(await page.run('remote.getFocusKey()'), 'game:mix', 'an explicit choice keeps focus even when it is not first')
+  await show('dance')
+  assert.equal(await page.run('remote.getFocusKey()'), 'game:dance', 'an explicit choice keeps focus even when it is not first')
   assert.deepEqual(await ids(), games(() => true))
   assert.deepEqual(await page.run(`[...document.querySelectorAll('.tv-wall-group-label')].map(node => [node.textContent, node.querySelectorAll('svg').length])`),
     [['Move: uses the camera', 1], ['Phones: no camera', 1]])
@@ -265,6 +265,7 @@ test('all games on the TV: two parts, one row of filters, and the try-out first'
   }).map(tile => tile.textContent)`), [], 'every tile has its mark and how many play')
   const lines = id => page.run(`[...document.querySelectorAll('[data-game-id="${id}"] .tv-wall-count, [data-game-id="${id}"] .tv-wall-reason')].filter(node => node.offsetHeight).map(node => node.textContent)`)
   assert.deepEqual([await lines('charades'), await lines('photo')], [['2 to 8'], ['1 to 8', 'Needs photos']], 'too few players is said by the count, and what else is missing below it')
+  await show('mix')
   const spoken = id => page.run(`document.querySelector('[data-game-id="${id}"]').getAttribute('aria-label')`)
   assert.equal(await spoken('mix'), 'Party Mix, chosen, uses the camera, 1 or 2 at a time')
   assert.match(await spoken('coconut'), /^Coconut Catch, played on phones, 1 to 8 players/)
@@ -289,8 +290,8 @@ test('all games on the TV: two parts, one row of filters, and the try-out first'
   // Down from the filters is always the first game. OK on one shows its games and leaves the ring there.
   assert.equal(await press('Up'), 'filter:all')
   assert.equal(await press('Right'), 'filter:camera')
-  assert.equal(await press('Down'), 'game:lantern')
-  assert.equal(await press('Right'), 'game:mix')
+  assert.equal(await press('Down'), 'game:mix')
+  assert.equal(await press('Right'), 'game:dance')
   for (const [n, id, has] of [[1, 'camera', game => game.uses === 'camera'], [2, 'phones', game => game.uses === 'phones'], [3, 'alone', game => game.alone],
     [4, 'little', game => game.group === 'little'], [5, 'grown', game => game.group === 'grown']]) {
     while (!(await page.run('remote.getFocusKey()')).startsWith('filter:')) await press('Up')

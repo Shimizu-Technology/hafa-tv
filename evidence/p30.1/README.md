@@ -1,8 +1,8 @@
 # Lantern Run · Round 5
 
-[Whole run](lantern-run.mp4) · [Hit and recovery](hit.mp4) · [Wave with and without flare](wave.mp4) · [Forks](fork.mp4) · [Finish](finish.mp4) · [Early and late gestures](duck-jump.mp4)
+[Whole run](lantern-run.mp4)
 
-The whole run is a 63.2-second 720p60 Fixed Regular course (12.67 MB). The runner is a route-planning bot with a scripted centre-lane approach to the first fork's crate. The other films are 1080p60. The upper route in the second fork comes from the whole run. The lower route is an independent conservative run on the same course. Chrome was muted throughout. Film sound was rendered offline and checked as data. The full film measured −16.5 LUFS integrated and −1.4 dBTP.
+The 63.2-second 720p60 film (12.67 MB) shows Round 5's Fixed Regular course before the scoring fixes. The runner is a route-planning bot with a scripted centre-lane approach to the first fork's crate. Chrome was muted throughout. Film sound was rendered offline and checked as data. The full film measured −16.5 LUFS integrated and −1.4 dBTP.
 
 ## What the pictures show
 
@@ -16,7 +16,7 @@ The whole run is a 63.2-second 720p60 Fixed Regular course (12.67 MB). The runne
 
 [390 px still](tv-390.png) · [1280 px still](tv-1280.png)
 
-## Replay and pace
+## Replay and pace in Round 5
 
 The 60 fps replay drives 36 bots at each of three paces through the production world model. It checks vertical and lateral speed, obstacle attachment to the road, solid overlap, contact timing, visible rewards, streak resets, obstacle motion and near-lens obstruction. It estimates obstruction from the projected area of the closest obstacles, reduced by their dissolve. Across 368,304 rendered model frames, all nine checks ended at zero. The latest booking in the whole film was 266 ms after contact.
 
@@ -32,6 +32,6 @@ Tonight's course keeps its seed for the room and uses up to three variants in ea
 
 All 15 ordinary Regular losses occurred in the last third. The planned route earned 11,750 points against 4,730 on the safer route in the exact-bot comparison.
 
-## Local verification
+## Round 5 local verification
 
 The merged-branch suite passed 130 tests. The muted WebGL 2 run on the MacBook recorded 3,602 frame gaps with a maximum of 16.8 ms and none over 34 ms. The house-camera browser check passed the three-game cycle with no extra camera start. Household difficulty, actual stage-to-TV delivery and playback through the room speakers still need a separate pass.
