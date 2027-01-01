@@ -458,7 +458,7 @@ test('an encoder that is behind gets no picture twice and never more than three,
   })
   assert.ok(video.stats.filled > 40 && video.stats.left > 40)
   video.begin()
-  assert.deepEqual({ ...video.stats, encode: video.stats.encode.length }, { sent: 0, filled: 0, left: 0, encode: 0 })
+  assert.deepEqual({ ...video.stats, encode: video.stats.encode.length }, { sent: 0, filled: 0, left: 0, full: 0, encode: 0 })
 })
 
 test('a picture keeps its moment of the game on its way to the TV, and the video goes on behind a hole once it has enough', () => {

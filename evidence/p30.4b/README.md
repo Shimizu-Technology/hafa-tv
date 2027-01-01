@@ -32,9 +32,9 @@ EOF_PLAN
 
 Then open **Games** on the TV. If the games are still open there, close them first: the demo never takes their place. Don't touch the remote while it runs, because any key opens the games instead. The same goes for the games on the family's page, from the moment you write the marker. In each of these cases the marker is used up.
 
-The photos come back by themselves. The demo asks for them after 75 s at the latest, and a whole run with its result takes nearly that long. Normally they're there right away. The TV service stops trying after 9 s, so 84 s after the start at the latest. If the photos aren't there by then, press Home. To end it early, press Back, and Back again in the games.
+The photos come back by themselves. The demo asks for them about 80 s after the video was there, and 105 s after the start at the latest. Normally they're there right away. The TV service stops trying after 9 s, so 114 s after the start at the latest. If the photos aren't there by then, press Home. To end it early, press Back, and Back again in the games.
 
-`gamesDemo:busy`, `gamesDemo:cancelled` or `tvFinishSent:demo-broken` in the log say why there was none: the games were open, somebody used the family's page, or something failed before the TV showed the video, or there was none within 10 s.
+`gamesDemo:busy`, `gamesDemo:cancelled` or `tvFinishSent:demo-broken` in the log say why there was none: the games were open, somebody used the family's page, or something failed before the TV showed the video, or there was none within 20 s. A Mac that hasn't started Chrome for hours needs up to ten of them.
 
 `set -C` refuses to write over a marker that's still there. To take one back: `sudo -u _hafagames rm /private/var/db/hafa-games-state/tv-stage.once`.
 
@@ -61,11 +61,20 @@ gamesShow:lantern:end:ms=458
 | From the server to the glass, half / 95 of 100 / longest | `tv:run`, `delay`, `delay95`, `delayMost`. What the screen itself adds isn't in it |
 | Waits, drops, catching up | `tv:run`, `dry`, `drops` and `jumps`, `faster` |
 | Encoding and drawing, half / 95 of 100 | `run`, `encode`, `encode95` and `draw`, `draw95` |
-| Encoder too slow | `run`, `filled` and `left` go up. On a Mac with nothing else to do they should be near 0 |
+| Encoder too slow | `run`, `filled` and `left` go up. On a Mac with nothing else to do they should be near 0. `full` is the line to the TV, not the encoder |
+| Did it really stutter | `tv:run`, `played10`, `stops` and `stopMost`. See below |
+| Where the time until the video goes | `tv:start` |
 | From a frame until it's drawn | `run`, `feed` |
 | Delay told to the rules | `told`, `toldMost` in the last line |
 | Is the page of the TV itself slow | `tv:run`, `turn95` and `turnMost`. 17 is every turn of the screen |
 | Did the canvas take over, and why | `lost` and `lostAt` in the last line: `still` (the video stood), `gone` (its line ended), `none` (it didn't come evenly in time) |
+
+**Stutter, or only a page that doesn't notice?** `pictures`, `fps10` and `gap` are what the TV's page notices. It looks where the video's clock stands, once in each of its own turns. This TV makes 30 turns a second, so it can't notice more than about that, and if its player moves the clock in steps, it notices fewer still. So a low `fps10` alone says nothing. The video is smooth when
+
+- `played10` is close to what was sent: (`pictures` - `left` - `full`) of the Mac's `run` line, over the seconds of the run, times 10
+- `stops` is 0, and so are `dry`, `drops` and `jumps`
+
+The player may count in steps of a second, which is nothing over a whole run. If `played10` is 0, this TV doesn't count at all, and then only `stops` is left.
 
 Good on the TV is `lost=no`, `delay95` below 400 and `dry` near 0. The rules are never told more than 400 ms, so from there on people are judged by what they haven't seen yet.
 

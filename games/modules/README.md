@@ -415,6 +415,8 @@ A game can also be drawn on the Mac, with more than a TV can do, and go to the T
 
 `still` is optional: one or two pictures of the title as the painter draws it, .jpg, 150 KB at most each. With them and `still(view)` in the panel of `screen.js`, which says which one, the painter also draws the title and the hello. The picture lies there until the video comes. `scripts` are files of `tv` that the page loads first, in this order. `painter` is a module in the game's `look/` folder. It imports only files beside it, 2 MB in all, and neither the TV nor a phone ever gets them. It exports `create(host, { width, height })`, which returns `isReady()`, `view(panel)`, `intent(codes, at, ages)`, `draw(picture)` and `close()`, as the painter in Lantern Run's `scene.js` does. It gets the same frames and cues as the TV, in the same order, and decides nothing.
 
+The first view that a painter gets may be `{ step: 'ready', people: 1, stageNumber: 0 }` and nothing more: that's the Mac warming up when the games open. It has to draw some title for that.
+
 Two more things make a game ready for it:
 
 - **`away(yes)` in the panel of `screen.js`**: the video is on the screen now, or your own canvas is back. While it's away, paint nothing and keep everything else going: sounds, numbers and what the next picture needs. Without `away` the game never gets the video.

@@ -78,7 +78,7 @@ const watch = `window.lantern = { cues: [], frame: null, errors: [], firstDraw: 
     }
   };`
 
-test('swipe and the try-out keyboard send cues before the next server step, then retry', { timeout: 35_000 }, async t => {
+test('swipe and the try-out keyboard send cues before the next server step, then retry', { timeout: 90_000 }, async t => {
   claim(process.pid, 'Lantern Run loopback page fixture')
   const browser = await openBrowser(t, { args: ['--enable-unsafe-swiftshader', '--use-angle=swiftshader'] })
   if (!browser) return t.skip('no headless Chrome')
