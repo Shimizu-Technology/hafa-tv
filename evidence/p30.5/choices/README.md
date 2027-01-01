@@ -74,7 +74,7 @@ Loudness in LUFS, measured by ffmpeg. The music was matched place by place, both
 
 ## How the films were made
 
-The pictures are new, from the same run as `../whole.mp4`, filmed with `games/modules/lantern/look/shoot.mjs`: the title for 4 s, then seconds 0–8, 34–42 and 54–68 of the run. Sea and storm lie under the music as loud as in the game, and the music makes room for the wave, the flare and the shield as it does there.
+The pictures are new, from the same run as `../whole.mp4`, filmed with `games/modules/lantern/look/shoot.mjs`: the title for 4 s, then seconds 0–8, 34–42 and 54–68 of the run. They were filmed at `22c8a91`. Later commits look the same in this run, but leave out three soft scraping sounds (at 7.8, 22.6 and 23.9 s here), which all four films still have. Sea and storm lie under the music as loud as in the game, and the music makes room for the wave, the flare and the shield as it does there.
 
 Where the music comes from in each recording. The times are those of the original file, in seconds:
 
