@@ -18,7 +18,7 @@ jobs:
   # All the other test files, dealt out over a few machines.
   part:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25 # Getting ffmpeg can take five of them.
     strategy:
       fail-fast: false
       matrix:

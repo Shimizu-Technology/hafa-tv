@@ -24,7 +24,7 @@ const FAKES = {
   esac`,
   sleep: `exec /bin/sleep 0.02`,
   // These two are other programs on Linux.
-  stat: `/usr/bin/stat -f "$2" "$3" 2>/dev/null | grep '^[0-9]* [0-9]* ' || { set -- "$(/usr/bin/stat -c '%Y %u %F' "$3")"; set -- "\${1/regular empty file/Regular File}"; set -- "\${1/regular file/Regular File}"; echo "$1"; }`,
+  stat: `/usr/bin/stat -f "$2" "$3" 2>/dev/null | grep '^[0-9][0-9]* [0-9][0-9]* ' || { set -- "$(/usr/bin/stat -c '%Y %u %F' "$3")"; set -- "\${1/regular empty file/Regular File}"; set -- "\${1/regular file/Regular File}"; echo "$1"; }`,
   lockf: `if [ -x /usr/bin/lockf ]; then exec /usr/bin/lockf -s -t 0 "$4"; else exec /usr/bin/flock -n "$4"; fi`,
 }
 
