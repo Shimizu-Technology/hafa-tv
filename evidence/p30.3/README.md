@@ -18,7 +18,7 @@ All are 1080p at 60 pictures a second and real speed, with the game's own sound.
 
 `whole.mp4` is AV1, because H.264 under 15 MB turned the wood to blocks. It plays in Chrome. QuickTime on an M1 may not open it. The other films are H.264. After `whole.mp4` was made, the "Both hands up" sign got its little figure. `finish.mp4` shows it.
 
-After the last merge with the grey box all four runs used here were compared with the ones that were filmed, frame by frame. They are the same.
+The films were made from the grey box at `aa4854e`. Since then a step to the side begins a little earlier (`4039b95`). The four runs still end with the same points, streaks, sparks and lamps, but the films don't show that change, and neither do they show "Step back in" and the count that comes after it.
 
 ## Stills
 

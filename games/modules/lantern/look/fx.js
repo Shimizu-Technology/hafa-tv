@@ -8,22 +8,22 @@ export const KIND = { dust: 0, star: 1, paper: 2, ring: 3, spray: 4, petal: 5 }
 export class Bits {
   constructor() {
     const g = this.geometry = new BufferGeometry()
-    this.at = new Float32Array(MOST * 12); this.corner = new Float32Array(MOST * 8); this.look = new Float32Array(MOST * 16); this.tint = new Float32Array(MOST * 12)
+    this.at = new Float32Array(MOST * 12); this.corner = new Float32Array(MOST * 8); this.look = new Float32Array(MOST * 16); this.tint = new Float32Array(MOST * 12); this.own = new Float32Array(MOST * 4); this.who = 0 // Whose picture the next ones belong to: 1, 2, or 0 for both.
     const index = new Uint16Array(MOST * 6)
     for (let i = 0; i < MOST; i++) { CORNERS.forEach((c, k) => this.corner.set(c, i * 8 + k * 2)); index.set([0, 1, 2, 0, 2, 3].map(k => i * 4 + k), i * 6) }
-    for (const [name, data, n] of [['position', this.at, 3], ['aCorner', this.corner, 2], ['aLook', this.look, 4], ['aTint', this.tint, 3]]) g.setAttribute(name, new BufferAttribute(data, n).setUsage(DynamicDrawUsage))
+    for (const [name, data, n] of [['position', this.at, 3], ['aCorner', this.corner, 2], ['aLook', this.look, 4], ['aTint', this.tint, 3], ['aOwn', this.own, 1]]) g.setAttribute(name, new BufferAttribute(data, n).setUsage(DynamicDrawUsage))
     g.setIndex(new BufferAttribute(index, 1))
     // aLook: size, turn, kind, how much is left of it (1 to 0).
-    this.material = new ShaderMaterial({ transparent: true, depthWrite: false, premultipliedAlpha: true,
+    this.material = new ShaderMaterial({ transparent: true, depthWrite: false, premultipliedAlpha: true, uniforms: { uWho: { value: 0 } },
       vertexShader: /* glsl */`
-        attribute vec2 aCorner; attribute vec4 aLook; attribute vec3 aTint; varying vec2 vUv; varying vec4 vLook; varying vec3 vTint;
+        attribute float aOwn; uniform float uWho; attribute vec2 aCorner; attribute vec4 aLook; attribute vec3 aTint; varying vec2 vUv; varying vec4 vLook; varying vec3 vTint;
         void main() {
           vUv = aCorner; vLook = aLook; vTint = aTint; float c = cos( aLook.y ), s = sin( aLook.y );
           vec2 o = mat2( c, s, -s, c ) * aCorner * aLook.x;
           if ( aLook.z > 1.5 && aLook.z < 2.5 || aLook.z > 4.5 ) o *= vec2( 1.0, 0.55 * cos( aLook.y * 3.0 ) );
           vec4 p = viewMatrix * vec4( position, 1.0 );
           if ( aLook.z > 2.5 && aLook.z < 3.5 ) p = viewMatrix * vec4( position + vec3( aCorner.x, 0.0, aCorner.y ) * aLook.x, 1.0 ); else p.xy += o * ( aLook.z > 4.5 ? smoothstep( 0.6, 3.0, -p.z ) : 1.0 );
-          gl_Position = projectionMatrix * p;
+          gl_Position = projectionMatrix * p; if ( aOwn > 0.5 && uWho > 0.5 && abs( aOwn - uWho ) > 0.5 ) gl_Position = vec4( 0.0, 0.0, 2.0, 1.0 );
         }`,
       fragmentShader: /* glsl */`
         varying vec2 vUv; varying vec4 vLook; varying vec3 vTint;
@@ -40,7 +40,7 @@ export class Bits {
     this.mesh = new Mesh(g, this.material); this.mesh.frustumCulled = false; this.mesh.renderOrder = 8
     this.list = []; this.random = randomFrom(3)
   }
-  add(bit) { if (this.list.length < MOST) this.list.push({ age: 0, life: 0.4, size: 0.1, grow: 0, turn: 0, spin: 0, v: [0, 0, 0], drag: 2, fall: 0, kind: 0, tint: [1, 1, 1], to: null, ...bit }) }
+  add(bit) { if (this.list.length < MOST) this.list.push({ age: 0, life: 0.4, size: 0.1, grow: 0, turn: 0, spin: 0, v: [0, 0, 0], drag: 2, fall: 0, kind: 0, tint: [1, 1, 1], to: null, who: this.who, ...bit }) }
   // `shifts` is how far each runner came on, for bits that travel along (`rides` is 1 or 2).
   move(dt, shifts = []) {
     this.list = this.list.filter(bit => (bit.age += dt) < bit.life)
@@ -55,9 +55,9 @@ export class Bits {
       bit.v[0] *= k; bit.v[1] = bit.v[1] * k - bit.fall * dt; bit.v[2] *= k
       bit.turn += bit.spin * dt
       const size = bit.size * (1 + bit.grow * t) * (bit.kind === KIND.star ? Math.sin(Math.PI * Math.min(1, 0.15 + t * 0.85)) + 0.15 : 1)
-      for (let c = 0; c < 4; c++) { this.at.set(bit.p, i * 12 + c * 3); this.look.set([size, bit.turn, bit.kind, 1 - t], i * 16 + c * 4); this.tint.set(bit.tint, i * 12 + c * 3) }
+      for (let c = 0; c < 4; c++) { this.at.set(bit.p, i * 12 + c * 3); this.look.set([size, bit.turn, bit.kind, 1 - t], i * 16 + c * 4); this.tint.set(bit.tint, i * 12 + c * 3); this.own[i * 4 + c] = bit.who }
     })
-    for (const name of ['position', 'aLook', 'aTint']) this.geometry.attributes[name].needsUpdate = true
+    for (const name of ['position', 'aLook', 'aTint', 'aOwn']) this.geometry.attributes[name].needsUpdate = true
     this.geometry.setDrawRange(0, this.list.length * 6)
     this.mesh.visible = this.list.length > 0
   }

@@ -186,7 +186,9 @@
       if (saved && saved.evening === evening && saved.kinds) taught = saved.kinds
     } catch (_) {}
     var titleAt = null, countdown = null, waveWord = false
+    var known = Object.assign({}, taught), seats = [{}, {}] // What the evening knew before this run, and what each seat was shown in it.
     function reset() {
+      known = Object.assign({}, taught); seats = [{}, {}]
       actors = [makeActor(), makeActor()]
       at = clock = metres = stage = 0
       events = []
@@ -363,7 +365,7 @@
       var tip = tips[index]
       if (tip && time <= tip.end) return tip.label
       if (!runner || time < 600) return ''
-      var words = ['','Move aside','Jump','Duck','Watch it roll']
+      var words = ['','Move aside','Jump','Duck','Watch it roll'], learned = seats[index]
       var rows = runner[9]
       for (var beat = 0; beat < rows.length; beat++) {
         var ahead = rows[beat][1] - time
@@ -377,7 +379,9 @@
         var row = rows[i]
         if (row[1] < time || row[1] - time > 1920) continue
         var kind = row[13] ? 4 : row[runner[3] + 2]
-        if (!kind || taught[kind]) continue
+        // Too late to act on, it would only flash: the next one can teach it. And what one of two has seen, the other still hasn't.
+        if (!kind || known[kind] || learned[kind] || row[1] - time < 700) continue
+        learned[kind] = true
         remember(kind)
         tips[index] = { label: words[kind], end: row[1] + 170 }
         return words[kind]
@@ -591,6 +595,17 @@
             actor.tuck * 0.036 - (actor.body ? actor.body.hop * 0.045 : 0) : 0),
           fov: (persons === 2 ? 0.92 : 58 * Math.PI / 180) + (motion && !title ?
             (10 * speed + 3 * actor.light + (actor.route > 0 ? 2 * actor.deck : 0)) * Math.PI / 180 + launch * 0.035 : 0)
+        }
+
+        // Half a picture is narrow, and the road bends. So for two the camera stands on the road behind its runner, looks along
+        // the bend, and never lets the runner nearer to the side than about half way.
+        if (persons === 2 && !title) {
+          var back = -camera.z, aim = motion ? actor.aim : actor.x
+          var behind = roadAt(distance - back) - roadAt(distance), turnTo = (roadAt(distance + 9) - roadAt(distance)) * 0.8 + aim * 0.35
+          camera.x = behind * 0.75 + aim * 0.5 + shake + brush * actor.lean * 0.24
+          camera.yaw = Math.atan2(turnTo - camera.x, 9 + back)
+          var side = Math.atan2(actor.x - camera.x, back) - camera.yaw
+          camera.yaw += side - 0.20 * Math.tanh(side / 0.20)
         }
 
         var wave = waveAt(visualClock, actor)
