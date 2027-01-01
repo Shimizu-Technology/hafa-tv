@@ -162,19 +162,29 @@ test('choosing: only what can be played, one ring that goes where the phone is, 
   assert.deepEqual(await table.tv.run(`(tile => [tile.classList.contains('is-unavailable'), ...[...tile.querySelectorAll('.tv-wall-count, .tv-wall-reason')].filter(node => !node.hidden).map(node => node.textContent)])(document.querySelector('[data-game-id="draw"]'))`), [true, '2 to 8'])
 
   await walkTo(table, 'draw')
+  // It opens all the same, and there it says who's missing. Start can't be reached yet.
+  await table.press('Enter')
+  await table.at('before')
+  assert.match(await table.text('.before-join'), /It needs one more phone. Point its camera at the code./)
+  // So the ring is on what can be done there, and never on Start.
+  assert.equal(await table.ring(), 'set:length:once')
+  await table.press('ArrowDown', 'ArrowDown', 'ArrowRight', 'ArrowRight', 'ArrowRight')
+  assert.notEqual(await table.ring(), 'before:start')
+  await pause(GUARD)
   await table.press('Enter')
   await pause(300)
-  assert.equal(table.state().settings.chosen, 'match', 'it never takes the place of what somebody chose')
-  assert.match(await table.text('.tv-action-info'), /1 more person needed. They point their camera at the TV./)
+  assert.equal(table.state().status, 'lobby')
+  await table.press('Backspace')
+  await table.at('lobby')
+  assert.equal(await table.ring(), 'game:draw')
   await walkTo(table, 'sumo')
-  assert.match(await table.text('.tv-action-info'), /Press OK to choose/)
-  // The room says no as well, to the remote and to a phone.
-  assert.equal(table.run({ type: 'choose', game: 'draw' }).code, 'needs-players')
-  assert.equal(table.run({ type: 'choose-game', tokenHash: 't1', game: 'draw', stage: table.state().stageNumber }).code, 'needs-players')
-
+  assert.match(await table.text('.tv-action-info'), /Press OK to play/)
   table.send(1, 'choose-game', { game: 'sumo' })
   await table.tv.until(`document.querySelector('[data-game-id="sumo"]').classList.contains('is-chosen')`)
   assert.equal(await table.ring(), 'game:sumo')
+  // Chosen and not opened, a game that can't be played never takes its place, whoever asks.
+  assert.equal(table.run({ type: 'choose', game: 'draw' }).code, 'needs-players')
+  assert.equal(table.run({ type: 'choose-game', tokenHash: 't1', game: 'draw', stage: table.state().stageNumber }).code, 'needs-players')
   assert.equal(await table.text('.tv-action-reason'), 'Lion, press Play on your phone')
 
   // Left from Play is the way back.
@@ -236,11 +246,15 @@ test('a game is on: Back asks, OK opens the bar, and the letters are small', { t
   await table.at('how-to')
   assert.deepEqual([table.state().stageNumber, table.state().pause], [stageNumber, null])
 
-  // Two presses from the list to another game, with everybody in the room.
+  // Two presses from the list to the screen before another game, with everybody in the room, and OK starts it there.
   await table.press('Backspace', 'ArrowRight', 'Enter')
   await table.at('choosing')
   await walkTo(table, 'match')
   await table.press('Enter', 'Enter')
+  await table.at('before')
+  assert.equal(table.state().status, 'lobby')
+  await pause(1_600)
+  await table.press('Enter')
   await table.until(() => table.state().game?.kind === 'match', 'the other game')
   assert.deepEqual([table.state().status, table.state().settings.chosen, table.state().players.length], ['playing', 'match', 2])
   table.run({ type: 'operator-stop', game: 'match', stage: table.state().stageNumber })
@@ -414,7 +428,7 @@ test('a phone and the remote choose at once: the ring is where the last choice i
   const table = await openGame(t, 'match', 2)
   if (!table) return t.skip('no Chrome here')
   await table.tv.run(`(() => { const real = window.fetch; window.fetch = async (path, init) => {
-    if (path === '/event' && JSON.parse(init.body)[0].startsWith('Choose')) await new Promise(go => { window.letGo = go })
+    if (path === '/event' && JSON.parse(init.body)[0].startsWith('Open')) await new Promise(go => { window.letGo = go })
     return real(path, init) } })()`)
   const isChosen = game => table.tv.until(`document.querySelector('[data-game-id="${game}"]').classList.contains('is-chosen')`)
   await walkTo(table, 'sumo')
@@ -423,6 +437,10 @@ test('a phone and the remote choose at once: the ring is where the last choice i
   table.send(1, 'choose-game', { game: 'draw' })
   await isChosen('draw')
   await table.tv.run('letGo()')
+  await table.at('before')
+  assert.equal(await table.text('.before-title'), 'Crab Sumo')
+  await table.press('Backspace')
+  await table.at('lobby')
   await isChosen('sumo')
   assert.equal(await table.ring(), 'game:sumo')
 })

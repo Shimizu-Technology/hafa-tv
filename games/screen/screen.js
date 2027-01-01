@@ -66,7 +66,6 @@
     return PLAYER_COLORS[slot] || PLAYER_COLORS[0]
   }
 
-  var REMOTE_PICK_GUARD_MS = 2500
   var WALL_PEEK = 44
 
   // The wall in two parts. Each game says which it's in, on its tile too.
@@ -427,9 +426,14 @@
     return id ? 'Continue ' + id : ((setup && setup.v === 2) ? 'Continue' : 'Start game')
   }
 
+  // A game without points sends null for every score. Somebody who only watched has none either, and takes nobody else's away.
+  function hasPlaces(standings) {
+    return standings.length === 0 || standings.some(function (entry) { return entry.score !== null })
+  }
+
   function resultsWinnerLine(view) {
     var standings = (view && Array.isArray(view.standings)) ? view.standings : []
-    var hasPoints = !standings.some(function (entry) { return entry.score === null })
+    var hasPoints = hasPlaces(standings)
     var winners = []
     var i
     if (view && view.moment && Array.isArray(view.moment.ids) && view.moment.ids.length > 0) {
@@ -524,6 +528,7 @@
   function screenForView(view) {
     if (!view || typeof view !== 'object') return 'connecting'
     if (view.status === 'closed') return 'closed'
+    if (view.before) return 'before'
     if (view.status === 'lobby') return 'lobby'
     if (view.status === 'results') return 'results'
     if (view.status === 'how-to' || view.howTo || (view.status === 'playing' && (view.stage === 'how-to' || view.stage === 'howto'))) {
@@ -922,16 +927,16 @@
     var pendingContinue = null // { stage, sentAt }
     var pendingContinueTimer = null
     var lastConfirmedChosen = null
-    var remotePickGuard = null // { id, at }
     var lastStartAt = -Infinity
     var screenEnteredAt = 0
+    var resultsSince = -Infinity // Since the game ended, not since somebody came back from the screen before another one.
     var resultsGuardTimer = null
     var statusNotice = ''
     var statusNoticeTimer = null
     var focusRows = [] // Array of arrays of { key, el }
 
     function isResultsSettling() {
-      return currentScreen === 'results' && (nowMono() - screenEnteredAt < RESULTS_GUARD_MS)
+      return currentScreen === 'results' && (nowMono() - resultsSince < RESULTS_GUARD_MS)
     }
 
     // OK was for what was here a moment ago.
@@ -956,6 +961,7 @@
       if (resync && had) {
         if (mountedLobby) syncMountedWall()
         if (mountedResults && !resultsChoosing) syncMountedResults()
+        if (currentScreen === 'before') renderBefore(currentView)
       }
     }
 
@@ -1104,6 +1110,7 @@
     }
 
     function refreshNoticeNodes() {
+      if (currentScreen === 'before' && currentView && currentView.before) renderBefore(currentView)
       if (mountedLobby && mountedLobby.noticeEl) {
         var reasonText = mountedLobby.actionReason ? mountedLobby.actionReason.textContent : ''
         var sameAsReason = Boolean(statusNotice && statusNotice === reasonText)
@@ -1182,7 +1189,7 @@
         line = whyNotFullText(shownGame, setup.connected)
       } else if (shownGame) {
         line = currentScreen === 'choosing' ? (shownGame.id === setup.chosen ? 'Press OK to keep playing' : 'Press OK to play it instead')
-          : shownGame.id === setup.chosen ? toPlay : 'Press OK to choose'
+          : shownGame.id === setup.chosen ? toPlay : 'Press OK to play'
       }
       shell.actionTitle.textContent = title
       shell.actionPlays.textContent = shownGame && title === shownGame.title ? shownGame.plays : ''
@@ -1195,13 +1202,10 @@
       shell.settingsBtn.hidden = !showActions || setup.options.length === 0 || currentScreen === 'choosing'
       shell.backResultsBtn.hidden = !resultsChoosing || !hasScores(currentView)
 
-      shell.startBtn._boundStage = view.stageNumber
-      shell.startBtn._boundGameId = activeGame ? activeGame.id : null
-      var canStartChosen = Boolean(activeGame && activeGame.ok) || currentScreen === 'choosing'
-      var startingNow = Boolean(pendingStart && pendingStart.stage === view.stageNumber)
-      shell.startBtn.setAttribute('aria-disabled', !canStartChosen || startingNow ? 'true' : 'false')
+      var canOpen = Boolean(activeGame && (activeGame.ok || activeGame.why === 'players')) || currentScreen === 'choosing'
+      shell.startBtn.setAttribute('aria-disabled', canOpen ? 'false' : 'true')
       var startLabel = currentScreen === 'choosing' ? 'Keep playing' : activeGame ? ('Play ' + activeGame.title) : 'Play'
-      shell.startBtn.textContent = startingNow ? 'Starting\u2026' : startLabel
+      shell.startBtn.textContent = startLabel
       shell.startBtn.setAttribute('aria-label', startLabel)
       refreshNoticeNodes()
     }
@@ -1370,7 +1374,12 @@
       } else if (dir === 'down') {
         if (nextR < focusRows.length - 1) {
           nextR += 1
-          if (focusKey.indexOf('filter:') === 0) nextC = 0 // The first of what it shows.
+          // From who plays straight to Start. What can be chosen is beside it.
+          var lastRow = focusRows[focusRows.length - 1]
+          if (focusKey.indexOf('who:') === 0 && focusRows[nextR][0].key.indexOf('who:') !== 0 && lastRow[lastRow.length - 1].key === 'before:start') {
+            nextR = focusRows.length - 1
+            nextC = lastRow.length - 1
+          } else if (focusKey.indexOf('filter:') === 0) nextC = 0 // The first of what it shows.
           else nextC = startIn(focusRows[nextR]) >= 0 ? startIn(focusRows[nextR]) : nearestIn(focusRows[nextR], focusRows[pos.r][pos.c])
         }
       }
@@ -1724,19 +1733,56 @@
     }
 
     // During a game: small, only the letters, and which button leads out.
+    // In front of the camera the line at the top says whose turn it is, and who comes after. The letters to join can wait.
+    var turnLine = null
+    function updateTurnLine(panel, view) {
+      var up = panel && panel.up ? panel.up : []
+      var next = panel && panel.next ? panel.next : []
+      if (!turnLine) {
+        if (up.length === 0) return
+        turnLine = el('span', 'turn-line')
+        joinLine.parentNode.insertBefore(turnLine, joinLine)
+      }
+      turnLine.hidden = up.length === 0
+      if (up.length === 0) return
+      // In a rest whoever has just played is done.
+      var parts = (panel.step === 'rest' && next.length > 0 ? [] : [['Now', up]]).concat(next.length > 0 ? [['Next', next]] : [])
+      var sig = parts.map(function (part) {
+        return part[0] + part[1].map(function (id) { return id + playerDisplayName(findPlayerById(view, id)) }).join()
+      }).join('|')
+      if (turnLine._sig === sig) return
+      turnLine._sig = sig
+      clearNode(turnLine)
+      for (var i = 0; i < parts.length; i++) {
+        var part = el('span', parts[i][0] === 'Next' ? 'turn-part is-next' : 'turn-part')
+        part.appendChild(el('span', 'turn-when', parts[i][0]))
+        var names = []
+        for (var n = 0; n < parts[i][1].length; n++) {
+          var player = findPlayerById(view, parts[i][1][n])
+          if (!player) continue
+          part.appendChild(makeArtImg(player.avatar, 'turn-face', ''))
+          names.push(playerDisplayName(player))
+        }
+        // Two beside each other now and two after them would be too long for one line.
+        part.appendChild(el('span', 'turn-name', names.join(' + ')))
+        turnLine.appendChild(part)
+      }
+    }
+
     function updateGameLine(screen, view) {
       var inGame = isGameScreen(screen)
+      if (joinLine) updateTurnLine(screen === 'panel' ? view.panel : null, view)
       if (inGame) stageEl.setAttribute('data-in-game', '')
       else stageEl.removeAttribute('data-in-game')
       var letters = (view && view.code) || (roomInfo && roomInfo.code) || ''
       if (joinLine) {
-        joinLine.hidden = !inGame || isRoomFull(view) || !letters
+        joinLine.hidden = !inGame || isRoomFull(view) || !letters || Boolean(turnLine && !turnLine.hidden)
         if (joinLetters && joinLetters.textContent !== letters) {
           joinLetters.textContent = letters
           joinLetters.setAttribute('aria-label', lettersLabel(letters))
         }
       }
-      if (backHint) backHint.hidden = !inGame
+      if (backHint) backHint.hidden = !inGame && screen !== 'before'
       // Between two rounds OK is the way on.
       if (backKey) backKey.textContent = isRest(view) ? 'OK' : 'Back'
       if (backText) backText.textContent = isRest(view) ? 'Next round' : 'Games'
@@ -1755,7 +1801,9 @@
 
     function updateHeader(screen, view) {
       writeHeader(screen, view)
-      var line = doingLine(screen, view)
+      // Whose turn it is says it better, and there's no room for both.
+      var hasTurns = turnLine && !turnLine.hidden && view && view.panel && view.panel.step !== 'rest' && (view.panel.next || []).length > 0
+      var line = hasTurns ? ' ' : doingLine(screen, view)
       headerContext.className = line ? 'header-context is-doing' : 'header-context'
       if (line) headerContext.textContent = line
     }
@@ -1767,6 +1815,9 @@
         roundPill.hidden = false
       } else if (screen === 'lobby' || (screen === 'results' && resultsChoosing)) {
         headerContext.textContent = 'Games'
+        roundPill.hidden = true
+      } else if (screen === 'before') {
+        headerContext.textContent = 'Before the game'
         roundPill.hidden = true
       } else if (screen === 'how-to') {
         var gTitle = (view && view.title) || 'Get ready'
@@ -2042,9 +2093,6 @@
       )) {
         clearPendingPlayAgain(false)
       }
-      if (remotePickGuard && (setup.chosen !== remotePickGuard.id || now - remotePickGuard.at > REMOTE_PICK_GUARD_MS)) {
-        remotePickGuard = null
-      }
     }
 
     // What it shows stays while the page is open, whoever chooses a game and after one too. It's this screen's own:
@@ -2072,7 +2120,7 @@
       if (!game || !onSignal) return
       if (currentScreen === 'choosing') {
         if (game.id === currentView.game) keepPlaying()
-        else if (!game.ok) {
+        else if (!game.ok && game.why !== 'players') { // Whoever is missing is asked for on the screen before it.
           playSound('oops')
           flashNotice(whyNotFullText(game, setup.connected))
         } else if (onSwitch) {
@@ -2082,38 +2130,63 @@
         return
       }
 
-      if (setup.chosen !== game.id) {
-        // What can't be played never takes the place of the chosen one. OK says what's missing.
-        if (!game.ok) {
-          playSound('oops')
-          flashNotice(whyNotFullText(game, setup.connected))
-          return
-        }
-        // First OK picks the game (never claims chosen until server confirms!)
-        remotePickGuard = null
-        pendingChoose = { id: game.id, sentAt: nowMono() }
-        playSound('pop')
-        emitSignal(signalForChoose(setup, game.id), {
-          kind: 'choose',
-          game: game.id,
-          stage: stage,
-          screen: currentScreen
-        })
-        syncMountedWall()
+      openBefore(setup, game)
+    }
+
+    // One press on a game leads to the screen before it, and one more starts it there. Whoever is missing is asked for
+    // there too. What only the family's page can add is said here.
+    function openBefore(setup, game) {
+      if (!game.ok && game.why !== 'players') {
+        playSound('oops')
+        flashNotice(whyNotFullText(game, setup.connected))
         return
       }
+      if (pendingChoose && pendingChoose.id === game.id) return
+      pendingChoose = { id: game.id, sentAt: nowMono() }
+      playSound('pop')
+      emitSignal('Open ' + game.id, { kind: 'choose', game: game.id, stage: currentView.stageNumber, screen: currentScreen })
+      syncMountedWall()
+    }
 
-      // If another player just switched to this game, the first OK confirms rather than instant-starting.
-      if (remotePickGuard && remotePickGuard.id === game.id) {
-        remotePickGuard = null
-        playSound('pop')
-        updateLobbyActionBar()
-        flashNotice('Press OK again to play')
-        return
-      }
+    function triggerPlayActivate() {
+      if (!currentView) return
+      if (currentScreen === 'choosing') return keepPlaying()
+      var setup = normalizeTvSetup(currentView)
+      if (setup.chosenGame) openBefore(setup, setup.chosenGame)
+    }
 
-      // Already chosen: one more OK starts (only this exact game!).
-      triggerStartActivate(stage, game.id)
+    // --- The screen before a game: before.js ---
+    var beforeScreen = root.HafaBefore ? root.HafaBefore.create({
+      el: el, art: makeArtImg, name: playerDisplayName, drawing: makeHowToDrawing,
+      color: function (player) { return playerColorOf(player).hex },
+      qr: function () { return buildQrPanel('') },
+      updateQr: function (panel, view) { updateQrPanel(panel, '', view) },
+      whyNot: function (game, setup) { return whyNotFullText(game, setup.connected) },
+      notice: function (text) { playSound('oops'); flashNotice(text) },
+      pressed: function (key) { focusKey = key; pressBefore() },
+      signal: function (name) { playSound('pop'); emitSignal(name, { kind: 'who', screen: 'before' }); renderBefore(currentView) },
+      set: function (key, value) { triggerOptionActivate(currentView.before.game, key, value) },
+      start: function () { triggerStartActivate(currentView.stageNumber, currentView.before.game) }
+    }) : null
+
+    function pressBefore() {
+      // OK was for the list of games.
+      if (!onSignal || nowMono() - screenEnteredAt < DOUBLE_TAP_GUARD_MS) return
+      beforeScreen.press(focusKey, currentView)
+    }
+
+    function renderBefore(view) {
+      mountedJoin = null
+      mountedLobby = null
+      mountedResults = null
+      mountedHowTo = null
+      settingsOpen = false
+      resultsChoosing = false
+      var setup = normalizeTvSetup(view)
+      clearStalePending(setup)
+      focusRows = beforeScreen.render(screenRoot, view, setup, { isStarting: Boolean(pendingStart), notice: statusNotice })
+      if (focusKey === 'before:start' && !beforeScreen.canStart() && !pendingStart) focusKey = beforeScreen.firstKey(view)
+      ensureValidFocus(beforeScreen.firstKey(view), false)
     }
 
     // Back into the game that waits under the list.
@@ -2152,7 +2225,7 @@
         stage: stage,
         screen: currentScreen
       })
-      if (mountedLobby) syncMountedWall()
+      if (currentScreen === 'before') renderBefore(currentView)
       if (mountedResults && !resultsChoosing) syncMountedResults()
     }
 
@@ -2216,7 +2289,8 @@
         stage: stage,
         screen: currentScreen
       })
-      syncMountedWall()
+      if (currentScreen === 'before') renderBefore(currentView)
+      else syncMountedWall()
     }
 
     function openSettingsOverlay(returnKey) {
@@ -2460,7 +2534,7 @@
       startBtn.setAttribute('data-focus-key', 'action:start')
       startBtn.addEventListener('click', function () {
         focusKey = 'action:start'
-        triggerStartActivate(startBtn._boundStage, startBtn._boundGameId)
+        triggerPlayActivate()
       })
 
       var settingsBtn = el('button', 'tv-cta-btn tv-cta-secondary', 'Settings')
@@ -2647,7 +2721,6 @@
           (pendingPlayAgain && pendingPlayAgain.game === setup.chosen)
         )
         if (!tvPicked) {
-          remotePickGuard = { id: setup.chosen, at: nowMono() }
           // The ring goes where the phone is, but not off what somebody has just pressed here: that comes next. And not
           // when the filter here hides that game.
           if (!shown.has(setup.chosenGame)) remoteUsed = false
@@ -2656,8 +2729,6 @@
             if (settingsOpen) settingsReturnKey = 'game:' + setup.chosen
             else focusKey = 'game:' + setup.chosen
           }
-        } else {
-          remotePickGuard = null
         }
       }
       lastConfirmedChosen = setup.chosen
@@ -3375,7 +3446,7 @@
       clearStalePending(setup)
       var standings = view.standings || []
       // A game without points sends null for every score, and nobody has a place.
-      var hasPoints = !standings.some(function (entry) { return entry.score === null })
+      var hasPoints = hasPlaces(standings)
 
       // If Play again chose the finished game and server just confirmed it, start now!
       if (pendingPlayAgain && pendingPlayAgain.stage === view.stageNumber && setup.chosen === pendingPlayAgain.game) {
@@ -3514,7 +3585,9 @@
             ref.noteEl = null
           }
 
-          if (hasPoints) {
+          // "14 bubbles" has said it.
+          var isSaid = typeof entry.note === 'string' && entry.note.indexOf(entry.score + ' ') === 0
+          if (hasPoints && !isSaid && entry.score !== null) {
             var scoreText = String(entry.score || 0)
             if (!ref.scoreEl) {
               ref.scoreEl = el('div', 'standing-score', scoreText)
@@ -3577,7 +3650,7 @@
       var nobody = Boolean(onPhotos) && isEmpty(view)
       if (shell.nobody !== nobody) {
         if (shell.nobody !== null) {
-          screenEnteredAt = nowMono() // OK was for the buttons before.
+          screenEnteredAt = resultsSince = nowMono() // OK was for the buttons before.
           focusKey = null
         }
         shell.nobody = nobody
@@ -3663,6 +3736,11 @@
         keepPlaying()
         return true
       }
+      if (currentScreen === 'before') {
+        playSound('tick')
+        emitSignal('Close game', { kind: 'close', screen: 'before' })
+        return true
+      }
       if (nowMono() - backToResultsAt < DOUBLE_TAP_GUARD_MS) return true // The same press, twice.
       if (isGameScreen(currentScreen)) return false
       // The game ended, or the last one went, just when somebody pressed.
@@ -3692,7 +3770,7 @@
         }
         if (nowMono() - continuedAt < DOUBLE_TAP_GUARD_MS) return true // The same press, twice.
       }
-      var interactiveScreen = currentScreen === 'lobby' || currentScreen === 'results' || currentScreen === 'how-to' || currentScreen === 'choosing'
+      var interactiveScreen = currentScreen === 'lobby' || currentScreen === 'results' || currentScreen === 'how-to' || currentScreen === 'choosing' || currentScreen === 'before'
       if (!interactiveScreen) return false
       useRemote()
 
@@ -3705,6 +3783,10 @@
         if (!focusKey) ensureValidFocus(null, false)
         if (currentScreen === 'how-to') {
           triggerContinueActivate(currentView && currentView.stageNumber)
+          return true
+        }
+        if (currentScreen === 'before') {
+          pressBefore()
           return true
         }
         if (settingsOpen) {
@@ -3747,8 +3829,7 @@
           return true
         }
         if (focusKey === 'action:start') {
-          var startSetup = normalizeTvSetup(currentView)
-          triggerStartActivate(currentView && currentView.stageNumber, startSetup.chosenGame && startSetup.chosenGame.id)
+          triggerPlayActivate()
           return true
         }
         if (focusKey === 'action:settings') {
@@ -3837,7 +3918,6 @@
         clearPendingStart(false)
         clearPendingPlayAgain(false)
         clearPendingContinue(false)
-        remotePickGuard = null
         lastConfirmedChosen = null
         if (screen === 'lobby') {
           joinChangedAt = isGameScreen(prevScreen) ? nowMono() : -Infinity
@@ -3845,6 +3925,7 @@
           focusKey = firstGame(currentView)
           settingsOpen = false
           resultsChoosing = false
+          if (prevScreen === 'before') focusKey = 'game:' + initSetup.chosen
           if (prevScreen === 'how-to' && initSetup.chosenGame && !initSetup.chosenGame.ok) {
             flashNotice('Somebody left, so the game didn\u2019t start.')
           }
@@ -3862,8 +3943,13 @@
           var canAgain = Boolean(playedGame && playedGame.ok)
           focusKey = canAgain ? 'results:again' : 'results:another'
           settingsOpen = false
-          resultsChoosing = false
-          playSound('win')
+          // Back from the screen before a game is to the list it was opened from.
+          resultsChoosing = prevScreen === 'before'
+          if (resultsChoosing) focusKey = 'game:' + resSetup.chosen
+          else {
+            playSound('win')
+            resultsSince = nowMono()
+          }
           resultsGuardTimer = setTimeout(function () {
             resultsGuardTimer = null
             if (mountedResults && !resultsChoosing && currentScreen === 'results') {
@@ -3916,7 +4002,7 @@
       if (panelHost) {
         if (screen !== 'panel') panelHost.hide()
         // The chosen game's files are ready before it starts.
-        var chosen = screen === 'lobby' || screen === 'results' ? currentView && currentView.setup && (currentView.setup.chosen || (currentView.setup.settings && currentView.setup.settings.game)) : null
+        var chosen = screen === 'lobby' || screen === 'results' || screen === 'before' ? currentView && currentView.setup && (currentView.setup.chosen || (currentView.setup.settings && currentView.setup.settings.game)) : null
         if (chosen && chosen !== 'match' && chosen !== 'draw') loadPanel(chosen).catch(function () {})
       }
 
@@ -3941,6 +4027,9 @@
         timerSync = null
         if (onClosedRender) onClosedRender()
         renderClosed()
+      } else if (screen === 'before') {
+        timerSync = null
+        renderBefore(currentView)
       } else if (screen === 'lobby' || screen === 'choosing') {
         timerSync = null
         renderLobby(currentView)
@@ -4022,6 +4111,8 @@
         clearPendingStart(false)
         clearPendingPlayAgain(false)
         clearPendingContinue(false)
+        if (beforeScreen) beforeScreen.forget()
+        if (currentScreen === 'before') renderBefore(currentView)
         if (mountedLobby) syncMountedWall()
         if (mountedResults && !resultsChoosing) syncMountedResults()
       },

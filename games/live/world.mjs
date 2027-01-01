@@ -8,6 +8,7 @@
 //
 // What a game writes for all this is in games/modules/README.md.
 
+import { phonesOf } from '../who.mjs'
 import { HOUSE } from '../house-camera.mjs'
 
 export const STEPS_PER_SECOND = 30
@@ -316,11 +317,14 @@ export function createLiveClock({
     }
   }
 
+  // Whose input a round hears. In front of a camera that may be a phone that's nobody's.
+  const devicesOf = state => (liveGame(state)?.hasCamera ? phonesOf(state) : state.players)
+
   function sync(nextRoom) {
     const state = nextRoom?.getState() ?? null
     const nextStage = state?.status === 'playing' ? state.stageNumber : null
     if (nextRoom === room && nextStage === stage) {
-      if (round) for (const { id } of state.players) if (!known.has(id)) arrivals.push(id)
+      if (round) for (const { id } of devicesOf(state)) if (!known.has(id)) arrivals.push(id)
       for (const id of arrivals) known.add(id)
       return
     }
@@ -333,7 +337,7 @@ export function createLiveClock({
     slots.clear()
     known.clear()
     arrivals = []
-    for (const { id } of state?.players ?? []) known.add(id)
+    for (const { id } of state ? devicesOf(state) : []) known.add(id)
     if (liveGame(state)) {
       try {
         round = openRound(state, Math.floor(random() * 2 ** 32))
@@ -367,7 +371,8 @@ export function createLiveClock({
   // world and the room's own list never disagree about who came in which place.
   function seatsNow() {
     const state = room.getState()
-    const { players, house } = state
+    const { house } = state
+    const players = devicesOf(state)
     const came = arrivals.map(id => players.find(player => player.id === id) ?? { id, away: true })
     const seats = [...players.filter(({ id }) => !arrivals.includes(id)), ...came]
     arrivals = []
