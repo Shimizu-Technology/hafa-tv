@@ -172,7 +172,7 @@ It's kept 150 ms behind (`BEHIND_MS` in `stage/show-tv.js`, measured on the TV),
 
 ### A demo on the TV
 
-Shows a game with a painter on the real TV with nobody in front of it, also one that's hidden. It's armed with the same private marker as the measuring of the Stage, `tv-stage.once` in the state folder, for one time: the next time Games is opened on the TV, the demo is what comes, and then the photos are back. It asks for them 75 s after the TV was known at the latest, and a whole run comes close to that. The TV service does it at once if it can and tries for up to 9 s, so the worst case is 84 s.
+Shows a game with a painter on the real TV with nobody in front of it, also one that's hidden. It's armed with the same private marker as the measuring of the Stage, `tv-stage.once` in the state folder, for one time: the next time Games is opened on the TV, the demo is what comes, and then the photos are back. It asks for them 75 s after the TV was known at the latest, and a whole run comes close to that. The TV service does it at once if it can, and stops trying 9 s later, so 84 s after the TV was known. That's no promise that the photos are there by then: if the TV doesn't hear it, press Home.
 
     [{"show":"lantern","seconds":60,"people":1,"pace":"standard"}]
 
@@ -182,7 +182,7 @@ It's the only part in its plan. `seconds` (10 to 60) is how long they play well.
 
 **The family always comes first.** The demo doesn't begin while the games are open, also when nobody is in them yet. Whatever somebody does about the games on the family's page ends it, from the moment it's armed, and so does any key on the TV's remote while it runs: the games are there, with what was asked for. In each of these cases its marker is used up, so it doesn't come some other time. To go back to the photos early, press Back in the demo and once more in the games.
 
-If anything goes wrong while it begins, also when its Chrome can't start, it ends, leaves nothing open and asks for the photos. Nobody gets the title picture of a hidden game before the TV has signed in. The scripts of its page are there from when the TV opens it, as for every game.
+The run begins once the TV has said that it shows the video. If anything goes wrong before that, or there's no video within 10 s, the demo ends, leaves nothing open and asks for the photos. When the video is lost later, the canvas takes over, as in any game. Nobody gets the title picture of a hidden game before the TV has signed in. The scripts of its page are there from when the TV opens it, as for every game.
 
 Its lines:
 

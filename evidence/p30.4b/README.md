@@ -32,9 +32,9 @@ EOF_PLAN
 
 Then open **Games** on the TV. If the games are still open there, close them first: the demo never takes their place. Don't touch the remote while it runs, because any key opens the games instead. The same goes for the games on the family's page, from the moment you write the marker. In each of these cases the marker is used up.
 
-The photos come back by themselves. The demo asks for them after 75 s at the latest, and a whole run with its result takes nearly that long. Normally they're there right away, but the TV service tries for up to 9 s, so the worst case is 84 s. To end it early, press Back, and Back again in the games.
+The photos come back by themselves. The demo asks for them after 75 s at the latest, and a whole run with its result takes nearly that long. Normally they're there right away. The TV service stops trying after 9 s, so 84 s after the start at the latest. If the photos aren't there by then, press Home. To end it early, press Back, and Back again in the games.
 
-`gamesDemo:busy`, `gamesDemo:cancelled` or `tvFinishSent:demo-broken` in the log say why there was none: the games were open, somebody used the family's page, or something failed at its beginning.
+`gamesDemo:busy`, `gamesDemo:cancelled` or `tvFinishSent:demo-broken` in the log say why there was none: the games were open, somebody used the family's page, or something failed before the TV showed the video, or there was none within 10 s.
 
 `set -C` refuses to write over a marker that's still there. To take one back: `sudo -u _hafagames rm /private/var/db/hafa-games-state/tv-stage.once`.
 

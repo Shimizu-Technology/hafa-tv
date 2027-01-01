@@ -10,10 +10,11 @@ import { join } from 'node:path'
 import test, { describe } from 'node:test'
 import { createDemo } from './demo.mjs'
 import { loadContent } from './content.mjs'
-import { call, startTvServer, until } from './live/tv-server.mjs'
+import { HOST, call, startTvServer, until } from './live/tv-server.mjs'
 import { MODULES_DIR, loadModules } from './modules.mjs'
 import { demo } from './modules/lantern/pilot.mjs'
 import { stagePlan } from './stage-plan.mjs'
+import { openBrowser } from './test-browser.mjs'
 
 const PLAN = { show: 'lantern', seconds: 10 }
 
@@ -25,7 +26,7 @@ const familySets = (tv, change) => new Promise((resolve, reject) => {
 })
 
 // The real server and its signed TV, without a browser. `chromes` are what it would have started.
-async function house(t, { plan = PLAN, hasChrome = true, ...config } = {}) {
+async function house(t, { plan = PLAN, hasChrome = true, isSigned = true, ...config } = {}) {
   const stateDir = mkdtempSync(join(tmpdir(), 'demo-')), controlDir = mkdtempSync('/tmp/demo-'), lines = [], chromes = []
   const launch = async options => {
     if (!hasChrome) throw new Error('made up')
@@ -39,7 +40,7 @@ async function house(t, { plan = PLAN, hasChrome = true, ...config } = {}) {
   if (plan) arm(plan)
   chmodSync(controlDir, 0o750)
   const tv = await startTvServer({ moduleDirs: [MODULES_DIR], config: { stateDir, controlDir, ...config }, report: line => lines.push(line), options: { showOptions: { launch } } })
-  const beats = setInterval(() => void tv.sign('pulse').catch(() => {}), 2_000)
+  const beats = setInterval(() => { if (isSigned) void tv.sign('pulse').catch(() => {}) }, 2_000) // Or a real page does.
   t.after(async () => { clearInterval(beats); await tv.close(); for (const dir of [stateDir, controlDir]) rmSync(dir, { recursive: true, force: true }) })
   const says = pattern => lines.find(line => pattern.test(line))
   return { ...tv, lines, chromes, stateDir, arm, says,
@@ -68,6 +69,11 @@ async function house(t, { plan = PLAN, hasChrome = true, ...config } = {}) {
       }).on('end', () => { heard.isOver = true }).on('close', () => { heard.isOver = true }).on('error', () => {})
       t.after(() => stream.destroy())
       return heard
+    },
+    // The TV's page says that the video is on its screen.
+    async shows(key, heard) {
+      await until(() => heard.view?.panel?.step === 'ready', 'the title')
+      assert.equal((await call(tv.games.screenOrigin, `/video/${key}/said`, { body: { round: heard.view.stageNumber, word: 'shown' } })).status, 200)
     } }
 }
 
@@ -125,6 +131,7 @@ describe('a demo', { concurrency: 3 }, () => {
     assert.match(String(page.bytes), /stage-show-tv\.js/)
     for (const path of ['/games/lantern/screen.js', '/games/lantern/look/title.jpg']) assert.equal((await call(tv.games.screenOrigin, path, { method: 'GET' })).status, 200, path)
     await until(() => heard.view?.panel?.step === 'ready', 'the title')
+    await tv.shows(reply.stream, heard)
     // As far as anybody else knows, no game is open.
     assert.equal(tv.games.hub.getRoom(), null)
     const session = await call(tv.games.origin, '/api/session', { body: {} })
@@ -135,7 +142,7 @@ describe('a demo', { concurrency: 3 }, () => {
     assert.deepEqual(heard.steps.filter(one => one !== 'camera'), [ // A very slow computer may be late for the title.
       'ready', 'meet', 'play', 'rest'])
     assert.ok(heard.frames > 300, heard.frames)
-    assert.match(tv.says(/^gamesDemo:lantern/), /^gamesDemo:lantern:done:ms=\d+:people=1:height=1080:painter=none:video=none:told=none:lost=no:score=\d+$/)
+    assert.match(tv.says(/^gamesDemo:lantern/), /^gamesDemo:lantern:done:ms=\d+:people=1:height=1080:painter=none:video=\d+:told=none:lost=no:score=\d+$/)
     assert.ok(Number(/score=(\d+)/.exec(tv.says(/^gamesDemo:lantern/))[1]) > 0, 'they really ran')
     assert.ok(tv.says(/^tvFinishSent:demo-done$/))
     await until(() => tv.chromes.length === 1 && tv.chromes[0].isGone && tv.says(/^gamesShow:lantern:end/), 'nothing of it to be left')
@@ -144,6 +151,7 @@ describe('a demo', { concurrency: 3 }, () => {
 
   test('two people, and the stage is killed: the run goes on', { timeout: 60_000 }, async t => {
     const tv = await house(t, { plan: { ...PLAN, people: 2, kill: 1, pace: 'easy' } }), { stream } = await tv.open(), heard = await tv.listen(stream)
+    await tv.shows(stream, heard)
     await until(() => tv.says(/^gamesShow:lantern:chrome-gone$/), 'the kill', 30_000)
     const { frames } = heard
     await until(() => heard.frames > frames + 30, 'the run to go on')
@@ -151,6 +159,23 @@ describe('a demo', { concurrency: 3 }, () => {
     await tv.sign('End game')
     await until(() => tv.says(/^tvFinishSent:demo-end$/), 'Back to end it')
     assert.match(tv.says(/^gamesDemo:lantern/), /^gamesDemo:lantern:left:/)
+  })
+
+  test('without a video on the TV there is no demo: none at all, or a stage that was ready and is gone before', { timeout: 60_000 }, async t => {
+    for (const isGone of [true, false]) {
+      const tv = await house(t), began = performance.now(), { stream } = await tv.open(), heard = await tv.listen(stream)
+      await until(() => tv.chromes.length === 1 && tv.chromes[0].url, 'the stage')
+      const { url } = tv.chromes[0]
+      // Its page has drawn its first picture.
+      await new Promise((resolve, reject) => request(`${url}said`, { method: 'POST', headers: { Origin: new URL(url).origin, 'Content-Type': 'application/json' } }, res => { res.resume(); resolve() }).on('error', reject).end('{"ready":5}'))
+      await until(() => tv.says(/^gamesShow:lantern:ready/), 'its first picture')
+      if (isGone) tv.chromes[0].child.kill()
+      await until(() => tv.says(/^tvFinishSent/), 'the photos')
+      assert.equal(tv.says(/^tvFinishSent/), 'tvFinishSent:demo-broken')
+      assert.ok(performance.now() - began < (isGone ? 5_000 : 20_000))
+      assert.equal(heard.steps.includes('play'), false) // No run began without it.
+      await until(() => tv.chromes[0].isGone, 'its Chrome to end')
+    }
   })
 
   test('whatever anybody wants of the games ends it at once: a key or an arrow on the TV, or the family\'s page', { timeout: 60_000 }, async t => {
@@ -217,7 +242,7 @@ describe('a demo', { concurrency: 3 }, () => {
     t.after(() => { demo.player = player })
     demo.player = plan => (plan.seconds === 11 ? () => { throw new Error('made up') } : player(plan)) // The others play beside it.
     const tv = await house(t, { plan: { ...PLAN, seconds: 11 } }), { stream } = await tv.open()
-    await tv.listen(stream)
+    await tv.shows(stream, await tv.listen(stream))
     await until(() => tv.says(/^tvFinishSent:demo-broken$/), 'the photos')
     assert.match(tv.says(/^gamesDemo:lantern/), /^gamesDemo:lantern:broken:/)
   })
@@ -259,5 +284,22 @@ test('an error anywhere in its beginning: the photos, never the games, and nothi
     for (const line of lines) assert.ok(tv.lines.includes(line))
     await tv.close()
     assert.ok(tv.chromes.every(chrome => chrome.isGone), part)
+  }
+})
+
+test('any key that reaches the page of a demo opens the games, also one that it does not know, and in the games it is nobody\'s again', { timeout: 120_000 }, async t => {
+  const browser = await openBrowser(t, { args: [`--host-resolver-rules=MAP ${HOST} 127.0.0.1`, '--ignore-certificate-errors'] })
+  if (!browser) return t.skip('no Chrome here')
+  for (const key of ['MediaPlayPause', 'Escape']) {
+    const tv = await house(t, { isSigned: false }), page = await browser.page({ width: 1280, height: 720, url: `${tv.games.screenOrigin}/` })
+    await until(() => tv.said.some(({ type }) => type === 'shown'), 'the TV page')
+    tv.matched()
+    await page.until(`document.querySelector('.back-text').textContent === 'Games' && !document.querySelector('.back-hint').hidden`, 'the title')
+    const press = `(() => { const ev = new KeyboardEvent('keydown', { key: '${key}', bubbles: true, cancelable: true }); document.body.dispatchEvent(ev); return ev.defaultPrevented })()`
+    assert.equal(await page.run(press), true)
+    await until(() => tv.says(/^gamesRoomOpened$/), 'the games')
+    assert.ok(tv.says(/^gamesDemo:lantern:left:/))
+    await page.until(`document.body.innerText.includes('${tv.games.hub.getRoom().getState().code}')`, 'the games on the TV')
+    if (key === 'MediaPlayPause') assert.equal(await page.run(press), false)
   }
 })

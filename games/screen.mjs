@@ -789,7 +789,10 @@ export function createTvScreenController({
     }
 
     const responseBody = { state: reply.state, challenge: reply.challenge }
-    if (attempt.demo && !attempt.demo.plan.sound) responseBody.quiet = true
+    if (attempt.demo) {
+      responseBody.demo = true // Any key ends it.
+      if (!attempt.demo.plan.sound) responseBody.quiet = true
+    }
     if (reply.state === 'active') {
       if (attempt.finishing) {
         responseBody.closing = true

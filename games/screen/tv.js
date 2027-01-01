@@ -130,6 +130,7 @@
   var ended = false
   var sending = false
   var moved = false
+  var isDemo = false // Somebody made up plays (games/demo.mjs). Whoever presses anything wants the games.
   var held = false
   var pendingEndGame = false
   var signalQueue = []
@@ -828,7 +829,8 @@
           againTries = null
           session.challenge = reply.challenge
           armWatchdog()
-          if (root.HafaSound) root.HafaSound.hush(reply.quiet === true) // A demo with nobody there.
+          isDemo = reply.demo === true
+          if (root.HafaSound) root.HafaSound.hush(reply.quiet === true)
 
           if (reply.state === 'active') {
             active = true
@@ -914,6 +916,14 @@
       e.preventDefault()
       e.stopImmediatePropagation()
       if (isBackKey(e) && !e.repeat) check.back()
+      return
+    }
+    if (isDemo && active && !closing) {
+      e.preventDefault()
+      e.stopImmediatePropagation()
+      if (isEnterKey(e)) held = true
+      moved = true
+      beatNow()
       return
     }
     var layer = topLayer()

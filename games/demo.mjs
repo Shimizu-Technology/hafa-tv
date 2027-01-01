@@ -26,6 +26,7 @@ export const MOST_MS = 75_000
 const TITLE_MS = 4_500 // Long enough to see the still become the video. Without one they begin a moment before the title is over by itself.
 const TITLE_MOST_MS = 5_000
 const CARD_MS = 5_000
+const VIDEO_MS = 10_000 // The TV has said by then that it shows the video, or there's no demo.
 const CAMERA_AGE_MS = 150 // How old a body is when a camera's page has sent it.
 const TOKEN = 'de'.repeat(32)
 
@@ -37,7 +38,6 @@ export function createDemo({ plan, module, content, now, random, report, over, s
   const camera = newCamera({ count: people, age: CAMERA_AGE_MS })
   let behind = 0 // How late the TV says its picture is.
   let chrome = null
-  let isKilled = false // By the plan.
   let ended = null
   let show = null, hub = null, connectionId = null, timer = null
   let newest = null
@@ -57,8 +57,8 @@ export function createDemo({ plan, module, content, now, random, report, over, s
     const mine = createShow({ modules: [module], height, local, ...showOptions, launch, report(line) {
       report(line)
       if (line.includes(':ready:')) seen.painter = since()
-      // Without a stage from the start there's nothing to look at. One that's lost later is for the canvas, as in any game.
-      else if (seen.painter === null && !isKilled && /:(chrome-unavailable|chrome-gone|painter-error)$/.test(line)) end('broken')
+      // Until the TV has shown its video there's nothing to look at. What's lost later is for the canvas, as in any game.
+      else if (seen.video === null && /:(chrome-unavailable|chrome-gone|painter-error)$/.test(line)) end('broken')
     } })
     show = { ...mine, said(body) {
       const isHeard = mine.said(body)
@@ -93,6 +93,7 @@ export function createDemo({ plan, module, content, now, random, report, over, s
   function look() {
     const state = game(), round = room()?.stageNumber
     if (since() >= MOST_MS) return end(state?.step === 'rest' ? 'done' : 'late') // A whole run leaves its card a little less than its time.
+    if (seen.video === null && since() >= VIDEO_MS) return end('broken')
     if (!state) return end('broken') // The game is gone from its room.
     if (now() - hereAt > 2_000) { hereAt = now(); hub.here(TOKEN, connectionId) }
     if (state.step !== step) { step = state.step; stepAt = now() }
@@ -104,10 +105,11 @@ export function createDemo({ plan, module, content, now, random, report, over, s
     if (!['meet', 'play', 'rest'].includes(step)) return
     const numbers = step === 'play' && newest?.r === round && newest.f[0] === 2 ? newest.f : null
     const clock = (numbers?.[1][0] ?? 0) * STEP_MS
-    if (kill !== null && chrome && clock >= kill * 1000) { isKilled = true; chrome.kill('SIGKILL'); chrome = null }
-    const poses = runners.map(one => (numbers ? one.play(numbers, clock, CAMERA_AGE_MS + behind) : PEOPLE.stand()))
+    if (kill !== null && chrome && clock >= kill * 1000) { chrome.kill('SIGKILL'); chrome = null }
+    // They step into their spot when the video is there, so no run begins without it.
+    const poses = runners.map(one => (numbers ? one.play(numbers, clock, CAMERA_AGE_MS + behind) : seen.video === null ? null : PEOPLE.stand()))
     const [x = 0, y = 0] = runners.map((one, i) => {
-      const { side = 0, duck = 0, jump = 0, left = 0, right = 0 } = poses[i], isUp = jump > 0
+      const { side = 0, duck = 0, jump = 0, left = 0, right = 0 } = poses[i] ?? {}, isUp = jump > 0
       const cue = numbers ? one.cue({ sign: 0, side: side * 100, crouch: duck * 100, left: left * 95, right: right * 95, jump: isUp && !one.isUp }, now() - CAMERA_AGE_MS) : 0
       one.isUp = isUp
       return cue
