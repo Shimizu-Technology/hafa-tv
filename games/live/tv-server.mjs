@@ -60,7 +60,7 @@ export function call(origin, path, { method = 'POST', body, raw, headers = {}, a
   })
 }
 
-export async function startTvServer({ report = () => {}, moduleDirs = [SAMPLES_DIR], config = {}, options = {} } = {}) {
+export async function startTvServer({ report = () => {}, moduleDirs = [SAMPLES_DIR], config = {}, options = {}, tv = '127.0.0.1' } = {}) {
   const top = mkdtempSync(join(tmpdir(), 'hl-'))
   makeTls(join(top, 'tls'))
   mkdirSync(join(top, 's'), { mode: 0o750 })
@@ -81,7 +81,7 @@ export async function startTvServer({ report = () => {}, moduleDirs = [SAMPLES_D
   }, { allowedPeer: peer => peer === '127.0.0.1', moduleDirs, socketReconnectMs: 25, watchIntervalMs: 0, report, ...options })
   await until(() => daemon, 'the daemon')
   const tell = message => daemon.write(`${JSON.stringify({ attempt: ATTEMPT, ...message })}\n`)
-  tell({ type: 'open', tv: '127.0.0.1' })
+  tell({ type: 'open', tv })
   await until(() => said.some(({ type }) => type === 'armed'), 'armed')
 
   const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' })

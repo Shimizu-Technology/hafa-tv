@@ -24,6 +24,7 @@ import {
 } from './http.mjs'
 import { readTvAddress } from './mirror-picture.mjs'
 import { PHOTO_ADDRESS } from './photo-names.mjs'
+import { loadStageAssets, STAGE_CSP, STAGE_SIGNAL_BYTES, startTvStage } from './stage.mjs'
 import {
   TV_CHECK_BODY_BYTES, TV_CHECK_CSP, TV_CHECK_MS,
   createTvCheckReport, loadTvCheckAssets, tvCheckDownload,
@@ -67,6 +68,7 @@ export function buildScreenSignals(games) {
 
 const STREAM_PATH_RE = /^\/stream\/([0-9a-f]{32})$/
 const CHECK_PATH_RE = /^\/tv-check\/([0-9a-f]{32})\/(line|ping|bulk|clip)$/
+const STAGE_PATH_RE = /^\/tv-stage\/([0-9a-f]{32})\/(offer|answer)$/
 const WENT_PATH_RE = /^\/went\/([0-9a-f]{32})$/
 const FINISH_REASONS = new Set(['tv-end-game', 'idle-timeout'])
 const MAX_TIMER_DELAY_MS = 2_147_483_647
@@ -112,6 +114,12 @@ export function loadTvScreenAssets({ screenDir, art, modules = [] }) {
       'check', 'graphics', 'video',
     ].map(name => `  <script src="/screen/check/${name}.js" defer></script>\n`).join('') + '  <script src="/screen/tv.js"')
   assets.tvCheck.set('/', { type: assets.get('/').type, bytes: Buffer.from(checkHtml) })
+  assets.stage = loadStageAssets()
+  const stageHtml = assets.get('/').bytes.toString('utf8')
+    .replace('</head>', '  <link rel="stylesheet" href="/screen/stage-receiver.css">\n</head>')
+    .replace('  <script src="/screen/tv.js"', '  <script src="/screen/stage-wire.js" defer></script>\n' +
+      '  <script src="/screen/stage-receiver.js" defer></script>\n  <script src="/screen/tv.js"')
+  assets.stage.receiver.set('/', { type: assets.get('/').type, bytes: Buffer.from(stageHtml) })
   return addModuleFiles(assets, modules, 'tv')
 }
 
@@ -123,6 +131,8 @@ export function createTvScreenController({
   games = new Map(),
   createRoomForAttempt,
   takeCheck = () => false,
+  takeStage = () => false,
+  stageOptions,
   readPhoto = null, // (id, step) -> the JPEG of a family photo, or null
   sendDaemon = () => false,
   now = () => performance.now(),
@@ -137,6 +147,15 @@ export function createTvScreenController({
   let attempt = null
   let timer = null
   let destroyed = false
+  const stageStops = new Set()
+
+  function stopStage(mine) {
+    if (!mine.stage) return
+    const stopped = mine.stage.stop().catch(() => report('gamesStage:cleanup-error'))
+    stageStops.add(stopped)
+    stopped.then(() => stageStops.delete(stopped))
+    mine.stage = null
+  }
 
   function clearTimer() {
     if (timer !== null) {
@@ -187,6 +206,7 @@ export function createTvScreenController({
     attempt = null
     clearTimer()
     prev.trial?.stop()
+    stopStage(prev)
     if (hub?.getRoom?.()) {
       hub.closeRoom(reason)
     } else {
@@ -236,11 +256,14 @@ export function createTvScreenController({
         onDropSockets(() => true)
       }
       const openedAt = now()
-      const check = assets.tvCheck && takeCheck()
+      const stageMode = Boolean(assets.stage && takeStage())
+      const check = (stageMode || (assets.tvCheck && takeCheck()))
         ? { until: openedAt + TV_CHECK_MS, log: createTvCheckReport(report), ping: 20, bulk: 1, clip: 1 }
         : null
       attempt = {
         check,
+        stageMode,
+        stage: null,
         id: msg.attempt,
         tv: msg.tv,
         openedAt,
@@ -276,7 +299,7 @@ export function createTvScreenController({
       attempt.matched = true
       attempt.streamKey = nextStreamKey()
       if (attempt.check) {
-        report('gamesTvCan:start')
+        report(attempt.stageMode ? 'gamesStage:start' : 'gamesTvCan:start')
       } else {
         const created = createRoomForAttempt()
         hub.setRoom(created.room, created.meta)
@@ -308,6 +331,7 @@ export function createTvScreenController({
     attempt.finishing = true
     attempt.finishSent = true
     attempt.streamKey = null
+    stopStage(attempt)
     sendDaemon('finish', attempt.id)
     report(`tvFinishSent:${reason}`)
     schedule()
@@ -346,23 +370,47 @@ export function createTvScreenController({
     }
 
     const path = req.url
-    const checkAsset = attempt.check && assets.tvCheck.get(path)
+    const checkAsset = attempt.check && (attempt.stageMode ? assets.stage.receiver : assets.tvCheck).get(path)
     const asset = checkAsset || assets.get(path)
     if (asset) {
       if (req.method !== 'GET' || !hasNoBody(req)) return deny(req, res)
-      if (checkAsset && path === '/') res.setHeader('Content-Security-Policy', TV_CHECK_CSP)
+      if (checkAsset && path === '/') res.setHeader('Content-Security-Policy', attempt.stageMode ? STAGE_CSP : TV_CHECK_CSP)
       res.writeHead(200, { 'Content-Type': asset.type })
       res.end(asset.bytes)
       return { isStream: false }
     }
 
     if (attempt.check && path !== '/begin' && path !== '/event') {
-      const match = CHECK_PATH_RE.exec(path)
       const mine = attempt
-      const isOurs = () => attempt === mine && mine.matched && !mine.finishing &&
-        now() < mine.check.until && mine.trial?.live() && keysMatch(match[1], mine.streamKey)
       const site = req.headers['sec-fetch-site']
-      if (!match || (site !== undefined && site !== 'same-origin') || !isOurs()) return deny(req, res)
+      const proof = key => attempt === mine && mine.matched && !mine.finishing &&
+        now() < mine.check.until && mine.trial?.live() && keysMatch(key, mine.streamKey)
+      if (site !== undefined && site !== 'same-origin') return deny(req, res)
+
+      if (mine.stageMode) {
+        const match = STAGE_PATH_RE.exec(path)
+        if (!match || !proof(match[1])) return deny(req, res)
+        let data = {}
+        if (match[2] === 'offer') {
+          if (req.method !== 'GET' || !hasNoBody(req)) return deny(req, res)
+          mine.stage ??= startTvStage({
+            ...stageOptions, tv: mine.tv, assets: assets.stage, tvAssets: assets,
+            remaining: () => Math.max(0, Math.floor(mine.check.until - now())), report,
+          })
+          data = mine.stage.offer()
+        } else {
+          if (req.method !== 'POST' || req.headers.origin !== origin.origin || !mine.stage) return deny(req, res)
+          if (expect) res.writeContinue?.()
+          const answer = await readJsonBody(req, { maxBytes: STAGE_SIGNAL_BYTES, timeoutMs: bodyTimeout }).catch(() => null)
+          if (!proof(match[1]) || !mine.stage?.answer(answer)) return deny(req, res)
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify(data))
+        return { isStream: false }
+      }
+      const match = CHECK_PATH_RE.exec(path)
+      const isOurs = () => proof(match[1])
+      if (!match || !isOurs()) return deny(req, res)
       const kind = match[2]
       if (kind === 'line') {
         if (req.method !== 'POST' || req.headers.origin !== origin.origin) return deny(req, res)
@@ -586,6 +634,7 @@ export function createTvScreenController({
         responseBody.closing = true
       } else if (attempt.check) {
         responseBody.check = attempt.streamKey
+        if (attempt.stageMode) responseBody.stage = true
         responseBody.checkMs = Math.max(0, Math.floor(attempt.check.until - now()))
       } else if (attempt.streamKey) {
         responseBody.stream = attempt.streamKey
@@ -608,14 +657,16 @@ export function createTvScreenController({
   }
 
   function destroy() {
-    if (destroyed) return
+    if (destroyed) return Promise.all(stageStops)
     destroyed = true
     clearTimer()
     if (attempt) {
       attempt.trial?.stop()
+      stopStage(attempt)
       attempt = null
     }
     onDropSockets(() => true)
+    return Promise.all(stageStops)
   }
 
   return Object.assign(handle, {

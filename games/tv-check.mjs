@@ -8,9 +8,9 @@ export const TV_CHECK_BODY_BYTES = 256
 export const TV_CHECK_DOWNLOAD_BYTES = 8 * 1024 * 1024
 export const TV_CHECK_CSP = "default-src 'none'; connect-src 'self'; img-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; media-src blob:; form-action 'none'; base-uri 'none'; frame-ancestors 'none'"
 
-export function takeTvCheck(dir) {
+export function takeTvCheck(dir, marker = 'tv-check.once') {
   if (typeof dir !== 'string' || !isAbsolute(dir)) return false
-  const file = join(dir, 'tv-check.once')
+  const file = join(dir, marker)
   try {
     const uid = process.geteuid()
     const folder = lstatSync(dir)
