@@ -35,6 +35,7 @@ export function loadStageAssets() {
     ]),
     receiver: new Map([
       ['/screen/stage-wire.js', { type: JS, bytes: own('common.js') }],
+      ['/screen/stage-catch-up.js', { type: JS, bytes: own('catch-up.js') }],
       ['/screen/stage-media.js', { type: JS, bytes: own('media.js') }],
       ['/screen/stage-tiles.js', { type: JS, bytes: own('tiles.js') }],
       ['/screen/stage-receiver.js', { type: JS, bytes: own('receiver.js') }],
@@ -50,6 +51,17 @@ const shown = n => n ?? 'unknown'
 
 function triple(value) {
   return value === null || (Array.isArray(value) && value.length === 3 && value.every(n => uint(n, 60000)))
+}
+
+function pair(value) {
+  return value === null || (Array.isArray(value) && value.length === 2 &&
+    value.every(n => uint(n, 60000)) && value[0] <= value[1])
+}
+
+function holds(value) {
+  return Array.isArray(value) && value.length <= 16 && value.every(item =>
+    Array.isArray(item) && item.length === 4 && uint(item[0], 1500) && item[0] >= 20 &&
+    measurement(item[1]) && uint(item[2], 60000) && uint(item[3], 60000))
 }
 
 function walkLine(row, part) {
@@ -80,9 +92,10 @@ export function stagePhase(row, part) {
       !['sent', 'shown', 'fps10', 'freezes', 'width', 'decodedHeight', 'minWidth', 'minHeight', 'reads', 'jumps']
         .every(key => uint(row[key], 16000)) ||
       !['startup', 'steady', 'worstAt', 'clockRtt', 'rateChanges', 'spsRewritten', 'reorder', 'dpb', 'dropped',
-        'targetMs', 'fastDrops', 'prefillMs', 'gapRecovery', 'pixelMs'].every(key => measurement(row[key])) ||
+        'targetMs', 'fastDrops', 'prefillMs', 'gapRecovery', 'pixelMs', 'totalFrames', 'waits'].every(key => measurement(row[key])) ||
       !(row.clock === 'unknown' || CLOCKS.has(row.clock)) || !PIXELS.has(row.pixels) ||
       !(row.seekLimit === null || (uint(row.seekLimit, 1500) && row.seekLimit >= 20)) ||
+      !pair(row.counterStep) || !pair(row.timeStep) || !holds(row.holds) ||
       !METRICS.every(key => triple(row[key]))) return null
   return `gamesStage:${row.scene}:${row.height}:${row.rate}:path=${row.mode}:codec=${part.codec}:fps=${part.fps}:tiles=${part.tiles}:status=${row.status}:stride=${row.stride}:sent=${row.sent}:shown=${row.shown}:fps10=${row.fps10}:` +
     `size=${row.width}x${row.decodedHeight}:minSize=${row.minWidth}x${row.minHeight}:freezes=${row.freezes}:dropped=${shown(row.dropped)}:reads=${row.reads}:` +
@@ -91,6 +104,8 @@ export function stagePhase(row, part) {
     `spsRewritten=${shown(row.spsRewritten)}:reorder=${shown(row.reorder)}:dpb=${shown(row.dpb)}:` +
     `clock=${row.clock}:targetMs=${shown(row.targetMs)}:fastDrops=${shown(row.fastDrops)}:prefillMs=${shown(row.prefillMs)}:` +
     `gapRecovery=${shown(row.gapRecovery)}:pixels=${row.pixels}:pixelMs=${shown(row.pixelMs)}:` +
+    `waits=${shown(row.waits)}:totalFrames=${shown(row.totalFrames)}:counterStep=${row.counterStep?.join(',') ?? 'unknown'}:` +
+    `timeStep=${row.timeStep?.join(',') ?? 'unknown'}:` +
     METRICS.map(key => `${key}=${row[key]?.join(',') ?? 'unknown'}`).join(':')
 }
 
@@ -229,6 +244,7 @@ export function startTvStage({
     for (const file of lantern) browserAssets.set(file, tvAssets.get('/games/lantern/' + file))
   } else lantern.length = 0
   if (probe) {
+    browserAssets.set('catch-up.js', assets.receiver.get('/screen/stage-catch-up.js'))
     browserAssets.set('receiver.js', assets.receiver.get('/screen/stage-receiver.js'))
     browserAssets.set('tiles.js', assets.receiver.get('/screen/stage-tiles.js'))
     browserAssets.set('receiver.css', assets.receiver.get('/screen/stage-receiver.css'))
@@ -244,19 +260,7 @@ export function startTvStage({
   let videoEncode = 'unknown'
   let done
   const completed = new Promise(resolve => { done = resolve })
-  function current() {
-    const part = parts[phaseRows.length]
-    if (parts !== DEFAULT_STAGE_PLAN || phaseRows.length !== 3) return part
-    let best
-    for (const [index, row] of phaseRows.entries()) {
-      const step = row.steps.filter(item => !item.hold && item.status === 'smooth').at(-1)
-      if (step && (!best || step.target < best.step.target ||
-          (step.target === best.step.target && parts[index].height > best.part.height))) best = { step, part: parts[index] }
-    }
-    if (!best) return part
-    return { ...part, width: best.part.width, height: best.part.height, rate: best.part.rate, behind: best.step.target,
-      start: Math.ceil(best.step.target * best.part.fps / 1000), catch: best.part.catch === 'prefill' ? 'prefill' : 'rate' }
-  }
+  const current = () => parts[phaseRows.length]
   const tvOffer = () => ({
     sdp: offer, phase: phaseRows.length, mode: current()?.mode, settings: current(), done: Boolean(result), error,
   })
@@ -280,8 +284,8 @@ export function startTvStage({
         req.socket.remoteAddress !== '127.0.0.1' || (req.url !== key && route === null)) return json(res, {}, 404)
     if (req.method === 'GET') {
       if (req.url === key) return html(res, key, ['wire.js', 'mp4.js', 'media.js', ...lantern, 'sender.js'])
-      if (route === 'probe' && probe) return html(res, key, ['wire.js', 'media.js', 'tiles.js', 'receiver.js', 'probe.js'])
-      if (route === 'config') return json(res, { ms: remaining(), windowMs, probe, videoEncode, parts, builtIn: parts === DEFAULT_STAGE_PLAN })
+      if (route === 'probe' && probe) return html(res, key, ['wire.js', 'catch-up.js', 'media.js', 'tiles.js', 'receiver.js', 'probe.js'])
+      if (route === 'config') return json(res, { ms: remaining(), windowMs, probe, videoEncode, parts })
       if (route === 'answer') return json(res, { sdp: answer, phase: phaseRows.length })
       if (route === 'offer' && probe) return json(res, tvOffer())
       const asset = browserAssets.get(route)
@@ -309,7 +313,10 @@ export function startTvStage({
       phaseRows.push(body)
       offer = answer = null
       report(line + `:duration=${part.duration}:group=${part.group}:start=${part.start}:behind=${part.behind}:` +
-        `jump=${part.jump}:steer=${part.steer}:seconds=${part.seconds}:walk=${part.walk}:catch=${shown(part.catch)}:gap=${part.gap}`)
+        `jump=${part.jump}:steer=${part.steer}:seconds=${part.seconds}:walk=${part.walk}:catch=${shown(part.catch)}:gap=${part.gap}:pace=${part.pace}:floor=${part.floor}`)
+      for (const [target, reached, held] of body.holds) {
+        report(`gamesStage:hold:part=${body.phase + 1}:target=${target}:reached=${shown(reached)}:held=${held}`)
+      }
       for (const step of steps) report(step)
       if (part.walk === 'on') {
         const trial = body.steps.filter(step => !step.hold)

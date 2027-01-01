@@ -1,5 +1,5 @@
 /* Video data messages and the ES5 media-element receiver. */
-(function (root, wire) {
+(function (root, wire, catchUp) {
   'use strict'
   var HEADER = 16
   var CHUNK = 12000
@@ -58,18 +58,92 @@
     var seekLimit = Math.min(1500, Math.max(80, target + 40)), rateChanges = 0
     var appended = 0, appendAt = null, presented = false, play = 'idle', walkStep = 0
     var stepSeek = method === 'jump' && settings.jump === 'on'
-    var reacquire = false, refilling = false, fastDrops = null, fastBase = null
+    var reacquire = false, refilling = false, recoveryTarget = null, fastDrops = null, fastBase = null
     var startPictures = walking ? Math.max(settings.start, Math.ceil(target * fps / 1000)) : settings.start
 
-    function dropped() {
-      var quality = video.getVideoPlaybackQuality && video.getVideoPlaybackQuality()
-      return quality && typeof quality.droppedVideoFrames === 'number' ? quality.droppedVideoFrames : null
+    var motion = catchUp.meter()
+    var pacing = method === 'rate' || settings.steer === 'on'
+    var controller = pacing && catchUp.create(video, {
+      target: target, floor: settings.floor || Math.min(35, target), pace: settings.pace || 2,
+      slack: Math.max(20, 2000 / fps), onRate: onRate
+    }, {
+      now: function () { return performance.now() },
+      setTimeout: function (fn, delay) { return setTimeout(fn, delay) },
+      clearTimeout: function (timer) { clearTimeout(timer) }
+    })
+
+    function quality() {
+      return video.getVideoPlaybackQuality && video.getVideoPlaybackQuality()
     }
 
-    function report() {
+    function dropped() {
+      var q = quality()
+      return q && typeof q.droppedVideoFrames === 'number' ? q.droppedVideoFrames : null
+    }
+
+    function onRate(rate) {
+      var drops = dropped()
+      if (fastBase !== null && drops !== null) fastDrops = (fastDrops || 0) + Math.max(0, drops - fastBase)
+      fastBase = rate > 1 ? drops : null
+      rateChanges++
+    }
+
+    function pair(samples) {
+      var values = wire.bounds(samples)
+      return values && [values[0], values[2]]
+    }
+
+    function heldRows() {
+      if (!controller) return []
+      return controller.status().map(function (row) {
+        return row.map(function (value) { return value === null ? null : Math.round(value) })
+      })
+    }
+
+    function report(waits) {
       var current = dropped()
       wire.send(control, ['playback', jumps, seekLimit, rateChanges,
         fastBase !== null && current !== null ? (fastDrops || 0) + Math.max(0, current - fastBase) : fastDrops])
+      var stat = motion.status()
+      wire.send(control, ['meter', stat.motion, stat.total, stat.drops, waits, stat.freezes, stat.worst, stat.worstAt,
+        pair(stat.counterSteps), pair(stat.timeSteps), wire.bounds(stat.gaps.slice()),
+        heldRows(), performance.now()])
+      return stat.motion
+    }
+
+    function sample() {
+      if (!presented || video.seeking || (refilling && recoveryTarget === null)) return
+      var at = performance.now()
+      motion.sample(at, video.currentTime, newest, quality())
+      if (!controller || refilling || video.paused || !buffer || !buffer.buffered.length) return
+      var ranges = buffer.buffered
+      var head = video.currentTime
+      var buffered = 0
+      for (var i = ranges.length - 1; i >= 0; i--) {
+        if (ranges.start(i) <= head + 0.002 && ranges.end(i) >= head) {
+          buffered = (ranges.end(i) - head) * 1000
+          break
+        }
+      }
+      try { controller.observe((newest / fps - head) * 1000, buffered) }
+      catch (_) { problem() }
+    }
+
+    function waiting() {
+      if (!presented || refilling || video.seeking) return
+      motion.waiting(performance.now())
+      if (!controller) return
+      var higher = controller.waiting()
+      if (higher !== undefined) {
+        recoveryTarget = higher
+        refilling = true
+        video.pause()
+      }
+    }
+
+    function playing() {
+      motion.playing()
+      if (controller) controller.playing()
     }
 
     function problem() {
@@ -190,10 +264,15 @@
             Promise.resolve(video.play()).then(function () { play = 'accepted' }, function () { play = 'refused' })
           }
           var tolerance = wire.targetSlop ? wire.targetSlop(target, fps) : 1000 / fps
-          if (presented && reacquire && behind < target - tolerance && !refilling) {
+          if (recoveryTarget !== null && start <= head + 0.002 && behind >= recoveryTarget) {
+            recoveryTarget = null
+            refilling = false
+            Promise.resolve(video.play()).catch(function () { play = 'refused' })
+          }
+          if (recoveryTarget === null && presented && reacquire && behind < target - tolerance && !refilling) {
             refilling = true
             video.pause()
-          } else if (reacquire && behind >= target - tolerance) {
+          } else if (recoveryTarget === null && reacquire && behind >= target - tolerance) {
             reacquire = false
             if (refilling) {
               refilling = false
@@ -207,7 +286,6 @@
               seekAt = performance.now()
               jumps++
               video.currentTime = stepAt
-              report()
             }
           }
           if (presented && method === 'jump' && stepSeek && !video.seeking && seekAt === null) {
@@ -223,7 +301,6 @@
                 seekAt = performance.now()
                 jumps++
                 video.currentTime = Math.max(start, near)
-                report()
               } else askKey(performance.now())
             }
           }
@@ -238,18 +315,6 @@
             usedKey = keyAt
             jumps++
             video.currentTime = Math.max(start, keyAt)
-            report()
-          }
-          var drift = behind - target
-          var rate = method === 'rate' && drift > tolerance ? 2 :
-            !method && walking && drift > 100 ? 1.3 : drift > 12 ? 1.06 : drift < -12 ? 0.97 : 1
-          if (presented && (settings.steer === 'on' || method === 'rate') &&
-              !video.seeking && !refilling && video.playbackRate !== rate) {
-            var drops = dropped()
-            if (fastBase !== null && drops !== null) fastDrops = (fastDrops || 0) + Math.max(0, drops - fastBase)
-            fastBase = rate === 2 ? drops : null
-            video.playbackRate = rate
-            rateChanges++
           }
           if (head > 1.5 && head >= reset && ranges.start(0) < head - 1.2) {
             reset = head + 0.75
@@ -276,12 +341,15 @@
         seekAt = null
       }
       return { id: mark ? mark.frameId : null, appended: mark ? mark.at : null, received: mark ? mark.received : 0,
-        head: head, freeze: freeze, step: walkStep, target: target }
+        head: head, freeze: freeze, step: walkStep, target: target,
+        reached: controller ? !!controller.reached() : null }
     }
+    video.addEventListener('waiting', waiting)
+    video.addEventListener('playing', playing)
     video.addEventListener('error', problem)
     video.src = url
     source.addEventListener('sourceopen', drain)
-    var timer = setInterval(drain, 35)
+    var timer = setInterval(function () { drain(); sample() }, 35)
     return {
       part: part, timing: timing, report: report,
       state: function () { return { appendAt: appendAt, play: play } },
@@ -290,12 +358,16 @@
             !Number.isInteger(nextTarget) || wire.walkTargets.indexOf(nextTarget) < 0) return
         walkStep = step
         target = nextTarget
+        if (controller) controller.target(nextTarget)
         reacquire = hold
         stepSeek = settings.jump === 'on' && (!method || method === 'jump')
       },
       close: function () {
         closed = true
         clearInterval(timer)
+        if (controller) controller.close()
+        video.removeEventListener('waiting', waiting)
+        video.removeEventListener('playing', playing)
         video.removeEventListener('error', problem)
         video.removeAttribute('src')
         video.load()
@@ -305,4 +377,4 @@
   }
 
   root.HafaStageMedia = { send: send, pieceHeader: pieceHeader, open: open }
-}(window, window.HafaStageWire))
+}(window, window.HafaStageWire, window.HafaStageCatchUp))

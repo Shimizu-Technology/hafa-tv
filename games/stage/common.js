@@ -65,12 +65,12 @@
     return [rounded(median), rounded(values[Math.ceil(values.length * 0.95) - 1]), rounded(values[values.length - 1])]
   }
 
-  function phaseTiming(phase, fps) {
+  function phaseTiming(phase, fps, mse) {
     var span = phase.lastSent - phase.firstSent + 1000 / (fps || 60)
     var gaps = phase.gaps.slice(), freezes = phase.freezes, worst = phase.worst
     var edges = phase.firstSeen === undefined ? [[span, phase.firstSent]] :
       [[phase.firstSeen - phase.firstSent, phase.firstSent], [phase.lastSent - phase.lastSeen, phase.lastSeen]]
-    edges.forEach(function (edge) {
+    if (!mse) edges.forEach(function (edge) {
       if (edge[0] <= 100) return
       gaps.push(edge[0])
       freezes++
