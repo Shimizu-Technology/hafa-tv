@@ -21,15 +21,16 @@ export function cues(run = {}, { title = 0, card = 8, pause = null } = {}) {
   const realm = { window: {} }
   runInNewContext(script('world.js'), realm); runInNewContext(script('audio.js'), realm)
   const tape = judged(run), people = run.people ?? 1, all = []
-  let now = 0, ticked = -1
-  const note = (name, level = 1) => all.push([now / 1000, name, level])
-  note.tick = () => { const again = ticked < 0; ticked = now; return again }
+  let now = 0, ticked = -1, again = true
+  // As the player in audio.js does it: after an `out` the next picture says at once whether somebody still runs.
+  const note = (name, level = 1) => { if (name === 'out') { ticked = now; again = true } all.push([now / 1000, name, level]) }
+  note.tick = () => { const was = again; ticked = now; again = false; return was }
   const pulse = realm.window.HafaLanternAudio.pulse(note), world = realm.window.HafaLanternWorld.create({ sound: note, beat: pulse.tick, resetBeat: pulse.reset })
   const panel = { stageNumber: 1, courseLength: 907, people, pace: run.pace ?? 'standard' }
   const first = title ? -(title * 1000 + 3_000) : 0
   if (title) { now = first; note('@title') } else now = -1
   // What the player does by itself: it notices that the pictures of the run stopped.
-  const watch = () => { if (ticked >= 0 && now - ticked > 180) { ticked = -1; note('@hold') } }
+  const watch = () => { if (ticked >= 0 && now - ticked > 180) { ticked = -1; again = true; note('@hold') } }
   const still = { from: tape.frames[0], to: tape.frames[0], newest: tape.frames[0], mix: 0 }
   let rested = false, late = 0
   if (title) world.view({ ...panel, step: 'ready' }); else world.view({ ...panel, step: 'play' })
@@ -42,7 +43,7 @@ export function cues(run = {}, { title = 0, card = 8, pause = null } = {}) {
     if (pause && late === 0 && now >= pause[0]) { // The same picture for a while.
       const stay = now
       for (; now < stay + pause[1]; now += FRAME) { watch(); world.draw({ ...still, from: tape.frames[Math.floor(stay / tape.tick)], ms: stay, at: now, isStill: true }) }
-      late = pause[1]; now = stay; ticked = -1
+      late = pause[1]; now = stay; ticked = -1; again = true
       for (const one of all) if (one[0] * 1000 > stay && !one[3]) one[3] = true
     }
     if (now >= tape.end) {

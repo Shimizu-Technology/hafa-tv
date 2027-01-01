@@ -4,6 +4,7 @@
  *   HafaLanternAudio.player()        what the scene plays its cues on: emit(name, level), and emit.close()
  *   HafaLanternAudio.pulse(emit)     follows the course's clock: tick(ms, stage, streak, breath, lanterns) and reset()
  *   HafaLanternAudio.synth(audio, out)  the sound itself: play(name, when, level), and play.close(). Live and offline alike.
+ *                                       `state` in its options is how the run stands, for one that begins in the middle.
  *
  * The run is four recordings that go together: `core` always sounds, `lead` has the tune, `warm` goes with the lanterns
  * that are left and `glow` with the streak. They follow the clock of the course, so a place begins on its bar.
@@ -58,8 +59,22 @@
   }
   function forget() { bank = {}; loading = null }
 
+  // How a run stands as far as the sound cares. It is kept up to date while the sound is off, too.
+  // `title`: how loud the title plays when nobody runs, and 0 during a run.
+  function standing() { return { lanterns: 3, streak: 0, medals: -1, title: 1 } }
+  function remember(state, name, level) {
+    if (name === '@reset') { state.lanterns = 3; state.streak = 0; state.medals = -1; state.title = 0.55 } // Softly, under the counting.
+    else if (name === '@run') state.title = 0
+    else if (name === '@title') state.title = level
+    else if (name === 'finish' || name === 'out') state.title = 1
+    else if (name === '@lanterns') state.lanterns = Math.max(0, Math.min(3, level - 1))
+    else if (name === '@streak') state.streak = level - 1
+    else if (name === '@medals') state.medals = level - 1
+    else if (name === 'hit') { state.lanterns = Math.max(1, state.lanterns - 1); state.streak = 0 }
+  }
+
   function synth(audio, out, options) {
-    var steady = options && options.steady
+    var steady = options && options.steady, state = options && options.state || standing()
     var bed, under = audio.createGain(), effects = audio.createGain(), master = audio.createGain(), limiter = audio.createDynamicsCompressor(), last = audio.createGain()
     limiter.threshold.value = -5; limiter.knee.value = 0; limiter.ratio.value = 20; limiter.attack.value = 0.002; limiter.release.value = 0.12
     last.gain.value = 0.8 // The limiter turns up what it turned down, and some more.
@@ -67,7 +82,7 @@
     var voices = [], before = {}, seed = 30517
     var song = null, title = null, ending = null, layer = {}, place = null // place: { pos, at, rate } of the run that plays.
     var jobs = [] // What the ending still has to get ready. Live, a little at a time: a slow TV has pictures to draw.
-    var lanterns = 3, streak = 0, warned = 'rail', stepAt = -1, usual = 0.17, foot = 0, heardTo = 0, outAt = -1, medals = -1
+    var warned = 'rail', stepAt = -1, usual = 0.17, foot = 0, heardTo = 0, outAt = -1 // outAt: somebody's last lantern went out, and nobody has run since.
 
     function random() { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed / 4294967296 }
     // A loudness that moves in straight lines and knows where it is at any time, so that it can turn off on the way.
@@ -100,29 +115,34 @@
     if (options && options.music === false) under.disconnect() // Each alone, only to measure it.
     if (options && options.effects === false) effects.disconnect()
 
-    // Recordings that come and go together.
-    function group(at, level, into) {
-      var gain = fader(bed.node, 0), all = []
-      gain.go(at, [[into, level]])
-      return {
-        gain: gain,
-        sources: all,
+    // Sounds that come and go together. Once it's stopped and the last one is over, nothing of it stays.
+    function group(at, level, into, to) {
+      var gain = fader(to, 0), stopped = false
+      var all = { gain: gain, sources: [],
+        over: function (source) {
+          all.sources = all.sources.filter(function (one) { return one !== source })
+          if (stopped && !all.sources.length) gain.node.disconnect()
+        },
         stop: function (when, long) {
+          stopped = true
           gain.go(when, [[long, 0]])
-          all.forEach(function (one) { try { one.stop(when + long + 0.01) } catch (_) {} })
-          if (all.length) all[0].onended = function () { gain.node.disconnect() }; else gain.node.disconnect()
+          all.sources.forEach(function (one) { try { one.stop(when + long + 0.01) } catch (_) {} })
+          all.over()
         }
       }
+      gain.go(at, [[into, level]])
+      return all
     }
-    function record(name, at, from, to, loop) {
+    function record(name, at, from, all, loop, to) {
       var one = bank[name]
-      if (!one) return null
+      if (!one) return
       var source = audio.createBufferSource()
       source.buffer = one.buffer
       if (loop) { source.loop = true; source.loopStart = one.zero + LOOP[0]; source.loopEnd = one.zero + LOOP[1] }
-      source.connect(to.node || to.gain.node)
+      source.connect((to || all.gain).node)
+      source.onended = function () { all.over(source) }
       source.start(at, one.zero + from)
-      to.sources.push(source)
+      all.sources.push(source)
       return source
     }
     // The music makes room for a moment.
@@ -154,10 +174,11 @@
       source.playbackRate.value = rate
       gain.gain.setValueAtTime(level === undefined ? 1 : level, at)
       source.connect(gain)
-      if (side) { side.pan.value = more.side; gain.connect(side); side.connect(more.to || effects) } else gain.connect(more.to || effects)
-      source.onended = function () { gain.disconnect(); if (side) side.disconnect() }
+      var to = more.all ? more.all.gain.node : effects
+      if (side) { side.pan.value = more.side; gain.connect(side); side.connect(to) } else gain.connect(to)
+      source.onended = function () { gain.disconnect(); if (side) side.disconnect(); if (more.all) more.all.over(source) }
       source.start(at, file.zero + takes[take][0], takes[take][1])
-      if (more.sources) more.sources.push(source)
+      if (more.all) more.all.sources.push(source)
       voices.push({ source: source, gain: gain, at: at, end: at + long, rank: rank })
     }
     function varied(name, at, level, more) { // Never twice the same.
@@ -174,7 +195,7 @@
     }
 
     // --- The music ---
-    function wanted() { return { core: 1, lead: 1, warm: WARM[lanterns], glow: GLOW[streak >= 6 ? 2 : streak >= 3 ? 1 : 0] } }
+    function wanted() { return { core: 1, lead: 1, warm: WARM[state.lanterns], glow: GLOW[state.streak >= 6 ? 2 : state.streak >= 3 ? 1 : 0] } }
     function layers(at, long) {
       var want = wanted()
       LAYERS.forEach(function (name) { if (layer[name]) layer[name].go(at, [[long, want[name]]]) })
@@ -184,29 +205,34 @@
     function stopEnding(at, long) { jobs = []; if (ending) { ending.stop(at, long); ending.party.stop(at, long) } ending = null }
     function startTitle(at, level, into) {
       if (title || !bank.title) return
-      title = group(at, level, into)
+      title = group(at, level, into, bed.node)
       record('title', at, LOOP[0], title, true)
     }
     function startRun(at, pos) {
-      song = group(at, 1, pos < 0.3 ? 0.01 : 0.04)
+      song = group(at, 1, pos < 0.3 ? 0.01 : 0.04, bed.node)
       place = { pos: pos, at: at, rate: 1 }
-      var want = wanted()
+      addLayers(at)
+    }
+    // All there are. One whose file comes late joins in where the others are.
+    function addLayers(at) {
+      var want = wanted(), late = song.sources.length > 0, pos = here(at)
       LAYERS.forEach(function (name) {
-        layer[name] = fader(song.gain.node, want[name])
-        record(name, at, pos, { node: layer[name].node, sources: song.sources })
+        if (layer[name] || !bank[name] || pos >= RUN_LONG) return
+        layer[name] = fader(song.gain.node, late ? 0 : want[name])
+        if (late) layer[name].go(at, [[0.5, want[name]]])
+        record(name, at, pos, song, false, layer[name])
       })
     }
     // The clock of the course says where it is, a few times a second.
     function follow(at, pos) {
-      if (outAt >= 0 && at > outAt + 0.5) { // Somebody else still runs, so it isn't over.
-        stopEnding(at, 0.15)
-        if (at > outAt + 1.6) { outAt = -1; if (song) song.gain.go(at, [[0.3, 1]]) }
-      } else if (outAt < 0) stopEnding(at, 0.2)
-      if (outAt < 0 || at > outAt + 0.5) stopTitle(at, 0.12)
+      if (outAt >= 0) { outAt = -1; if (song) song.gain.go(at, [[0.25, 0.4], [0.7, 1]]) } // Somebody else still runs, so it isn't over.
+      stopEnding(at, 0.2)
+      stopTitle(at, 0.12)
       if (!song || !song.sources.length) { if (song) stopRun(at, 0.01); if (pos < RUN_LONG) startRun(at, pos) } else {
         var off = pos - here(at)
         if (Math.abs(off) > 0.09) { stopRun(at, 0.04); startRun(at, pos) } else {
           place = { pos: here(at), at: at, rate: Math.abs(off) > 0.015 ? 1 + (off > 0 ? 0.005 : -0.005) : 1 }
+          addLayers(at)
           song.sources.forEach(function (one) { one.playbackRate.setValueAtTime(place.rate, at) })
         }
       }
@@ -223,17 +249,13 @@
     // The times are those of the picture: look/finish.js and look/signs.js.
     function closing(at) {
       stopEnding(at, 0.05)
-      ending = group(at, 1, 0.01)
-      var gain = fader(effects, 1)
-      ending.party = { node: gain.node, sources: [], stop: function (when, long) {
-        gain.go(when, [[long, 0]])
-        this.sources.forEach(function (one) { try { one.stop(when + long + 0.01) } catch (_) {} })
-      } }
-      return { to: ending.party.node, sources: ending.party.sources, rank: 2 }
+      ending = group(at, 1, 0.01, bed.node)
+      ending.party = group(at, 1, 0.01, effects)
+      return { all: ending.party, rank: 2 }
     }
     function plus(all, more) { for (var key in more) all[key] = more[key]; return all }
     function delivered(at) {
-      var party = closing(at), many = medals >= 0 ? medals : lanterns === 3 ? 3 : 2
+      var party = closing(at), many = state.medals >= 0 ? state.medals : state.lanterns === 3 ? 3 : 2
       function also(more) { return plus(plus({}, party), more) }
       outAt = -1
       stopRun(at, 0.5)
@@ -254,12 +276,12 @@
       }) })
       startTitle(at + 8.2, 1.45, 1.4)
     }
-    function nearly(at) {
+    function nearly(at, reached) {
       var party = closing(at)
       ending.gain.go(at, [[0.01, 1.2]])
       record('lost', at, 0, ending)
       clip('wash', at + 0.2, 0.35, plus({}, party))
-      if (medals < 0 && here(at) >= 34 || medals > 0) note('bell', 79, at + 1.9, 0.9, plus({}, party)) // One medal from the storm on.
+      if (state.medals < 0 && reached >= 34 || state.medals > 0) note('bell', 79, at + 1.9, 0.9, plus({}, party)) // One medal from the storm on.
       startTitle(at + 5.1, 1.45, 1)
     }
 
@@ -279,7 +301,7 @@
       rise: function (at, level) { varied('jump', at, level) },
       duck: function (at, level) { varied('duck', at, level) },
       land: function (at, level) { varied(here(at) < 34 ? 'landWood' : 'landStone', at, level, { rank: 2 }) },
-      clear: function (at, level) { note(streak > 3 ? 'wood2' : 'wood', fives(at, Math.min(6, streak)), at, 0.8 * level) }, // Each one a step higher while the streak lasts.
+      clear: function (at, level) { note(state.streak > 3 ? 'wood2' : 'wood', fives(at, Math.min(6, state.streak)), at, 0.8 * level) }, // Each one a step higher while the streak lasts.
       spark: function (at, level) { note('bell', fives(at, 4), at, 0.8 * level, { rank: 2 }); note('string', fives(at, 6), at + 0.07, 0.95 * level, { rank: 2 }) },
       brush: function (at, level) { varied('near', at, level) },
       scrape: function (at, level) { varied('scrape', at, level) },
@@ -287,7 +309,6 @@
       warnBoom: function (at, level) { warned = 'beam'; varied('groan', at, level, { take: 1 }) },
       warnBlock: function (at, level) { warned = 'crate'; varied('knock', at, level) },
       hit: function (at, level) {
-        lanterns = Math.max(1, lanterns - 1); streak = 0
         varied(warned, at, level, { rank: 3 })
         if (place && Math.abs(here(at) - 41.8) < 1) clip('barrel', at + 0.1, 0.6, { rank: 2 })
         clip('gone', at + 0.12, 0.9, { rank: 2 })
@@ -311,38 +332,43 @@
       surge: function (at, level) { clip('wave', at, 1.3 * level, { take: 0, rank: 3 }); clip('wash', at + 0.45, 0.8 * level, { rank: 2 }); dip(at, -3, 0.9, 1) },
       wash: function (at, level) { varied('wash', at, level, { rank: 2 }) },
       streak: function (at, level) {
-        var first = streak >= 6 ? 4 : 2
+        var first = state.streak >= 6 ? 4 : 2
         for (var i = 0; i < 3; i++) note('string', fives(at, first + i), at + i * 0.09, 0.9 * level, { rank: 2 })
         note('bell', fives(at, first + 3), at + 0.27, level, { rank: 2 })
       },
       ready: function (at, level) { note('count', 67, at, level, { rank: 3 }) },
       go: function (at, level) { clip('strum', at, level, { rank: 3 }); note('count', 72, at, level, { rank: 3 }) },
       out: function (at, level) {
-        lanterns = 1; streak = 0; outAt = at
+        outAt = at
         varied(warned, at, 0.8 * level, { rank: 3 }); clip('gone', at + 0.1, 1.1, { rank: 2 })
         note('string', fives(at, 4), at + 0.16, 0.8, { rank: 2 }); note('string', fives(at, 2), at + 0.36, 0.7, { rank: 2 })
         if (song) song.gain.go(at, [[0.2, 0.3]])
-        nearly(at + 0.55)
       },
       finish: delivered,
-      '@title': function (at) { startTitle(at, 1.45, 0.6) },
+      '@title': function (at, level) { startTitle(at, 1.45 * level, 0.6) },
       '@reset': function (at) {
-        lanterns = 3; streak = 0; outAt = stepAt = medals = -1; heardTo = 0
+        outAt = stepAt = -1; heardTo = 0
         stopRun(at, 0.1); stopEnding(at, 0.4)
         if (title) { stopTitle(at, 0.4) }
-        startTitle(at, 0.8, 0.35) // Softly, under the counting.
+        startTitle(at, 1.45 * state.title, 0.35)
       },
       '@run': function (at, level) { follow(at, level - 1) },
-      '@lanterns': function (at, level) { lanterns = Math.max(0, Math.min(3, level - 1)); layers(at, 0.5) },
-      '@streak': function (at, level) { streak = level - 1; layers(at, streak ? 0.35 : 0.9) },
-      '@medals': function (at, level) { medals = level - 1 },
-      '@hold': function (at) { // Nobody runs: a pause, or the end of somebody who was the last.
-        if (outAt >= 0) { if (!ending) nearly(at); stopRun(at, 0.3); outAt = -1 } else stopRun(at, 0.07)
+      '@lanterns': function (at) { layers(at, 0.5) },
+      '@streak': function (at) { layers(at, state.streak ? 0.35 : 0.9) },
+      '@medals': function () {},
+      '@hold': function (at) { // Nobody runs: a pause, or the last lantern of the last one.
+        if (outAt < 0) { stopRun(at, 0.07); return }
+        var starts = Math.max(at, outAt + 0.55), reached = here(outAt)
+        outAt = -1
+        stopRun(at, 0.3)
+        nearly(starts, reached)
       }
     }
 
     function play(name, when, level) {
-      if (CUES.hasOwnProperty(name)) CUES[name](when, level === undefined ? 1 : level)
+      if (level === undefined) level = 1
+      remember(state, name, level)
+      if (CUES.hasOwnProperty(name)) CUES[name](when, level)
     }
     play.voices = function (at) { return voices.filter(function (one) { return one.at <= at && one.end > at }).length + [song, title, ending].reduce(function (sum, one) { return sum + (one ? one.sources.length : 0) }, 0) }
     play.work = function () { var next = jobs.shift(); if (next) next() }
@@ -358,7 +384,7 @@
   }
 
   function player(options) {
-    var last = null, play = null, ticked = 0, running = false, begun = false, closed = false
+    var last = null, play = null, ticked = 0, running = false, again = true, greeted = false, closed = false, state = standing()
     holders++
     load()
     function now() { return root.performance.now() }
@@ -367,22 +393,22 @@
       if (closed || !bus || !bank.effects) { if (play && !bus) { play.close(); play = last = null } return false }
       if (last !== bus.audio) {
         if (play) play.close()
-        last = bus.audio
-        play = synth(bus.audio, bus.out, { steady: options && options.steady, live: true })
+        last = bus.audio; greeted = false
+        play = synth(bus.audio, bus.out, { steady: options && options.steady, live: true, state: state })
       }
       return true
     }
     function makeSound(name, level) {
-      if (name === '@reset') begun = true
-      if (ready()) play(name, last.currentTime + 0.018, level)
+      if (name === 'out') { ticked = now(); running = again = true } // Was it the last one? The next picture tells, or none comes.
+      if (ready()) play(name, last.currentTime + 0.018, level); else remember(state, name, level)
     }
     // Every picture of a run that goes on. When they stop, so does the music. True when it goes on again.
-    makeSound.tick = function () { var again = !running; ticked = now(); running = begun = true; return again }
+    makeSound.tick = function () { var was = again; ticked = now(); running = true; again = false; return was }
     var watch = root.setInterval(function () {
       if (!ready()) return
       play.work()
-      if (running && now() - ticked > 180) { running = false; play('@hold', last.currentTime + 0.005) }
-      if (!begun && bank.title) { begun = true; play('@title', last.currentTime + 0.05) }
+      if (running && now() - ticked > 180) { running = false; again = true; play('@hold', last.currentTime + 0.005) }
+      if (!greeted && bank.title) { greeted = true; if (state.title) play('@title', last.currentTime + 0.05, state.title) } // The sound was just switched on, or its file has just come.
     }, 60)
     makeSound.close = function () {
       if (closed) return
