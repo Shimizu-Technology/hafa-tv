@@ -345,11 +345,13 @@
       cueSent = false
       if (lantern) lantern.view({ step: 'play', people: 1, stageNumber: index })
       if (mse) {
+        // A launchd service can't open the Mac's hardware encoder (it says it can, then fails at the first picture), and
+        // the processor is as quick: 8 ms a picture at 1080p on an M4, 10 ms at p95.
         const config = { codec: 'avc1.42002a', width, height, bitrate: rate * 1000000, framerate: 60,
-          latencyMode: 'realtime', hardwareAcceleration: 'prefer-hardware', avc: { format: 'avc' } }
+          latencyMode: 'realtime', hardwareAcceleration: 'prefer-software', avc: { format: 'avc' } }
         if (!root.VideoEncoder || !(await VideoEncoder.isConfigSupported(config)).supported) return void finish('h264')
         if (finished) return
-        videoEncoder = new VideoEncoder({ output: encoded, error: () => finish('h264') })
+        videoEncoder = new VideoEncoder({ output: encoded, error: () => finish('encoder') })
         videoEncoder.configure(config)
       } else {
         pattern(0)
