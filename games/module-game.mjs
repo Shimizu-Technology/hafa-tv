@@ -430,6 +430,7 @@ export function moduleGame({ manifest, rules, data = {}, year = yearNow }) {
       ...Object.fromEntries(LIVE_FUNCTIONS.map(name => [name, rules[name]])),
       note: rules.note ?? null,
       intent: rules.intent ?? null,
+      late: rules.late ?? null,
       hasCamera, // Then the world hears the house's camera too.
       tell: rules.tell ?? null,
       world: (state, random) => rules.world(state.game.state, { seats: seatsOf(state), random, ...houseFor(state) }),

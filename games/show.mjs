@@ -15,7 +15,7 @@ import { readFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { applySecurityHeaders, readJsonBody } from './http.mjs'
 import { STAGE_SIGNAL_BYTES, stageSdp } from './stage.mjs'
-import { launchStageChrome } from './stage-chrome.mjs'
+import { launchStageChrome, sweepStageProfiles } from './stage-chrome.mjs'
 
 const JS = 'text/javascript; charset=utf-8'
 const own = file => ({ type: JS, bytes: readFileSync(new URL(file, import.meta.url)) })
@@ -185,10 +185,11 @@ function startShow({ game, painter, files, height, local, report, launch, onWatc
   }
 }
 
-export function createShow({ modules, height = SHOW_HEIGHTS[0], local = '127.0.0.1', report = () => {}, launch = launchStageChrome, ...options }) {
+export function createShow({ modules, height = SHOW_HEIGHTS[0], local = '127.0.0.1', report = () => {}, launch = launchStageChrome, sweep = sweepStageProfiles, ...options }) {
   const painters = new Map(modules.filter(({ files }) => files.stage).map(({ manifest, files }) => [manifest.id, { painter: manifest.stage.painter, files: files.stage }]))
   let on = null // { game, show }: also when its show has failed.
-  let last = Promise.resolve() // One at a time: the next one waits until this is over.
+  // One at a time: the next one waits until this is over. And the first, until nothing is left of a server that was killed.
+  let last = sweep().then(swept => { if (swept) report(`gamesShow:left-over=${swept}`) }, () => {})
   let closed = false
   let onWatcher = () => {}
   let onTv = () => {}

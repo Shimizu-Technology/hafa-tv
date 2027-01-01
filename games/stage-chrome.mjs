@@ -1,7 +1,7 @@
 // The Chrome that draws for the TV, on this Mac: for the measuring stage (stage.mjs) and for a running game (show.mjs).
 
 import { spawn } from 'node:child_process'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, readdir, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -62,13 +62,31 @@ function browserPipe(child) {
   }
 }
 
+const PROFILE = 'hafa-stage-' // Then the process that made it, and something random.
+
+// A server that was killed couldn't take its profiles with it. Its Chrome ends by itself when its pipe does. So at a start,
+// whatever belongs to a process that's gone goes: gives how many that were.
+export async function sweepStageProfiles(dir = tmpdir()) {
+  let swept = 0
+  for (const name of await readdir(dir).catch(() => [])) {
+    const pid = Number(new RegExp(`^${PROFILE}([0-9]+)-`).exec(name)?.[1])
+    if (!pid || pid === process.pid || isRunning(pid)) continue
+    await rm(join(dir, name), { recursive: true, force: true, maxRetries: 10, retryDelay: 150 }).then(() => { swept++ }, () => {})
+  }
+  return swept
+}
+function isRunning(pid) {
+  try { process.kill(pid, 0) } catch (error) { return error.code !== 'ESRCH' }
+  return true
+}
+
 // Starts one with a profile of its own, which goes with it: { child, pipe, exited }, or null when nobody wants it any more.
 // onGone: it ended, whoever ended it. onExit(pid): and its profile is gone too.
 export async function launchStageChrome({
   chrome = CHROME, args = [], renders = true, isWanted = () => true,
   onProcess = () => {}, onGone = () => {}, onLeftover = () => {}, onExit = () => {},
 }) {
-  const profile = await mkdtemp(join(tmpdir(), 'hafa-stage-'))
+  const profile = await mkdtemp(join(tmpdir(), `${PROFILE}${process.pid}-`))
   if (!isWanted()) {
     await rm(profile, { recursive: true, force: true })
     return null
