@@ -96,7 +96,7 @@ describe('the installer, end to end', base, () => {
     const mac = await installed(t, ...running)
     const { env } = mac.jobs[gamesJob]
     assert.deepEqual(env, {
-      Label: gamesJob, UserName: '_hafagames', PATH: '/usr/bin:/bin', StandardOutPath: '/dev/null', StandardErrorPath: mac.log,
+      Label: gamesJob, UserName: '_hafagames', ProcessType: 'Interactive', PATH: '/usr/bin:/bin', StandardOutPath: '/dev/null', StandardErrorPath: mac.log,
       HAFA_GAMES_SCREEN: 'tv', HAFA_GAMES_NAME: host, HAFA_GAMES_INTERFACE: 'en0', HAFA_GAMES_TLS: mac.tls,
       HAFA_GAMES_TLS_UID: '501', HAFA_GAMES_TLS_GID: '371', HAFA_GAMES_SOCKET: mac.link + '/games.sock',
       HAFA_GAMES_CONTROL: mac.controlLink
