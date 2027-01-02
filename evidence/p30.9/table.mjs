@@ -10,7 +10,10 @@ const percent = n => `${Math.round(n * 100)} %`
 for (const level of levels) {
   const of = (who, more = {}) => measure(who, { pace: 'standard', level, ...more }, runs, { from: FROM })
   const adult = of('adult'), good = of('good'), child = of('child'), gentle = of('child', { pace: 'easy' })
+  const once = of('adult', { kind: 1 }).home, twice = of('adult', { kind: 2 }).home
+  // Three tries at the whole level, two at the kinder one, then the kindest until it is done.
+  const tries = (1 - (1 - adult.home) ** 3) / adult.home + (1 - adult.home) ** 3 * ((1 - (1 - once) ** 2) / once + (1 - once) ** 2 / twice)
   const lost = adult.places.map(n => Math.round(n * 100)).join(' · ')
   const worst = Object.entries(adult.types).sort(([, a], [, b]) => b - a).slice(0, 2).map(([type]) => type).join(', ')
-  console.log(`| ${level} | ${levelOf(level).news ?? ''} | ${percent(adult.home)} | ${adult.home ? (1 / adult.home).toFixed(1) : '–'} | ${lost} | ${worst} | ${percent(good.home)} | ${percent(child.home)} | ${percent(gentle.home)} | ${percent(of('adult', { kind: 1 }).home)} | ${percent(of('adult', { kind: 2 }).home)} |`)
+  console.log(`| ${level} | ${levelOf(level).news ?? ''} | ${percent(adult.home)} | ${tries.toFixed(1)} | ${lost} | ${worst} | ${percent(good.home)} | ${percent(child.home)} | ${percent(gentle.home)} | ${percent(once)} | ${percent(twice)} |`)
 }
