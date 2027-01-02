@@ -209,6 +209,8 @@ try {
     writeFileSync(join(out, 'stage.h264'), Buffer.concat(data))
   }
   writeFileSync(join(out, 'joints.json'), JSON.stringify(await stage('joints')))
+  // What the lead will read on a real phone. This computer's own clipboard stays as it is.
+  await phone.run(`Object.defineProperty(navigator, 'clipboard', { value: { writeText: async text => { window.copied = text } } }); document.querySelector('#copy').click()`)
   const [drawn, glass, drew, eye] = [await stage('drawn'), await tv.run('glass'), await phone.run('drew'), await stage('eye.stats')]
   const all = drawn.filter(one => one[2] > 0), ages = all.filter(one => one[4] !== null), shots = [...new Set(ages.map(one => one[3]))]
   const gaps = list => list.slice(1).map((n, i) => n - list[i])
@@ -221,6 +223,7 @@ try {
     camera: { perSecond: Math.round(10 * 1000 * (shots.length - 1) / (shots.at(-1) - shots[0])) / 10, gapMs: share(gaps(shots), 0.5, 0.95, 1), ageWhenFirstDrawnMs: share(firsts.map(one => one[4]), 0.5, 0.95, 1), exact: eye.exact, mixed: eye.mixed, alone: eye.alone, lost: eye.lost, longest: (list => { let best = [0, 0]; list.forEach((one, i) => { if (i && one[0] - list[i - 1][0] > best[0]) best = [Math.round(one[0] - list[i - 1][0]), Math.round(one[2] / 3) / 10] }); return best })(firsts), decodeMs: share(eye.decode, 0.5, 0.95) },
     tv: { pictures: glass.length, drawnToGlassMs: share(toGlass.map(one => one[0]), 0.5, 0.95), cameraToGlassMs: share(toGlass.map(one => one[1]), 0.5, 0.95) },
     made: { perSecond: Math.round(1000 * (drew.length - 1) / (drew.at(-1)[0] - drew[0][0])), ms: share(drew.map(one => one[1]), 0.5, 0.95) },
+    camerasReport: await phone.run('(window.copied ?? "").split("\\n").filter(line => /^(Looks a second|Model|Large|Small)/.test(line))'),
     wrong: { tv: await tv.run('wrong'), stage: await stage('wrong'), phone: await phone.run('wrong') },
   }
   if (has('shots')) { await phone.shot(join(out, 'phone.png')); await tv.shot(join(out, 'tv.png')) }

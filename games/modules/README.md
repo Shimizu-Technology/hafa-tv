@@ -419,6 +419,10 @@ A game can also be drawn on the Mac, with more than a TV can do, and go to the T
 
 The first view that a painter gets may be `{ step: 'ready', people: 1, stageNumber: 0 }` and nothing more: that's the Mac warming up when the games open. It has to draw some title for that.
 
+`"borrows": "lantern"` in `stage` is optional: a file that isn't in the game's own `look/` is taken from that game's. Shape Up has its water, wood and light from Lantern Run that way.
+
+With `"body": { "sit": true, "mirror": "live" }` the painter also gets the people themselves: `picture.camera` is `{ frame, at, age, wide, people }`, or null while there's none. `frame` is a `VideoFrame` of the camera, which the painter doesn't close. `people` are everybody's 13 joints of that very moment, in % of it and as in a mirror. Draw what belongs on somebody from these joints, never from the view's, which are of another moment. Keep nothing of it, and draw something else when it's null: "Outline only" takes it away from one picture to the next.
+
 Two more things make a game ready for it:
 
 - **`away(yes)` in the panel of `screen.js`**: the video is on the screen now, or your own canvas is back. While it's away, paint nothing and keep everything else going: sounds, numbers and what the next picture needs. Without `away` the game never gets the video.

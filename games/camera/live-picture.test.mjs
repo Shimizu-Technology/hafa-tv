@@ -175,3 +175,22 @@ test('a camera that stands still because of the encoder gets its pictures back, 
   await settle()
   assert.equal(phone.asked.length, 1)
 })
+
+test('the report says how the large picture went, and nothing of what was in it', async () => {
+  const phone = openPhone()
+  assert.match(phone.live.words(), /never got through/)
+  phone.live.start()
+  phone.take()
+  await settle()
+  phone.says({ ready: 5 })
+  for (let n = 0; n < 30; n++) {
+    phone.take()
+    phone.says({ bytes: new ArrayBuffer(20_000), at: n, isKey: !n, ms: 8, size: '1280 x 960' })
+    phone.wait(40)
+  }
+  const words = 'Large picture to the Mac: 1280 x 960, 25.0 a second, 4.0 Mbit/s, encoder 8 / 8 ms, left out 0, lines 1'
+  assert.equal(phone.live.words(), words)
+  phone.live.stop()
+  phone.wait(60_000)
+  assert.equal(phone.live.words(), words)
+})

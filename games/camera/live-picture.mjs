@@ -6,6 +6,7 @@
 //   live.start(), live.stop()
 //   live.take(frame, at, turn)     a VideoFrame of the camera, which is closed here, and when it was taken
 //   live.check()                   now and then: gives the line up for good when the camera stands still because of it
+//   live.words()                   one line for the camera's report: how large, how many, and how long the encoder takes
 //   live.joints(at, wide, people)  what the body model saw in the picture of that moment: 26 numbers each in % of it, or null
 //
 // The browser's own encoder makes H.264 of it, each picture from the one before. So none may be missing over there: what has been encoded is
@@ -60,7 +61,7 @@ export function createLivePicture({ now = () => performance.now(), ask, changed 
   let keyAt = -Infinity
   let bitrate = BITRATE
   let looks = 0, busy = 0, calm = 0
-  const stats = { sent: 0, bytes: 0, left: 0, full: 0, keys: 0, least: BITRATE, encode: [] }
+  const stats = { sent: 0, bytes: 0, left: 0, full: 0, keys: 0, least: BITRATE, encode: [], lines: 0, openMs: 0, size: null }
 
   function drop(again = true) {
     const mine = line
@@ -72,6 +73,7 @@ export function createLivePicture({ now = () => performance.now(), ask, changed 
     takenAt = null
     clearTimeout(timer)
     if (mine) {
+      if (mine.isOpen) stats.openMs += now() - mine.since
       clearTimeout(mine.timer)
       mine.pc.close()
       changed()
@@ -92,7 +94,8 @@ export function createLivePicture({ now = () => performance.now(), ask, changed 
           if (line !== mine || mine.pictures.readyState !== 'open' || mine.words.readyState !== 'open') return
           clearTimeout(mine.timer)
           mine.isOpen = needsKey = true
-          mine.heardAt = now()
+          mine.heardAt = mine.since = now()
+          stats.lines++
           changed()
         }
       }
@@ -113,7 +116,7 @@ export function createLivePicture({ now = () => performance.now(), ask, changed 
     } catch { gone() }
   }
 
-  function encoded({ bytes, at, isKey, ms, error, ready }) {
+  function encoded({ bytes, at, isKey, ms, size, error, ready }) {
     if (ready !== undefined) { isReady = true; stats.ready = ready; return }
     encoding = Math.max(0, encoding - 1)
     if (error) return drop()
@@ -124,6 +127,7 @@ export function createLivePicture({ now = () => performance.now(), ask, changed 
     line.out.push({ end: line.total, at: now() })
     stats.sent++
     stats.bytes += bytes.byteLength
+    stats.size = size
     if (stats.encode.length < 5_000) stats.encode.push(ms)
   }
 
@@ -156,6 +160,11 @@ export function createLivePicture({ now = () => performance.now(), ask, changed 
   return {
     stats,
     isOpen: () => Boolean(line?.isOpen),
+    words() {
+      const open = (stats.openMs + (line?.isOpen ? now() - line.since : 0)) / 1_000, ms = [...stats.encode].sort((a, b) => a - b), part = share => Math.round(ms[Math.floor(ms.length * share)] ?? 0)
+      if (!stats.lines) return 'Large picture to the Mac: never got through'
+      return `Large picture to the Mac: ${stats.size ?? 'none yet'}, ${open ? (stats.sent / open).toFixed(1) : 0} a second, ${open ? (stats.bytes * 8e-6 / open).toFixed(1) : 0} Mbit/s, encoder ${part(0.5)} / ${part(0.95)} ms, left out ${stats.left + stats.full}, lines ${stats.lines}${stats.stuck ? ', given up: the camera stood still' : ''}`
+    },
     start() {
       if (isOn || isOver) return
       isOn = true

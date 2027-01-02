@@ -1072,7 +1072,7 @@ $('outline-only').addEventListener('click', () => {
 })
 $('copy').addEventListener('click', async () => {
   clearTimeout(returnTimer)
-  const words = report.text(now(), navigator.userAgent, navigator.maxTouchPoints, capture.current())
+  const words = report.text(now(), navigator.userAgent, navigator.maxTouchPoints, capture.current()) + (shared()?.picture === 'live' || live.stats.lines ? `\n${live.words()}` : '')
   try {
     await navigator.clipboard.writeText(words)
     $('report-text').hidden = true

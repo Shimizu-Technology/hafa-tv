@@ -153,6 +153,9 @@ Silly Mirror declares `"body": { "sit": true, "mirror": "large" }` in its manife
 
 The TV holds one large picture at a time, with up to two seconds of images during the echo trick. Changing tricks or leaving the round clears that history and cancels the pending image. Turning the camera off or choosing Outline only clears the current picture and the echoes. The rest and results use drawn figures.
 
+**A game that shows people as they are** has `"mirror": "live"` and a painter on this Mac. Its picture is 960 lines at up to 30 a second and never comes to the server. The camera's own encoder makes H.264 of it and sends it straight to the page that draws (`camera/live-picture.mjs`, `stage/camera-picture.js`), with the moment each picture was taken. The joints follow on the same line with the same moment, so what's drawn on somebody fits the picture they're in.
+
+`POST /api/live?connection=<its connection>`, or `/api/camera/live` for the house's camera, only lets the two find each other: `{ sdp }` gets `{ sdp }` back. `{ off: true }` ends the line, and so do "Outline only", another camera, another connection and the end of the game. It answers 403 `home-only`, 409 `not-camera` or `no-stage`, and 400 `invalid-offer`. Without a line the small pictures go on as above. The numbers are in `evidence/p31-shape-up/README.md`.
 
 ### The picture drawn here
 

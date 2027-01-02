@@ -14,7 +14,7 @@ function encoded(chunk) {
   if (one.isTrial) return postMessage({ ready: Math.round(performance.now() - one.from) })
   const bytes = new ArrayBuffer(chunk.byteLength)
   chunk.copyTo(bytes)
-  postMessage({ bytes, at: one.at, isKey: chunk.type === 'key', ms: performance.now() - one.from }, [bytes])
+  postMessage({ bytes, at: one.at, isKey: chunk.type === 'key', ms: performance.now() - one.from, size: `${canvas.width} x ${canvas.height}` }, [bytes])
 }
 
 function encode(width, height, bitrate, at, isKey, isTrial = false) {

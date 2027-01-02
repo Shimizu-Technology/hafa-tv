@@ -286,7 +286,7 @@ async function cameraPage({ noTv = false, inTrouble = false, step = 'camera', ro
     createShrinker: () => ({ take: async () => 'a small picture', letGo() {} }), pictureGap,
     createLivePicture: ({ ask }) => ({
       start() { if (!line.isOn) { line.isOn = true; void ask('the offer').then(sdp => { line.sdps.push(sdp); line.isOpen = line.isOn && Boolean(sdp) }) } },
-      stop() { line.isOn = line.isOpen = false }, take() {}, check() {}, isOpen: () => line.isOpen, joints: (...list) => line.joints.push(list),
+      stop() { line.isOn = line.isOpen = false }, take() {}, check() {}, isOpen: () => line.isOpen, stats: { lines: 0 }, words: () => 'Large picture', joints: (...list) => line.joints.push(list),
     }),
     isIPad: () => false, createLine, createReport, HOME_ONLY, WORDS, createOutline: () => ({ draw() {}, clear() {} }),
     createRestGesture: () => () => false, SIGN,
