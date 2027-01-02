@@ -100,6 +100,8 @@ Lantern Run's pictures are the same as before the shared files moved to `games/p
 
 The page notices after about 1.7 s. It ends the line, opens the camera again with the same lens and size, and the next line uses the other kind of encoder, on the processor. Nobody has to tap. Stopped on purpose in the middle of a round, the person was back on the stage after 3.0 s, and Pip played on in between. If the second encoder does it too, the line stays off for as long as the page is open and the game goes on with Pip. Only when the browser refuses to open the camera does the page ask for a tap.
 
+The Mac's own encoder (`evening.mjs --hardware`) does this by itself, so it has also been seen for real: the camera stood still once, was opened again, and the second encoder carried the rest of the round (0.6 Mbit/s, 15 ms a picture). About 4 seconds had no picture of the person, with Pip in their place, and nothing went wrong on any of the three pages.
+
 ### What changed in the rules, and why
 
 - Both lanes have one shape. Two different ones side by side can't be compared, and nobody can look at the other.
