@@ -5,9 +5,9 @@ import { runInNewContext } from 'node:vm'
 import { createIntent } from '../../camera/intent.mjs'
 import { race } from './replay.test.mjs'
 import { course, distanceAt } from './course.mjs'
-import { FAR_MS, LAST_LEVEL } from './levels.mjs'
+import { FAR_MS, LAST_LEVEL, levelCourse, levelOf } from './levels.mjs'
 import { show } from './run.mjs'
-import { RUN_MS, STAGES, TIERS } from './tuning.mjs'
+import { MOVE, RUN_MS, STAGES, TIERS } from './tuning.mjs'
 
 const realm = { window: {} }
 runInNewContext(readFileSync(new URL('world.js', import.meta.url), 'utf8'), realm)
@@ -193,6 +193,44 @@ test('with two, each half picture keeps its own runner whole, also in the bends,
       yaw = views[0].camera.yaw
     }
     for (const lessons of told) assert.ok(lessons.has('Move aside') && lessons.has('Duck'), [...lessons].join())
+  }
+})
+
+// Every picture of a level, as the TV draws it.
+function watch(level, each) {
+  const world = create(), frames = []
+  const { round } = race({ level, profile: 'exact', sample: round => frames.push(show(round)) })
+  world.view({ step: 'play', stageNumber: 1, people: 1, pace: round.pace, level, sight: round.level.sight })
+  for (let i = 0; i < frames.length - 1; i++) each(world.draw({ from: frames[i], to: frames[i + 1], newest: frames[i], mix: 0, ms: i * 1000 / 30, at: i * 1000 / 30 }).views[0])
+}
+
+test('the sign of a high road says what its own gates ask for', () => {
+  let roads = 0
+  for (let level = 1; level <= LAST_LEVEL; level++) {
+    const signs = new Set()
+    watch(level, ({ hud }) => { if (hud.lesson.startsWith('High road')) signs.add(hud.lesson) })
+    const rows = levelCourse(level)
+    const said = [[0, 30_000], [40_000, RUN_MS]].map(([from, to]) => { // The one in the mangroves, and the one in the town.
+      const own = rows.filter(row => row.high < 0 && row.at > from && row.at < to)
+      return ['duck', 'jump'].filter(move => own.some(row => row.lanes[-row.high - 1] === MOVE[move])).join()
+    })
+    for (const sign of signs) assert.ok(said.includes(['duck', 'jump'].filter(word => sign.includes(word)).join()), `level ${level}: ${sign}, and not ${said.join(' or ')}`)
+    roads += signs.size
+  }
+  assert.ok(roads >= LAST_LEVEL, `only ${roads} signs`)
+})
+
+test('in the mist a gate comes out at the distance of its level, and on a clear evening all of them are there', () => {
+  for (const level of [1, 10, 12]) {
+    const seen = { far: 0, near: 0 }, { sight } = levelOf(level)
+    watch(level, ({ camera, obstacles }) => {
+      for (const { ageMs, z, lensFade } of obstacles) {
+        if (z - camera.z < 5) continue // Right before the lens they fade for another reason.
+        if (-ageMs > sight + 420) { seen.far++; assert.equal(lensFade, 0, `level ${level}: seen ${-ageMs} ms ahead`) }
+        else if (-ageMs <= sight) { seen.near++; assert.equal(lensFade, 1, `level ${level}: hidden ${-ageMs} ms ahead`) }
+      }
+    })
+    assert.ok(seen.near > 100 && (level === 1 ? seen.far === 0 : seen.far > 100), `level ${level}: ${JSON.stringify(seen)}`)
   }
 })
 

@@ -7,8 +7,8 @@
 //
 // A course is put together from the kinds of gate below, by chance, and the chance has a seed. The seeds were picked with the
 // made-up players of players.test.mjs: evidence/p30.9 has the table. The places, the forks, the breaths and the wave stand at the
-// same time in every level, because the scenery and the music do. They all run at the same
-// speed: another one means another length of everything along the way, and to build that takes the painter a second and more. All gates are on a beat of the music or between two.
+// same time in every level, because the scenery and the music do. They all run at the same speed: another one means another length
+// of everything along the way, and to build that takes the painter a second and more. All gates are on a beat or between two.
 
 import { randomFor, verifyCourse } from './course.mjs'
 import { LANE, MOVE } from './tuning.mjs'

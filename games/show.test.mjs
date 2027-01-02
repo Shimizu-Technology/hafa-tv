@@ -221,7 +221,7 @@ test('the painter is told the pace in its first view and it never changes, also 
   const table = await startTable({ folder: new URL('./modules/lantern/', import.meta.url), players: 1, options: { pace: 'easy' } })
   const publish = () => show.published(table.room.getState(), table.view())
   const tell = command => assert.equal(table.room.dispatch(command, table.room.getState().lastNow).ok, true)
-  for (const [n, pace, after] of [[0, 'easy', 'fast'], [1, 'fast', 'standard']]) {
+  for (const [n, pace, after] of [[0, 'easy', 'standard'], [1, 'standard', 'easy']]) {
     publish()
     await until(() => chromes[n]?.url, 'the page')
     const views = await listen(t, chromes[n].url + 'feed')
