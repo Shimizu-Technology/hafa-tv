@@ -2,7 +2,6 @@
 import { Mesh, OrthographicCamera, PlaneGeometry, Scene, ShaderMaterial, Vector4 } from '../../../painting/three.js'
 import { AMBER, armsUp, CORAL, flame, FONT, GLSL, GOLD, INK, lamp, letters, medal, plate, PLATE, Sign, spring, star, TEAL, wave } from '../../../painting/letters.js'
 import { clamp, smooth } from '../../../painting/mold.js'
-import { PLACES as WAY } from '../../../painting/mood.js'
 
 const PLACES = ['Market Pier', 'Mangrove Cut', 'Storm Wall', 'Lantern Tower'], STARTS = [0, 16000, 34000, 52000]
 const count = value => Math.round(value).toLocaleString('en-US')
@@ -11,9 +10,9 @@ class Panel { // Everything one runner reads.
   constructor(signs) {
     const sign = (w, h) => new Sign(signs, w, h)
     this.edge = signs.edge()
-    Object.assign(this, { lamps: sign(330, 120), sparks: sign(330, 110), score: sign(560, 140), streak: sign(330, 130), ring: signs.ring(), lesson: sign(1000, 120), word: sign(1180, 190), place: sign(760, 150), big: sign(700, 420), arms: sign(900, 210), card: sign(760, 830), medals: [0, 1, 2].map(() => sign(190, 190)), points: sign(700, 190), again: sign(900, 130), turn: signs.ring() })
+    Object.assign(this, { lamps: sign(330, 120), sparks: sign(330, 110), score: sign(560, 140), streak: sign(330, 130), ring: signs.ring(), lesson: sign(1000, 120), word: sign(1180, 190), place: sign(760, 150), big: sign(700, 420), level: sign(1180, 260), arms: sign(900, 210), card: sign(760, 830), medals: [0, 1, 2].map(() => sign(190, 190)), points: sign(700, 190), again: sign(900, 130), turn: signs.ring() })
     this.again.mesh.renderOrder = 900; this.turn.mesh.renderOrder = 901 // In front of the line between two runners.
-    this.all = [this.lamps, this.sparks, this.score, this.streak, this.lesson, this.word, this.place, this.big, this.arms, this.card, ...this.medals, this.points, this.again]
+    this.all = [this.lamps, this.sparks, this.score, this.streak, this.lesson, this.word, this.place, this.big, this.level, this.arms, this.card, ...this.medals, this.points, this.again]
     this.reset()
   }
   reset() { Object.assign(this, { was: null, popped: {}, said: null, named: null }) }
@@ -130,6 +129,15 @@ export class Signs {
       one.big.paint(text, (g, w) => letters(g, text, w / 2, 330, 330, { align: 'center', edge: 0.13, low: down ? '#ffc24b' : '#ff9a2e' }))
       one.big.put(mid, 330, { size: k * (this.steady ? 1 : 0.7 + 0.3 * spring(t * 2)), alpha: down ? 1 - smooth(0.82, 1, t) : 1 - smooth(0.25, 0.42, t) })
     } else one.big.hide()
+    const level = counting && !back && time < 0 ? window.HafaLanternWorld.level(panel) : null // Before the first step there's nothing on the way yet to hide.
+    if (level) {
+      one.level.paint(level.name + level.news, (g, w) => {
+        letters(g, level.name, w / 2, 118, 128, { align: 'center', edge: 0.16, low: index ? TEAL : GOLD })
+        if (!level.news) return
+        g.font = `900 62px ${FONT}`; const long = Math.min(w - 20, g.measureText(level.news).width + 110); plate(g, (w - long) / 2, 148, long, 98); letters(g, level.news, w / 2, 219, 62, { align: 'center', edge: 0.08, low: '#fff3d2', most: w - 120 })
+      })
+      one.level.put(mid, people > 1 ? 640 : 660, { size: Math.min(1, (wide - 40) / 1180) })
+    } else one.level.hide()
     if (tip) { if (one.lesson.paint(tip, (g, w) => { g.font = `900 60px ${FONT}`; const long = Math.min(w - 10, g.measureText(tip).width + 100); plate(g, (w - long) / 2, 12, long, 96); letters(g, tip, w / 2, 82, 60, { align: 'center', edge: 0.08, low: '#fff3d2', most: w - 110 }) })) mark('tip'); one.lesson.put(mid, people > 1 ? 292 : 176, { size: Math.min(1, (wide - 40) / 1000) * this.jump(since('tip'), 0.1) }) } else { one.lesson.hide(); one.lesson.key = null }
     this.card(one, index, view, { frame, people, panel, clock, left, wide, sad, lead })
 
@@ -143,24 +151,23 @@ export class Signs {
     // Painting the whole card in one picture would hold that picture up. So its signs are painted one by one while nobody sees them yet.
     hide(); const due = turn => since > -0.9 + turn * 0.12 + index * 0.06, unseen = 0.005
     if (!due(0)) return
-    const toStorm = Math.round(WAY.storm) - 8, best = Math.max(panel.eveningBest || 0, ...frame.views.map(one => one.hud.result?.score ?? 0)), isBest = result.score > 0 && result.score >= best, goal = Math.ceil((best + 1) / 500) * 500, next = result.endedAt < 33500 ? toStorm : panel.courseLength || WAY.goal, k = people > 1 ? 0.60 : 1 // With two, the card keeps to the left of its half: the tower and the runner have the right.
+    const words = window.HafaLanternWorld.card(panel, result, Math.max(...frame.views.map(one => one.hud.result?.score ?? 0))), k = people > 1 ? 0.60 : 1 // With two, the card keeps to the left of its half: the tower and the runner have the right.
     const why = window.HafaLanternWorld.whyNot(result)
-    const line = result.delivered ? `Next: ${count(goal)}` : `${count(Math.max(1, next - result.distance))} m to the ${next === toStorm ? 'storm' : 'tower'}`
-    one.card.paint(JSON.stringify([result, best, line, people]), (g, w) => {
+    one.card.paint(JSON.stringify([result, words, people]), (g, w) => {
       plate(g, 8, 8, w - 16, 800, 54, 'rgba(37,22,58,.90)'); g.strokeStyle = index ? TEAL : GOLD; g.lineWidth = 7; g.beginPath(); g.roundRect(20, 20, w - 40, 776, 44); g.stroke()
-      letters(g, result.delivered ? 'Lantern delivered!' : result.left ? 'Run ended' : why ? 'So close!' : result.endedAt < STARTS[1] ? 'So close! Once more?' : 'What a run!', w / 2, 116, 78, { align: 'center', edge: 0.08, low: '#ffc24b', most: w - 110 })
+      letters(g, result.delivered ? words.title : result.left ? 'Run ended' : why ? 'So close!' : result.endedAt < STARTS[1] ? 'So close! Once more?' : 'What a run!', w / 2, 116, 78, { align: 'center', edge: 0.08, low: '#ffc24b', most: w - 110 })
       letters(g, 'points', w / 2, 508, 50, { align: 'center', edge: 0.06, low: '#ffe7b8' })
       flame(g, 104, 590, 34); letters(g, `${result.streak} in a row`, 152, 610, 54, { edge: 0.06, low: '#fff3d2', most: 262 }); star(g, 478, 592, 34, true); letters(g, `${result.sparks || 0} ${result.sparks === 1 ? 'spark' : 'sparks'}`, 526, 610, 54, { edge: 0.06, low: '#fff3d2', most: 180 })
       const up = why ? 20 : 0, size = up ? 46 : 52 // Three lines instead of two.
       g.fillStyle = 'rgba(255,243,210,.22)'; g.fillRect(90, 650 - up, w - 180, 4)
-      letters(g, isBest ? 'Best of the evening!' : `Evening best ${count(best)}`, w / 2, 712 - up * 1.35, size, { align: 'center', edge: 0.06, low: isBest ? GOLD : '#fff3d2', most: w - 120 }); (why ?? [line]).forEach((words, i, all) => letters(g, words, w / 2, 772 + (i - all.length + 1) * 46 + up * 0.2, size, { align: 'center', edge: 0.06, low: '#ffd98c', most: w - 120 }))
+      letters(g, words.best, w / 2, 712 - up * 1.35, size, { align: 'center', edge: 0.06, low: words.isBest ? GOLD : '#fff3d2', most: w - 120 }); (why ?? [words.line]).forEach((words, i, all) => letters(g, words, w / 2, 772 + (i - all.length + 1) * 46 + up * 0.2, size, { align: 'center', edge: 0.06, low: '#ffd98c', most: w - 120 }))
     })
     const come = this.steady ? smooth(0, 0.3, t) : spring(t * 1.7), x = left + (people > 1 ? 12 + 380 * k : 84 + 380), y = (people > 1 ? 590 : 478) + 46 * (1 - come), alpha = Math.max(unseen, smooth(0, 0.18, t))
     one.card.put(x, y, { size: k, alpha })
     one.medals.forEach((sign, i) => { if (!due(1 + i)) return; const on = i < result.medal, late = t - 0.55 - i * 0.32, lit = on && late > 0; sign.paint(lit ? 'lit' : 'out', g => medal(g, 95, 14, 164, i, lit)); sign.put(x + (i - 1) * 178 * k, y - 190 * k - (i === 1 ? 5 : 0) * k, { size: k * (lit ? this.jump(late, 0.5) : 0.94), alpha, bright: lit && !this.steady ? 0.7 * Math.exp(-late * 7) : 0 }) })
     const shown = Math.round(result.score * smooth(0.25, 1.35, t) / 10) * 10, now = t > 1.35 ? result.score : Math.min(shown, result.score)
     if (due(4)) { one.points.paint(count(now), (g, w) => letters(g, count(now), w / 2, 152, 168, { align: 'center', edge: 0.10, low: '#ffb83c' })); one.points.put(x, y - 24 * k, { size: k * this.jump(t - 1.35 > 0 ? t - 1.35 : 9, 0.14), alpha }) }
-    if (lead && due(5)) { one.again.paint(`again${people}`, (g, w) => { plate(g, 8, 10, w - 16, 110, 55, people > 1 ? '#25163a' : PLATE); armsUp(g, 72, 70, 30); letters(g, 'Both hands up to run again', 138, 84, 54, { edge: 0.06, low: '#fff3d2', most: w - 180 }) }); const a = Math.max(unseen, smooth(1.6, 1.9, t)), ax = people > 1 ? 960 : x, size = people > 1 ? 0.88 : 0.9; const ay = people > 1 ? 74 : 980; one.again.put(ax, ay, { size, alpha: a }); if (t > 1.6) one.turn.put(ax - 378 * size, ay, 84 * size, 84 * size, a, clamp(frame.retryProgress || 0)) }
+    if (lead && due(5)) { one.again.paint(words.again + people, (g, w) => { plate(g, 8, 10, w - 16, 110, 55, people > 1 ? '#25163a' : PLATE); armsUp(g, 72, 70, 30); letters(g, words.again, 138, 84, 54, { edge: 0.06, low: '#fff3d2', most: w - 180 }) }); const a = Math.max(unseen, smooth(1.6, 1.9, t)), ax = 960, size = people > 1 ? 0.88 : 0.9; const ay = people > 1 ? 74 : 980; one.again.put(ax, ay, { size, alpha: a }); if (t > 1.6) one.turn.put(ax - 378 * size, ay, 84 * size, 84 * size, a, clamp(frame.retryProgress || 0)) }
   }
 
   warm(gl) { const all = this.scene.children, was = all.map(one => one.visible); for (const one of all) one.visible = true; this.draw(gl); all.forEach((one, i) => { one.visible = was[i] }) } // Every kind of sign once, before the run.

@@ -106,6 +106,40 @@ test('which games the house plays stays for good, and nothing wrong in the file 
   assert.deepEqual(open().played(), {}, 'a file from before')
 })
 
+test('how far everybody is in a game stays for good, goes with its person, and nothing else gets in', t => {
+  const dir = folder(t)
+  const open = () => createPeople({ file: createPeopleFile(dir), now: () => 1_000 })
+  const people = open(), far = level => ({ standard: { level, lost: [level, 2], best: [3200, 0, 1100] } })
+  for (const name of NAMES) people.add({ name })
+  assert.deepEqual(people.progress(), {})
+  people.cameTo('lantern', { h0: far(4), h1: far(9), house: far(2) })
+  people.cameTo('lantern', { h0: far(5) })
+  people.cameTo('lantern', { h7: far(3), g0: far(3) }) // Nobody of the house.
+  const now = { h0: { lantern: far(5) }, h1: { lantern: far(9) }, house: { lantern: far(2) } }
+  assert.deepEqual([people.progress(), open().progress()], [now, now])
+  people.remove('h1')
+  people.add({ name: 'Nalu' })
+  assert.equal(people.list().at(-1).person, 'h1', 'the same place')
+  assert.deepEqual([people.progress().h1, open().progress().h1], [undefined, undefined])
+
+  const file = JSON.parse(readFileSync(join(dir, 'people.json'), 'utf8'))
+  const withProgress = progress => { writeFileSync(join(dir, 'people.json'), JSON.stringify({ ...file, progress })); return open() }
+  for (const bad of [{ name: 'Kai' }, { level: -1 }, { level: 1.5 }, { level: '4' }, { best: Array(21).fill(1) }, { a: { b: { c: 1 } } }, [1], null, 4]) {
+    const again = withProgress({ h0: { lantern: bad }, house: { lantern: far(2) } })
+    assert.deepEqual([again.list().length, again.progress().h0?.lantern, again.progress().house], [3, undefined, { lantern: far(2) }], JSON.stringify(bad))
+  }
+  assert.deepEqual(withProgress(undefined).progress(), {}, 'a file from before there were levels')
+})
+
+test('with everybody of a full house at the last levels the file is as small as a server from before can read', t => {
+  const dir = folder(t), people = createPeople({ file: createPeopleFile(dir), now: () => 1_700_000_000_000 })
+  const one = { level: 99, lost: [99, 99], best: Array(20).fill(12_345) }
+  for (let n = 0; n < MAX_PEOPLE; n++) people.add({ name: `Somebody ${n}` })
+  people.cameTo('lantern', Object.fromEntries([...people.list().map(({ person }) => person), 'house'].map(who => [who, { easy: one, standard: one }])))
+  assert.equal(Object.keys(people.progress()).length, MAX_PEOPLE + 1)
+  assert.ok(statSync(join(dir, 'people.json')).size < 8 * 1024, statSync(join(dir, 'people.json')).size)
+})
+
 test('the game played last is still known after a restart, however many there were before it', t => {
   const dir = folder(t)
   const open = () => createPeople({ file: createPeopleFile(dir), now: () => 5 })

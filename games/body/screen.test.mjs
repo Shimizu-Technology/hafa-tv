@@ -145,7 +145,7 @@ test('a game with a painter: its title and hello are the video or a still of it,
       Object.defineProperty(window, 'HafaLanternScene', { get: () => ({ create: () => scene }), set() {} })
       ctx.video = (parent, run) => { changed = run; return video }
     } })
-    const t = await startTable({ folder: lantern, options: { people, course: 'fixed' } })
+    const t = await startTable({ folder: lantern, options: { people, level: 'fixed' } })
     // It draws the whole run itself, and the plates with the names aren't in that: the line at the top says who plays.
     assert.deepEqual([page.panel.namesUp, (await pretendBodyTv(folder)).panel.namesUp], [false, true])
     const still = `/games/lantern/look/${people === 'two' ? 'title-two' : 'title'}.jpg`, since = () => told.splice(0)

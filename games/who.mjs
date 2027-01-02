@@ -14,7 +14,7 @@
 // `people` is the list of the house (people.mjs), which the server tells the room. Pure, like room.mjs.
 
 import { GUESTS, PEOPLE } from './people.mjs'
-import { shownOptions } from './settings.mjs'
+import { afterStart, shownOptions } from './settings.mjs'
 import { howToPictures } from './shelf.mjs'
 import { firstTime } from './turns.mjs'
 
@@ -216,12 +216,17 @@ const placesIn = ({ plays }) => (plays?.how === 'turns' ? plays.most : MAX_SEATS
 // So many further begins the next one, and whoever watched is the first in it.
 export const goOnBy = (state, game) => (everyone(state).length > placesIn(game) ? placesIn(game) : sidesOf(state, game))
 
+// Nobody's level is left for somebody who isn't that far.
+export const withinReach = state => [...state.games.values()].filter(game => game.reached)
+  .reduce((all, game) => { const settings = afterStart(all.games, all.settings, game.id, game.reached(all)); return settings === all.settings ? all : { ...all, settings } }, state)
+export const optionsNow = state => shownOptions(state.games, state.settings, state.games.get(state.settings.chosen).reached?.(state))
+
 // Nobody reads a list of settings before a game: two things to choose at most, and who plays side by side comes first.
 // The rest stays in the settings. How many bowl is who's in, once people are.
 const BOWLERS = ['bowlers', 'party']
 const LAST = ['time', 'rivals']
 function choicesOf(state, sides) {
-  const keys = shownOptions(state.games, state.settings).map(({ key }) => key)
+  const keys = optionsNow(state).map(({ key }) => key)
     .filter(key => (key === 'people' ? sides : !(hasPeople(state) && BOWLERS.includes(key))))
   const later = key => (key === 'people' ? -1 : LAST.includes(key) ? 1 : 0)
   return [...keys].sort((a, b) => later(a) - later(b)).slice(0, 2)

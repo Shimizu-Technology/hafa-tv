@@ -126,18 +126,21 @@ export function validateManifest(manifest, folder) {
   check(Array.isArray(options) && options.length <= 3 && new Set(options.map(row => row?.key)).size === options.length,
     'options must be at most 3 different rows')
   for (const [i, all] of options.entries()) {
-    const { when, ...row } = isObject(all) ? all : {}
+    const { when, reached, hidden = [], ...row } = isObject(all) ? all : {}
+    const most = reached === true ? 16 : hidden.length + 4
     if (when !== undefined) {
       const [[key, value] = []] = isObject(when) && Object.keys(when).length === 1 ? Object.entries(when) : []
       check(options.slice(0, i).some(other => other.key === key && other.values.some(item => item.value === value)),
         'when must name one row above it and one of its values, such as { "play": "solo" }')
     }
     check(hasKeys(row, ['key', 'label', 'value', 'values']) && KEY_RE.test(row.key) && isText(row.label, 20) &&
-      Array.isArray(row.values) && row.values.length >= 2 && row.values.length <= 4 &&
+      Array.isArray(row.values) && row.values.length >= 2 && row.values.length <= most &&
       row.values.every(item => hasKeys(item, ['value', 'label']) && KEY_RE.test(item.value) && isText(item.label, 20)) &&
       new Set(row.values.map(item => item.value)).size === row.values.length &&
       row.values.some(item => item.value === row.value),
     'an option needs key, label, value and 2 to 4 different values, one of them the default')
+    check([undefined, true].includes(reached) && Array.isArray(hidden) && hidden.every(one => row.values.some(({ value }) => value === one) && one !== row.value),
+      'reached is true for a row of levels, and hidden lists some of its values, but never the default')
   }
   // One or two people means the same in every body game, so it says so in the same words.
   const people = options.find(row => row.key === PEOPLE_ROW.key)

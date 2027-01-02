@@ -146,7 +146,9 @@ export function createRoomHub({
         const runners = command.outcome.result.runners
         const counts = runners.map(({ byMove, late, endedAt, distance, delivered }) =>
           [byMove, late, endedAt, distance, Number(delivered)])
-        report(`gamesLanternRound:${JSON.stringify(counts)}`)
+        // Which level, how much kinder it was, and the pace: 0 is the course for measuring.
+        const { run, pace } = room.getState().game.state.options
+        report(`gamesLanternRound:${JSON.stringify(counts)}:${run ? `${run.level},${run.kind}` : '0,0'},${pace}`)
       }
       // How late the video was, the level, the pace, and then for each of them every wall: settle() in games/modules/shapes/rules.mjs.
       if (room?.getState().game?.kind === 'shapes' && command.outcome?.result) {
@@ -354,6 +356,7 @@ export function createRoomHub({
     for (const event of events) {
       if (people && event.type === 'won') people.won(event.people)
       if (people && event.type === 'game-began') people.plays(event.game)
+      if (people && event.type === 'progress') people.cameTo(event.game, event.progress)
     }
 
     // 1. Forward drawing events only to the screen (never phones).

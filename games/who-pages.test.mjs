@@ -33,12 +33,15 @@ export class PoseLandmarker {
   }
 }`
 
-async function openHouse(t, options) {
+// `isSettled`: who lives here is in the file already.
+async function openHouse(t, { isSettled = false, ...options } = {}) {
   const room = await openRoom(t, { model: PAIR, ...options })
   if (!room) return null
   const { hub, tv, press, state } = room
-  for (const [name, little = false] of NAMES) hub.people.edit('add', { name, little })
-  NAMES.forEach((_, n) => hub.people.go(`h${n}`))
+  if (!isSettled) {
+    for (const [name, little = false] of NAMES) hub.people.edit('add', { name, little })
+    NAMES.forEach((_, n) => hub.people.go(`h${n}`))
+  }
   return {
     ...room,
     // To a button with the arrows, wherever it is.
@@ -570,4 +573,73 @@ test('the remote’s quick presses, a guest’s phone, and a start that gets los
   await press('Enter')
   await until(() => state().status === 'playing', 'the game')
   assert.equal(state().game.kind, 'bubbles')
+})
+
+test('the levels somebody has reached are there to choose, on the TV and on every size of phone, and the last one chosen is played', { timeout: 120_000 }, async t => {
+  const stateDir = mkdtempSync(join(tmpdir(), 'hafa-levels-'))
+  t.after(() => rmSync(stateDir, { recursive: true, force: true }))
+  const people = NAMES.map(([name, little = false], n) => ({ person: `h${n}`, name, avatar: DEFAULT_AVATARS[n], colorSlot: n, little }))
+  const far = level => ({ lantern: { standard: { level, lost: [level, 0], best: [] } } })
+  writeFileSync(join(stateDir, 'people.json'), JSON.stringify({ v: 1, people, tonight: { at: 1, in: ['h0'] }, last: ['h0'], progress: { h0: far(12), h1: far(3) } }))
+  const house = await openHouse(t, { config: { stateDir }, isSettled: true })
+  if (!house) return
+  const { tv, hub, state, press } = house
+  await house.at('lobby')
+  await house.addCamera()
+  hub.dispatch({ type: 'operator-in', person: 'h0' })
+  hub.dispatch({ type: 'operator-open', game: 'lantern' })
+  await house.at('before')
+  await pause(GUARD)
+  await house.shot('9-1-before-tv')
+  const levels = `[...document.querySelectorAll('button')].filter(node => node.offsetParent).map(node => node.textContent.trim()).filter(text => /^(\\d+|Go on)$/.test(text)).join(' ')`
+  const all = 'Go on 1 2 3 4 5 6 7 8 9 10 11 12'
+  // Nothing in front of Start, and with the remote every one of them can be had.
+  const isFree = () => tv.run(`(() => {
+    const start = document.querySelector('.before-start').getBoundingClientRect()
+    return [...document.querySelectorAll('.before-choice .tv-set-opt')].every(node => node.getBoundingClientRect().right + 12 <= start.left)
+  })()`)
+  assert.deepEqual([await tv.run(levels), await isFree()], ['Go on 6 7 8 9 10 11 12', true])
+  hub.dispatch({ type: 'set-up', game: 'lantern', key: 'level', value: 'level-10' })
+  await tv.until(`document.querySelector('.before-choice .is-on[data-focus-key="set:level:level-10"]')`)
+  hub.dispatch({ type: 'set-up', game: 'lantern', key: 'level', value: 'level-2' })
+  await tv.until(`document.querySelector('.before-choice .is-on[data-focus-key="set:level:level-2"]')`)
+  assert.deepEqual([await tv.run(levels), await isFree()], ['Go on 2 7 8 9 10 11 12', true])
+  const phone = await house.phone({ runs: true })
+  await phone.until(onPhone('before'))
+  await phone.until(`${levels} === '${all}'`)
+  await pause(700)
+  await fits(house, phone, 'levels')
+  await phone.run(`document.querySelector('.before-choices').scrollIntoView({ block: 'center' })`)
+  await pause(200)
+  await house.shot('9-2-before-phone', phone)
+  await phone.run(`[...document.querySelectorAll('button')].find(node => node.textContent.trim() === '7').click()`)
+  await until(() => state().settings.options.lantern.level === 'level-7', 'the seventh')
+  await pause(300)
+  await house.shot('9-3-the-seventh', phone)
+
+  // Somebody who's at the third comes, and whoever had the seventh goes.
+  hub.dispatch({ type: 'operator-in', person: 'h1' })
+  hub.dispatch({ type: 'operator-out', person: 'h0' })
+  await tv.until(`${levels} === 'Go on 1 2 3'`)
+  await phone.until(`${levels} === 'Go on 1 2 3'`)
+  await pause(300)
+  await house.shot('9-4-somebody-else')
+  await press('Backspace')
+  await house.at('lobby')
+  hub.dispatch({ type: 'operator-in', person: 'h0' })
+  await pause(GUARD)
+  await tv.run(`document.querySelector('[data-focus-key="action:settings"]').click()`)
+  await tv.until(`${levels} === '${all}'`)
+  await pause(300)
+  await house.shot('9-5-settings-tv')
+  assert.ok(await tv.run(`[...document.querySelectorAll('.tv-set-opt')].filter(node => node.offsetParent).every(node => { const { left, right, top, bottom } = node.getBoundingClientRect(); return left >= 0 && right <= 1280 && top >= 0 && bottom <= 720 && node.contains(document.elementFromPoint((left + right) / 2, (top + bottom) / 2)) })`))
+
+  // Two play the level of the one who's less far, and the TV says which it is.
+  const does = command => assert.ok(hub.dispatch({ stage: state().stageNumber, ...command }).ok, command.type)
+  does({ type: 'operator-start', game: 'lantern' })
+  for (let i = 0; i < 30 && state().game.state.step !== 'play'; i++) { hub.dispatch({ type: 'operator-skip', stage: state().stageNumber }); await pause(300) } // It may have gone on by itself.
+  assert.equal(hub.getRoom().view({ role: 'tv' }).panel.level, 3)
+  does({ type: 'world', outcome: { why: 'done', quiet: false, result: { score: 9000, each: [9000, 4100], runners: [{ seat: 0, score: 9000, distance: 907, delivered: true, health: 2, endedAt: 60_000, streak: 12, sparks: 3, medal: 3 }, { seat: 1, score: 4100, distance: 560, delivered: false, health: 0, endedAt: 37_000, streak: 5, sparks: 1, medal: 1 }] } } })
+  await until(() => state().game.state.step === 'rest', 'the end of it')
+  assert.equal(hub.getRoom().view({ role: 'tv' }).panel.levelNext, 4)
 })

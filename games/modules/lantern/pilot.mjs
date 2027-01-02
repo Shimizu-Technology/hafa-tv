@@ -17,7 +17,8 @@ export const PROFILES = {
   exact: { miss: [0, 0, 0], delay: 320, jitter: 0, greed: 0 },
 }
 
-export function pilot(profile, seed, strategy = 'natural') {
+// `finds`: where no lane is open they step to one with a jump or a duck. The levels have such gates, the course for measuring hasn't.
+export function pilot(profile, seed, strategy = 'natural', finds = false) {
   const random = randomFor(seed)
   let latest = null, target = middle
   let plan = { row: null }
@@ -33,7 +34,9 @@ export function pilot(profile, seed, strategy = 'natural') {
       const skip = random() < errors
       const tired = stage === 2 && !profile.flat ? Math.min(1, (clock - 34_000) / 20_000) : 0
       const time = (random() * 2 - 1) * profile.jitter + tired * profile.delay * 0.2
-      const possible = [target, middle, 0, 2].filter(lane => Math.abs(lane - target) <= 1 && row.lanes[lane] === open)
+      const near = [target, middle, 0, 2].filter(lane => Math.abs(lane - target) <= 1)
+      const free = near.filter(lane => row.lanes[lane] === open)
+      const possible = finds && free.length === 0 ? near.filter(lane => row.lanes[lane] !== MOVE.block) : free
       const after = rows.find(one => one.at > row.at)
       const reward = row.reward >= 0 && Math.abs(row.reward - target) <= 1
       const tempted = row.reward >= 0 && random() < profile.greed
@@ -60,9 +63,10 @@ export function pilot(profile, seed, strategy = 'natural') {
 // Who plays in a demo on the TV (games/demo.mjs): with these settings, and one of these for each place. It's given what the TV
 // gets, the clock of the run, and how long ago what they see was, and says how they stand.
 export const demo = {
-  settings: ({ people, pace }) => ({ people: people === 2 ? 'two' : 'one', pace, course: 'fixed' }),
-  player({ place, pace, seconds }) {
-    const play = pilot(PROFILES.good, 23 + place, 'plan')
+  settings: ({ people, pace, level }) => ({ people: people === 2 ? 'two' : 'one', pace, level: level ? `level-${level}` : 'fixed' }),
+  player({ place, pace: asked, level, seconds }) {
+    const pace = asked === 'fast' && level ? 'standard' : asked // As the run has it.
+    const play = pilot(PROFILES.good, 23 + place, 'plan', true)
     return (frame, clock, late) => {
       const runner = frame[4][2][place]
       const rows = (runner?.[9] ?? []).map(([id, at, a, b, c, reward, spark]) => ({ id, at, lanes: [a, b, c], reward, spark, tier: pace }))

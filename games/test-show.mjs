@@ -10,7 +10,7 @@
 //   node games/test-show.mjs --out folder --watch       also keeps what the TV's whole page shows, and --cut makes tv-page.mp4 of it
 //   node games/test-show.mjs --out folder --kill 20     the Mac's Chrome is killed 20 s into the run
 //   node games/test-show.mjs --out folder --demo '[{"show":"lantern","seconds":60}]'   what the private marker on the real TV does: games/README.md
-//   ... --journey (the first run is lost, and OK begins another)   --for 15 (seconds of the run, and not all of it)   --height 720   --profile clumsy   --pace easy
+//   ... --journey (the first run is lost, and OK begins another)   --for 15 (seconds of the run, and not all of it)   --height 720   --profile clumsy   --pace easy   --level 9
 //   ... --line holes (the video goes through a made-up Wi-Fi, LINES in test-line.mjs has them all, to a TV as slow as the real one)   --away 5 (and it's away for 2 s, 5 s into the run)
 //
 // Both pages use the game's own world.js, so what each of them was about to draw is written down there, with the time.
@@ -244,7 +244,7 @@ export async function playDemo({ out, plan, isWatched = false, log = console.log
 
 // One evening. `away`: so many s into the run, nothing gets through the `line` for two seconds. `journey`: the first run is lost by standing still, arms up, and the second one is played, and `kill` counts there.
 // Gives what was seen and measured, or throws.
-export async function playShow({ out = null, count = 1, height = 1080, pace = 'standard', profile = 'good', isFilm = false, isWatched = false, journey = false, seconds = 999, kill = null, line: way = null, away = null, log = console.log }) {
+export async function playShow({ out = null, count = 1, height = 1080, pace = 'standard', level = null, profile = 'good', isFilm = false, isWatched = false, journey = false, seconds = 999, kill = null, line: way = null, away = null, log = console.log }) {
   if (out) mkdirSync(out, { recursive: true })
   const lan = myAddress(), line = way && await openLine({ address: lan.address, ...way })
   const after = [], lines = [], t = { after: run => after.push(run), diagnostic: console.error }
@@ -310,7 +310,7 @@ export async function playShow({ out = null, count = 1, height = 1080, pace = 's
       const now = newest.f[4][2].map(one => one[0])
       if (String(now) !== String(pips.at(-1)?.[1])) pips.push([Date.now(), now])
     } }, { get: (all, name) => all[name] ?? (() => undefined) }))
-    const people = Array.from({ length: count }, (_, i) => ({ play: pilot(PROFILES[i ? 'good' : profile], 23 + i, 'plan'), sees: createIntent(), jumps: false }))
+    const people = Array.from({ length: count }, (_, i) => ({ play: pilot(PROFILES[i ? 'good' : profile], 23 + i, 'plan', Boolean(level)), sees: createIntent(), jumps: false }))
     const camera = newCamera({ count, age: 150 })
     every(33, () => {
       const state = game()
@@ -331,7 +331,7 @@ export async function playShow({ out = null, count = 1, height = 1080, pace = 's
       void post('/api/input', { connection, round: room().stageNumber, n: ++n, x, y, button: 0, more: camera(...poses) }).catch(() => {})
     })
 
-    for (const [key, chosen] of Object.entries({ people: count === 2 ? 'two' : 'one', pace, course: 'fixed' })) await command({ type: 'set-option', game: 'lantern', key, value: chosen })
+    for (const [key, chosen] of Object.entries({ people: count === 2 ? 'two' : 'one', pace, level: level ? `level-${level}` : 'fixed' })) await command({ type: 'set-option', game: 'lantern', key, value: chosen })
     const load = [loadavg()[0]]
     opened = since()
     const started = await command({ type: 'start-game', game: 'lantern' })
@@ -477,7 +477,7 @@ if (process.argv[1] && resolve(process.argv[1]) === import.meta.filename) {
     console.log(JSON.stringify(await playDemo({ out: resolve(value('out')), plan: value('demo'), isWatched: has('watch') }), null, 2))
     process.exit()
   } else {
-    const seen = await playShow({ out: resolve(value('out')), count: has('two') ? 2 : 1, height: Number(value('height', 1080)), pace: value('pace', 'standard'), profile: value('profile', 'good'),
+    const seen = await playShow({ out: resolve(value('out')), count: has('two') ? 2 : 1, height: Number(value('height', 1080)), pace: value('pace', 'standard'), level: value('level', null), profile: value('profile', 'good'),
       isFilm: has('film'), isWatched: has('watch'), journey: has('journey'), seconds: Number(value('for', 999)), kill: has('kill') ? Number(value('kill')) : null,
       line: LINES[value('line', has('away') ? 'clean' : null)], away: has('away') ? Number(value('away')) : null })
     console.log(JSON.stringify(seen, null, 2))

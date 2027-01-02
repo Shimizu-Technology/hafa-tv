@@ -13,7 +13,7 @@ const THREE_COUNT_AND_RETURN_MS = 6_000
 
 function simulate({ people, phase, length, noise, mode = 'good', seed, pace = 'standard', stagger = null }) {
   const watch = people - 1
-  const round = begin({ people, options: { pace, course: 'fixed' } })
+  const round = begin({ people, options: { pace } })
   const random = randomFor(seed)
   const steer = round.runners.map(runner => pilot(PROFILES.exact, 23 + runner.seat, 'plan'))
   const compound = phase === 'pause' || phase === 'resume count'

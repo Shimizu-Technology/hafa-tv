@@ -300,6 +300,7 @@ export async function startGames(config, {
         tonight: people.tonight(),
         lastPlayed: people.last(),
         medals: people.medals(),
+        progress: people.progress(),
         played: people.played(),
         howToMs,
         nobodyMs,
