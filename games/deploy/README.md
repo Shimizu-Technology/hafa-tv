@@ -70,6 +70,7 @@ Run each one as `sudo "$installer" STEP --dry-run`, then `sudo "$installer" STEP
 | `start` | Checks the certificate copy, passes `HAFA_GAMES_CONTROL` when the installed server reads it (and prints a line leaving it out if it doesn't yet), starts the server and waits until it holds port 8756 | `sudo tail -20 /private/var/log/hafa-games.log` says why |
 | `verify` | Checks accounts, groups, owners and modes, that `_hafacontrol` can open `games-control` and not `games-tls` or `games-tv`, that `_hafagames` can't open the photo, control or pairing folders, and that other accounts are refused. Also that every installed file and folder is as `code` put it there: its content, owner and mode, with none lost or added | It names what's wrong. `account` and `folders` repair their own part, and `code` then `start` the files |
 | `radio` and `radio-off` | Only if you want it: see "The AirDrop and AirPlay radio" | They say what's wrong. Run the same one again |
+| `quiet` and `quiet-off` | Only if you want it: see "Other programs on this Mac" | They say what's wrong. Run the same one again |
 
 `verify` lists the sockets that aren't there yet. Run it again when the TV service has made `games.sock` and the game server has made `control.sock`.
 
@@ -370,6 +371,58 @@ If `GAMES_INTERFACE` isn't the Wi-Fi, the radio is left alone. So is one that so
 
 `rollback` leaves the program where it is. With a version from before this section the radio simply stays on.
 
+## Other programs on this Mac
+
+A game drawn on this Mac has 17 ms for each picture. Somebody else's test runs or builds on the same Mac take that away. The `quiet` step puts in a small program that slows the programs of one account, `agent`, while the games are open on the TV, demos included, and only then. They go into macOS's background: they get the small cores and wait for the disk. Nothing is stopped, closed or started again.
+
+**What gets slow takes much longer, often eight times and more.** Tests and builds of that account can run into their own time limits meanwhile. So can any service that runs as `agent` and isn't named below.
+
+Only root can do this to another account's programs, so `quiet-mac.pl` runs as root. It hears the same one yes or no as the radio's program, the file `tv-open`, and never reads what's in it. It never slows
+
+- a program of any other account, root's included. It takes no account but `agent`, whatever the settings say
+- a part of macOS, or a simulated phone's own system
+- the TV's helper in `hafa-tv-home` with the scripts there, and what they start
+- what somebody had put in the background before. It's still there afterwards
+
+It looks every four seconds. Most new programs are slow from the start, because they have it from the one that started them. If `agent` starts something for another account that way, it's fast again at the next look.
+
+Everything is back in two or three seconds when the games close or their server stops. It also comes back
+
+- within about a minute when the server was killed or hangs, because the file gets too old
+- when this program is stopped. When it was killed, launchd starts it again, and it finishes what the one before left, from a note only root can read
+- when the Mac restarts, and with `quiet-off`
+
+It's a second program beside the radio's, with its own job, note and log. Neither can take the other along, each can be switched off alone, and the radio's stayed as it was.
+
+### Switch it on
+
+1. The game server has to be from the version with the radio's program or later.
+2. Add `GAMES_SLOW_ACCOUNT=agent` to `/private/var/db/hafa-games-install/config`.
+3. Run `quiet --dry-run`, `quiet` and `verify`. They don't interrupt a game. Later releases need `quiet` again only when `verify` says that the program isn't the one in the release.
+
+### Two levels
+
+`GAMES_SLOW_LEVEL=all` is what happens without that line. With `GAMES_SLOW_LEVEL=busy` a program is slow only after it has used more than a fifth of a core between two looks, and then stays so, with what it starts from then on. Shells, editors and short commands keep their speed, but a build has its first four to eight seconds for itself, and so has each new one that isn't started by a slow one.
+
+A change in the file counts at the next look, also during a game. No step is needed. Everything goes back first, and the log then begins a new `quietOn`.
+
+There's nothing between these two. On an Apple Mac with far too much to do, `renice 20` and the tiers of `taskpolicy` (`-t 5`, `-l 5`) left a program between 90 and 99 percent of its work, and the background about 14.
+
+### The log
+
+`sudo tail -20 /private/var/log/hafa-games-quiet.log` says when and how many, never which:
+
+- `quietOn:reason=gamesOpen:level=…:programs=…:before=…`: how many are slow at the first look, and how many programs on the Mac were in the background before
+- `quietOff:reason=…:programs=…:most=…:seconds=…:own=…ms`: how many were put back, the most at one time, how long it was, and the processor time this program took for it. The reason is `gamesClosed`, `gamesSilent` (the file got too old), `helperStopped`, `byHand` (`quiet-off`), `newSetting`, `noAccount`, `notThatAccount`, `unknownAccount` or `notClear` (the file or the settings aren't as they should be)
+- `quietFailed` and `quietOffFailed`: it didn't work for all of them, and it's tried again
+- `quietLeftAlone:reason=…`: nothing was touched. `notThisMac` means that this macOS lists its programs in another way than the ones before
+
+### Switch it off
+
+`quiet-off` puts everything back at once and takes the program and its job away. Only its log stays. The two settings do nothing without it. Take them out before an installer from before this section is used: it stops at them with `unknown setting`.
+
+To have everything back during a game without taking it out, remove the `GAMES_SLOW_ACCOUNT` line. That counts within two seconds.
+
 ## Update and go back
 
 Prepare the new release, then run `code` and, straight after it, `start` from it. Between the two, a restart of the Mac would already run the new version. The version before it is kept only if it has worked and its files are unchanged, so a second broken release can't push out the good one. Running `code` twice with the same release changes nothing.
@@ -395,8 +448,8 @@ There's no script for this. In order:
 1. Take the four settings out of the TV service, as described above, when nobody is using the TV.
 2. Take the four `HAFA_CONTROL_GAMES` lines, and the `HAFA_CONTROL_MESSENGER` line and the two `HAFA_CONTROL_GAME_PHOTOS` lines, if they're there, out of `/private/var/db/hafa-control-install/config` and run `sudo "$control_installer" network`, as described above. The check there prints `0`. From then on the control service no longer looks at `games-control` and `games-photos`, which step 5 deletes. The family's choices of photos stay in its database.
 3. Take `HAFA_GAMES_HOST` out of the certificate keeper's settings, or it will keep renewing the certificate and reporting a missing folder. Delete the games' DNS record.
-4. If the radio's program is there, `sudo "$installer" radio-off`. `sudo launchctl bootout system/com.shimizu.hafa-games`, then delete `/Library/LaunchDaemons/com.shimizu.hafa-games.plist`. If it's there, first the same with `com.shimizu.hafa-games-far`.
-5. Delete `/usr/local/lib/hafa-games` and anything beside it that starts with that name, `games-tls`, `games-tv`, `games-control`, `games-photos` and `games-far` in `/Library/Application Support/HafaTVShared`, `/private/var/db/hafa-games-install`, `/private/var/db/hafa-games-state`, `/private/var/db/hafa-far`, `/private/var/log/hafa-games.log`, `/private/var/log/hafa-games-radio.log` and `/private/var/log/hafa-far.log`. Leave the rest of `HafaTVShared` alone. The photos on the TV come from it.
+4. If they're there, `sudo "$installer" radio-off` and `sudo "$installer" quiet-off`. `sudo launchctl bootout system/com.shimizu.hafa-games`, then delete `/Library/LaunchDaemons/com.shimizu.hafa-games.plist`. If it's there, first the same with `com.shimizu.hafa-games-far`.
+5. Delete `/usr/local/lib/hafa-games` and anything beside it that starts with that name, `games-tls`, `games-tv`, `games-control`, `games-photos` and `games-far` in `/Library/Application Support/HafaTVShared`, `/private/var/db/hafa-games-install`, `/private/var/db/hafa-games-state`, `/private/var/db/hafa-far`, `/private/var/log/hafa-games.log`, `/private/var/log/hafa-games-radio.log`, `/private/var/log/hafa-games-quiet.log` and `/private/var/log/hafa-far.log`. Leave the rest of `HafaTVShared` alone. The photos on the TV come from it.
    Delete `dns-cert-keeper.sh.before-games` beside the keeper, the releases in `/usr/local/src/hafa-games-*`, and the games' certificate and key in the keeper's own folder, the ones named after `GAMES_HOST`.
 6. `sudo dscl . -delete /Users/_hafagames`, `sudo dscl . -delete /Groups/_hafagameshare` and `sudo dscl . -delete /Groups/_hafagamectl`. With players far away also `/Users/_hafafar` and `/Groups/_hafafar`.
 7. Both other services were started while the two groups still existed, and a running service keeps its groups. Restart them when the TV is off or on Hafa TV: `sudo launchctl kickstart -k system/com.shimizu.hafa-control`, then `sudo launchctl kickstart -k system/com.shimizu.hafa-tv-home` and press Home on the TV remote.
