@@ -103,6 +103,21 @@
         return higher
       },
       playing: function () { blocked = false },
+      // It's told to wait before it runs dry. That's no reason to stay further behind. False if it can't be just now.
+      rest: function () {
+        if (!row || blocked) return false
+        stop()
+        burst = null
+        blocked = true
+        row.lastInRange = null
+        return true
+      },
+      // There's hardly anything left: no faster than it comes from here on. True if it was.
+      slower: function () {
+        if (timer === undefined) return false
+        endBurst()
+        return true
+      },
       reached: function () { return row && row.reached !== null },
       status: function () {
         return rows.map(function (item) { return [item.target, item.reached, item.held, item.at - started] })

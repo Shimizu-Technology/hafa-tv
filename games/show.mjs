@@ -35,7 +35,7 @@ const WARM_MOST_MS = 30_000
 const LINE_MS = 4_000
 const WARM_VIEW = JSON.stringify({ step: 'ready', people: 1, stageNumber: 0 }) // The title, as every painter has one.
 const NUMBERS = ['pictures', 'fps10', 'gap', 'gapMost', 'late', 'draw', 'draw95', 'drawMost', 'feed', 'feed95', 'feedMost', 'cues', 'cue', 'cueMost', 'behind', 'encode', 'encode95', 'encodeMost', 'filled', 'left', 'full',
-  'fullMost', 'refused', 'keyWaits', 'asked', 'keys', 'rate', 'queue95', 'queueMost'] // All about the line to the TV: show-video.js says what each of them is.
+  'fullMost', 'refused', 'keyWaits', 'asked', 'keys', 'rate', 'queue95', 'queueMost', 'turns'] // All about the line to the TV: show-video.js says what each of them is.
 // The camera's picture in a game that shows people as they are. Pictures of the game, and how many of them had none of the camera. New ones,
 // and looks of the body model, ten times as many as in a second, in the first and the last ten seconds of the round. ms from the camera to this page's
 // drawing, and half of that at the start and the end. How the joints came to their pictures: of that very moment, between two looks, or not at all.
@@ -60,7 +60,12 @@ export function showLine(said) {
 // itself. Then what the page can't miss: pictures a second that the TV's player has counted, how often the video really stood, and for how long at most.
 const WORDS = ['shown', 'none', 'still', 'gone']
 export const TV_NUMBERS = ['from', 'pictures', 'fps10', 'gap', 'gap95', 'gapMost', 'delay', 'delay95', 'delayMost', 'dry', 'drops', 'jumps', 'faster', 'turn', 'turn95', 'turnMost', 'played10', 'stops', 'stopMost',
-  'asked', 'givenUp', 'missingMost'] // Whole pictures it asked for, pieces it gave up, and the longest wait for one that was missing, in ms.
+  'asked', 'givenUp', 'missingMost', // Whole pictures it asked for, pieces it gave up, and the longest wait for one that was missing, in ms.
+  'brakes', 'short'] // How often it was told to wait before it ran dry, and pictures that were shown for half their time, because they were late.
+// Each time people saw nothing new for more than 300 ms: how long, how much of that nothing came from the Mac either, and ms from then to the next picture.
+// Whether the player ran dry, whether it was told to wait before that, and whether it was the video that people saw and not the canvas.
+export const TV_STOOD = ['ms', 'silent', 'after', 'dry', 'braked', 'shown']
+const LOST_MS = 1_800 // As in show-tv.js.
 // When it lost the video: ms without a new picture, and without a new moment of the game in it. What the player still had to play, in ms. ms since
 // anything came, and a whole piece, and since one has been missing. Whether the player was told to wait. Then as above, since its line began.
 export const TV_LOST = ['picture', 'moment', 'reserve', 'packet', 'whole', 'missing', 'paused', 'asked', 'givenUp']
@@ -72,11 +77,11 @@ export function tvSaid(said) {
   const [[key, value] = [], more] = Object.entries(one)
   if (!Number.isSafeInteger(round) || more) return null
   const isFine = key === 'delay' ? Number.isInteger(value) && value >= 0 && value <= 400
-    : key === 'still' ? typeof value === 'boolean' : key === 'run' ? areCounts(value, TV_NUMBERS) : key === 'start' ? areCounts(value, TV_START) : key === 'lost' ? areCounts(value, TV_LOST) : key === 'word' && WORDS.includes(value)
+    : key === 'still' ? typeof value === 'boolean' : key === 'run' ? areCounts(value, TV_NUMBERS) : key === 'start' ? areCounts(value, TV_START) : key === 'lost' ? areCounts(value, TV_LOST) : key === 'stood' ? areCounts(value, TV_STOOD) : key === 'word' && WORDS.includes(value)
   return isFine ? { round, [key]: value } : null
 }
 
-function startShow({ game, painter, files, height, local, report, launch, onWatcher, onReady = () => {}, onStop = () => {}, isWarm = false, options }) {
+function startShow({ game, painter, files, height, local, report, launch, onWatcher, onSilent = () => {}, onReady = () => {}, onStop = () => {}, isWarm = false, player = null, holes = [], options }) {
   const key = '/' + randomBytes(24).toString('hex') + '/'
   let began = performance.now()
   let readyAt = null
@@ -84,7 +89,7 @@ function startShow({ game, painter, files, height, local, report, launch, onWatc
   const assets = new Map([...OWN_FILES, ...[...files].map(([file, asset]) => [placeOf(file), asset])])
   const scripts = ['live.js', 'mp4.js', 'media.js', ...[...files.keys()].filter(file => !/^(look|painting)\//.test(file)).map(placeOf), 'camera-picture.js', 'show-video.js', 'show.js']
   const page = '<!doctype html><meta charset="utf-8"><title>Games stage</title>' +
-    `<body data-painter="${placeOf(painter)}" data-height="${height}">${scripts.map(file => `<script src="${file}" defer></script>`).join('')}`
+    `<body data-painter="${placeOf(painter)}" data-height="${height}"${holes.length ? ` data-holes="${holes}"` : ''}>${scripts.map(file => `<script src="${file}" defer></script>`).join('')}`
   const say = line => report(`gamesShow:${isWarm ? 'warm' : game}:${line}`)
   let origin = null
   let browser = null
@@ -120,6 +125,11 @@ function startShow({ game, painter, files, height, local, report, launch, onWatc
         say('painter-error')
         return void stop()
       }
+      // It hears nothing from the TV, so people see nothing new, or it does again. The TV can only say so itself when that's over.
+      if (typeof said?.silent === 'boolean' && Number.isSafeInteger(said.round)) {
+        reply(204)
+        return void onSilent({ round: said.round, silent: said.silent })
+      }
       const line = showLine(said)
       if (line && isCount(said.ready)) {
         readyAt = performance.now()
@@ -130,9 +140,9 @@ function startShow({ game, painter, files, height, local, report, launch, onWatc
     }
     if (req.method === 'POST' && route === 'offer' && req.headers.origin === origin.origin) {
       const body = await readJsonBody(req, { maxBytes: STAGE_SIGNAL_BYTES, timeoutMs: 1_500 }).catch(() => null)
-      const sdp = Number.isSafeInteger(body?.n) ? stageSdp(body, local, 'mse') : null
+      const sdp = Number.isSafeInteger(body?.n) ? stageSdp(body, local, 'mse') : null, spare = stageSdp({ sdp: body?.spare }, local, 'mse')
       if (stopping || !sdp) return reply(404)
-      offer = { n: body.n, sdp }
+      offer = { n: body.n, sdp, ...(spare && { spare }), ...(player && { player }) }
       answer = null
       return reply(204)
     }
@@ -224,7 +234,8 @@ function startShow({ game, painter, files, height, local, report, launch, onWatc
     answer(body, tv) {
       const sdp = !stopping && offer && body?.n === offer.n ? stageSdp(body, tv, 'mse') : null
       if (!sdp) return false
-      answer = JSON.stringify({ n: offer.n, sdp })
+      const spare = stageSdp({ sdp: body.spare }, tv, 'mse')
+      answer = JSON.stringify({ n: offer.n, sdp, ...(spare && { spare }) })
       offer = null
       write('answer', answer)
       return true
@@ -250,7 +261,7 @@ function startShow({ game, painter, files, height, local, report, launch, onWatc
   }
 }
 
-export function createShow({ modules, height = SHOW_HEIGHTS[0], local = '127.0.0.1', report = () => {}, launch = launchStageChrome, sweep = sweepStageProfiles, ...options }) {
+export function createShow({ modules, height = SHOW_HEIGHTS[0], local = '127.0.0.1', report = () => {}, launch = launchStageChrome, sweep = sweepStageProfiles, player = null, holes = [], ...options }) {
   const painters = new Map(modules.filter(({ files }) => files.stage).map(({ manifest, files }) => [manifest.id, { painter: manifest.stage.painter, files: files.stage }]))
   let on = null // { game, show }: also when its show has failed. With `isWarm` nobody has opened a game yet.
   let leaving = null // The one that was only to warm up, and may still be on its way out.
@@ -268,7 +279,7 @@ export function createShow({ modules, height = SHOW_HEIGHTS[0], local = '127.0.0
     mine.show = last.then(() => {
       if (on !== mine) return null // Closed again before it could begin.
       const { game, isWarm } = mine, over = () => { if (on === mine && mine.isWarm) end() }
-      mine.now = startShow({ game, ...painters.get(game), height, local, report, launch, onWatcher: () => onWatcher(), onReady: over, onStop: over, isWarm, options })
+      mine.now = startShow({ game, ...painters.get(game), height, local, report, launch, onWatcher: () => onWatcher(), onSilent: said => onTv(said), onReady: over, onStop: over, isWarm, player, holes, options })
       if (isWarm) setTimeout(over, WARM_MOST_MS).unref()
       mine.now.view(mine.view)
       return mine.now
@@ -323,9 +334,13 @@ export function createShow({ modules, height = SHOW_HEIGHTS[0], local = '127.0.0
         return true
       }
       if (said.lost) {
-        // Nothing new on the screen for a second, or only ever the same. If it's neither, its line had ended.
-        const [picture, moment] = said.lost, rule = picture >= 1_000 ? 'picture' : moment >= 1_000 ? 'moment' : 'line'
+        // Nothing new on the screen for LOST_MS, or only ever the same. If it's neither, its line had ended.
+        const [picture, moment] = said.lost, rule = picture >= LOST_MS ? 'picture' : moment >= LOST_MS ? 'moment' : 'line'
         report(`gamesShow:${on.game}:tv:lost:rule=${rule}:${said.lost.map((n, i) => `${TV_LOST[i]}=${n}`).join(':')}`)
+        return true
+      }
+      if (said.stood) {
+        report(`gamesShow:${on.game}:tv:stood:${said.stood.map((n, i) => `${TV_STOOD[i]}=${n}`).join(':')}`)
         return true
       }
       if (said.start) {

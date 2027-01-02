@@ -34,9 +34,9 @@ function pretendChrome({ leaves = true } = {}) {
   return { chromes, launch }
 }
 
-function setUp(t, options) {
+function setUp(t, { player, holes, ...options } = {}) {
   const lines = [], { chromes, launch } = pretendChrome(options)
-  const show = createShow({ modules, report: line => lines.push(line), launch })
+  const show = createShow({ modules, player, holes, report: line => lines.push(line), launch })
   t.after(() => show.close())
   return { lines, chromes, show }
 }
@@ -245,10 +245,10 @@ test('the painter is told the pace in its first view and it never changes, also 
 
 test('what the page says is a line of whole numbers or nothing, and a painter that breaks is closed until the game is opened again', async t => {
   assert.equal(showLine({ ready: 2100 }), 'ready:painter=2100')
-  assert.match(showLine({ run: Array.from({ length: 29 }, (_, i) => i) }),
-    /^run:pictures=0:fps10=1:.*:behind=14:encode=15:encode95=16:encodeMost=17:filled=18:left=19:full=20:fullMost=21:refused=22:keyWaits=23:asked=24:keys=25:rate=26:queue95=27:queueMost=28$/)
+  assert.match(showLine({ run: Array.from({ length: 30 }, (_, i) => i) }),
+    /^run:pictures=0:fps10=1:.*:behind=14:encode=15:encode95=16:encodeMost=17:filled=18:left=19:full=20:fullMost=21:refused=22:keyWaits=23:asked=24:keys=25:rate=26:queue95=27:queueMost=28:turns=29$/)
   assert.match(showLine({ camera: CAMERA_NUMBERS.map((_, i) => i) }), /^camera:drawn=0:without=1:pictures10=2:pictures10End=3:looks10=4:looks10End=5:age=6:.*:lines=15$/)
-  for (const said of [{ camera: [1] }, { camera: CAMERA_NUMBERS.map(() => -1) }, null, {}, { ready: 'soon' }, { ready: -1 }, { ready: 1.5 }, { run: [1] }, { run: Array(29).fill('x') }]) assert.equal(showLine(said), null)
+  for (const said of [{ camera: [1] }, { camera: CAMERA_NUMBERS.map(() => -1) }, null, {}, { ready: 'soon' }, { ready: -1 }, { ready: 1.5 }, { run: [1] }, { run: Array(30).fill('x') }]) assert.equal(showLine(said), null)
 
   const { lines, chromes, show } = setUp(t)
   show.published(room('lantern'), tvView(1, 'ready'))
@@ -298,6 +298,30 @@ test('the page\'s offer waits for the TV, the TV\'s answer goes to the page once
   assert.deepEqual(again.map(({ event }) => event), ['view', 'answer'])
 })
 
+test('the offer may be for two lines, and say what a demo wants of the TV\'s player, and the page says when it hears nothing from the TV', async t => {
+  const { chromes, show } = setUp(t, { player: 'wait', holes: [700, 1500] }), heard = []
+  show.onTv(said => heard.push(said))
+  show.published(room('lantern'), tvView(1, 'ready'))
+  await until(() => chromes[0]?.url, 'the page')
+  const { url } = chromes[0], { origin } = new URL(url)
+  const post = (route, body) => fetch(url + route, { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: origin }, body: JSON.stringify(body) }).then(res => res.status)
+  assert.match(await (await fetch(url)).text(), /<body [^>]*data-holes="700,1500"/)
+  const spare = SDP.replace('39001', '39002')
+  assert.equal(await post('offer', { n: 1, sdp: SDP, spare }), 204)
+  const offer = show.offer()
+  assert.match(offer.sdp, / 39001 typ host/)
+  assert.match(offer.spare, /udp 100 127\.0\.0\.1 39002 typ host/)
+  assert.equal(offer.player, 'wait')
+  const events = await listen(t, url + 'feed')
+  await until(() => show.watching(), 'the stream')
+  assert.equal(show.answer({ n: 1, sdp: SDP, spare }, '192.0.2.9'), true)
+  await until(() => events.some(({ event }) => event === 'answer'), 'the answer')
+  assert.match(events.at(-1).data.spare, /udp 100 192\.0\.2\.9 39002 typ host/)
+  assert.deepEqual([await post('said', { round: 1, silent: true }), await post('said', { round: 1, silent: false }), await post('said', { round: 1, silent: 1 }), await post('said', { silent: true })], [204, 204, 400, 400])
+  assert.deepEqual(heard, [{ round: 1, silent: true }, { round: 1, silent: false }])
+  assert.equal(show.said({ round: 1, silent: true }), false) // That's for the page alone to say.
+})
+
 test('what the TV says of its video is a delay, a standstill or one of four words, and the log has nothing else', async t => {
   const { lines, chromes, show } = setUp(t), heard = []
   show.onTv(said => heard.push(said))
@@ -315,10 +339,13 @@ test('what the TV says of its video is a delay, a standstill or one of four word
   assert.deepEqual(lines.filter(line => line.includes(':tv:')), ['gamesShow:lantern:tv:shown', 'gamesShow:lantern:tv:still:delay=250:most=310', 'gamesShow:lantern:tv:shown'])
   // Why it was lost: no new picture, the same moment in each, or no line.
   const has = [0, 740, 2, 3, 1, 1, 0]
-  for (const [rule, lost] of [['picture', [1_040, 1_040, ...has]], ['moment', [16, 1_010, ...has]], ['line', [16, 20, ...has]]]) {
+  for (const [rule, lost] of [['picture', [1_840, 1_840, ...has]], ['moment', [16, 1_810, ...has]], ['line', [16, 20, ...has]]]) {
     assert.equal(show.said({ round: 1, lost }), true)
     assert.equal(lines.at(-1), `gamesShow:lantern:tv:lost:rule=${rule}:picture=${lost[0]}:moment=${lost[1]}:reserve=0:packet=740:whole=2:missing=3:paused=1:asked=1:givenUp=0`)
   }
+  assert.equal(show.said({ round: 1, stood: [1_480, 1_390, 65, 0, 1, 1] }), true)
+  assert.equal(lines.at(-1), 'gamesShow:lantern:tv:stood:ms=1480:silent=1390:after=65:dry=0:braked=1:shown=1')
+  for (const stood of [[1], [1, 2, 3, 0, 1, -1], 'x']) assert.equal(tvSaid({ round: 1, stood }), null)
   for (const lost of [[1], [1_040, 1_040, ...has, 1], [1_040, 1_040, ...has.slice(1), 'x'], 'picture']) assert.equal(tvSaid({ round: 1, lost }), null)
 })
 
@@ -408,11 +435,15 @@ test('opened on a phone, the real painter draws its first picture, and is gone w
 
 // The real server, its signed TV page with the video, a pretend camera, and the stage killed in the middle of a run, or only its Wi-Fi away.
 const isHome = hasChrome && Object.values(networkInterfaces()).flat().some(one => one.family === 'IPv4' && !one.internal)
-test('when the Wi-Fi is away for two seconds in a run the canvas goes on, and the video comes back in the same run', { skip: !isHome, timeout: 110_000 }, async t => {
-  const { video, said, wrong } = await playShow({ height: 720, line: { delay: 2 }, away: 3, seconds: 16, log: () => {} })
-  t.diagnostic(JSON.stringify({ video, said }))
-  assert.deepEqual([wrong.tv, video.changes.map(([what]) => what)], [[], ['video', 'canvas', 'video']])
-  assert.match(said.find(line => line.includes(':tv:lost:')), /:tv:lost:rule=picture:picture=1\d\d\d:.*:packet=[1-9]\d\d+:/) // Nothing came, so it's not the player's fault.
+test('a hole of 1.3 s in the Wi-Fi leaves the video where it is, and after one of 2.5 s it is back in two, on a TV whose player needs a second of video', { skip: !isHome, timeout: 110_000 }, async t => {
+  const { video, said, wrong, holes } = await playShow({ height: 720, line: { delay: 2 }, holes: [[3, 1_300], [8, 2_500]], seconds: 14, log: () => {} })
+  t.diagnostic(JSON.stringify({ holes, video, said }))
+  const [short, long] = holes
+  assert.deepEqual([wrong.tv, short.took, long.took.map(([what]) => what)], [[], [], ['canvas', 'video']])
+  assert.ok(short.stood[1] < 1_300 + 1_000, JSON.stringify(short))
+  assert.ok(long.took[1][1] < 2_500 + 2_000, JSON.stringify(long))
+  assert.match(said.find(line => line.includes(':tv:lost:')), /:tv:lost:rule=picture:picture=[12]\d\d\d:.*:packet=[1-9]\d\d+:/) // Nothing came, so it's not the player's fault.
+  assert.match(said.find(line => line.includes(':tv:stood:')), /:tv:stood:ms=\d+:silent=\d+:after=\d+:dry=[01]:braked=[01]:shown=1$/)
 })
 
 for (const [count, journey] of [[1, true], [2, false]]) {

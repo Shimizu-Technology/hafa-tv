@@ -449,9 +449,10 @@ function showTv({ offers = { n: 1, sdp: 'theirs' } } = {}) {
   let time = 0, tick = null, picture = null, room = null, frames = 0, asked = 0
   const said = [], changes = [], closed = []
   const node = () => ({ style: {}, currentTime: 0, getVideoPlaybackQuality: () => ({ totalVideoFrames: frames, droppedVideoFrames: 0 }), setAttribute() {}, addEventListener(name, run) { this[name] = run } })
-  const made = [], lines = []
-  const window = { HafaStageMedia: { open: () => ({ part() {}, close: () => closed.push('player'), timing: () => picture, state: () => ({ waits: 0, drops: 0, jumps: 0, faster: 0, asked, givenUp: 0, longestGap: 120 }),
-    reserve: () => ({ ms: 20, packet: 900.4, whole: 950, missing: 910, isPaused: true }) }) } }
+  const made = [], lines = [], parts = [], answers = []
+  let player = null, has = {}
+  const window = { HafaStageMedia: { open: (_, control, gone, settings) => ({ control: player = { control, settings }, part: packet => parts.push(packet), close: () => closed.push('player'), timing: () => picture, state: () => ({ waits: 0, drops: 0, jumps: 0, faster: 0, asked, givenUp: 0, longestGap: 120, brakes: 1, squeezed: 2 }),
+    reserve: () => ({ ms: 20, packet: 900.4, whole: 950, missing: 910, isPaused: true, ...has }) }) } }
   class Line {
     constructor() { lines.push(this); this.iceGatheringState = 'complete'; this.localDescription = { sdp: 'mine' } }
     async setRemoteDescription() {}
@@ -465,19 +466,19 @@ function showTv({ offers = { n: 1, sdp: 'theirs' } } = {}) {
   const children = []
   const parent = { get firstChild() { return children[0] }, insertBefore(one, before) { children.splice(Math.max(0, children.indexOf(before)), 0, one); one.parentNode = parent }, removeChild(one) { children.splice(children.indexOf(one), 1) } }
   const video = window.HafaShowTv.open(parent, {
-    ask: async (path, body) => { if (body && path === 'said') said.push(body); if (path === 'offer') offered++; return path === 'offer' ? offers : {} },
+    ask: async (path, body) => { if (body && path === 'said') said.push(body); if (path === 'answer') answers.push(body); if (path === 'offer') offered++; return path === 'offer' ? offers : {} },
     ahead: ([round, step]) => (room ? (room[0] - round) * 1_000 + (room[1] - step) * STEP : 0),
     delay: () => 250, changed: yes => changes.push(yes),
   })
   return {
-    video, said, changes, closed, children, lines,
+    video, said, changes, closed, children, lines, parts, answers, player: () => player,
     async connect() {
       await delay(0)
       const channel = label => ({ label, readyState: 'open', close() {} })
       for (const label of ['stage', 'video']) lines.at(-1).ondatachannel({ channel: channel(label) })
       made[0].playing()
     },
-    room(at) { room = at },
+    room(at) { room = at }, reserve(now) { has = now },
     asks(n) { asked = n }, offered: () => offered, again() { const run = later; later = null; run?.() },
     // The video goes on for this long, or stands still.
     pass(ms, moment = null) {
@@ -496,7 +497,7 @@ function showTv({ offers = { n: 1, sdp: 'theirs' } } = {}) {
   }
 }
 
-test('the video takes the screen with a run\'s first picture, says its delay, and gives it back once after a second without a new one', async () => {
+test('the video takes the screen with a run\'s first picture, says its delay, and gives it back once after 1.8 s without a new one', async () => {
   const s = showTv()
   assert.equal(s.children.length, 2) // The video, and what's over it until it is shown.
   await s.connect()
@@ -515,19 +516,19 @@ test('the video takes the screen with a run\'s first picture, says its delay, an
   s.pass(3_000, [4, 2])
   assert.ok(s.said.length >= 2 && s.said.every(one => one.round === 4 && one.delay === 250), JSON.stringify(s.said))
   s.said.length = 0
-  s.pass(900)
+  s.pass(1_700)
   assert.deepEqual([s.said.filter(one => !('delay' in one)), s.video.isShown()], [[{ round: 4, still: true }], true])
   s.pass(200)
   assert.deepEqual([s.said.at(-1), s.video.isShown(), s.video.glass(), s.children[1].style.display], [{ round: 4, word: 'still' }, false, null, ''])
   assert.deepEqual(s.closed, []) // It may only be slow.
   s.said.length = 0
-  s.pass(3_000)
+  s.pass(4_200)
   assert.deepEqual([s.changes, s.said, s.closed], [[true, false], [], ['player', 'line']]) // That's another line then.
   s.video.close()
   assert.equal(s.children.length, 0)
 })
 
-test('a video that was lost in a run is back once it has been coming evenly, for longer each time, and it says what it had when it was lost', async () => {
+test('a video that was lost in a run is back once it has been coming evenly, for longer each time it is soon lost again, and it says what it had when it was lost', async () => {
   const s = showTv()
   await s.connect()
   s.pass(1_500, [1, 0])
@@ -535,25 +536,26 @@ test('a video that was lost in a run is back once it has been coming evenly, for
   s.pass(500, [2, 0])
   s.video.glass()
   s.asks(2)
-  for (const steady of [1_000, 2_000, 4_000, 8_000, 8_000]) {
+  for (const steady of [600, 1_200, 2_400, 4_800, 8_000, 8_000, 600]) {
+    if (steady === 600) s.pass(12_000, [2, 5]) // It held for a while.
     s.said.length = 0
-    s.pass(1_100)
+    s.pass(1_900)
     const { lost, round } = s.said.find(one => 'lost' in one)
     assert.ok(tvSaid({ round, lost }))
     assert.deepEqual([round, Object.fromEntries(TV_LOST.map((name, i) => [name, lost[i]]))],
-      [2, { picture: 1_050, moment: lost[1], reserve: 20, packet: 900, whole: 950, missing: 910, paused: 1, asked: 2, givenUp: 0 }])
+      [2, { picture: 1_850, moment: lost[1], reserve: 20, packet: 900, whole: 950, missing: 910, paused: 1, asked: 2, givenUp: 0 }])
     assert.deepEqual([s.said.at(-1), s.video.glass()], [{ round: 2, word: 'still' }, null])
     s.said.length = 0
     s.pass(steady - 100, [2, 50])
-    assert.deepEqual([s.video.isShown(), s.video.glass(), s.said], [false, null, []])
+    assert.deepEqual([s.video.isShown(), s.video.glass(), s.said.filter(one => !('stood' in one))], [false, null, []])
     s.pass(200, [2, 51])
-    assert.deepEqual([s.video.isShown(), s.video.glass(), s.said.slice(0, 2)], [true, [2, 51], [{ round: 2, word: 'shown' }, { round: 2, still: false }]])
+    assert.deepEqual([s.video.isShown(), s.video.glass(), s.said.filter(one => !('stood' in one)).slice(0, 2)], [true, [2, 51], [{ round: 2, word: 'shown' }, { round: 2, still: false }]])
     s.pass(1_500, [2, 52])
   }
   assert.deepEqual(s.closed, []) // All on the same line.
-  s.pass(1_100)
+  s.pass(1_900)
   s.video.take(3) // And the next run begins anew.
-  s.pass(900, [3, 0])
+  s.pass(500, [3, 0])
   assert.equal(s.video.isShown(), false)
   s.pass(200, [3, 1])
   assert.equal(s.video.isShown(), true)
@@ -568,7 +570,7 @@ test('a run whose video is late begins on the canvas, and the video takes it ove
   s.pass(1_100, [2, 9])
   assert.deepEqual([s.video.isShown(), s.video.glass()], [true, [2, 9]])
   assert.equal(s.said.filter(one => one.round === 2 && one.start?.length === 4).length, 1, JSON.stringify(s.said)) // How long it took, also this late.
-  s.pass(1_100)
+  s.pass(1_900)
   s.video.follow(3) // The result stays where the run ended.
   s.pass(5_000, [3, 1])
   assert.deepEqual([s.video.isShown(), s.video.glass(), s.changes], [false, null, [true, false]])
@@ -606,9 +608,61 @@ test('from one run to the next the video stays, and everything it says names the
     assert.ok(s.said.some(one => one.delay === 250) && s.said.some(one => one.still === true) && s.said.some(one => one.still === false), JSON.stringify(s.said))
     assert.ok(s.said.filter(one => one.round !== round).every(one => 'run' in one), JSON.stringify(s.said))
   }
-  s.pass(1_100)
+  s.pass(1_900)
   assert.deepEqual(s.said.at(-1), { round: 8, word: 'still' })
   assert.deepEqual(s.changes, [true, false])
+})
+
+test('there are two lines, the player has what comes on either of them, and it takes both of them to end before there are others', async () => {
+  const s = showTv({ offers: { n: 1, sdp: 'theirs', spare: 'theirs too', player: 'hold' } }), control = []
+  await delay(0)
+  assert.equal(s.lines.length, 2)
+  const all = s.lines.map((line, i) => Object.fromEntries(['stage', 'video'].map(label => {
+    const channel = { label, readyState: 'connecting', bufferedAmount: 0, close() {}, send: words => control.push([i, words]) }
+    line.ondatachannel({ channel })
+    return [label, channel]
+  })))
+  await delay(0)
+  assert.deepEqual(s.answers, [{ n: 1, sdp: 'mine', spare: 'mine' }])
+  const opens = (i, label) => { all[i][label].readyState = 'open'; all[i][label].onopen() }
+  opens(0, 'stage')
+  assert.equal(s.player(), null)
+  opens(0, 'video')
+  opens(1, 'stage')
+  opens(1, 'video')
+  assert.equal(s.player().settings.way, 'hold') // What a demo says of it.
+  s.player().control.send('a')
+  all[1].stage.onmessage({ data: '["there"]' })
+  all[1].video.onmessage({ data: 'one' })
+  s.player().control.send('b')
+  all[0].video.onmessage({ data: 'two' })
+  assert.deepEqual([control, s.parts], [[[0, 'a'], [1, '["here"]'], [1, 'b']], ['one', 'two']])
+  all[0].video.onclose()
+  all[0].stage.onclose()
+  assert.deepEqual(s.closed, [])
+  all[1].video.onclose()
+  assert.deepEqual(s.closed, ['player', 'line', 'line'])
+})
+
+test('each time people saw nothing new, the log says for how long, and whether it was the line or the player', async () => {
+  const s = showTv()
+  await s.connect()
+  s.pass(1_500, [1, 0])
+  s.video.take(2)
+  s.pass(500, [2, 0])
+  s.video.glass()
+  s.said.length = 0
+  s.reserve({ silent: 650, back: 90, dry: 9_999, braked: 700 })
+  s.pass(700)
+  s.pass(300, [2, 20])
+  s.reserve({ silent: 650, back: 2_000, dry: 400, braked: 2_000 }) // Nothing was missing this time.
+  s.pass(400)
+  s.pass(300, [2, 40])
+  s.pass(250)
+  s.pass(300, [2, 41])
+  const stood = s.said.filter(one => 'stood' in one)
+  assert.ok(stood.every(tvSaid))
+  assert.deepEqual(stood.map(one => one.stood), [[750, 650, 90, 0, 1, 1], [450, 0, 450, 1, 0, 1]])
 })
 
 test('a video that goes on and always shows the same moment stands still, unless the game does', async () => {
@@ -625,7 +679,7 @@ test('a video that goes on and always shows the same moment stands still, unless
   s.room([2, 60]) // The game goes on, and the pictures come, and it's the same one each time.
   s.pass(500, [2, 10])
   assert.deepEqual(s.said.filter(one => !('delay' in one)), [{ round: 2, still: true }])
-  s.pass(600, [2, 10])
+  s.pass(1_400, [2, 10])
   assert.deepEqual([s.video.isShown(), s.video.glass(), s.said.at(-1)], [false, null, { round: 2, word: 'still' }])
 })
 
@@ -646,7 +700,7 @@ test('the title and the hello are the video as soon as it comes evenly, over a s
   s.video.wait(2)
   s.pass(500, [2, 4])
   s.room([2, 90])
-  s.pass(1_500, [2, 4]) // The Mac's picture stands while they look for their place.
+  s.pass(2_000, [2, 4]) // The Mac's picture stands while they look for their place.
   assert.deepEqual([s.video.isShown(), s.video.glass(), s.said.at(-1)], [false, null, { round: 2, word: 'still' }])
   s.video.take(3)
   assert.deepEqual([s.said.at(-1), s.video.glass()], [{ round: 3, word: 'none' }, null])

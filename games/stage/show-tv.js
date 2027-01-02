@@ -11,6 +11,9 @@
  *   video.isOff()             nobody draws for this TV: said once by changed(false), and then it never comes
  *   video.leave()             away, because what comes next isn't in it
  *
+ * There are two lines, and whichever brings pictures has the video (show-video.js). Nothing new for a while is mostly a hole in the Wi-Fi. Nobody
+ * is hit meanwhile, and the video stays as long as it pays to wait for it: the canvas doesn't hear of the game either until the hole is over.
+ *
  * `ahead` is how much of the game this TV has heard of that isn't in that picture yet. So a video that goes on and shows the same
  * moment for too long stands still like any other, but not while the game itself does.
  */
@@ -21,24 +24,36 @@
   var FLOOR_MS = 60
   var MOST_BEHIND_MS = 200 // After it ran dry, for a while. Further behind is no game any more: then it's the canvas.
   var CALM_MS = 4000
-  var SETTINGS = { most: MOST_BEHIND_MS, calm: CALM_MS, fps: 60, behind: BEHIND_MS, floor: FLOOR_MS, pace: 2, start: 30, jump: 'on', steer: 'off', duration: 'live', group: 1, catch: 'rate', patience: 1000, resume: 80 }
+  var SETTINGS = { most: MOST_BEHIND_MS, calm: CALM_MS, fps: 60, behind: BEHIND_MS, floor: FLOOR_MS, pace: 2, start: 30, jump: 'on', steer: 'off', duration: 'live', group: 1, catch: 'rate', patience: 1000, resume: 80, brake: 50, way: 'brake' }
   var ASK_MS = 300
   var ASK_SOON_MS = 100 // While the title waits for it.
   var OPEN_MS = 8000
   var STEADY_MS = 1000 // It came evenly for this long before a count-in, which is 3 s long itself.
+  var BACK_MS = 600 // And for this long after it was lost in a run.
   var TITLE_STEADY_MS = 400 // Over the title, where a still of the same is behind it and nobody runs for seconds.
   var EVEN_MS = 300 // Longer than this without a new picture: nobody is hit from here on.
-  var LOST_MS = 1000 // And this long: the canvas.
-  var MOST_STEADY_MS = 8000 // After each time it was lost in a run it has to come evenly for twice as long as before, up to this.
-  var DEAD_MS = 4000 // Nothing new for this long: another line.
+  // And this long: the canvas. A hole of 1.5 s is over by then, and so is the second that a TV's player takes when it ran dry after all.
+  var LOST_MS = 1800
+  var LATE_MS = 1000 // A run begins, and there's no picture of it.
+  var AGAIN_MS = 10000 // Lost again so soon after it was back: then it has to come evenly for twice as long as the last time,
+  var MOST_STEADY_MS = 8000 // up to this.
+  var DEAD_MS = 6000 // Nothing new for this long: other lines.
   var STOP_MS = 100 // The video's own clock lost more than this between two pictures: it really stood.
   var AHEAD_MS = 100 // The game went on by more than this, and the picture didn't.
   var SAY_MS = 1000
   var MOST_DELAY_MS = 400
 
+  // What a demo says of the player (games/stage-plan.mjs): to find out on the real TV what its own can do.
+  function settingsFor(way) {
+    var mine = {}
+    Object.keys(SETTINGS).forEach(function (key) { mine[key] = SETTINGS[key] })
+    if (way) mine.way = way
+    return mine
+  }
+
   function open(parent, options) {
     var video = document.createElement('video')
-    var line = null // { n, pc, control, pipeline, began }
+    var line = null // { n, ways: [{ pc, control, data }], on: the one whose pictures came last, pipeline, began }
     var answered = 0
     var closed = false
     var isOff = false // This server draws no games.
@@ -52,7 +67,8 @@
     var takenAt = 0
     var waits = false // Something else is there that looks the same, so it may take its time.
     var isAway = false // The canvas plays this run, until the video has been coming evenly again.
-    var losses = 0 // In this run.
+    var losses = 0 // One soon after the other.
+    var returnedAt = -Infinity
     var run = null // What's counted of the run that's on.
     var startMs = null // [offer, line, picture] of the newest line, in ms since this began: said once it's shown.
     var isShown = false
@@ -82,7 +98,7 @@
       var mine = line
       line = null
       if (mine.pipeline) mine.pipeline.close()
-      mine.pc.close()
+      mine.ways.forEach(function (way) { way.pc.close() })
       at = null
       id = 0
       evenSince = null
@@ -100,7 +116,7 @@
       var wasShown = isShown, round = taken
       tell()
       if (wasShown) say({ round: round, lost: why() })
-      if (!waits) { isAway = true; losses++ }
+      if (!waits) { isAway = true; losses = now() - returnedAt < AGAIN_MS ? losses + 1 : 1 }
       isStill = false
       delay = null
       show(false)
@@ -120,7 +136,7 @@
       return seen ? seen.totalVideoFrames - seen.droppedVideoFrames : 0
     }
 
-    function count() { return line && line.pipeline ? line.pipeline.state() : { waits: 0, drops: 0, jumps: 0, faster: 0, asked: 0, givenUp: 0, longestGap: 0 } }
+    function count() { return line && line.pipeline ? line.pipeline.state() : { waits: 0, drops: 0, jumps: 0, faster: 0, asked: 0, givenUp: 0, longestGap: 0, brakes: 0, squeezed: 0 } }
 
     function share(list, part) {
       var sorted = list.slice().sort(function (a, b) { return a - b })
@@ -140,7 +156,13 @@
       say({ round: taken, run: [mine.from, mine.pictures, Math.round(10000 * mine.gaps.length / (changedAt - mine.since)),
         share(mine.gaps, 0.5), share(mine.gaps, 0.95), Math.round(most), share(mine.delays, 0.5), share(mine.delays, 0.95), share(mine.delays, 1),
         since('waits'), since('drops'), since('jumps'), since('faster'), share(mine.turns, 0.5), share(mine.turns, 0.95), share(mine.turns, 1),
-        Math.round(10000 * Math.max(0, played() - mine.counted) / Math.max(1, now() - mine.since)), mine.stops, Math.round(mine.stopMost), since('asked'), since('givenUp'), Math.round(after.longestGap)] })
+        Math.round(10000 * Math.max(0, played() - mine.counted) / Math.max(1, now() - mine.since)), mine.stops, Math.round(mine.stopMost), since('asked'), since('givenUp'), Math.round(after.longestGap), since('brakes'), since('squeezed')] })
+    }
+
+    // TV_STOOD in games/show.mjs: nothing new for so long, how long of that nothing came, and how long after that there was a new picture again.
+    function tellStood(ms) {
+      var has = line.pipeline.reserve(), came = has.back < ms, here = ms + EVEN_MS // It ran dry or was told to wait at most so long ago, or that was another time.
+      if (taken !== null && !waits) say({ round: taken, stood: [ms, came ? has.silent : 0, came ? has.back : ms, has.dry < here ? 1 : 0, has.braked < here ? 1 : 0, isShown ? 1 : 0].map(Math.round) })
     }
 
     function look() {
@@ -164,7 +186,8 @@
           run.pictures++
         }
       }
-      if (evenSince === null || now() - changedAt > EVEN_MS) evenSince = now()
+      if (now() - changedAt > EVEN_MS) { if (evenSince !== null || at) tellStood(now() - changedAt); evenSince = now() }
+      if (evenSince === null) evenSince = now()
       changedAt = now()
     }
 
@@ -185,8 +208,9 @@
 
     // In the middle of a run: the line was only slow, or there's a new one.
     function again(time) {
-      if (!at || at[0] !== taken || !isEven(Math.min(MOST_STEADY_MS, STEADY_MS * Math.pow(2, losses - 1)))) return
+      if (!at || at[0] !== taken || !isEven(Math.min(MOST_STEADY_MS, BACK_MS * Math.pow(2, losses - 1)))) return
       isAway = false
+      returnedAt = time
       takenAt = time
       saidAt = 0
       begin()
@@ -207,7 +231,7 @@
       var stands = Math.min(goneBy(), time - takenAt)
       if (!line || stands > LOST_MS) { back(line ? 'still' : 'gone'); return }
       if (!isShown) {
-        if (time - takenAt > LOST_MS) back('late')
+        if (time - takenAt > LATE_MS) back('late')
         return
       }
       if (waits) return // Nobody runs yet, so it's nothing to the game.
@@ -226,35 +250,69 @@
     }
 
     function answer(offer) {
-      var pc = new RTCPeerConnection({ iceServers: [] })
-      var mine = line = { n: offer.n, pc: pc, control: null, data: null, pipeline: null, isPlaying: false, began: now() }
+      var mine = line = { n: offer.n, ways: [], on: null, pipeline: null, isPlaying: false, began: now() }
       answered = offer.n
       startMs = [Math.round(now() - openedAt)]
       function gone() { if (line === mine) { if (taken !== null && !isAway) back('gone'); drop() } }
-      function begin() {
-        if (line !== mine || mine.pipeline || !mine.data || !mine.control || mine.control.readyState !== 'open') return
-        mark(1)
-        mine.data.binaryType = 'arraybuffer'
-        mine.pipeline = media.open(video, mine.control, gone, SETTINGS)
-        mine.data.onmessage = function (ev) { if (line === mine) mine.pipeline.part(ev.data) }
+      // What the player wants goes to whom it has the pictures from.
+      var control = {
+        get readyState() { return mine.on.control.readyState },
+        get bufferedAmount() { return mine.on.control.bufferedAmount },
+        send: function (words) { mine.on.control.send(words) }
       }
-      pc.ondatachannel = function (ev) {
-        if (ev.channel.label === 'video') mine.data = ev.channel
-        else if (ev.channel.label === 'stage') mine.control = ev.channel
-        else { ev.channel.close(); return }
-        ev.channel.onopen = begin
-        ev.channel.onclose = gone
-        begin()
+
+      function begin(way) {
+        if (line !== mine || way.isOpen || !way.data || !way.control || way.control.readyState !== 'open' || way.data.readyState !== 'open') return
+        way.isOpen = true
+        way.control.onmessage = function (ev) { if (ev.data === '["there"]' && way.control.readyState === 'open') way.control.send('["here"]') }
+        if (!mine.pipeline) {
+          mark(1)
+          mine.on = way
+          mine.pipeline = media.open(video, control, gone, settingsFor(offer.player))
+        }
+        way.data.binaryType = 'arraybuffer'
+        way.data.onmessage = function (ev) {
+          if (line !== mine) return
+          mine.on = way
+          mine.pipeline.part(ev.data)
+        }
       }
-      pc.setRemoteDescription({ type: 'offer', sdp: offer.sdp }).then(function () {
-        return pc.createAnswer()
-      }).then(function (described) {
-        return new Promise(function (resolve, reject) {
-          pc.onicegatheringstatechange = function () { if (pc.iceGatheringState === 'complete') resolve() }
-          pc.setLocalDescription(described).then(function () { if (pc.iceGatheringState === 'complete') resolve() }, reject)
-        })
-      }).then(function () {
-        if (line === mine) return options.ask('answer', { n: offer.n, sdp: pc.localDescription.sdp })
+
+      // One of the two has ended. The video may go on over the other.
+      function ended(way) {
+        way.isOver = true
+        way.isOpen = false
+        if (mine.pipeline ? !mine.ways.some(function (one) { return one.isOpen }) : mine.ways.every(function (one) { return one.isOver })) gone()
+      }
+
+      // Gives a promise of the words for the other side, or of nothing.
+      function connect(sdp) {
+        var pc = new RTCPeerConnection({ iceServers: [] })
+        var way = { pc: pc, control: null, data: null, isOpen: false, isOver: false }
+        mine.ways.push(way)
+        pc.ondatachannel = function (ev) {
+          if (ev.channel.label === 'video') way.data = ev.channel
+          else if (ev.channel.label === 'stage') way.control = ev.channel
+          else { ev.channel.close(); return }
+          ev.channel.onopen = function () { begin(way) }
+          ev.channel.onclose = function () { ended(way) }
+          begin(way)
+        }
+        return pc.setRemoteDescription({ type: 'offer', sdp: sdp }).then(function () {
+          return pc.createAnswer()
+        }).then(function (described) {
+          return new Promise(function (resolve, reject) {
+            pc.onicegatheringstatechange = function () { if (pc.iceGatheringState === 'complete') resolve() }
+            pc.setLocalDescription(described).then(function () { if (pc.iceGatheringState === 'complete') resolve() }, reject)
+          })
+        }).then(function () { return pc.localDescription.sdp })
+      }
+
+      Promise.all([offer.sdp, offer.spare].filter(Boolean).map(connect)).then(function (sdps) {
+        if (line !== mine) return
+        var body = { n: offer.n, sdp: sdps[0] }
+        if (sdps[1]) body.spare = sdps[1]
+        return options.ask('answer', body)
       }).catch(gone)
     }
 
@@ -290,6 +348,7 @@
         tell()
         waits = isAway = false
         losses = 0
+        returnedAt = -Infinity
         taken = round
         if (!isShown && !isEven(STEADY_MS)) { back('none'); return }
         takenAt = now()
