@@ -36,8 +36,9 @@
 //              reply?: {...},         act only: just for the player who acted, at most 512 bytes
 //              used?: ['q12'],        ids not to use again this evening, each up to 40 letters. The next
 //                                     game's `start` gets them back as `used`, the oldest first
-//              keep?: {...} }         something small for this game's next `start`, which gets it as `kept`, or null.
+//              keep?: {...},          something small for this game's next `start`, which gets it as `kept`, or null.
 //                                     It takes the place of what was kept before. Null forgets it
+//              progress?: {...} }     how far somebody is: `reached`, below
 //   refuse = 'not-now' | 'not-you' | 'already' | 'bad-choice' | 'unknown'     nothing changes
 //   moment = { text, ids?, title? }   the one clear ending: why, and who (first place when left out). `title` is for
 //                                     a team: 'Coral team wins!', where it would say who won or tied
@@ -84,6 +85,12 @@
 //     the game has used nothing for 12 hours. They are in no view, answer or log.
 //   - It holds what each game last asked to `keep` until the room ends. That is in no view, answer or log either, and
 //     never goes on into the next room: there the same id is somebody else.
+//   - A game whose levels go on from one evening to the next exports `reached(progress, options)`: how far this one is, as a
+//     number. Then `start`, `advance`, `act`, `skip` and `seat` get `progress` too, { house, [seat id] }: what the game last said about
+//     each person who's in, or null. `house` is for when nobody said who plays. It answers with `progress` in the same shape, for
+//     whoever it's about, and each is an object of a few whole numbers and lists of them (isProgress in people.mjs). The
+//     server keeps it with the people of the house, a guest's only as long as they're in, and no view, answer or log has it.
+//     A row in game.json with `"reached": true` shows only the levels that somebody who's in has reached.
 //   - Skip ends the round without points and always starts a new stage.
 //   - Fewer players than the game needs: over at once when they left. When they're only away it stands still, and after
 //     a few minutes it's over the same way (standstill.mjs). In front of the camera nobody needs a phone, so there a
@@ -103,6 +110,7 @@ import { HOUSE } from './house-camera.mjs'
 import { cleanText } from './packs.mjs'
 import { computeStandings } from './scoring.mjs'
 import { endGameToResults, newStage } from './stages.mjs'
+import { PEOPLE, isProgress } from './people.mjs'
 import { howMany } from './standstill.mjs'
 import { everyone, inTurn, phonesOf, sidesOf } from './who.mjs'
 
@@ -122,7 +130,7 @@ export const RULE_FUNCTIONS = Object.freeze([
 export const PHOTO_FUNCTIONS = Object.freeze(['checkPhotos', 'photosNeeded', 'photos'])
 export const LIVE_FUNCTIONS = Object.freeze(['world', 'step', 'frame', 'scene', 'over']) // and `note`, or `tell` and `told`, if it has them
 
-const RESULT_KEYS = new Set(['state', 'points', 'window', 'reply', 'used', 'keep'])
+const RESULT_KEYS = new Set(['state', 'points', 'window', 'reply', 'used', 'keep', 'progress'])
 const SHELL_KEYS = ['players', 'you', 'timeLeftMs', 'stageNumber', 'photo']
 const FIELD_KINDS = new Set(['max,min', 'words', 'letters'])
 
@@ -209,6 +217,27 @@ export function moduleGame({ manifest, rules, data = {}, year = yearNow }) {
     ? Object.freeze({ id: HOUSE, rev: camera.rev, name: camera.name, doing: camera.doing, away: camera.doing === 'asleep', ...(camera.isNew ? { isNew: true } : {}), colorSlot: null, little: false })
     : null)
   const houseFor = state => (hasCamera ? { house: houseSeat(state.house) } : {})
+  // Whose progress it is: a person's of the house by their place, a guest's as long as they're in, and the house's own
+  // where nobody said who plays.
+  const keyOf = ({ person, who }) => (PEOPLE.includes(person) ? person : who)
+  const inWithName = state => everyone(state).filter(({ person }) => person)
+  const progressFor = state => (rules.reached ? { progress: Object.freeze({
+    [HOUSE]: state.progress[HOUSE]?.[id] ?? null,
+    ...Object.fromEntries(inWithName(state).map(seat => [seat.id, state.progress[keyOf(seat)]?.[id] ?? null])),
+  }) } : {})
+  function withProgress(state, changes, events) {
+    const kept = {}, all = { ...state.progress }
+    for (const [who, value] of Object.entries(changes)) {
+      const seat = inWithName(state).find(one => one.id === who)
+      if (!seat && who !== HOUSE) continue // They have just left.
+      if (!isProgress(value)) throw new TypeError(`${id}: progress must be a few whole numbers`)
+      const key = seat ? keyOf(seat) : who
+      all[key] = { ...all[key], [id]: value }
+      if (key === HOUSE || PEOPLE.includes(key)) kept[key] = value
+    }
+    if (Object.keys(kept).length > 0) events.push({ type: 'progress', game: id, progress: kept })
+    return all
+  }
   const seatOf = (player, hostId) => Object.freeze({
     id: player.id,
     colorSlot: player.colorSlot,
@@ -337,7 +366,7 @@ export function moduleGame({ manifest, rules, data = {}, year = yearNow }) {
   // The one place where what a rule returned becomes the room's new state.
   function apply(state, result, now, events, { fresh = false, points: withPoints = true } = {}) {
     if (!isObject(result) || !isObject(result.state) || Object.keys(result).some(key => !RESULT_KEYS.has(key))) {
-      throw new TypeError(`${id}: a rule must return { state, points, window, reply, used, keep }`)
+      throw new TypeError(`${id}: a rule must return { state, points, window, reply, used, keep, progress }`)
     }
     let { players } = state
     if (withPoints && result.points !== undefined) {
@@ -354,6 +383,7 @@ export function moduleGame({ manifest, rules, data = {}, year = yearNow }) {
       ...state, players, game,
       ...(result.used === undefined ? {} : { used: remember(state, result.used, now) }),
       ...(result.keep === undefined ? {} : { kept: { ...state.kept, [id]: keepsake(result.keep) } }),
+      ...(result.progress === undefined ? {} : { progress: withProgress(state, result.progress, events) }),
     }
     const over = ending(next, false)
     if (over !== null) return end(next, 'completed', null, events, over)
@@ -378,6 +408,7 @@ export function moduleGame({ manifest, rules, data = {}, year = yearNow }) {
       now,
       random,
       ...houseFor(state),
+      ...progressFor(state),
     }), now, events)
   }
 
@@ -398,6 +429,14 @@ export function moduleGame({ manifest, rules, data = {}, year = yearNow }) {
     manifest,
     thumb,
 
+    // How far anybody who's in is, for the settings. 1 where nobody counts.
+    reached(state) {
+      if (!rules.reached) return 1
+      const all = Object.entries(progressFor(state).progress)
+      const own = all.filter(([who]) => who !== HOUSE)
+      return Math.max(...(own.length > 0 ? own : all).map(([, one]) => rules.reached(one, state.settings.options[id])))
+    },
+
     // Null when it can start with these photos, or { short }: what's still needed, or null without any photo.
     // Every screen's list of games asks this. A mistake in here must not take the other games away.
     missingPhotos(photos) {
@@ -417,7 +456,7 @@ export function moduleGame({ manifest, rules, data = {}, year = yearNow }) {
       const game = { kind: id, stage: 'playing', state: null, lastActs: {}, hold: null }
       const result = rules.start({
         seats: seatsOf(state), options, data, used: usedBefore(state, now), kept: state.kept[id] ?? null, now, random, ...photosFor(state),
-        ...houseFor(state), ...(hasCamera ? { first: readMs > 0 } : {}),
+        ...houseFor(state), ...progressFor(state), ...(hasCamera ? { first: readMs > 0 } : {}),
       })
       const next = apply({ ...state, game }, result, now, events, { fresh: true })
       if (manifest.kind !== 'live' || next.status !== 'playing' || next.game.state.step !== 'ready') return next
@@ -437,7 +476,7 @@ export function moduleGame({ manifest, rules, data = {}, year = yearNow }) {
       if (wentAway.length > 0) return next
       const due = withHold(state.game)
       if (due === null || now < due) return state
-      return apply(state, rules.advance(state.game.state, { seats: seatsOf(state), now, random, ...photosFor(state), ...houseFor(state) }), now, events)
+      return apply(state, rules.advance(state.game.state, { seats: seatsOf(state), now, random, ...photosFor(state), ...houseFor(state), ...progressFor(state) }), now, events)
     },
 
     // Too few phones have been here for so long that it ends with what there is.
@@ -461,7 +500,7 @@ export function moduleGame({ manifest, rules, data = {}, year = yearNow }) {
       world: (state, random) => rules.world(state.game.state, { seats: seatsOf(state), random, ...houseFor(state) }),
     }),
     worldOver: (state, outcome, now, random, events) => apply(state,
-      rules.advance(state.game.state, { seats: seatsOf(state), now, random, outcome: plain(outcome, `${id}: outcome`), ...houseFor(state) }),
+      rules.advance(state.game.state, { seats: seatsOf(state), now, random, outcome: plain(outcome, `${id}: outcome`), ...houseFor(state), ...progressFor(state) }),
       now, events, { fresh: true }),
     // In the middle of a round, which goes on: its stage stays.
     worldTold: (state, told, now, random, events) => apply(state,
@@ -490,6 +529,7 @@ export function moduleGame({ manifest, rules, data = {}, year = yearNow }) {
         now,
         random,
         ...houseFor(state),
+        ...progressFor(state),
       })
       if (isObject(result) && Object.hasOwn(result, 'refuse')) {
         if (!REFUSALS.includes(result.refuse)) throw new TypeError(`${id}: unknown refusal "${result.refuse}"`)
@@ -508,7 +548,7 @@ export function moduleGame({ manifest, rules, data = {}, year = yearNow }) {
         const [was, is] = [houseSeat(before), houseSeat(state.house)]
         const change = was && !is ? 'removed' : was && is && was.away !== is.away ? (is.away ? 'away' : 'back') : null
         if (!change) return state
-        const next = apply(state, rules.seat(state.game.state, { seats: seatsOf(state), player: is ?? was, change, now, random, ...houseFor(state) }), now, events)
+        const next = apply(state, rules.seat(state.game.state, { seats: seatsOf(state), player: is ?? was, change, now, random, ...houseFor(state), ...progressFor(state) }), now, events)
         if (is || next.status !== 'playing') return next
         const { [HOUSE]: _, ...lastActs } = next.game.lastActs // Nothing said by this one is an answer to the next.
         return { ...next, game: { ...next.game, lastActs } }
@@ -523,9 +563,9 @@ export function moduleGame({ manifest, rules, data = {}, year = yearNow }) {
 
     // Asking costs nothing: the rules are pure.
     canSkip: (state, now, by = 'crown') => !Object.hasOwn(
-      rules.skip(state.game.state, { seats: seatsOf(state), by, now, random: () => 0, ...houseFor(state) }), 'refuse'),
+      rules.skip(state.game.state, { seats: seatsOf(state), by, now, random: () => 0, ...houseFor(state), ...progressFor(state) }), 'refuse'),
     skip: (state, now, random, by, events) => {
-      const result = rules.skip(state.game.state, { seats: seatsOf(state), by, now, random, ...houseFor(state) })
+      const result = rules.skip(state.game.state, { seats: seatsOf(state), by, now, random, ...houseFor(state), ...progressFor(state) })
       return apply(state, result, now, events, { fresh: result.window !== false, points: false })
     },
 

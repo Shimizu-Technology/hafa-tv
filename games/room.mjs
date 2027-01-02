@@ -165,13 +165,14 @@ import { atHome, canSitDown, hasToWait, isFar, mayNot, openOrClose } from './far
 import { backToLobby, goOn, howTo, isHowTo, showHowTo } from './how-to.mjs'
 import { computeStandings } from './scoring.mjs'
 import { createGames } from './registry.mjs'
-import { changeSettings, readSettings, shownOptions } from './settings.mjs'
+import { afterStart, changeSettings, readSettings } from './settings.mjs'
+import { PEOPLE } from './people.mjs'
 import { againOf, byPlace, factsOf, playedOnce } from './shelf.mjs'
 import { isAgainstWords } from './rivals.mjs'
 import { endGameToResults, newStage } from './stages.mjs'
 import {
-  MAX_SEATS, addRemote, beforeOf, comeIn, everyone, goOnBy, goOut, guestIn, hasPeople, isRemote, peopleView, phoneIs, phoneWith, phonesOf,
-  medalsOf, sideBySide, tellPeople, whoIsIn, winnersOf, withPhone,
+  MAX_SEATS, addRemote, beforeOf, comeIn, everyone, goOnBy, goOut, guestIn, hasPeople, isRemote, optionsNow, peopleView, phoneIs, phoneWith, phonesOf,
+  medalsOf, sideBySide, tellPeople, whoIsIn, winnersOf, withPhone, withinReach,
 } from './who.mjs'
 import { clockOf, dueAt, goOnPlaying, howMany, needsPhoneOf, settle, standStill, takesNoPlay, waitEndsAt, waitsForPhone } from './standstill.mjs'
 
@@ -666,7 +667,8 @@ function startGame(state, by, now, random, events, { known = false } = {}) {
   if (hasPeople(state)) events.push({ type: 'who-changed', played: true })
   if (state.played) events.push({ type: 'game-began', game: game.id })
   const played = state.played && playedOnce(state.played, game.id)
-  const began = { ...next, played }
+  const began = { ...next, played, settings: afterStart(state.games, next.settings, game.id) }
+  if (began.settings !== next.settings) events.push({ type: 'set-up-changed' })
   return {
     ok: true,
     status: 200,
@@ -693,7 +695,9 @@ function changeSetup(state, { ahead = false, ...change }, now, events) {
   const settings = changeSettings(state.games, state.settings, change)
   if (!settings) return { ok: false, status: 409, code: 'unknown-setting', state, events }
   events.push({ type: 'set-up-changed' })
-  return { ok: true, status: 200, reply: { settings }, state: { ...state, settings, lastActivityAt: now }, events }
+  const next = { ...state, settings, lastActivityAt: now }
+  // Another pace has levels of its own.
+  return { ok: true, status: 200, reply: { settings }, state: change.key === 'pace' ? withinReach(next) : next, events }
 }
 
 // The screen before a game, for everybody. A game that only needs people opens all the same: there it says who's missing.
@@ -716,7 +720,7 @@ function whoChanged(before, result, now, random, events) {
   if (!result.ok) {
     return { ok: false, status: 409, code: result.code, ...(result.code === 'room-full' ? { message: ROOM_FULL_MESSAGE } : {}), state: before, events }
   }
-  let state = { ...result.state, lastActivityAt: now }
+  let state = withinReach({ ...result.state, lastActivityAt: now })
   if (state.settings !== before.settings) events.push({ type: 'set-up-changed' })
   events.push({ type: 'who-changed', played: false })
   for (const seat of [result.went ?? []].flat()) {
@@ -840,7 +844,7 @@ function skipRound(state, by, notNowCode, now, random, events) {
   return { ok: true, status: 200, reply: { skipped: true, stageNumber: next.stageNumber }, state: next, events }
 }
 
-export function createRoomState({ now, random, packs: rawPacks, avatars = DEFAULT_AVATARS, settings, modules = [], id = 'room', used = {}, photos = [], year, howToMs = 0, nobodyMs = NOBODY_MS, people = [], tonight = [], lastPlayed = [], medals = null, played = null }) {
+export function createRoomState({ now, random, packs: rawPacks, avatars = DEFAULT_AVATARS, settings, modules = [], id = 'room', used = {}, photos = [], year, howToMs = 0, nobodyMs = NOBODY_MS, people = [], tonight = [], lastPlayed = [], medals = null, played = null, progress = {} }) {
   assertNow(now)
   const packsResult = validatePacks(rawPacks)
   if (!packsResult.ok) {
@@ -873,6 +877,7 @@ export function createRoomState({ now, random, packs: rawPacks, avatars = DEFAUL
     known: {}, // Who has which place: who.mjs.
     lastPlayed, // Who of them played last time.
     played, // What this house plays, as in shelf.mjs. null: nobody keeps it.
+    progress, // How far each of them is in a game with levels, as in people.mjs, and a guest by their `who`. In no view and no answer.
     medals, // How many games each of them has won tonight, { h0: 2 }. null: nobody counts.
     before: false, // The screen before the chosen game is open.
     beganWith: 0, // So not always the same people begin.
@@ -988,7 +993,9 @@ function take(state, command, now, random) {
   }
 
   if (command.type === 'people') {
-    const told = command.medals === undefined ? cur : { ...cur, medals: command.medals }
+    const isGone = who => PEOPLE.includes(who) && !command.people.some(({ person }) => person === who)
+    const progress = Object.fromEntries(Object.entries(cur.progress).filter(([who]) => !isGone(who)))
+    const told = { ...cur, progress, ...(command.medals === undefined ? {} : { medals: command.medals }) }
     return { ...whoChanged(told, tellPeople(told, command.people), now, random, events), reply: undefined }
   }
 
@@ -1616,7 +1623,7 @@ export function viewFor(state, viewer, now = state.lastNow) {
             setup: {
               chosen: state.settings.chosen,
               packKind: packOf(state, state.settings.chosen)?.kind ?? null,
-              options: shownOptions(state.games, state.settings),
+              options: optionsNow(state),
               games: gamesWithIcons(state),
             },
             ...houseView(state),
@@ -1713,7 +1720,7 @@ export function viewFor(state, viewer, now = state.lastNow) {
         crown: crown ? { id: crown.id, name: crown.name, avatar: crown.avatar } : null,
         ...(isHost ? { little: everyone(state).filter(p => p.little).map(p => p.id) } : {}),
         ...(isHost && state.status !== 'playing'
-          ? { games: gamesWithIcons(state), options: shownOptions(state.games, state.settings) }
+          ? { games: gamesWithIcons(state), options: optionsNow(state) }
           : {}),
       },
       ...(isHost && state.status !== 'playing' ? houseView(state) : {}),
