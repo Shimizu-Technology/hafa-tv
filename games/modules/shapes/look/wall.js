@@ -1,4 +1,4 @@
-// One festival wall: a woven mat in a carved frame on two runners, bulbs all around that count the time, and a hole in the shape of a body.
+// One festival wall: painted boards in a frame on two runners, bulbs all around that count the time, and a hole in the shape of a body.
 import { BufferAttribute, BufferGeometry, Color, Group, Mesh, ShaderMaterial, Vector2, Vector4 } from '../../../painting/three.js'
 import { light, paint } from '../../../painting/light.js'
 import { Mold, box, clamp, cut, lump, mix, rgb, rod, shade, sheet, smooth, turned } from '../../../painting/mold.js'
@@ -6,8 +6,9 @@ import { PAINT as C, lash } from '../../../painting/pier.js'
 import { FAR, STICKS, outlineOf } from './body.js'
 
 export const HIGH = 2.62, DEEP = 0.20
-// Every wall has colours and a pattern of its own: [ground, second, third, light line, pattern]
-const CLOTHS = [
+// Every wall has colours and a pattern of its own: [ground, second, third, light line, pattern]. The patterns are fairground paint and nothing else:
+// rays, rolling water, bubbles, candy stripes and confetti. None of them is taken from anybody's weaving, barkcloth or carving, and a new one may not be either.
+const PAINTS = [
   ['#1f9a93', '#0f5f6c', '#f4a832', '#ffe7b8', 0], ['#e2604a', '#8f2f4b', '#ffc25a', '#ffe9c4', 1], ['#5a51ac', '#332b73', '#f08a92', '#ffe2b0', 2],
   ['#e09a2c', '#a4502f', '#1d8f8b', '#fff0c8', 3], ['#3b8f5d', '#1c5a50', '#f6b04a', '#fdf0c4', 4], ['#c4517c', '#6c2c62', '#ffbe63', '#ffe8cf', 1],
   ['#2b7fb4', '#1d4577', '#ffb04c', '#e9f4e4', 0], ['#d9743a', '#7d3350', '#58c0ad', '#ffedc2', 2], ['#7a4a9c', '#40286c', '#f5a54a', '#ffe3c6', 3], ['#1c8a86', '#40306f', '#ff8a5c', '#ffeec2', 4],
@@ -16,31 +17,48 @@ const CLOTHS = [
 const MAT = /* glsl */`
   varying vec2 vPlane; uniform vec4 uHole[ ${STICKS} ]; uniform vec2 uWide[ ${STICKS} ]; uniform vec3 uOne, uTwo, uThree, uLine; uniform float uKind, uHalf, uRimLight, uLit;
   ${FAR}
-  float tri( float x ) { return abs( fract( x ) - 0.5 ) * 2.0; }
-  // Which of its colours a strip has here: 0 the ground, 1 the second, 2 the third, 3 the light line.
-  float motif( vec2 c ) {
-    vec2 q = c / 20.0; float m = 0.0;
-    if ( uKind < 0.5 ) { float d = tri( q.x ) + tri( q.y * 0.8 + 0.5 ); m = d < 0.34 ? 2.0 : d < 0.52 ? 3.0 : d < 0.98 ? 1.0 : d > 1.72 ? 3.0 : 0.0; }
-    else if ( uKind < 1.5 ) { float d = fract( q.y * 1.1 + 0.42 * tri( q.x * 0.9 ) ); m = d < 0.13 ? 3.0 : d < 0.40 ? 1.0 : d < 0.50 ? 2.0 : d < 0.60 ? 3.0 : 0.0; }
-    else if ( uKind < 2.5 ) { vec2 g = fract( q * 0.95 ) - 0.5; float d = length( g ) * 2.0, a = atan( g.y, g.x ), leaf = 0.62 + 0.26 * cos( a * 6.0 ); m = d < 0.20 ? 3.0 : d < leaf ? 2.0 : d < leaf + 0.16 ? 1.0 : 0.0; }
-    else if ( uKind < 3.5 ) { float row = floor( q.y * 1.25 ), y = fract( q.y * 1.25 ), x = tri( q.x * 1.0 + 0.5 * mod( row, 2.0 ) ); m = y < 0.09 ? 3.0 : x > y * 0.96 ? ( x > y * 0.96 + 0.34 ? 2.0 : 1.0 ) : 0.0; }
-    else { float d = fract( q.x * 0.55 + q.y * 0.55 ), e = fract( q.x * 0.55 - q.y * 0.55 ); m = min( d, e ) < 0.10 ? 3.0 : ( d < 0.5 ) != ( e < 0.5 ) ? 1.0 : tri( d * 2.0 ) + tri( e * 2.0 ) > 1.35 ? 2.0 : 0.0; }
-    return m;
+  float chance( vec2 p ) { return fract( sin( dot( p, vec2( 12.99, 78.23 ) ) ) * 43758.5 ); }
+  float cloud( vec2 p ) { vec2 i = floor( p ), f = fract( p ); f *= f * ( 3.0 - 2.0 * f ); return mix( mix( chance( i ), chance( i + vec2( 1, 0 ) ), f.x ), mix( chance( i + vec2( 0, 1 ) ), chance( i + 1.0 ), f.x ), f.y ); }
+  float soft; // One pixel, in metres.
+  float inside( float d ) { return smoothstep( soft, -soft, d ); } // d: how far outside, in metres.
+  vec3 coat( vec2 p ) {
+    vec3 c = uOne; soft = max( fwidth( p.x ), fwidth( p.y ) ) * 0.8 + 0.0005;
+    if ( uKind < 0.5 ) { // Rays from the middle.
+      vec2 q = p - vec2( 0.0, 1.12 ); float turn = atan( q.y, q.x ) / 6.28319 * 15.0, r = length( q ), d = ( abs( fract( turn ) - 0.5 ) - 0.25 ) * r * 6.28319 / 15.0;
+      c = mix( uOne, uTwo, inside( d ) ); c = mix( c, uLine, inside( abs( d ) - 0.011 ) );
+      c = mix( c, uThree, inside( abs( r - 1.44 - 0.03 * sin( turn * 6.28319 ) ) - 0.045 ) );
+    } else if ( uKind < 1.5 ) { // Water that rolls, no two waves alike.
+      for ( int i = 0; i < 7; i ++ ) {
+        float k = float( i ), y = 2.42 - k * 0.40 + 0.085 * sin( p.x * ( 3.1 + 0.5 * sin( k * 2.3 ) ) + k * 1.9 ) + 0.035 * sin( p.x * 7.3 + k * 4.1 ), d = p.y - y;
+        vec3 body = i == 1 || i == 4 ? uThree : mod( k, 2.0 ) < 0.5 ? uTwo : uOne;
+        c = mix( c, body, inside( d ) ); c = mix( c, uLine, inside( abs( d ) - 0.013 - 0.010 * sin( p.x * 2.3 + k ) ) );
+      }
+    } else if ( uKind < 2.5 ) { // Bubbles, large and small.
+      for ( int j = -1; j <= 1; j ++ ) for ( int i = -1; i <= 1; i ++ ) {
+        vec2 cell = floor( p / 0.40 ) + vec2( i, j ), at = ( cell + 0.5 + 0.55 * ( vec2( chance( cell ), chance( cell + 31.0 ) ) - 0.5 ) ) * 0.40; float pick = chance( cell + 7.0 ), r = 0.055 + 0.125 * chance( cell + 3.0 ), d = length( p - at ) - r;
+        c = mix( c, pick < 0.45 ? uTwo : pick < 0.8 ? uThree : uLine, inside( d ) ); if ( pick >= 0.45 ) c = mix( c, mix( c, vec3( 1.0 ), 0.55 ), inside( length( ( p - at - vec2( -0.36, 0.38 ) * r ) * vec2( 1.0, 1.5 ) ) - r * 0.20 ) );
+      }
+    } else if ( uKind < 3.5 ) { // Candy stripes that lean.
+      float s = ( p.x * 0.80 + p.y * 0.60 ) / 0.56, f = fract( s ), d = ( abs( f - 0.5 ) - 0.24 ) * 0.56;
+      c = mix( uOne, mod( floor( s ), 2.0 ) < 0.5 ? uTwo : uThree, inside( d ) ); c = mix( c, uLine, inside( abs( d - 0.045 ) - 0.014 ) );
+    } else { // Confetti: bits of paper as they fell.
+      for ( int j = -1; j <= 1; j ++ ) for ( int i = -1; i <= 1; i ++ ) {
+        vec2 cell = floor( p / 0.20 ) + vec2( i, j ), at = ( cell + 0.5 + 0.7 * ( vec2( chance( cell ), chance( cell + 31.0 ) ) - 0.5 ) ) * 0.20; float a = chance( cell + 9.0 ) * 6.283, pick = chance( cell + 5.0 );
+        vec2 q = mat2( cos( a ), sin( a ), -sin( a ), cos( a ) ) * ( p - at ); float d = pick < 0.35 ? length( q ) - 0.034 : max( abs( q.x ) - 0.056, abs( q.y + 0.018 * sin( q.x * 60.0 ) ) - 0.017 );
+        c = mix( c, pick < 0.25 || pick > 0.85 ? uLine : pick < 0.6 ? uThree : uTwo, inside( d ) );
+      }
+    }
+    return c;
   }`
 const MAT_BODY = /* glsl */`
   float off = farFrom( vPlane, uHole, uWide );
   if ( off < 0.0 ) discard;
-  const float STRIP = 0.036;
-  vec2 cell = vPlane / STRIP, id = floor( cell ), in2 = fract( cell ) - 0.5;
-  float over = mod( id.x + id.y, 2.0 ), fine = 1.0 - smoothstep( 0.25, 0.9, max( fwidth( cell.x ), fwidth( cell.y ) ) );
-  float m = motif( id + 0.5 );
-  vec3 dye = m < 0.5 ? uOne : m < 1.5 ? uTwo : m < 2.5 ? uThree : uLine;
-  float own = fract( sin( dot( over > 0.5 ? vec2( id.y, 7.0 ) : vec2( id.x, 3.0 ), vec2( 12.99, 78.23 ) ) ) * 43758.5 ); // Each strip took the dye a little differently.
-  vec2 w = over > 0.5 ? in2.yx : in2; // Along the strip that lies on top here, and across it.
-  float ridge = 1.0 - 2.2 * w.x * w.x, dip = 1.0 - 1.5 * pow( abs( w.y ) * 2.0, 4.0 ) * 0.42, thread = 0.96 + 0.06 * sin( ( over > 0.5 ? in2.y : in2.x ) * 44.0 );
-  float weave = mix( 0.80, ( 0.70 + 0.34 * ridge ) * dip * thread * ( over > 0.5 ? 1.05 : 0.94 ), fine );
-  flat3 = dye * weave * ( 0.90 + 0.20 * own );
-  wide = normalize( wide + vec3( over > 0.5 ? 0.0 : w.x, over > 0.5 ? w.x : 0.0, 0.0 ) * 0.55 * fine );
+  // Boards that stand side by side, and paint that went on with a broad brush.
+  const float PLANK = 0.262;
+  float plank = floor( vPlane.x / PLANK ), beside = abs( fract( vPlane.x / PLANK ) - 0.5 ) * PLANK, seam = smoothstep( PLANK * 0.5 - 0.016, PLANK * 0.5 - 0.003, beside );
+  float grain = cloud( vec2( vPlane.x * 46.0 + plank * 17.0, vPlane.y * 2.6 + plank * 5.0 ) ) * 0.6 + cloud( vec2( vPlane.x * 120.0, vPlane.y * 7.0 + plank * 3.0 ) ) * 0.4, brush = cloud( vPlane * vec2( 3.0, 14.0 ) + plank );
+  flat3 = coat( vPlane ) * ( 0.84 + 0.20 * grain ) * ( 0.93 + 0.12 * brush ) * ( 0.95 + 0.10 * chance( vec2( plank, 4.0 ) ) ) * mix( 1.0, 0.34, seam );
+  wide = normalize( wide + vec3( sign( fract( vPlane.x / PLANK ) - 0.5 ) * smoothstep( PLANK * 0.5 - 0.035, PLANK * 0.5, beside ) * 0.55 + ( grain - 0.5 ) * 0.16, 0.0, 0.0 ) );
   // The frame and the thick rim of the hole keep a little light from it.
   float frame = min( min( uHalf - abs( vPlane.x ), ${HIGH.toFixed(2)} - vPlane.y ), vPlane.y * 0.8 + 0.06 );
   flat3 *= mix( 0.42, 1.0, smoothstep( 0.0, 0.17, frame ) ) * mix( 0.45, 1.0, smoothstep( 0.02, 0.13, off ) );
@@ -122,17 +140,17 @@ class Wall {
     const parts = maker.size(half), at = value => ({ value })
     this.half = half; this.group = new Group(); this.group.visible = false; this.tilt = new Group(); this.group.add(this.tilt)
     const own = this.own = { uHole: at(Array.from({ length: STICKS }, () => new Vector4())), uWide: at(Array.from({ length: STICKS }, () => new Vector2())), uOne: at(new Color()), uTwo: at(new Color()), uThree: at(new Color()), uLine: at(new Color()), uKind: at(0), uHalf: at(half), uRimLight: at(0), uLit: at(0) }
-    this.cloth = paint({ colors: false, rim: 0.3, fill: 0.9, vertexHead: 'varying vec2 vPlane;', vertexBody: 'vPlane = position.xy;', head: MAT, body: MAT_BODY, uniforms: own, key: 'mat' })
+    this.paint = paint({ colors: false, rim: 0.3, fill: 0.9, vertexHead: 'varying vec2 vPlane;', vertexBody: 'vPlane = position.xy;', head: MAT, body: MAT_BODY, uniforms: own, key: 'boards2' })
     this.rim = paint({ rim: 0.9, fill: 0.7, uniforms: { uRimLight: own.uRimLight, uTone: own.uTone = at(new Color(1.5, 0.85, 0.3)) }, head: 'uniform float uRimLight; uniform vec3 uTone;', body: 'glowing += uTone * uRimLight * ( 0.35 + 0.65 * max( dot( wide, look ), 0.0 ) ) * flat3;', key: 'rim' })
     this.glass = new ShaderMaterial({ ...GLASS, uniforms: { uLit: own.uLit, uTime: light.uTime, uAll: at(0), uTone: at(new Color(2.9, 1.55, 0.50)) } })
-    this.frame = new Mesh(parts.frame, maker.wood); this.bulbs = new Mesh(parts.bulbs, this.glass); this.face = new Mesh(parts.face, this.cloth); this.face.position.z = 0.03
+    this.frame = new Mesh(parts.frame, maker.wood); this.bulbs = new Mesh(parts.bulbs, this.glass); this.face = new Mesh(parts.face, this.paint); this.face.position.z = 0.03
     this.edge = new Mesh(new BufferGeometry(), this.rim); this.inside = new Mesh(new BufferGeometry(), maker.wood)
     for (const one of [this.frame, this.face, this.edge, this.inside]) { one.castShadow = one !== this.face; one.receiveShadow = true }
     for (const one of [this.frame, this.bulbs, this.face, this.edge, this.inside]) { one.frustumCulled = false; one.layers.enable(1); this.tilt.add(one) }
   }
-  // A new hole and new cloth.
+  // A new hole and new paint.
   dress(hole, which) {
-    const { own } = this, [one, two, three, line, kind] = CLOTHS[which % CLOTHS.length]
+    const { own } = this, [one, two, three, line, kind] = PAINTS[which % PAINTS.length]
     this.hole = hole
     for (let i = 0; i < STICKS; i++) { own.uHole.value[i].set(...hole.a.slice(i * 4, i * 4 + 4)); own.uWide.value[i].set(hole.r[i * 2], hole.r[i * 2 + 1]) }
     own.uOne.value.copy(one); own.uTwo.value.copy(two); own.uThree.value.copy(three); own.uLine.value.copy(line); own.uKind.value = kind
@@ -154,7 +172,7 @@ class Wall {
     if (tone) this.own.uTone.value.setRGB(...tone)
   }
   hide() { this.group.visible = false }
-  close() { for (const one of [this.cloth, this.rim, this.glass]) one.dispose(); this.edge.geometry.dispose(); this.inside.geometry.dispose() }
+  close() { for (const one of [this.paint, this.rim, this.glass]) one.dispose(); this.edge.geometry.dispose(); this.inside.geometry.dispose() }
 }
 
 // A closed tube along a flat ring.

@@ -70,10 +70,10 @@
       const [kind, head] = to
       if (kind === 2) {
         const clock = from[0] === 2 ? blend(from[1][0], head[0], mix) : head[0]
-        last = { from: from[0] === 2 ? from[4] : to[4], to: to[4], mix, newest: newest[4], ms: clock * STEP_MS, view, isStill: newest[1][1] !== 0, waitCount: newest[1][4] || 0 }
+        last = { from: from[0] === 2 ? from[4] : to[4], to: to[4], mix, newest: newest[4], mirror: newest[3], ms: clock * STEP_MS, view, isStill: newest[1][1] !== 0, waitCount: newest[1][4] || 0 }
         paint(last)
-      } else if (kind === 3) rest(newest[0] === 3 ? newest[1] : head)
-      else paint({ ms: 0, mix: 0 })
+      } else if (kind === 3) rest(newest[0] === 3 ? newest : to)
+      else paint({ ms: 0, mix: 0, mirror: newest[3] })
       if (!sent.has(to)) return
       if (run && kind === 2) run.feeds.push(Date.now() - sent.get(to))
       for (const numbers of [...sent.keys()]) {
@@ -82,7 +82,7 @@
       }
     }
   }
-  const rest = head => paint({ ms: 0, mix: 0, newest: last?.newest, retryProgress: head ? head[1] / 30 : 0 })
+  const rest = frame => paint({ ms: 0, mix: 0, newest: last?.newest, mirror: frame?.[3], retryProgress: frame ? frame[1][1] / 30 : 0, breath: frame ? frame[1][2] : 1 })
 
   function show(next) {
     const isNew = next.stageNumber !== view?.stageNumber

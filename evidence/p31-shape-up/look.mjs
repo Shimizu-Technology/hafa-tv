@@ -1,6 +1,7 @@
 // Looks at Shape Up's painter without a game: made people stand before a made camera, and a list of walls comes at them. Silent, on this computer only.
 //   node evidence/p31-shape-up/look.mjs out/one- "0.2,2.5,5.9" '{"people":1,"walls":[[0,4],[6,2]]}'
-//   Times in seconds of the run. walls: [shape, outcome]. With --film file.mp4 it writes every picture of `from` to `to` instead.
+//   More in the plan: "film": false is a line without the picture, and "film": [from, to] one that has it from..to only. "step": "ready", "meet" or
+//   "rest", with "view": {...} as the TV gets it. Times in seconds of the run. walls: [shape, outcome]. With --film file.mp4 it writes every picture of `from` to `to` instead.
 import { spawn } from 'node:child_process'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -10,19 +11,19 @@ import { openBrowser } from '../../games/test-browser.mjs'
 import { IMPORTS, peopleFile } from './serve.mjs'
 import { SHAPES } from '../../games/modules/shapes/rules.mjs'
 
-const GAMES = fileURLToPath(new URL('../../games/modules/', import.meta.url))
+const GAMES = fileURLToPath(new URL('../../games/', import.meta.url))
 const [out, when, more = '{}', ...rest] = process.argv.slice(2), plan = { people: 1, walls: [[0, 4]], first: 3.0, ...JSON.parse(more) }
 const film = rest[0] === '--film' ? rest[1] : null
 const after = [], t = { after: run => after.push(run), diagnostic: console.error }
 
 const page = `<!doctype html>${IMPORTS}<body style="margin:0;background:#000"><canvas id="c" style="display:none"></canvas><div id="host"></div><script type="module">
 import { createPeople, poseAt } from '/people.js'
-import { create } from '/look/painter.js'
+import { create } from '/modules/shapes/look/painter.js'
 const plan = ${JSON.stringify(plan)}, SHAPES = ${JSON.stringify(SHAPES)}, GOOD = ['up', 'wide', 'rightUp', 'leftUp', 'leanRight', 'leanLeft', 'strong', 'star'] /* before a mirror */, TIME = [7.6, 7.4, 7.2, 7.0, 6.8, 6.6, 6.4, 7.0, 6.0, 5.8]
 const WHO = plan.people === 2 ? [{ name: 'Male_Adult_01', code: 'm002', x: -0.8, z: -3.1, tall: 1.8 }, { name: 'Male_Child_01', code: 'cm001', x: 0.8, z: -2.9, tall: 1.32 }] : [{ name: 'Female_Adult_01', code: 'f001', x: 0, z: -3.0, tall: 1.68 }]
 try {
   const people = await createPeople(document.getElementById('c'), { who: WHO }), painter = create(document.getElementById('host'), { width: 1920, height: 1080 })
-  painter.view({ step: 'play', people: plan.people, stageNumber: 1 })
+  painter.view({ step: plan.step ?? 'play', people: plan.people, stageNumber: 1, camera: true, ...plan.view })
   // Each wall: when it opens, when it's there. Each player gets into the shape in time, or into another one.
   const walls = []; let open = 0
   plan.walls.forEach((one, i) => { walls.push({ open, there: open + TIME[i] - 1.85, lanes: plan.people === 2 && Array.isArray(one[0]) ? one : [one, one] }); open += TIME[i] })
@@ -45,7 +46,9 @@ try {
     const from = Math.floor(ms / (1000 / 30)) * 1000 / 30
     painter.stage.skip = Boolean(skip)
     at += 1000 / 60
-    painter.draw({ at, ms, mix: (ms - from) / (1000 / 30), from: frame(from), to: frame(from + 1000 / 30), newest: null, isStill: false, waitCount: 0, camera })
+    const s = ms / 1000, film = plan.film ?? true, picture = film === true || (film && s >= film[0] && s < film[1]) ? camera : null, mirror = plan.empty ? [] : [133, ...camera.people.map(one => one ?? [])]
+    if (plan.step) return painter.draw({ at, ms: 0, mix: 0, mirror, camera: picture, breath: 0, retryProgress: plan.hold ?? 0 })
+    painter.draw({ at, ms, mix: (ms - from) / (1000 / 30), from: frame(from), to: frame(from + 1000 / 30), newest: null, isStill: false, waitCount: 0, mirror, camera: picture })
   }
   window.shoot = async quality => { const c = document.querySelector('#host canvas'), b = await new Promise(done => c.toBlob(done, quality ? 'image/jpeg' : 'image/png', quality)), a = new Uint8Array(await b.arrayBuffer()); let s = ''; for (let i = 0; i < a.length; i += 32768) s += String.fromCharCode(...a.subarray(i, i + 32768)); return btoa(s) }
   window.take = async (ms, skip, quality) => { step(ms, skip); return skip ? '' : shoot(quality) }
@@ -57,8 +60,8 @@ try {
 
 const server = createServer((req, res) => {
   const path = new URL(req.url, 'http://here').pathname
-  const look = path.startsWith('/look/') && ['shapes', 'lantern'].map(game => join(GAMES, game, 'look', path.slice(6).replace(/[^\w.-]/g, ''))).find(existsSync)
-  const found = look ? ['text/javascript', readFileSync(look)] : path === '/page' ? ['text/html', page] : peopleFile(path)
+  const look = /^\/(modules\/shapes\/look|painting)\/[\w-]+\.js$/.test(path) && join(GAMES, path)
+  const found = look && existsSync(look) ? ['text/javascript', readFileSync(look)] : path === '/page' ? ['text/html', page] : peopleFile(path)
   if (!found) return res.writeHead(404).end()
   res.writeHead(200, { 'Content-Type': found[0], 'Cache-Control': 'no-store' }).end(found[1])
 })

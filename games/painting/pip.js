@@ -227,7 +227,7 @@ export class Pip {
     this.hit = 9
   }
 
-  // now: { x, deck, hop, speed, tuck, knock (ms since a hit), arms, mood: run | ready | lost | delivered, face, bright }
+  // now: { x, deck, hop, speed, tuck, knock (ms since a hit), arms, mood: run | ready | lost | delivered, pose, face, bright }
   update(now, dt) {
     this.events.length = 0
     if (dt <= 0) dt = 1e-4
@@ -256,6 +256,7 @@ export class Pip {
     const still = now.mood === 'ready' ? idling(this.time + this.which * 5.1) : null
     const dance = now.mood === 'delivered' ? dancing(this.moodAt) : null
     blend(pose, active || !still ? go : still, 1)
+    if (now.pose) blend(pose, P(now.pose), 1) // A game that says itself how Pip stands.
     if (still && now.crouch > 0) blend(pose, CROUCH, now.crouch) // On your marks.
     if (active && this.from === 'ready' && this.moodAt < 0.2) blend(pose, CROUCH, 1 - smooth(0, 0.2, this.moodAt))
     if (still && now.hello < 2.2) { // Greeted for two seconds, then it waits on.
@@ -347,7 +348,7 @@ export class Pip {
     this.looking.to(wantLook, now.mood === 'run' ? 6 : 1.9, 0.72, dt)
     if (this.snapLook) { this.looking.v = wantLook; this.looking.d = 0; this.snapLook = false }
     this.turner.rotation.y = this.looking.v + (dance?.turn ?? 0)
-    this.group.position.set(now.x, now.deck + now.hop + (dance ? dance.hop * smooth(0, 0.3, this.moodAt) : 0), 0)
+    this.group.position.set(now.x, now.deck + now.hop + (dance ? dance.hop * (now.spring ?? 1) * smooth(0, 0.3, this.moodAt) : 0), 0)
     this.group.rotation.z = -lean * 0.30
     this.squash.scale.set(1 + squash * 0.42, 1 - squash * 0.72, 1 + squash * 0.42)
     this.group.updateMatrixWorld(true)

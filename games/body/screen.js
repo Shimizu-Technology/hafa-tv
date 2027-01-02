@@ -1195,18 +1195,26 @@
     // A game that the Mac can draw says how its own canvas goes away: away(yes). With still(view), the address of a picture, it's
     // the Mac's from its title on, and that picture is there until the video is.
     video = game.away && ctx.video ? ctx.video(stage, onVideo) : null
-    kit = { art: art, still: still, sound: sound, name: ctx.name, write: write, fit: fit, drawn: drawn, stage: stage, went: ctx.went }
+    kit = { art: art, still: still, sound: sound, name: ctx.name, write: write, fit: fit, drawn: drawn, stage: stage, went: ctx.went,
+      isDrawn: isDrawn } // Whether the Mac draws it for this TV, or may still.
     if (game.mount) game.mount(kit)
     scene()
     game.back(g, 0)
   }
 
+  function isDrawn() { return Boolean(video && !video.isOff()) }
+
   // Whether what's on belongs in the Mac's picture, or in the still of it, in place of this page's own: all that comes before a run.
-  function isPainted() { return Boolean(video && game.still && (view.step === 'ready' || view.step === 'camera' || view.step === 'meet')) }
+  function isPainted() { return Boolean(isDrawn() && game.still && (view.step === 'ready' || view.step === 'camera' || view.step === 'meet')) }
 
   // The video is on the screen, or the canvas is back.
   function onVideo() {
     if (!view) return
+    if (video.isOff()) { // No Mac draws for this TV: everything is this page's own, from the title on.
+      video.cover(null)
+      stage.className = 'body-stage'
+      if (view.step === 'ready' && loop === null) runDemo()
+    }
     game.away(isPainted() || video.isShown())
     showCanvas()
   }

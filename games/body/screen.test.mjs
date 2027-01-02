@@ -138,7 +138,7 @@ test('a game with a painter: its title and hello are the video or a still of it,
     const told = [], away = [], draws = []
     let isShown = false
     const call = name => (...given) => { told.push([name, ...given]) }
-    const video = { ...Object.fromEntries(['cover', 'wait', 'take', 'follow', 'leave', 'close'].map(name => [name, call(name)])), isShown: () => isShown, glass: () => null }
+    const video = { ...Object.fromEntries(['cover', 'wait', 'take', 'follow', 'leave', 'close'].map(name => [name, call(name)])), isShown: () => isShown, isOff: () => false, glass: () => null }
     const scene = { isReady: () => true, metrics: () => ({ gaps: [0] }), view() {}, intent() {}, close() {}, away: yes => away.push(yes), draw: picture => draws.push(picture) }
     let changed = null
     const page = await pretendBodyTv(lantern, { prepare(window, ctx) {

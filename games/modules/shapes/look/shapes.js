@@ -20,3 +20,5 @@ export const STAR = 7
 export const LEFT_ARM = 1, RIGHT_ARM = 2, TRUNK_OR_LEGS = 4
 const ARMS = [{ bit: LEFT_ARM, joints: [5] }, { bit: RIGHT_ARM, joints: [6] }]
 export const partsOf = id => (SHAPES[id][2] ? [...ARMS, { bit: TRUNK_OR_LEGS, joints: [0] }] : id === STAR ? [...ARMS, { bit: TRUNK_OR_LEGS, joints: [11, 12] }] : ARMS)
+
+export const NAMES = ['Arms up', 'Arms wide', 'One arm up', 'One arm up', 'Lean over', 'Lean over', 'Strong arms', 'Star']

@@ -2146,7 +2146,9 @@ body {
 }
 
 .stage[data-look="lantern"] .screen-root,
-.stage[data-look="lantern"].tv-mode .screen-root {
+.stage[data-look="shapes"] .screen-root,
+.stage[data-look="lantern"].tv-mode .screen-root,
+.stage[data-look="shapes"].tv-mode .screen-root {
   top: 0;
   right: 0;
   bottom: 0;
@@ -2154,7 +2156,8 @@ body {
   padding: 0;
 }
 
-.stage[data-look="lantern"] .topbar {
+.stage[data-look="lantern"] .topbar,
+.stage[data-look="shapes"] .topbar {
   top: auto;
   right: auto;
   bottom: 5vh;
@@ -2166,11 +2169,23 @@ body {
 }
 
 .stage[data-look="lantern"] .brand,
+.stage[data-look="shapes"] .brand,
 .stage[data-look="lantern"] .round-pill,
-.stage[data-look="lantern"] .join-line {
+.stage[data-look="shapes"] .round-pill,
+.stage[data-look="lantern"] .join-line,
+.stage[data-look="shapes"] .join-line {
   display: none;
 }
 
-.stage[data-look="lantern"] .topbar-right {
+.stage[data-look="lantern"] .topbar-right,
+.stage[data-look="shapes"] .topbar-right {
   margin: 0;
+}
+
+/* Shape Up's picture has no names in it, so who comes next is a line of the page. */
+.stage[data-look="shapes"] .turn-line:not([hidden]) {
+  display: flex;
+  padding: 8px 20px;
+  border-radius: 30px;
+  background: rgba(37, 22, 58, 0.86);
 }

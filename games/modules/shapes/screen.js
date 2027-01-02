@@ -329,7 +329,11 @@
     begin: function () { heard = null },
     // The Mac draws it, and its video is on the screen. The page's own canvas goes, and its sounds stay.
     away: function () {},
-    unmount: function () { wallCanvas = wallInk = null },
+    // It has the whole screen then. A TV that gets no video plays on this canvas, with the page's lines around it.
+    isWhole: function (view) { return Boolean(view && view.step !== 'camera' && kit && kit.isDrawn()) },
+    // What look/painter.js paints before anybody plays, until its video is there.
+    still: function (view) { return '/games/shapes/look/' + (view.people === 2 ? 'title-two.jpg' : 'title.jpg') },
+    unmount: function () { wallCanvas = wallInk = kit = null },
     back: back,
     demo: function (g, ms) {
       back(g, ms)

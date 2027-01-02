@@ -306,7 +306,7 @@ export const showWall = ({ index, approach, contact, each, lanes, at }) =>
     [id, mask, outcome, ...SHAPES[id], resolved === null ? 0 : Math.round((at - resolved) / 10), Number(shown),
       Number(change !== null && at - change < 1150)])]
 
-export const { body, actions, start, deadline, advance, act, seat, skip, tv, phone, finished, world, step: bodyStep, frame: bodyFrame, scene, over } = bodyGame({
+export const { body, actions, start, deadline, advance, act, seat, skip, tv: bodyTv, phone, finished, world, step: bodyStep, frame: bodyFrame, scene, over } = bodyGame({
   sit: true,
   seconds: MOST_SECONDS,
   isDone: round => round.index === WALLS.length - 1 && round.at >= round.next,
@@ -323,6 +323,18 @@ export const { body, actions, start, deadline, advance, act, seat, skip, tv, pho
     return score ? 'Nice shapes!' : 'Another wall, another try!'
   },
 })
+
+// What whoever plays alone did before this evening's last round, for the picture at the end: { best, isBest }, or null the first time.
+function ownBest({ results }) {
+  const last = results.at(-1)
+  const before = results.slice(0, -1).filter(one => one.who?.join() === last.who?.join()).map(({ score }) => score)
+  return before.length > 0 ? { best: Math.max(last.score, ...before), isBest: last.score > Math.max(...before) } : null
+}
+
+export function tv(state, context) {
+  const view = bodyTv(state, context)
+  return view.step === 'rest' && view.result && view.people === 1 ? { ...view, own: ownBest(state) } : view
+}
 
 // The shared clock stops during a real pause. Report that pause even if the last cached photo
 // made the gap look shorter on the game clock.
