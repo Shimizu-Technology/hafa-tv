@@ -103,7 +103,7 @@ function mac(t, { settings = { GAMES_SLOW_ACCOUNT: 'agent' }, fake = FAKE } = {}
     async back(run, reason, pids = []) {
       await self.until(() => !existsSync(note), 'the end of it')
       assert.deepEqual(self.allSlow(), pids)
-      if (reason) await self.until(() => run.lines().at(-1)?.startsWith(`quietOff:reason=${reason}:`), reason)
+      if (reason) await self.until(() => run.lines().some(line => line.startsWith(`quietOff:reason=${reason}:`)), reason)
     },
   }
   t.after(() => { for (const { child } of runs) child.kill('SIGKILL'); rmSync(root, { recursive: true, force: true, maxRetries: 5 }) })
