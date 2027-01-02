@@ -1,8 +1,8 @@
 // Whoever plays, as the camera sees them right now: a picture that lies just behind the hole, or cut out along the person while there's no wall before them.
 // The picture and the joints come from the same moment of the camera, so the cut and the stars sit on the person however fast they move.
-import { Color, Group, Mesh, NormalBlending, PlaneGeometry, ShaderMaterial, Texture, Vector2, Vector4 } from './three.js'
+import { Color, Group, Mesh, NormalBlending, PlaneGeometry, ShaderMaterial, Texture, Vector2, Vector4 } from '../../../painting/three.js'
 import { FAR, STICKS, TALL, between, personOf } from './body.js'
-import { clamp, mix, smooth } from './mold.js'
+import { clamp, mix, smooth } from '../../../painting/mold.js'
 
 const WIDE = 3.4, HIGH = 2.9, LOW = -0.25
 

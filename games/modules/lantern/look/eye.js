@@ -1,5 +1,5 @@
 // Where the eye goes when a run is over. It stays on the way, between the walls. A test walks it along the whole course.
-import { clamp, mix, smooth } from './mold.js'
+import { clamp, mix, smooth } from '../../../painting/mold.js'
 
 export const ASIDE = 1.35 // So far from the middle of the way the eye may stand beside a lost lantern. The parapet begins at 2.5.
 // eye: [x, y, z, turn x, turn y, turn z] as world.js wants it. at: where the runner is. pose: { x, deck }.

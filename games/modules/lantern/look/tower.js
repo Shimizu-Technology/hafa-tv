@@ -1,10 +1,10 @@
 // Lantern Tower: the last climb, its plaza, the tower in the bay and everything around that waits for the light.
 // All lamps here are dark at first. They catch one after the other just ahead of the runner; the bay waits until the lantern hangs (light.js, uKindle).
-import { Mold, box, clamp, lump, mix, randomFrom, rgb, rod, shade, sheet, smooth, turned } from './mold.js'
-import { HALF, PAINT as C, hangLantern } from './pier.js'
-import { LEVEL, PLACES, real } from './mood.js'
-import { FOLK, folk } from './folk.js'
-import { palm } from './far.js'
+import { Mold, box, clamp, lump, mix, randomFrom, rgb, rod, shade, sheet, smooth, turned } from '../../../painting/mold.js'
+import { HALF, PAINT as C, hangLantern } from '../../../painting/pier.js'
+import { LEVEL, PLACES, real } from '../../../painting/mood.js'
+import { FOLK, folk } from '../../../painting/folk.js'
+import { palm } from '../../../painting/shore.js'
 import { Wall, house } from './storm.js'
 
 const TAU = Math.PI * 2, PATH = 2, BAY = 6

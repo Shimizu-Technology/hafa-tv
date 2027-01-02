@@ -1011,8 +1011,8 @@ describe('versions', base, () => {
     const relay = [farJob + '.plist.tmpl', 'far-run.sh', 'far-wall.rules', 'far-wall.sb'] // The game server reads none of these.
     assert.deepEqual(inside('games/deploy'), [...relay, gamesJob + '.plist.tmpl'].sort())
     assert.ok(files.includes('games/later-part.mjs'))
-    assert.ok(files.includes('games/modules/lantern/look/painter.js') && files.includes('games/stage/show.js'))
-    assert.deepEqual(files.filter(name => /look\/(?:studio|shoot|sheet|real|pretend|three-entry|LICENSE)/.test(name)), [], "the painter's own tools")
+    assert.ok(files.includes('games/modules/lantern/look/painter.js') && files.includes('games/painting/pip.js') && files.includes('games/stage/show.js'))
+    assert.deepEqual(files.filter(name => /(?:look|painting)\/(?:studio|shoot|sheet|real|pretend|three-entry|LICENSE)/.test(name)), [], "the painter's own tools")
     assert.deepEqual(files.filter(name => /test|fixture|\.sh$|\.md$/.test(name)), ['games/deploy/far-run.sh'])
   })
 

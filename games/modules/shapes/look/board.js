@@ -1,7 +1,7 @@
 // What you read: who has how many, which wall it is, and one word when a wall has gone. Large, and never over a face.
-import { OrthographicCamera, PlaneGeometry, Scene } from './three.js'
-import { Sign, letters, plate, star } from './signs.js'
-import { clamp, smooth } from './mold.js'
+import { OrthographicCamera, PlaneGeometry, Scene } from '../../../painting/three.js'
+import { Sign, letters, plate, star } from '../../../painting/letters.js'
+import { clamp, smooth } from '../../../painting/mold.js'
 
 const TONES = ['#ffc24b', '#46d6c3'], WORDS = [null, null, ['Bonk!', '#fff0e2', '#ff7a5c'], ['Through!', '#fffaf0', '#9be8c8'], ['Perfect!', '#fffdf2', '#ffc24b']]
 

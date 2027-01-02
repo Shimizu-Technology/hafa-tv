@@ -40,7 +40,7 @@ async function run({ page }, [job, ...rest]) {
   if (job === 'load') { // What the making costs, part by part, on a cold page.
     console.log(JSON.stringify(await page.run(`(async () => {
       const out = {}, time = async (name, job) => { const t = performance.now(), made = await job(); out[name] = Math.round(performance.now() - t); return made }
-      const [{ makeBody }, { Pier, woodGrain }, { Far }, { Sky }, { Sea }, { Things }] = await Promise.all(['pip-body', 'pier', 'far', 'sky', 'sea', 'things'].map(one => import('./' + one + '.js')))
+      const [{ makeBody }, { Pier, woodGrain }, { Far }, { Sky }, { Sea }, { Things }] = await Promise.all(['pip-body', 'pier', 'far', 'sky', 'sea', 'things'].map(one => import((one === 'far' ? './' : '../../../painting/') + one + '.js')))
       const road = window.HafaLanternWorld.create({}) && { ...window.HafaLanternWorld, ...window.HafaLanternWorld.course() }
       await time('grain', () => woodGrain()); await time('body', () => makeBody()); const pier = await time('pier', () => new Pier(road)); const { Cut } = await import('./grove.js'), { Wall, town } = await import('./storm.js'), { Climb, bay } = await import('./tower.js'); await time('cut', () => new Cut(road)); await time('wall', () => new Wall(road)); await time('town', () => town(road)); await time('climb', () => new Climb(road)); await time('bay', () => bay(road)); await time('pour', () => { for (const one of pier.molds.values()) { one.mold.pour(); one.deck.pour() } })
       const far = await time('far', () => new Far(road, null)); await time('sky', () => new Sky()); await time('sea', () => new Sea({ shores: far.shores, posts: pier.posts, width: 1920, height: 1080 })); await time('things', () => new Things({ map: null }))

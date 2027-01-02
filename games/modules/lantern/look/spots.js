@@ -1,9 +1,9 @@
 // A place of light on the boards for each player while they look for it, and two golden flags where the best run of the evening ended.
-import { AdditiveBlending, Group, Mesh, PlaneGeometry, ShaderMaterial } from './three.js'
-import { light, paint } from './light.js'
-import { HALF, PAINT as C } from './pier.js'
-import { Mold, lump, rod, sheet } from './mold.js'
-import { PLACES } from './mood.js'
+import { AdditiveBlending, Group, Mesh, PlaneGeometry, ShaderMaterial } from '../../../painting/three.js'
+import { light, paint } from '../../../painting/light.js'
+import { HALF, PAINT as C } from '../../../painting/pier.js'
+import { Mold, lump, rod, sheet } from '../../../painting/mold.js'
+import { PLACES } from '../../../painting/mood.js'
 
 export class Spots {
   constructor(road) {

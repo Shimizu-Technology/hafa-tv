@@ -74,10 +74,11 @@ function startShow({ game, painter, files, height, local, report, launch, onWatc
   const key = '/' + randomBytes(24).toString('hex') + '/'
   let began = performance.now()
   let readyAt = null
-  const assets = new Map([...OWN_FILES, ...[...files].map(([file, asset]) => ['game/' + file, asset])])
-  const scripts = ['live.js', 'mp4.js', 'media.js', ...[...files.keys()].filter(file => !file.startsWith('look/')).map(file => 'game/' + file), 'camera-picture.js', 'show-video.js', 'show.js']
+  const placeOf = file => (file.startsWith('painting/') ? file : `modules/${game}/${file}`) // As they lie here, so that one finds the other.
+  const assets = new Map([...OWN_FILES, ...[...files].map(([file, asset]) => [placeOf(file), asset])])
+  const scripts = ['live.js', 'mp4.js', 'media.js', ...[...files.keys()].filter(file => !/^(look|painting)\//.test(file)).map(placeOf), 'camera-picture.js', 'show-video.js', 'show.js']
   const page = '<!doctype html><meta charset="utf-8"><title>Games stage</title>' +
-    `<body data-painter="game/${painter}" data-height="${height}">${scripts.map(file => `<script src="${file}" defer></script>`).join('')}`
+    `<body data-painter="${placeOf(painter)}" data-height="${height}">${scripts.map(file => `<script src="${file}" defer></script>`).join('')}`
   const say = line => report(`gamesShow:${isWarm ? 'warm' : game}:${line}`)
   let origin = null
   let browser = null

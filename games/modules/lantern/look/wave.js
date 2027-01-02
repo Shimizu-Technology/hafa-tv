@@ -1,8 +1,8 @@
 // The wave of Storm Wall. It stands up far ahead on the right, runs along the wall towards the runner, curls over the kerb and throws its foam across the boards.
 // world.js says how high it is, how far it reaches, which lanes are wet and when the flare drives it back; this file only gives that a body.
-import { BufferAttribute, BufferGeometry, DoubleSide, Group, Mesh, ShaderMaterial, Vector4 } from './three.js'
-import { SKY, light } from './light.js'
-import { clamp, mix, randomFrom } from './mold.js'
+import { BufferAttribute, BufferGeometry, DoubleSide, Group, Mesh, ShaderMaterial, Vector4 } from '../../../painting/three.js'
+import { SKY, light } from '../../../painting/light.js'
+import { clamp, mix, randomFrom } from '../../../painting/mold.js'
 
 const SPOTS = 48, FIRST = -14, GAP = 3.4, PLUMES = 5
 // torn(): long shreds that lie along y and are wound about by slower water. crisp(): an edge as sharp as a pixel, near and far.

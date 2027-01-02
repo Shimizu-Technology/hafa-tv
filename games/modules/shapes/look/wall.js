@@ -1,8 +1,8 @@
 // One festival wall: a woven mat in a carved frame on two runners, bulbs all around that count the time, and a hole in the shape of a body.
-import { BufferAttribute, BufferGeometry, Color, Group, Mesh, ShaderMaterial, Vector2, Vector4 } from './three.js'
-import { light, paint } from './light.js'
-import { Mold, box, clamp, cut, lump, mix, rgb, rod, shade, sheet, smooth, turned } from './mold.js'
-import { PAINT as C, lash } from './pier.js'
+import { BufferAttribute, BufferGeometry, Color, Group, Mesh, ShaderMaterial, Vector2, Vector4 } from '../../../painting/three.js'
+import { light, paint } from '../../../painting/light.js'
+import { Mold, box, clamp, cut, lump, mix, rgb, rod, shade, sheet, smooth, turned } from '../../../painting/mold.js'
+import { PAINT as C, lash } from '../../../painting/pier.js'
 import { FAR, STICKS, outlineOf } from './body.js'
 
 export const HIGH = 2.62, DEEP = 0.20

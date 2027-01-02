@@ -26,7 +26,7 @@ function notebook() {
 async function pretendStage() {
   const seen = notebook(), on = {}
   let player = null, panel = null, turns = [], at = 0
-  const canvas = {}, body = { dataset: { painter: 'game/look/painter.js', height: '1080' }, appendChild: node => node }
+  const canvas = {}, body = { dataset: { painter: 'modules/lantern/look/painter.js', height: '1080' }, appendChild: node => node }
   const window = {
     HafaLive: { STEP_MS, createPlayer: options => { player = options; return { round() {}, attach: to => { panel = to }, stats: () => ({ behind: 0 }), scene() {}, frame() {} } } },
     HafaCameraPicture: { create: () => ({ show: () => null }) },

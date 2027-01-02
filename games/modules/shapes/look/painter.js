@@ -1,13 +1,13 @@
 // Shape Up for the TV's video: a festival wall slides down the pier, with a hole in the shape of a body, and through the hole you see yourself.
 // It has the interface of every painter (games/modules/README.md). rules.mjs says which wall it is, how far it has come and how it went; where the
 // person is comes with the camera's picture, and so the picture, the stars and the cut always belong together. Nothing here decides anything.
-import { Mesh, PerspectiveCamera, Scene, ShaderMaterial, AdditiveBlending, PlaneGeometry, Vector3, Vector4 } from './three.js'
-import { Bits, KIND } from './fx.js'
-import { aim, light, paint } from './light.js'
-import { clamp, mix, smooth } from './mold.js'
-import { setMood } from './mood.js'
-import { Picture } from './picture.js'
-import { woodGrain } from './pier.js'
+import { Mesh, PerspectiveCamera, Scene, ShaderMaterial, AdditiveBlending, PlaneGeometry, Vector3, Vector4 } from '../../../painting/three.js'
+import { Bits, KIND } from '../../../painting/fx.js'
+import { aim, light, paint } from '../../../painting/light.js'
+import { clamp, mix, smooth } from '../../../painting/mold.js'
+import { setMood } from '../../../painting/mood.js'
+import { Picture } from '../../../painting/picture.js'
+import { woodGrain } from '../../../painting/pier.js'
 import { Board } from './board.js'
 import { holeOf, jointsOf, outlineOf } from './body.js'
 import { Film, Person } from './person.js'

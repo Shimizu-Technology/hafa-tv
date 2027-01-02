@@ -1,12 +1,12 @@
 // Where it's played: the end of Market Pier on a warm evening, the same world as Lantern Run. The walls come down the middle of the boards.
-import { DirectionalLight, Group, Mesh } from './three.js'
-import { boat, islet } from './far.js'
-import { light } from './light.js'
-import { LEVEL } from './mood.js'
-import { Mold, randomFrom } from './mold.js'
-import { PAINT as C, Pier } from './pier.js'
-import { Sea } from './sea.js'
-import { Sky } from './sky.js'
+import { DirectionalLight, Group, Mesh } from '../../../painting/three.js'
+import { boat, islet } from '../../../painting/shore.js'
+import { light } from '../../../painting/light.js'
+import { LEVEL } from '../../../painting/mood.js'
+import { Mold, randomFrom } from '../../../painting/mold.js'
+import { PAINT as C, Pier } from '../../../painting/pier.js'
+import { Sea } from '../../../painting/sea.js'
+import { Sky } from '../../../painting/sky.js'
 
 const ROAD = { roadAt: () => 0, grade: () => 0 }
 

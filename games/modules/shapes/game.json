@@ -11,7 +11,7 @@
   "points": false,
   "thumb": "none",
   "body": { "sit": true, "mirror": "live" },
-  "stage": { "painter": "look/painter.js", "scripts": [], "borrows": "lantern" },
+  "stage": { "painter": "look/painter.js", "scripts": [] },
   "doing": {
     "ready": "Everybody: pick a camera phone",
     "camera": "Everybody: pick a camera phone",

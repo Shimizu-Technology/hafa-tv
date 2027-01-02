@@ -42,6 +42,7 @@ const KEY_RE = /^[a-z][a-z0-9-]{0,15}$/
 const FILE_RE = /^(?:[a-z0-9-]+\/)?[a-z0-9-]+\.[a-z][a-z0-9]*$/
 const STILL_RE = /^look\/[a-z0-9-]+\.jpg$/
 const PAINTER_RE = /^look\/[a-z0-9-]+\.js$/
+const SHARED_RE = /^painting\/[a-z0-9-]+\.js$/
 const TEXT_RE = /^[^\p{C}<>&]+$/u
 const SHARED_ART_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
 const MANIFEST_KEYS = ['id', 'title', 'goal', 'group', 'order', 'players', 'icon', 'options', 'needs', 'kind', 'phone', 'tv', 'server']
@@ -117,11 +118,10 @@ export function validateManifest(manifest, folder) {
     (hasKeys(body, ['sit']) || (hasKeys(body, ['sit', 'mirror']) && (body.mirror === 'large' || (body.mirror === 'live' && stage))))),
     'body needs a live game, a boolean sit, and may ask for a large camera picture, or for a live one if it has a stage')
   check(look === undefined || (typeof look === 'string' && Object.hasOwn(LOOKS, look) && body), `look is for a body game, and one of ${Object.keys(LOOKS).join(', ')}`)
-  const { still = [], borrows, ...drawn } = isObject(stage) ? stage : {}
+  const { still = [], ...drawn } = isObject(stage) ? stage : {}
   check(stage === undefined || (body && hasKeys(drawn, ['painter', 'scripts']) && PAINTER_RE.test(stage.painter) && Array.isArray(stage.scripts) &&
     stage.scripts.every(file => ending(String(file)) === 'js' && file !== 'screen.js' && manifest.tv?.includes?.(file))),
   'stage is for a body game: { painter: "look/<name>.js", scripts: [ ] }, and its scripts are some of those in tv')
-  check(borrows === undefined || (typeof borrows === 'string' && ID_RE.test(borrows) && borrows !== id), 'borrows in stage names the other game whose look the painter uses too')
   check(Array.isArray(still) && still.length <= 2 && still.every(file => STILL_RE.test(file)), 'still in stage is a list of one or two "look/<name>.jpg"')
   check(Array.isArray(options) && options.length <= 3 && new Set(options.map(row => row?.key)).size === options.length,
     'options must be at most 3 different rows')
@@ -207,24 +207,24 @@ function listFiles(dir, prefix = '') {
   })
 }
 
-// The painter and all it imports, by their place in the game's folder. Its studio and tools, beside it, aren't.
-// What isn't there is looked for in the game it borrows from: the water, the wood and the light are made once.
-function painterFiles(dir, { painter, borrows }) {
-  const places = [dir, ...(borrows ? [join(dir, '..', borrows)] : [])]
+// The painter and all it imports: what lies beside it, by its place in the game's folder, and as painting/<name>.js what all painters share.
+// Its studio and tools, beside it, aren't.
+function painterFiles(dir, { painter }) {
   const files = new Map()
   let size = 0
   for (const waiting = [painter]; waiting.length > 0;) {
     const file = waiting.pop()
     if (files.has(file)) continue
-    const path = places.map(place => join(place, file)).find(one => existsSync(one) && lstatSync(one).isFile())
-    must(path, 'missing-file', `${file} is part of the painter but isn't there`)
+    const isShared = file.startsWith('painting/'), path = join(isShared ? MODULE_DIR : dir, file)
+    must(existsSync(path) && lstatSync(path).isFile(), 'missing-file', `${file} is part of the painter but isn't there`)
     const bytes = readFileSync(path)
     size += bytes.length
     must(size <= MAX_PAINTER_BYTES, 'too-big', `the painter is over ${MAX_PAINTER_BYTES} bytes`)
     files.set(file, { type: TYPES.js, bytes })
     for (const [, , next] of String(bytes).matchAll(/\b(?:from|import)\s*(['"])(.+?)\1/g)) {
-      must(PAINTER_RE.test(next.replace('./', 'look/')), 'bad-painter', `${file} imports ${next}, and a painter only has what lies beside it`)
-      waiting.push(next.replace('./', 'look/'))
+      const wanted = isShared ? next.replace('./', 'painting/') : next.replace('../../../painting/', 'painting/').replace('./', 'look/')
+      must(SHARED_RE.test(wanted) || (!isShared && PAINTER_RE.test(wanted)), 'bad-painter', `${file} imports ${next}, and a painter only has what lies beside it and ../../../painting/`)
+      waiting.push(wanted)
     }
   }
   return files

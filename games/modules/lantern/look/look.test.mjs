@@ -1,6 +1,6 @@
 // Small on purpose: the painter loads, draws every kind of moment without an error, has the interface of scene.js, and leaves nothing behind.
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { readdirSync, readFileSync } from 'node:fs'
 import test from 'node:test'
 import { record } from './real.mjs'
 import { openStudio } from './studio.mjs'
@@ -87,7 +87,9 @@ test('at every pace the four places come when the course says so, and the run en
 
 test('three.js is the one fixed version and nothing in the folder asks the net for anything', () => {
   const read = name => readFileSync(new URL(name, import.meta.url), 'utf8')
-  assert.match(read('./three.js'), /188/)
-  assert.match(read('./LICENSE.three.txt'), /MIT/)
-  for (const name of ['painter', 'pier', 'pip', 'sky', 'sea', 'far', 'things', 'folk', 'fx', 'light', 'picture', 'mood', 'storm', 'wave', 'weather', 'tower', 'finish', 'grove', 'leaflight', 'signs', 'spots', 'apart', 'eye']) assert.doesNotMatch(read(`./${name}.js`), /https?:|fetch\(|import\(/)
+  assert.match(read('../../../painting/three.js'), /188/)
+  assert.match(read('../../../painting/LICENSE.three.txt'), /MIT/)
+  const shared = readdirSync(new URL('../../../painting/', import.meta.url)).filter(name => name.endsWith('.js') && name !== 'three.js')
+  assert.ok(shared.length > 10)
+  for (const name of [...shared.map(name => `../../../painting/${name}`), ...['painter', 'far', 'things', 'storm', 'wave', 'weather', 'tower', 'finish', 'grove', 'leaflight', 'signs', 'spots', 'apart', 'eye'].map(name => `./${name}.js`)]) assert.doesNotMatch(read(name), /https?:|fetch\(|import\(/, name)
 })

@@ -1,9 +1,9 @@
 // The three things in the way and the thing worth taking. Each is known by its outline alone: a low bar with air above it, a high bar with air
 // below it, a tall lopsided pile. In the way is always coral over dark wood; to take is always pale light that floats.
-import { AdditiveBlending, Color, Group, Mesh, PlaneGeometry, ShaderMaterial, Vector3 } from './three.js'
-import { Mold, box, clamp, cut, lump, mix, randomFrom, rgb, rod, shade, sheet, turned } from './mold.js'
-import { PAINT as C } from './pier.js'
-import { light, paint } from './light.js'
+import { AdditiveBlending, Color, Group, Mesh, PlaneGeometry, ShaderMaterial, Vector3 } from '../../../painting/three.js'
+import { Mold, box, clamp, cut, lump, mix, randomFrom, rgb, rod, shade, sheet, turned } from '../../../painting/mold.js'
+import { PAINT as C } from '../../../painting/pier.js'
+import { light, paint } from '../../../painting/light.js'
 
 const TAU = Math.PI * 2, W = 1.72
 // Things in the way carry a little light of their own, so that they stay coral in the shade.

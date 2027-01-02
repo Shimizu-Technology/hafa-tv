@@ -1,8 +1,8 @@
 // Rain and lightning. Rain is a few long streaks: fine rain is only noise once the picture has been through a video.
-import { BufferAttribute, BufferGeometry, DoubleSide, Mesh, ShaderMaterial, Vector3 } from './three.js'
-import { aim, light } from './light.js'
-import { PLACES, standard } from './mood.js'
-import { clamp, randomFrom, smooth } from './mold.js'
+import { BufferAttribute, BufferGeometry, DoubleSide, Mesh, ShaderMaterial, Vector3 } from '../../../painting/three.js'
+import { aim, light } from '../../../painting/light.js'
+import { PLACES, standard } from '../../../painting/mood.js'
+import { clamp, randomFrom, smooth } from '../../../painting/mold.js'
 
 const DROPS = 150
 export class Weather {
