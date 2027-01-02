@@ -13,6 +13,7 @@ const controlJob = 'com.shimizu.hafa-control'
 export const gamesJob = 'com.shimizu.hafa-games'
 export const farJob = 'com.shimizu.hafa-games-far'
 export const radioJob = 'com.shimizu.hafa-games-radio'
+export const quietJob = 'com.shimizu.hafa-games-quiet'
 export const gamesGid = 371
 export const gamesControlGid = 372
 export const farGid = 374
@@ -65,6 +66,11 @@ export class GamesMac extends FakeMac {
     this.radioPlist = this.path(`Library/LaunchDaemons/${radioJob}.plist`)
     this.radioNote = join(this.gamesInstall, 'radio-off')
     this.radio = 'on' // awdl0. With `stuckRadio` it stays as it is, and with `ethernet` the games aren't on the Wi-Fi.
+    this.quietCode = this.path('usr/local/lib/hafa-games-quiet')
+    this.quietLog = this.path('private/var/log/hafa-games-quiet.log')
+    this.quietPlist = this.path(`Library/LaunchDaemons/${quietJob}.plist`)
+    this.quietNote = join(this.gamesInstall, 'quiet-mac')
+    this.othersSlow = false // The programs quiet-mac.pl slows. With `stuckOthers` they stay as they are.
     mkdirSync(this.path('private/var/run'), { mode: 0o755 })
     this.firewall = { on: false, rules: '', held: [] } // With `leaks`, a rule that's in holds nobody.
 
@@ -88,6 +94,7 @@ export class GamesMac extends FakeMac {
     this.jobs[gamesJob] = { loaded: false }
     this.jobs[farJob] = { loaded: false }
     this.jobs[radioJob] = { loaded: false }
+    this.jobs[quietJob] = { loaded: false }
     mkdirSync(this.gamesInstall, { mode: 0o700 })
     this.configure()
     this.sweep()
@@ -270,16 +277,29 @@ export class GamesMac extends FakeMac {
     return {}
   }
 
+  perl([script, ...args], user) {
+    if (!/\/games\/deploy\/quiet-mac\.pl$/.test(script)) return super.perl([script, ...args], user)
+    if (user !== 'root' || !existsSync(script) || args.join(' ') !== 'back' || this.jobs[quietJob].running) this.problems.push(`quiet-mac.pl ran as ${user} with ${args.join(' ')}`)
+    return this.othersBack() ? {} : { code: 1, stream: 'err', text: 'quietOffFailed\n' }
+  }
+  othersBack() {
+    if (!existsSync(this.quietNote)) return true
+    if (this.stuckOthers) return false
+    this.othersSlow = false
+    rmSync(this.quietNote)
+    return true
+  }
+
   ipconfig() { return this.offline ? { code: 1 } : { text: address + '\n' } }
 
   // ---- launchd, processes and ports
 
   launchctl(args) {
     const label = args[0] === 'bootstrap' ? args.at(-1).split('/').at(-1).replace('.plist', '') : args[1].replace('system/', '')
-    if (![gamesJob, farJob, radioJob].includes(label)) this.problems.push(`The installer ran launchctl ${args.join(' ')}`)
+    if (![gamesJob, farJob, radioJob, quietJob].includes(label)) this.problems.push(`The installer ran launchctl ${args.join(' ')}`)
     const reply = super.launchctl(args)
     if (label === gamesJob && args[0] === 'print' && this.jobs[label]?.running) reply.text = '\tactive count = 1\n\tpid = 904\n\tstate = running\n'
-    if (label === radioJob && args[0] === 'print' && this.jobs[label]?.running) reply.text = '\tstate = running\n'
+    if ([radioJob, quietJob].includes(label) && args[0] === 'print' && this.jobs[label]?.running) reply.text = '\tstate = running\n'
     return reply
   }
 
@@ -292,6 +312,10 @@ export class GamesMac extends FakeMac {
     else if (label === radioJob) { // quiet-radio.test.mjs has the program itself.
       const plist = readFileSync(this.radioPlist, 'utf8')
       this.jobs[label] = { loaded: true, running: plist.includes(`<string>${this.radioCode}/quiet-radio.sh</string>`) && existsSync(join(this.radioCode, 'quiet-radio.sh')) }
+    }
+    else if (label === quietJob) { // And quiet-mac.test.mjs that one.
+      const plist = readFileSync(this.quietPlist, 'utf8')
+      this.jobs[label] = { loaded: true, running: plist.includes(`<string>/usr/bin/perl</string>\n    <string>${this.quietCode}/quiet-mac.pl</string>`) && existsSync(join(this.quietCode, 'quiet-mac.pl')) }
     }
     else if (label !== gamesJob) super.bootstrap(label)
     else {
@@ -310,6 +334,7 @@ export class GamesMac extends FakeMac {
 
   stopNow(label) { // With 'killedRadio', its program had no time to turn the radio on.
     if (label === radioJob && this.jobs[label].running && !this.killedRadio && existsSync(this.radioNote)) { this.radio = 'on'; rmSync(this.radioNote) }
+    if (label === quietJob && this.jobs[label].running && !this.killedQuiet) this.othersBack()
     // With 'lingers', the process outlives its job.
     if (label === gamesJob && this.jobs[label].running && this.lingers) this.leftover = this.clock + this.lingers
     super.stopNow(label)
@@ -340,7 +365,7 @@ export class GamesMac extends FakeMac {
   }
 
   reboot() {
-    for (const [label, plist] of [[gamesJob, this.plist], [farJob, this.farPlist], [radioJob, this.radioPlist]]) {
+    for (const [label, plist] of [[gamesJob, this.plist], [farJob, this.farPlist], [radioJob, this.radioPlist], [quietJob, this.quietPlist]]) {
       this.stopNow(label)
       if (existsSync(plist)) this.bootstrap(label)
     }
@@ -378,23 +403,25 @@ export class GamesMac extends FakeMac {
 
   picture() {
     const { loaded, running, version } = this.jobs[gamesJob]
-    return super.picture() + JSON.stringify({ loaded, running, version, far: this.jobs[farJob].loaded, firewall: this.firewall, radioJob: this.jobs[radioJob].loaded, radio: this.radio })
+    return super.picture() + JSON.stringify({ loaded, running, version, far: this.jobs[farJob].loaded, firewall: this.firewall, radioJob: this.jobs[radioJob].loaded, radio: this.radio, quietJob: this.jobs[quietJob].loaded, othersSlow: this.othersSlow })
   }
 
   save() {
-    const base = super.save(), { loaded } = this.jobs[gamesJob], isFarOn = this.jobs[farJob].loaded, hasRadio = this.jobs[radioJob].loaded, { radio } = this, firewall = { ...this.firewall }
+    const base = super.save(), { loaded } = this.jobs[gamesJob], isFarOn = this.jobs[farJob].loaded, hasRadio = this.jobs[radioJob].loaded, hasQuiet = this.jobs[quietJob].loaded, { radio, othersSlow } = this, firewall = { ...this.firewall }
     return {
       remove: base.remove,
       restore: () => {
         this.jobs[gamesJob] = { loaded: false }
         this.jobs[farJob] = { loaded: false }
         this.jobs[radioJob] = { loaded: false }
-        this.radio = radio
+        this.jobs[quietJob] = { loaded: false }
+        Object.assign(this, { radio, othersSlow })
         this.firewall = { ...firewall }
         base.restore()
         if (loaded) this.bootstrap(gamesJob)
         if (isFarOn) this.bootstrap(farJob)
         if (hasRadio) this.bootstrap(radioJob)
+        if (hasQuiet) this.bootstrap(quietJob)
         this.settle()
       }
     }

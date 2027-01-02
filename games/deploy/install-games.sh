@@ -27,6 +27,8 @@ Usage: sudo install-games.sh STEP [--dry-run]
   rollback   go back to the last version that worked, and start it
   radio      keep the AirDrop and AirPlay radio off while the games are open on the TV
   radio-off  take that away again, and turn the radio on
+  quiet      slow the programs of GAMES_SLOW_ACCOUNT while the games are open on the TV
+  quiet-off  take that away again, and put them all back
 
 --dry-run prints every command that would change something and runs none.
 TEXT
@@ -90,6 +92,14 @@ RADIO_PLIST=$ROOT/Library/LaunchDaemons/$RADIO_JOB.plist
 RADIO_CODE=$ROOT/usr/local/lib/hafa-games-radio
 RADIO_LOG=$ROOT/private/var/log/hafa-games-radio.log
 RADIO_OFF=$INSTALL/radio-off # quiet-radio.sh's note that it's off.
+
+# The program that slows one account's programs meanwhile. Apart from everything else for the same reason.
+QUIET_JOB=com.shimizu.hafa-games-quiet
+QUIET_PLIST=$ROOT/Library/LaunchDaemons/$QUIET_JOB.plist
+QUIET_CODE=$ROOT/usr/local/lib/hafa-games-quiet
+QUIET_LOG=$ROOT/private/var/log/hafa-games-quiet.log
+QUIET_NOTE=$INSTALL/quiet-mac # quiet-mac.pl's note of who's slow.
+PERL=$ROOT/usr/bin/perl
 
 # Other people's folders. 'verify' checks that the game account is kept out of them.
 CONTROL_STATE="$ROOT/Library/Application Support/HafaControl"
@@ -196,7 +206,7 @@ closed() { # ACCOUNT OWNER PATH. OWNER is an account that can see PATH.
 # --- Settings ---------------------------------------------------------------
 
 GAMES_HOST='' GAMES_INTERFACE='' GAMES_UID='' GAMES_GID='' GAMES_CONTROL_GID='' GAMES_PHOTOS='' GAMES_CAMERA='' GAMES_STAGE=''
-GAMES_FAR_MESSENGER='' GAMES_FAR_UID='' GAMES_FAR_GID='' FAR=''
+GAMES_FAR_MESSENGER='' GAMES_FAR_UID='' GAMES_FAR_GID='' FAR='' GAMES_SLOW_ACCOUNT='' GAMES_SLOW_LEVEL=''
 
 setting() { # NAME PATTERN
   [[ ${!1} =~ ^($2)$ ]] || die "$1 is missing or wrong in $CONFIG."
@@ -209,7 +219,7 @@ load_config() {
   while IFS='=' read -r key value || [ -n "$key" ]; do
     case "$key" in
       ''|'#'*) ;;
-      GAMES_HOST|GAMES_INTERFACE|GAMES_UID|GAMES_GID|GAMES_CONTROL_GID|GAMES_PHOTOS|GAMES_CAMERA|GAMES_STAGE|GAMES_FAR_MESSENGER|GAMES_FAR_UID|GAMES_FAR_GID) printf -v "$key" '%s' "$value" ;;
+      GAMES_HOST|GAMES_INTERFACE|GAMES_UID|GAMES_GID|GAMES_CONTROL_GID|GAMES_PHOTOS|GAMES_CAMERA|GAMES_STAGE|GAMES_FAR_MESSENGER|GAMES_FAR_UID|GAMES_FAR_GID|GAMES_SLOW_ACCOUNT|GAMES_SLOW_LEVEL) printf -v "$key" '%s' "$value" ;;
       *) die "$CONFIG has an unknown setting: $key" ;;
     esac
   done < "$CONFIG"
@@ -224,6 +234,8 @@ load_config() {
   [ -z "$GAMES_PHOTOS" ] || setting GAMES_PHOTOS 'on'
   [ -z "$GAMES_CAMERA" ] || setting GAMES_CAMERA 'on'
   [ -z "$GAMES_STAGE" ] || setting GAMES_STAGE '1080|720'
+  [ -z "$GAMES_SLOW_ACCOUNT" ] || setting GAMES_SLOW_ACCOUNT "$TV_USER" # quiet-mac.pl takes no other either.
+  [ -z "$GAMES_SLOW_LEVEL" ] || setting GAMES_SLOW_LEVEL 'all|busy'
   if [ -n "$GAMES_FAR_MESSENGER$GAMES_FAR_UID$GAMES_FAR_GID" ]; then
     FAR=1 # All three or none.
     setting GAMES_FAR_MESSENGER 'https://[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+'
@@ -451,6 +463,7 @@ step_verify() {
   [ -z "$GAMES_PHOTOS" ] || verify_photos
   [ -z "$FAR" ] || verify_far
   [ ! -e "$RADIO_PLIST" ] || verify_radio
+  [ ! -e "$QUIET_PLIST" ] || verify_quiet
 }
 
 verify_far() { # The relay's account has the one socket and its key. Nobody else has the key, and it has nothing else.
@@ -1005,11 +1018,79 @@ verify_radio() {
   else wait_for 10 "The games aren't open on the TV, and the radio is still off. See why: sudo tail -20 $RADIO_LOG" radio_rests; fi
 }
 
+# --- Other programs on this Mac ----------------------------------------------
+# quiet-mac.pl says what it does, and how everything is as it was again.
+
+quiet_job() {
+  QUIET_JOB_FILE=$(sed -e "s|@QUIET_CODE@|$QUIET_CODE|" -e "s|@LOG@|$QUIET_LOG|" "$RELEASE/games/deploy/$QUIET_JOB.plist.tmpl")
+  filled_in "$QUIET_JOB_FILE"
+}
+quiet_gone() { ! launchctl print "system/$QUIET_JOB" >/dev/null 2>&1; }
+quiet_runs() { [[ $(launchctl print "system/$QUIET_JOB" 2>/dev/null) == *'state = running'* ]]; }
+quiet_stop() { # It puts everything back itself before it ends.
+  quiet_gone || run launchctl bootout "system/$QUIET_JOB" || true
+  wait_for 45 "quiet-mac.pl is still running after 45 seconds." quiet_gone
+}
+quiet_copy() {
+  cp "$RELEASE/games/deploy/quiet-mac.pl" "$QUIET_CODE/quiet-mac.pl.new"
+  chown 0:0 "$QUIET_CODE/quiet-mac.pl.new"
+  chmod 644 "$QUIET_CODE/quiet-mac.pl.new"
+  mv "$QUIET_CODE/quiet-mac.pl.new" "$QUIET_CODE/quiet-mac.pl"
+}
+
+step_quiet() {
+  root_tree "$RELEASE"
+  root_path "${QUIET_PLIST%/*}"
+  [ -n "$GAMES_SLOW_ACCOUNT" ] || die "Whose programs? Add GAMES_SLOW_ACCOUNT=$TV_USER to $CONFIG. Nothing was changed."
+  quiet_job
+  log_file "$QUIET_LOG" 0
+  quiet_stop
+  folder "$QUIET_CODE" 0 0 755
+  run quiet_copy
+  run write_plist "$QUIET_PLIST" "$QUIET_JOB_FILE"
+  run mv "$QUIET_PLIST.new" "$QUIET_PLIST"
+  run launchctl bootstrap system "$QUIET_PLIST"
+  wait_for 15 "quiet-mac.pl doesn't run. See why: sudo tail -20 $QUIET_LOG" quiet_runs
+  quiet_heard
+}
+
+quiet_heard() {
+  [ -f "$CODE/games/tv-open.mjs" ] || echo "The installed game server doesn't say yet when it's open on the TV, so nothing gets slow. 'code' and then 'start' change that."
+}
+
+step_quiet_off() {
+  root_tree "$RELEASE"
+  quiet_stop
+  # Also when it was killed and had no time to. What it needs for that stays until it has worked.
+  run "$PERL" "$RELEASE/games/deploy/quiet-mac.pl" back || die "Not every program could be put back. Run 'quiet-off' again, or restart this Mac: that puts them back."
+  run rm -f "$QUIET_PLIST" "$QUIET_PLIST.new" "$INSTALL/quiet-lock" "$QUIET_NOTE.new"
+  drop "$QUIET_CODE"
+  echo "Its log stays: $QUIET_LOG"
+}
+
+quiet_rests() { [ ! -e "$QUIET_NOTE" ]; }
+verify_quiet() {
+  local path
+  root_tree "$QUIET_CODE"
+  root_path "$QUIET_PLIST"
+  quiet_job
+  [ "$(< "$QUIET_CODE/quiet-mac.pl")" = "$(< "$RELEASE/games/deploy/quiet-mac.pl")" ] && [ "$(< "$QUIET_PLIST")" = "$QUIET_JOB_FILE" ] ||
+    die "quiet-mac.pl isn't the one in this release. Run 'quiet'."
+  expect_log "$QUIET_LOG" 0
+  for path in "$GAMES_USER" "$OTHER_USER"; do cannot "$path" -w "$QUIET_CODE/quiet-mac.pl"; done
+  quiet_runs || die "quiet-mac.pl doesn't run. Run 'quiet'."
+  quiet_heard
+  if [ -z "$GAMES_SLOW_ACCOUNT" ]; then echo "GAMES_SLOW_ACCOUNT isn't set, so quiet-mac.pl slows nobody."
+  else echo "While the games are open on the TV, programs of $GAMES_SLOW_ACCOUNT are slow: ${GAMES_SLOW_LEVEL:-all}."; fi
+  as "$GAMES_USER" test -e "$CONTROL_LINK/tv-open" ||
+    wait_for 10 "The games aren't open on the TV, and some programs are still slow. See why: sudo tail -20 $QUIET_LOG" quiet_rests
+}
+
 # --- Command line -----------------------------------------------------------
 
 STEP=${1:-}
 case "$STEP" in
-  account|folders|code|start|verify|rollback|radio|radio-off) ;;
+  account|folders|code|start|verify|rollback|radio|radio-off|quiet|quiet-off) ;;
   *) usage; exit 2 ;;
 esac
 case "${2:-}" in

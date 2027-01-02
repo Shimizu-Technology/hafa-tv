@@ -56,4 +56,4 @@ jobs:
         with:
           node-version: '22'
       - name: Run the certificate keeper and installer tests
-        run: node --test MacPairing/deploy/dns-cert-keeper.test.mjs control/deploy/install-control.test.mjs control/deploy/open-door.test.mjs games/deploy/install-games.test.mjs
+        run: node --test MacPairing/deploy/dns-cert-keeper.test.mjs control/deploy/install-control.test.mjs control/deploy/open-door.test.mjs games/deploy/install-games.test.mjs games/deploy/quiet-mac.test.mjs

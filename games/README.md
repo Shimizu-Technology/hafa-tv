@@ -171,6 +171,8 @@ The picture goes to the TV as video, straight from that Chrome to the TV's page 
 
 The Mac makes holes of its own: its AirDrop and AirPlay radio, `awdl0`, uses the same antenna. While the games are open on the TV, the server keeps a file beside the control socket (`tv-open.mjs`), and a small program of root's keeps that radio off as long as the file is fresh (`deploy/quiet-radio.sh`, "The AirDrop and AirPlay radio" in `deploy/README.md`). The server doesn't know whether that worked, and the height of the picture doesn't depend on it.
 
+The same file makes the programs of one other account slow meanwhile, if that's switched on (`deploy/quiet-mac.pl`, "Other programs on this Mac" in `deploy/README.md`).
+
 **It warms up.** The first Chrome in hours takes the Mac about ten seconds, and that would be the first game of an evening. So when the games open on the TV, one is started while they still choose, draws the title once, and is gone. A game with a painter that's opened before that takes this Chrome over. There are never two, it's over after 30 s at the latest or when the games close, and what goes wrong with it is nothing to the next game. It only happens when a game with a painter is on the shelf: a hidden one starts nothing. Its lines are `gamesShow:warm:start`, `ready:…` and `end:…`. When a game took it over, the game's own `start` comes in between.
 
 It's kept 150 ms behind (`BEHIND_MS` in `stage/show-tv.js`, measured on the TV), and at most 200 after it ran dry. The lines of a game:
