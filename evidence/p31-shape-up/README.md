@@ -1,6 +1,6 @@
 # Shape Up: see yourself through the hole
 
-Part 1 was the camera's large picture on the TV, with numbers. Part 2a makes it a whole game that is never worse than the one before, so it can be tried with a real iPhone. The people in all of it are made figures in a made room.
+Part 1 was the camera's large picture on the TV, with numbers. Part 2a makes it a whole game that is never worse than the one before, so it can be tried with a real iPhone. Part 2b makes it hard enough to be fun. The people in all of it are made figures in a made room.
 
 ![One person, then two](shape-up.jpg)
 
@@ -121,6 +121,75 @@ The Mac's own encoder (`evening.mjs --hardware`) does this by itself, so it has 
 - The camera's picture has only been tried with made people and the Mac's Chrome. Whether Safari's processor encoder exists and is quick enough, only the iPhone can say. The log has it.
 - No sounds of its own yet. It has the ones the game had.
 
+## Part 2b: levels, and walls that make you think
+
+![Level 4 begins, the round window, the shape in it, a flip, a miss with the star that was missing, and the end](part-2b.jpg)
+
+A round is a level now: ten walls, always the same ones for that level, so that it can be learned. Get through 7 of them and the next level opens. Lose, and the same one is on again at once. There are twelve, and after them other walls every time, as hard as the twelfth.
+
+What a wall can do on its way:
+
+| | | New in level |
+|---|---|---|
+| Flip | the shape turns into its mirror image | 1 |
+| Late | a round window in which you see yourself, and then the shape closes in from all around | 1 |
+| One arm | one arm goes somewhere else | 3 |
+| Switch | it's another shape | 5 |
+| Golden | late, and then a switch | 7 |
+
+How long before the wall that happens is what makes it hard, and nothing else: no pose got harder and the judge is the same. What's new in a level has half as much time again the first time. A word says what just happened ("Flip!"), the sparkles come from the rim and never cover a face, and a wall that has no shape yet tells nobody what it will be.
+
+Two pairs of poses are new, **Slide** (both arms in one slanting line) and **Disco** (one up, one low), because a flip is most fun when left and right differ. Hands stay above the hips and both feet on the floor.
+
+### It follows the player, quietly
+
+- Two misses in a row, and the next shapes come half as much earlier for that player. Three Perfects in a row, and they come a quarter later. With two, every two shapes that somebody is behind also count as a step. Both have the same shape on the same wall. Nothing says it.
+- With two, one step at most goes on into the next round of the evening. In a first try without that and the step before it, a child of 5 beside an adult lost 76 of 100 rounds. As it is now they win or draw 17 of 36 on level 3 (`rules.test.mjs` plays these).
+- Alone it goes one step either way, because there the level is what makes it harder. After three losses in a row on a level there's a little more time, until it's done.
+- Somebody who looks closely can see it: with two, one hole may turn up to a second before the other.
+
+### Who gets through how many
+
+Made-up people (`games/test-shape-people.mjs`) who see the TV 300 ms late, need time to see what a shape wants and then to get there, take left for right, miss one altogether, are never exact, and put an arm right when its star stays dark. 100 rounds for each number: walls they get through, Perfect ones in brackets, and how often it's enough for the next level. Regular pace:
+
+| Level | 1 | 2 | 4 | 6 | 8 | 10 | 12 |
+|---|---|---|---|---|---|---|---|
+| child of 5 | 7.1 (4.9), 74 % | 6.1 (3.9), 29 % | 5.8 (3.8), 29 % | 4.4 (3.0), 1 % | 3.4 (1.7), 0 % | 2.8 (1.3), 0 % | 1.9 (1.1), 0 % |
+| child of 9 | 8.2 (5.7), 98 % | 7.8 (4.3), 94 % | 6.9 (4.2), 65 % | 6.1 (3.3), 36 % | 5.3 (2.1), 12 % | 4.4 (1.3), 4 % | 2.9 (1.2), 0 % |
+| adult, first evening | 8.8 (6.5), 100 % | 8.5 (5.0), 100 % | 8.0 (4.4), 92 % | 7.0 (3.6), 68 % | 6.3 (2.5), 38 % | 5.5 (1.5), 21 % | 4.1 (1.3), 3 % |
+| adult, good at it | 9.8 (8.6), 100 % | 9.8 (6.9), 100 % | 9.6 (5.9), 99 % | 8.7 (4.2), 99 % | 9.4 (3.1), 100 % | 8.2 (1.7), 96 % | 7.3 (1.5), 87 % |
+| adult, seated | 8.8 (6.4), 99 % | 8.2 (5.1), 98 % | 7.7 (4.4), 87 % | 7.0 (3.7), 76 % | 6.2 (2.5), 32 % | 5.4 (1.8), 22 % | 3.8 (1.2), 1 % |
+| grandparent of 75 | 7.5 (5.1), 84 % | 6.6 (4.0), 52 % | 6.2 (3.9), 43 % | 4.8 (3.0), 2 % | 4.0 (1.8), 0 % | 3.2 (1.1), 0 % | 2.1 (1.2), 0 % |
+| grandparent of 85, seated | 6.7 (4.4), 55 % | 6.2 (3.7), 33 % | 5.4 (3.5), 9 % | 4.5 (2.5), 0 % | 2.8 (1.7), 0 % | 2.1 (0.9), 0 % | 1.7 (1.0), 0 % |
+
+How often it's enough at the other two paces:
+
+| Gentle, level | 1 | 2 | 4 | 6 | 8 | 10 | 12 |
+|---|---|---|---|---|---|---|---|
+| child of 5 | 96 % | 88 % | 69 % | 41 % | 9 % | 4 % | 1 % |
+| grandparent of 75 | 98 % | 98 % | 87 % | 61 % | 32 % | 9 % | 1 % |
+| grandparent of 85, seated | 97 % | 89 % | 55 % | 39 % | 6 % | 4 % | 0 % |
+| adult, first evening, Fast | 95 % | 91 % | 75 % | 30 % | 3 % | 3 % | 0 % |
+| adult, good at it, Fast | 100 % | 100 % | 100 % | 98 % | 96 % | 74 % | 42 % |
+
+The first three walls of level 1 are for everybody: 95 % and more. The goal for an ordinary adult, about 7 of 10 and 3 or 4 Perfect, is what level 6 gives. Level 1 is easier on purpose. **What these people are like is a guess.** An evening with real ones says better, and then the numbers in `tuning.mjs` are the only thing to change: `gamesShapesRound` has for each wall how long before it the shape came, and when they had it.
+
+### What changed in the rules
+
+- **A Perfect is also in time.** Whoever gets there after the wall is through, not Perfect. If the camera lost them at that very moment and sees them in the shape afterwards, it still counts as Perfect.
+- After a pause everything a wall still has to do comes with its whole time.
+- A level has its own dice, so that its walls are the same for everybody. Only a star becomes another shape where somebody sits.
+- It goes on from level to level. There's no last round after six any more.
+
+### The film
+
+117 s: the first six walls of level 1 with one, then level 7 with two, where the one on the right misses three. Since then the level's sign has become smaller for one player, so that it doesn't cover their head. The Mac had far too much to do during these takes (a load of 60 to 90), so the delays in their logs say nothing about the game.
+
+### What isn't there yet
+
+- **Nothing is kept between evenings.** Each player's level is known for as long as the game is open. Lantern Run is getting the way to keep it, and this should use the same one: `progressOf` in `levels.mjs` is the only place that asks where somebody is. Until then "Begin at level" (1, 4, 7 or 10) is a setting.
+- On a round that somebody plays without saying who they are, the level goes on from the last round, whoever that was.
+
 ## What only the real devices can show
 
 On the mini with this branch, `HAFA_GAMES_STAGE=1080` and the camera's model. Just play. Steps 1, 2 and most of 3 can then be read in the service's log. It has whole numbers only and nothing about anybody. In it "10" means ten times as many as in a second, and "End" is the last ten seconds of the round.
@@ -132,7 +201,7 @@ After every round there are four lines:
 | `gamesCamera:shapes:round` (from the phone) | `line=open`, or why not: `refused` (the Mac has no stage), `no-way` (the two can't find each other), `ended`, `encoder-failed`, `camera-stood-still`, `outline-only`, `not-at-home`. `openShare` is how much of the round it was open, in %. `looks10` and `looks10End`: 240 or more. `model` and `modelEnd` in ms: the same at the end as at the start, or the phone gets warm. `pictures10End`: 240 or more. `high`: 960, at least 720. `stoodStill`: 0. `encoder`: 1, or 2 after a freeze. |
 | `gamesShow:shapes:camera` (from the stage) | `age`: ms from the camera to the drawing, half of them (`ageStart`, `ageEnd` too). `without`: pictures of the game without one of the camera. `lost`: 0. |
 | `gamesShow:shapes:tv:run` (from the TV) | `delay`: ms from the stage to the TV's page. `age` + `delay` is how late somebody sees themselves: 350 or less. |
-| `gamesShapesRound` | How late the video was, then for each player every wall: shape, outcome (1 nobody seen, 2 bonk, 3 through, 4 Perfect), what was missing (1 left arm, 2 right arm, 4 lean or legs), and when they had it, in ms before (-) or after the wall was there. |
+| `gamesShapesRound` | How late the video was, the level, the pace (0 Gentle, 1 Regular, 2 Fast), then for each player every wall: shape, outcome (1 nobody seen, 2 bonk, 3 through, 4 Perfect), what was missing (1 left arm, 2 right arm, 4 lean or legs), and when they had it, in ms before (-) or after the wall was there, and how long before the wall its shape came (0: it was there from the beginning). |
 
 1. **The line opens.** On the iPhone: join at home, open Shape Up, be the camera, start. You should be in the hole within 3 s of the first wall. If Pip is there instead, `line=` says why.
 2. **Evenness and a warm phone.** Play for ten minutes, and compare the first round's numbers with the last one's.
@@ -180,7 +249,7 @@ None of these are in Git:
 
 ## What comes next
 
-1. **Harder walls, and a game that follows the player** (2b): the shape comes later, turns to its mirror image, changes, one spot moves, one new thing at a time and always shown once before it counts. Three paces as in Lantern Run. After two misses in a row that player gets more time, after three Perfects less. To be measured with made people from a small child to somebody seated, with human mistakes and the video's delay in.
+1. **Keep the level between evenings**, with what Lantern Run gets for it, and tune the times after the first real evening.
 2. **A true cut-out.** The body model can give a mask of the person besides the joints. Measure first what it costs the looks: under 24 a second it isn't worth it.
 3. **Sounds of its own.**
 4. **Real devices.** The steps above, then a round each with a child, somebody seated, and two people.

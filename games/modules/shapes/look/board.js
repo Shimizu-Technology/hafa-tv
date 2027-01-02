@@ -64,14 +64,15 @@ export class Board {
     if (people === 1 && best !== null) { this.best.paint(`${best}/${isBest}`, (g, w, h) => { plate(g, 14, 20, w - 28, h - 44, 70); letters(g, isBest ? 'New best' : 'Your best', w / 2, 125, 78, { align: 'center', edge: 0.12, low: '#fff3d2' }); star(g, w / 2 - 80, 215, 50, true); letters(g, String(best), w / 2 + 50, 258, 128, { align: 'center', edge: 0.14, low: '#ffc24b' }) }); this.best.put(1920 - 330, 470, { size: jump(0.5, 0.92) }) } else this.best.hide()
   }
   // Which level it is, while it counts down and a moment after that.
-  begins(level, still) {
+  begins(level, people, still) {
     if (!level?.level) return this.level.hide()
     this.level.paint(`${level.level}`, (g, w) => { letters(g, `Level ${level.level}`, w / 2, 160, 170, { align: 'center', low: '#ffc24b', edge: 0.17, most: w - 40 }); g.font = `900 52px ${FONT}`; const text = `${level.enough} walls open the next`, long = Math.min(w - 16, g.measureText(text).width + 90); plate(g, (w - long) / 2, 208, long, 92); letters(g, text, w / 2, 272, 52, { align: 'center', edge: 0.10, low: '#fff3d2', most: w - 90 }) })
-    this.level.put(960, 190, { size: still ? 1 : Math.max(0.02, spring(level.since * 1.9)) })
+    const size = people > 1 ? 1 : 0.70 // Over the head of whoever stands in the middle.
+    this.level.put(960, people > 1 ? 190 : 118, { size: size * (still ? 1 : Math.max(0.02, spring(level.since * 1.9))) })
   }
   show({ lanes, walls, level, clock, count, title, end, people, still, stop }) {
     if (stop) { this.plate(this.stop, stop, stop, 84, '#ffd98c'); this.stop.put(960, 250, { size: still ? 1 : 1 + 0.015 * Math.sin(clock * 3) }) } else this.stop.hide()
-    this.begins(level, still); this.title(title, clock, people, still); this.end(end, clock, people, still)
+    this.begins(level, people, still); this.title(title, clock, people, still); this.end(end, clock, people, still)
     this.sides.forEach((side, i) => {
       const lane = lanes[i]
       if (!lane) { side.score.hide(); side.word.hide(); side.says.hide(); side.was = null; return }

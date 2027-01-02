@@ -27,6 +27,7 @@ const FRONT = -0.42 // Where somebody stands who has no wall before them: the fe
 const TITLES = [STAR, 0, 5, STRONG_ARMS, 2] // What Pip shows on the title.
 const back = t => 1 + 2.7 * (t - 1) ** 3 + 1.7 * (t - 1) ** 2 // A little too far, and settles.
 
+const BEGUN = 700 // ms after "Go!" the level's sign makes room for the number of the wall.
 const TURNING = 0.30 // Seconds a hole takes to become another one.
 const TURNS = ['', 'Switch!', 'Now!', 'Flip!', 'One arm!'] // By their number in a row of rules.mjs.
 
@@ -317,7 +318,7 @@ export function create(host, options = {}) {
       const wait = now && now.ms < 0 ? Math.ceil(-now.ms / 1000) : 0, go = now && now.ms >= 0 && now.ms < 650
       const middle = i => (people === 2 ? (i ? 1400 : 520) : 960)
       board.show({ clock, still, people, stop: now?.isStill ? STOPS[next.sign] ?? 'One moment' : null, title: isTitle ? (panel.step === 'ready' ? 'OK to play' : 'Step into your spot') : null,
-        walls: isOn ? [Math.min(WALLS, now.to[0] + 1), WALLS] : null, level: panel.step === 'play' && now && now.ms < 900 ? { level: panel.level, enough: panel.enough, since: clock - playAt } : null, count: wait && wait <= 3 ? [String(wait), 1 - ((-now.ms / 1000) % 1 || 1)] : go ? ['Go!', now.ms / 1000] : null,
+        walls: isOn && now.ms >= BEGUN ? [Math.min(WALLS, now.to[0] + 1), WALLS] : null, level: panel.step === 'play' && now && now.ms < BEGUN ? { level: panel.level, enough: panel.enough, since: clock - playAt } : null, count: wait && wait <= 3 ? [String(wait), 1 - ((-now.ms / 1000) % 1 || 1)] : go ? ['Go!', now.ms / 1000] : null,
         lanes: isOn ? lanes.slice(0, people).map((lane, i) => ({ score: now.to[3 + i], outcome: lane.outcome ?? 0, since: lane.age ?? -1, middle: middle(i), missed: lane.fall && lane.outcome === BONK ? missing(lane.id, lane.mask) : null, says: lane.says ?? (lane.isCub && !lane.fall && now.to[1] > IN ? NAMES[lane.id] ?? null : null), isLoud: Boolean(lane.says) && lane.id !== NONE })) : [],
         end: isRest ? { enough: panel.enough, result, since: clock - restAt, best: panel.own?.best ?? null, isBest: Boolean(panel.own?.isBest), won, middle, hold: next.retryProgress ?? 0, again: !panel.last && panel.camera && !panel.lost && !(next.breath > 0) } : null })
       board.draw(gl)
