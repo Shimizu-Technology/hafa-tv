@@ -1,24 +1,12 @@
 import { NOSE, LEFT_ELBOW, LEFT_FOOT, LEFT_HAND, LEFT_HIP, LEFT_KNEE, LEFT_SHOULDER, STOPS, MOST_SECONDS, bodyGame } from '../../body/body.mjs'
+import { LEFT_ARM, RIGHT_ARM, SHAPES, STAR, STRONG_ARMS, TRUNK_OR_LEGS } from './look/shapes.js'
 
-// Left is the player's left on the TV. Arm angles turn down from straight out, hip angles turn from vertical.
-export const SHAPES = [
-  [-89, -89, 0, 0], // Arms up
-  [0, 0, 0, 0], // Arms wide
-  [-89, 0, 0, 0], // One up, one out
-  [0, -89, 0, 0],
-  [-18, 78, -21, 0], // Lean toward the outstretched arm
-  [78, -18, 21, 0],
-  [-27, -27, 0, 0], // Strong arms, elbows out and fists up
-  [-36, -36, 0, 22], // Star, both feet down
-]
-const STRONG_ARMS = 6
-const STAR = 7
+export { SHAPES }
 const CHANGE_WALL = 7
 const WALLS = [
   [0, 1], [0, 1], [2, 3], [4, 5], [2, 3, 6],
   [4, 5, 6], [2, 3, 7], [2, 3, 4, 5, 6], [2, 3, 6, 7], [4, 5, 6, 7],
 ]
-const TOGETHER = [0, 4, 9]
 const DURATIONS = [7600, 7400, 7200, 7000, 6800, 6600, 6400, 7000, 6000, 5800]
 const ROUND_MS = DURATIONS.reduce((sum, ms) => sum + ms, 0)
 const REACTION = 1850
@@ -31,6 +19,8 @@ const GAP = 700
 const PREVIEW = 1500
 const RETRY = 2200
 const GLIDE = 320
+const LATE_STEP = 4 // How much the delay of the TV's video may change in a step of 33 ms, and the most there may be of it.
+const MOST_LATE = 500
 
 export const [PENDING, SINK, BONK, THROUGH, PERFECT] = [0, 1, 2, 3, 4]
 
@@ -103,7 +93,7 @@ export function measure(points, id, correctedLean) {
     const error = difference(correctedLean ?? trunkAngle(axis), lean)
     grades.push(error <= 7.8 ? PERFECT : error <= 13 ? THROUGH : BONK)
   } else if (lean) grades.push(null)
-  const mask = grades.reduce((bits, grade, i) => grade >= THROUGH ? bits | 1 << i : bits, 0)
+  const mask = [LEFT_ARM, RIGHT_ARM, TRUNK_OR_LEGS].reduce((bits, bit, i) => grades[i] >= THROUGH ? bits | bit : bits, 0)
   let grade = grades.includes(null) ? null : Math.min(...grades)
   if (!spread) return { mask, grade }
 
@@ -112,7 +102,7 @@ export function measure(points, id, correctedLean) {
   const feetApart = legs.every(part => part && part.upper >= 12 && part.lower >= 8 &&
     part.upper < 90 && part.lower < 90 && difference(part.upper, part.lower) <= 32)
   if (grade === PERFECT && !feetApart) grade = THROUGH
-  return { mask: feetApart ? mask | 4 : mask, grade }
+  return { mask: feetApart ? mask | TRUNK_OR_LEGS : mask, grade }
 }
 
 const pick = (list, random) => list[Math.floor(random() * list.length)]
@@ -125,47 +115,45 @@ export function startRound(people) {
       seen: -Infinity, looks: [], ready: -Infinity, seated: false, shortSince: null, rollX: 0, rollY: 0, lean: 0,
     })),
     emptyAt: null, paused: false, extension: 0, glide: null,
-    approach: 0, contact: 0, stars: [0, 0],
+    approach: 0, contact: 0, shape: null, before: null, stars: 0, late: null, lateGoal: 0, isBlind: false,
   }
 }
 
 const newLane = id => ({
-  id, exposed: null, seen: -Infinity, mask: 0, best: PENDING, after: false, outcome: PENDING, resolved: null, shown: false, change: null,
+  id, exposed: null, seen: -Infinity, mask: 0, best: PENDING, after: false, outcome: PENDING, resolved: null, shown: false, change: null, blind: false,
 })
+
+// Both have the same shape at the same moment, so that it's fair and each can look at the other. A star is for people who stand:
+// whoever is there has to. Somebody who has left keeps nobody from it.
+function canStar(round, at) {
+  const here = round.players.filter(({ seen }) => at - seen <= STANCE_MEMORY)
+  return here.length > 0 && here.every(tracker => standing(tracker, at))
+}
 
 function openWall(round, random) {
   const index = round.index + 1
-  const eligible = round.players.map((tracker, i) => standing(tracker, round.next) && round.lanes[i]?.id !== STAR)
-  const choices = eligible.map((stand, i) => {
-    const options = WALLS[index].filter(id => (id !== STAR || stand) && id !== round.lanes[i]?.id)
-    // Save a guaranteed chance for the last two walls if no star has come up yet.
-    return stand && index >= 8 && round.stars[i] === 0 ? [STAR] : options
-  })
-  const shared = choices[1] && TOGETHER.includes(index) && choices[0].filter(id => choices[1].includes(id))
-  const common = shared?.length ? pick(shared, random) : null
-  const first = common ?? pick(choices[0], random)
-  const other = choices[1]?.filter(id => id !== first)
-  const ids = choices.length === 1 ? [first] : [first, common ?? pick(other.length ? other : choices[1], random)]
+  const withStar = round.shape !== STAR && canStar(round, round.next)
+  // Save a guaranteed chance for the last two walls if no star has come up yet.
+  const choices = withStar && index >= 8 && round.stars === 0 ? [STAR]
+    : WALLS[index].filter(id => (id !== STAR || withStar) && id !== round.shape)
+  const id = pick(choices, random)
+  if (id === STAR) round.stars += 1
   round.arrival = round.next + DURATIONS[index] - REACTION
   round.swap = index === CHANGE_WALL ? round.arrival - 3500 : null
   round.opened = round.next
   round.glide = null
   round.next += DURATIONS[index]
   round.index = index
-  round.lanes = ids.map((id, i) => {
-    if (id === STAR) round.stars[i] += 1
-    const lane = newLane(id)
-    lane.previous = round.previous?.[i]
-    return lane
-  })
-  round.previous = ids
+  round.before = round.shape
+  round.shape = id
+  round.lanes = round.players.map(() => newLane(id))
 }
 
-function replace(round, lane, i, at, random) {
-  const choices = WALLS[CHANGE_WALL].filter(id => id !== lane.id && id !== lane.previous)
-  const id = pick(choices, random)
-  Object.assign(lane, newLane(id), { shown: lane.shown, exposed: lane.exposed, seen: lane.seen, change: at })
-  round.previous[i] = id
+// Another shape on a wall that's already there, for both of them.
+function replace(round, at, random) {
+  const id = pick(WALLS[CHANGE_WALL].filter(id => id !== round.shape && id !== round.before), random)
+  round.shape = id
+  for (const lane of round.lanes) Object.assign(lane, newLane(id), { shown: lane.shown, exposed: lane.exposed, seen: lane.seen, change: at })
 }
 
 function trackPose(player, points, seenAt) {
@@ -240,7 +228,14 @@ function settle(round, lane, i, at, outcome) {
   if (outcome === BONK) round.bonks += 1
 }
 
+// With a video on the TV, people see the wall later than the rules do, and move that much later: `round.late`, in ms. So whatever
+// they do is judged by what they saw then, and the same people get the same verdicts at any delay. The wall itself never waits.
+export function late(world, ms, isBlind) {
+  if (world.kind === 'play') Object.assign(world.round, { lateGoal: clamp(ms, 0, MOST_LATE), isBlind })
+}
+
 export function playWall(round, places, { at, random }) {
+  round.late = round.late === null ? round.lateGoal : round.late + clamp(round.lateGoal - round.late, -LATE_STEP, LATE_STEP)
   const pictures = places.map((place, i) => {
     const { seenAt } = place
     const points = place.here && !STOPS.includes(place.sign) && at - seenAt <= FRESH ? place.points : null
@@ -270,33 +265,37 @@ export function playWall(round, places, { at, random }) {
   const switching = round.swap !== null && at >= round.swap
   if (switching) round.swap = null
 
+  const left = arrival - at, over = at - round.late - arrival // For the wall, and for those who see it later.
+  const sat = round.shape === STAR && left >= 3500 && places.some((_, i) => pictures[i] && round.players[i].seated)
+  if (switching || sat) replace(round, at, random)
+
   places.forEach(({ seenAt }, i) => {
     const lane = round.lanes[i]
     if (lane.outcome !== PENDING) return
-    const points = pictures[i]
+    const points = pictures[i], saw = seenAt - round.late
     lane.shown ||= Boolean(points)
-    const left = arrival - at
-    const sat = lane.id === STAR && round.players[i].seated
-    if (switching || (sat && left >= 3500)) replace(round, lane, i, at, random)
 
     const fresh = points && measure(points, lane.id, round.players[i].lean)
     if (points && seenAt > lane.seen) {
-      if (seenAt - lane.seen >= GAP) lane.exposed = seenAt
+      if (seenAt - lane.seen >= GAP) lane.exposed = saw
       lane.seen = seenAt
       lane.mask = fresh.mask
     } else if (!points) lane.mask = 0
 
-    if (fresh && fresh.grade !== null && seenAt >= arrival - BEFORE && seenAt <= arrival + AFTER &&
-        (lane.change === null || seenAt >= lane.change)) {
+    if (fresh && fresh.grade !== null && saw >= arrival - BEFORE && saw <= arrival + AFTER &&
+        (lane.change === null || saw >= lane.change)) {
       lane.best = Math.max(lane.best, fresh.grade)
-      lane.after ||= seenAt >= arrival
+      lane.after ||= saw >= arrival
     }
+    lane.blind ||= round.isBlind && over > -PREVIEW
     if (left > 0) return
-    if (lane.exposed === null) return settle(round, lane, i, at, SINK)
+    // Nothing gets better than this, so they're through the moment the wall is there.
     if (lane.best === PERFECT) return settle(round, lane, i, at, PERFECT)
-    if (!(points && seenAt > arrival + AFTER) && -left < WAIT) return
-    // A miss needs a usable post-contact look and time to have seen the shape. A seated player can pass with arms alone.
-    const canBonk = lane.exposed <= arrival - PREVIEW && lane.after && points && !(lane.id === STAR && round.players[i].seated)
+    if (over < 0) return
+    if (lane.exposed === null) return settle(round, lane, i, at, SINK)
+    if (!(points && saw > arrival + AFTER) && over < WAIT) return
+    // A miss needs a usable post-contact look and time to have seen the shape, on a picture that moved. A seated player can pass with arms alone.
+    const canBonk = lane.exposed <= arrival - PREVIEW && lane.after && points && !lane.blind && !(lane.id === STAR && round.players[i].seated)
     settle(round, lane, i, at, lane.best === THROUGH ? THROUGH : canBonk ? BONK : SINK)
   })
 }

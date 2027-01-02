@@ -3,7 +3,9 @@ import test from 'node:test'
 import { mulberry32 } from '../../test-helpers.mjs'
 import { openCamera, helloThen, newCamera, playBody, playBodyRound, pretendBodyTv } from '../../test-body.mjs'
 import { startTable } from '../../table.mjs'
-import { BONK, PENDING, PERFECT, SHAPES, SINK, THROUGH, measure, playWall, showWall, startRound, frame, step, world } from './rules.mjs'
+import { BONK, PENDING, PERFECT, SHAPES, SINK, THROUGH, measure, playWall, showWall, startRound, frame, late, step, world } from './rules.mjs'
+import { TALL, jointsOf } from './look/body.js'
+import { STAR, STRONG_ARMS, partsOf } from './look/shapes.js'
 import bot from './bot.test.mjs'
 
 const folder = new URL('.', import.meta.url)
@@ -154,23 +156,26 @@ function schedule(seed, how, steps = 67000) {
   return walls
 }
 
-test('ten seeded walls get quicker, vary sides, and keep leg poses for verified standing players', () => {
+test('ten seeded walls get quicker, are the same for both, and have a star only when everybody there stands', () => {
   const seen = new Set()
-  let stoodForStar = false, different = false, together = false
+  let stars = 0
   for (let seed = 1; seed <= 40; seed++) {
-    const walls = schedule(seed, [{}, { seatedLegs: true }])
-    assert.deepEqual(walls, schedule(seed, [{}, { seatedLegs: true }]))
+    const walls = schedule(seed, [{}, {}])
+    assert.deepEqual(walls, schedule(seed, [{}, {}]))
     assert.equal(walls.length, 10)
     assert.ok(walls.slice(0, 2).flat().every(id => id < 2))
-    assert.ok(walls.every(([a, b], i) => (i === 0 || (a !== walls[i - 1][0] && b !== walls[i - 1][1])) && b !== 7))
-    stoodForStar ||= walls.some(([a]) => a === 7)
-    different ||= walls.some(([a, b]) => a !== b)
-    together ||= walls.some(([a, b]) => a === b)
+    assert.ok(walls.every(([a, b], i) => a === b && (i === 0 || a !== walls[i - 1][0])), JSON.stringify(walls))
+    assert.ok(walls.some(([a]) => a === STAR), 'everybody who stands gets a star in each round')
+    stars += walls.filter(([a]) => a === STAR).length
     seen.add(JSON.stringify(walls))
+    for (const who of [[{}, { seatedLegs: true }], [{ sits: true }, {}], [{ sits: true }, 'gone']]) {
+      const one = schedule(seed, who)
+      assert.ok(one.every(([a, b]) => a === b && a !== STAR))
+    }
+    assert.ok(schedule(seed, [{}, 'gone']).some(([a]) => a === STAR), 'somebody who has left keeps nobody from it')
   }
-  assert.ok(stoodForStar && different && together)
   assert.ok(seen.size > 15)
-  assert.ok(schedule(2, [{ sits: true }, 'gone']).flat().every(id => id < 7))
+  assert.ok(stars >= 40 && stars <= 120, stars)
 
   const { round, tick } = game(1, () => 0.99)
   const arrivals = [round.arrival]
@@ -184,19 +189,81 @@ test('ten seeded walls get quicker, vary sides, and keep leg poses for verified 
   assert.ok(round.next >= 60000 && round.next <= 80000)
 })
 
-test('both mirrored mixed poses score only on the matching side', () => {
+test('a mirrored pose is another pose: with the same wall before both, only the right side counts', () => {
   const run = game(2)
   const { round, tick } = run
   tick(round.next, absent(round.next), absent(round.next))
   tick(round.next, absent(round.next), absent(round.next))
-  const ids = round.lanes.map(({ id }) => id)
-  assert.deepEqual(ids, [2, 3])
+  assert.deepEqual(round.lanes.map(({ id }) => id), [2, 2])
   preview(run, [0, 0, 0, 0], [0, 0, 0, 0])
-  tick(round.arrival - 200, look(round.arrival - 400, SHAPES[2]), look(round.arrival - 400, SHAPES[2]))
-  tick(round.arrival + 260, look(round.arrival + 10, SHAPES[2]), look(round.arrival + 10, SHAPES[2]))
-  assert.deepEqual(round.lanes.map(({ mask }) => mask), [3, 0])
-  tick(round.arrival + 700, look(round.arrival + 500, SHAPES[2]), look(round.arrival + 500, SHAPES[2]))
+  for (const offset of [-200, 260, 700]) {
+    const at = round.arrival + offset
+    tick(at, look(at - 200, SHAPES[2]), look(at - 200, SHAPES[3]))
+    if (offset === 260) assert.deepEqual(round.lanes.map(({ mask }) => mask), [3, 0])
+  }
   assert.deepEqual(round.lanes.map(({ outcome }) => outcome), [PERFECT, BONK])
+})
+
+test('whoever fills the hole as it is cut has every star, and nobody has one that the rules do not count', () => {
+  const down = ([x, y]) => [x * 100, -y * 100]
+  SHAPES.forEach((shape, id) => {
+    const at = jointsOf(shape, { strong: id === STRONG_ARMS })
+    const points = [at.head, at.left[0], at.right[0], at.left[1], at.right[1], at.left[2], at.right[2], [-TALL.hips, TALL.hip], [TALL.hips, TALL.hip],
+      ...at.legs.map(([hip, foot]) => hip.map((n, k) => (n + foot[k]) / 2)), ...at.legs.map(([, foot]) => foot)].map(down)
+    const parts = partsOf(id), all = parts.reduce((bits, { bit }) => bits | bit, 0)
+    assert.deepEqual(measure(points, id), { mask: all, grade: PERFECT }, `shape ${id}`)
+    for (const { bit, joints } of parts) {
+      const wrong = points.slice()
+      if (joints.includes(0)) { const [x] = points[0]; for (const k of [0, 1, 2, 3, 4, 5, 6]) wrong[k] = [points[k][0] - x, points[k][1]] } // Upright.
+      for (const k of joints) if (k > 10) wrong[k] = [0, points[k][1]]; else if (k) wrong[k] = [points[k - 4][0], points[k - 4][1] + (shape[k - 5] > 45 ? -90 : 90)]
+      assert.equal(measure(wrong, id).mask & bit, 0, `shape ${id}, part ${bit}`)
+    }
+  })
+})
+
+// Everybody reacts to the wall they see, and that is `delay` ms older than the rules' own.
+function verdicts(delay, { told = delay, seed, blind = () => false } = {}) {
+  const random = mulberry32(seed), people = [0, 1].map(who => mulberry32(seed * 10 + who)), step = 1000 / 30
+  const state = { kind: 'play', round: startRound(2) }, { round } = state, seen = [], all = []
+  const ways = [0, 1].map(() => ({ wall: -1 }))
+  for (let n = 1; n * step < 69000; n++) {
+    const at = n * step, then = at - 150 // Two looks at once and a picture that's 150 ms old, as a camera has it.
+    const glass = seen.findLast(one => one.at <= then - delay)
+    const places = ways.map((way, i) => {
+      if (glass && glass.wall !== way.wall) {
+        const r = people[i]()
+        // Most get there in time, some only just, and some do something else.
+        Object.assign(way, { wall: glass.wall, id: r < 0.2 ? null : glass.id, at: glass.arrival - (r < 0.5 ? 2400 : 900 - 1500 * people[i]()), off: (people[i]() - 0.5) * 50 })
+      } else if (glass && way.id !== null && way.id !== glass.id && glass.at >= glass.arrival - 3500 + 500) way.id = glass.id
+      const isIn = glass && way.id !== null && glass.at >= way.at
+      const [a, b, lean, spread] = SHAPES[isIn ? way.id : 1]
+      return look(then, isIn ? [a + way.off, b + way.off, lean, spread] : [60, 60, 0, 0], way.id === STRONG_ARMS && isIn ? { error: -30 } : {})
+    })
+    late(state, told, blind(at))
+    playWall(round, places, { at, random })
+    seen.push({ at, wall: round.index, id: round.shape, arrival: round.arrival })
+    all[round.index] = round.lanes.map(({ outcome }) => outcome)
+  }
+  return all
+}
+
+test('with a video 0, 150 or 300 ms behind, the same people get the same verdicts', t => {
+  const count = {}
+  let others = 0
+  for (let seed = 1; seed <= 12; seed++) {
+    const [now, ...later] = [0, 150, 300].map(delay => verdicts(delay, { seed }))
+    for (const one of later) assert.deepEqual(one, now, `seed ${seed}`)
+    for (const how of now.flat()) count[how] = (count[how] ?? 0) + 1
+    others += verdicts(300, { seed, told: 0 }).flat().filter((how, i) => how !== now.flat()[i]).length
+  }
+  t.diagnostic(`${JSON.stringify(count)}, and ${others} others when the rules aren't told`)
+  assert.ok(count[PERFECT] > 30 && count[THROUGH] > 15 && count[BONK] > 30, 'there is some of everything')
+  assert.ok(others > 10, 'this test can tell the difference')
+})
+
+test('nobody is bonked by a wall that stood still on the TV, and whoever fits is through all the same', () => {
+  const all = verdicts(200, { seed: 3, blind: () => true }).flat()
+  assert.ok(all.includes(PERFECT) && all.includes(SINK) && !all.includes(BONK))
 })
 
 test('a small seated player clears real camera frames through a round and can play again', async () => {
@@ -319,7 +386,7 @@ test('a short shin, bent knees or one straight glimpse cannot unlock a star', ()
       change(picture.points, n)
       tick(at, picture)
     }
-    assert.equal(round.stars[0], 0)
+    assert.equal(round.stars, 0)
   }
 })
 
