@@ -280,6 +280,25 @@ test('a small seated player clears real camera frames through a round and can pl
   assert.match(t.view().moment.title, /^Best: ([789]|10) shapes!$/)
 })
 
+test('whoever plays alone sees their own best of this evening at the end, and two people do not', async () => {
+  const pose = bot.person(0, 1), plays = helloThen(pose), stands = helloThen(() => ({}))
+  const t = await startTable({ folder, players: 1 }), owns = [], scores = []
+  openCamera(t)
+  const camera = newCamera({ count: 1 })
+  for (const a of [stands, plays, stands]) {
+    playBodyRound(t, { a: plays, camera }) // The hello, and later the rest: both arms up for another one.
+    scores.push(playBodyRound(t, { a, camera }).result.score)
+    assert.equal(t.state().step, 'rest')
+    owns.push(t.tv().own)
+  }
+  assert.ok(scores[1] > scores[0] && scores[1] > scores[2], scores.join())
+  assert.deepEqual(owns, [null, { best: scores[1], isBest: true }, { best: scores[1], isBest: false }])
+  const two = await startTable({ folder, players: 2, options: { people: 'two' } })
+  openCamera(two)
+  while (two.state().step !== 'rest') playBodyRound(two, { a: helloThen(bot.person(0, 2)), b: helloThen(bot.person(1, 2)) })
+  assert.equal('own' in two.tv(), false)
+})
+
 test('two people play independently when one leaves, with sounds and room in the frame and draw budget', async t => {
   const room = await startTable({ folder, players: 2, options: { people: 'two' } })
   const page = await pretendBodyTv(folder)

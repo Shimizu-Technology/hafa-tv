@@ -178,3 +178,25 @@ test('a game with a painter: its title and hello are the video or a still of it,
     assert.deepEqual(since(), [['close']])
   }
 })
+
+// Shape Up, which shows the whole screen only while the Mac draws it. Without that it's the game it has always been.
+test('a game with a painter on a TV without the video plays on its own canvas, with its own title, and not on the whole screen', async () => {
+  const shapes = new URL('../modules/shapes/', import.meta.url)
+  let isShown = false, isOff = false, changed = null
+  const video = { ...Object.fromEntries(['cover', 'wait', 'take', 'follow', 'leave', 'close'].map(name => [name, () => {}])), isShown: () => isShown, isOff: () => isOff, glass: () => null }
+  const withVideo = await pretendBodyTv(shapes, { prepare(_, ctx) { ctx.video = (_parent, run) => { changed = run; return video } } }), without = await pretendBodyTv(shapes)
+  const t = await startTable({ folder: shapes, options: { people: 'one' } }), isWhole = page => Boolean(page.panel.isWhole(t.view().panel))
+  const title = page => { page.most.later = 0; for (let i = 0; i < 3; i++) page.paint(t); return page.most.later } // How much it draws of its own.
+  assert.ok(title(without) > 20 && title(withVideo) === 0, 'the painter has the title')
+  assert.deepEqual([isWhole(withVideo), isWhole(without)], [true, false])
+  isOff = true // This Mac can't draw it after all.
+  changed(false)
+  assert.ok(title(withVideo) > 20)
+  assert.equal(isWhole(withVideo), false)
+  openCamera(t)
+  const camera = newCamera({ count: 1 })
+  for (let i = 0; i < 2; i++) playBodyRound(t, { a: PEOPLE.stand, b: null, camera, onStep(numbers) { withVideo.paint(t, numbers); without.paint(t, numbers) } })
+  assert.equal(t.state().step, 'rest')
+  assert.equal(isWhole(withVideo), false)
+  for (const page of [withVideo, without]) page.panel.unmount()
+})

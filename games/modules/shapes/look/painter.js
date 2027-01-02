@@ -57,7 +57,7 @@ const STARS = { vertexShader: 'varying vec2 vUv; uniform vec2 uLook; void main()
       gl_FragColor = vec4( c * a + vec3( 1.5, 0.85, 0.30 ) * halo, a + halo * 0.25 ) * uShow;
     }` }
 
-class Lane {
+export class Lane {
   constructor(which, { scene, maker, film, bits, body }) {
     Object.assign(this, { which, scene, maker, bits, person: new Person(film), cub: new StandIn(which, body), isCub: true, wasLost: true, metAt: -9, hereAt: null, walls: [], wall: null, stars: [], plane: new PlaneGeometry(0.54, 0.54), middle: 0 })
     scene.add(this.person.group, this.cub.place)

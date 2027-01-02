@@ -2,6 +2,7 @@ import { NOSE, LEFT_ELBOW, LEFT_FOOT, LEFT_HAND, LEFT_HIP, LEFT_KNEE, LEFT_SHOUL
 import { LEFT_ARM, RIGHT_ARM, SHAPES, STAR, STRONG_ARMS, TRUNK_OR_LEGS } from './look/shapes.js'
 
 export { SHAPES }
+export { demo } from './pilot.mjs'
 const CHANGE_WALL = 7
 const WALLS = [
   [0, 1], [0, 1], [2, 3], [4, 5], [2, 3, 6],
