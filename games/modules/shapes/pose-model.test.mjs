@@ -169,6 +169,8 @@ test('a tilted camera with noisy hips distinguishes a real ten-degree lean from 
         }], { at, random })
         tick(0)
         while (round.index < 3) tick(round.next)
+        round.shape = shape
+        Object.assign(round.lanes[0], { id: shape, turns: [] })
         for (let at = round.opened + 67; at < round.next; at += 67) tick(at)
         const fit = round.lanes[0].outcome >= THROUGH
         if (degrees === 0) upright += Number(fit)

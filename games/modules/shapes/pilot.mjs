@@ -2,7 +2,7 @@
 // miss one now and then, and are glad when they're through. There's no camera and no picture of anybody, so Pip is in the hole.
 import { CENTRES } from '../../body/body.mjs'
 import { THROUGH } from './rules.mjs'
-import { SHAPES, STRONG_ARMS } from './look/shapes.js'
+import { NONE, SHAPES, STRONG_ARMS } from './look/shapes.js'
 
 const ARM = 103, TURN_MS = 480
 const MISSES = [[6], [2, 7]] // Walls, from 0. So two of them don't end level.
@@ -30,7 +30,7 @@ function bodyAt(place, count, [a, b, c, d, e, f, g, h, lean, apart]) {
 }
 
 export const demo = {
-  settings: ({ people }) => ({ people: people === 2 ? 'two' : 'one' }),
+  settings: ({ people, pace }) => ({ people: people === 2 ? 'two' : 'one', pace }),
   player({ place, people }) {
     const plans = [] // What they see, and when they begin to move for it.
     let from = STAND, to = STAND, began = -TURN_MS, seen = ''
@@ -40,7 +40,7 @@ export const demo = {
       const key = id === undefined ? '' : `${index}:${id}:${outcome >= THROUGH ? 'glad' : outcome ? 'over' : 'on'}`
       if (key !== seen) {
         seen = key
-        const pose = !key ? STAND : outcome >= THROUGH ? GLAD : outcome || MISSES[place].includes(index) ? STAND : poseFor(id)
+        const pose = !key || id === NONE ? STAND : outcome >= THROUGH ? GLAD : outcome || MISSES[place].includes(index) ? STAND : poseFor(id)
         plans.push([clock + late + SEES_MS[place], pose])
         if (outcome) plans.push([clock + late + 1_700, STAND])
       }

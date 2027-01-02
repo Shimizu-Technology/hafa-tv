@@ -30,6 +30,16 @@
         { "value": "one", "label": "One at a time" },
         { "value": "two", "label": "Two side by side" }
       ]
+    },
+    {
+      "key": "pace",
+      "label": "Pace",
+      "value": "standard",
+      "values": [
+        { "value": "easy", "label": "Gentle" },
+        { "value": "standard", "label": "Regular" },
+        { "value": "fast", "label": "Fast" }
+      ]
     }
   ],
   "howTo": [{ "picture": "icon.svg", "size": 78, "x": 50, "y": 50, "move": "grow" }],
