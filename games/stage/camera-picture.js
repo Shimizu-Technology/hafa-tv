@@ -4,7 +4,7 @@
  *   const camera = HafaCameraPicture.create()
  *   await camera.take(sdp)      a phone's offer: gives the answer, and ends the line before it
  *   camera.show()               { frame, at, age, wide, people } for this picture of the game, or null while there's none.
- *                               `frame` is a VideoFrame that stays this module's. `people` are the joints of that very moment
+ *                               `frame` is a VideoFrame that stays this module's. `people` are the joints of that very moment, x as in a mirror
  *   camera.close(), camera.stats
  *
  * The joints come a little after their picture, since the body model has to look first. The picture waits for them, but not for long:
@@ -20,6 +20,9 @@
   const MISSING_MS = 350 // Then it's given up, and a whole picture is asked for.
   const MOST_HELD = 4
   const KEPT_LOOKS = 24
+
+  // The phone says where they are in its picture. From here on it's as in a mirror, as everywhere on the TV.
+  const mirrored = person => person && person.map((n, k) => (k % 2 || n < 0 ? n : 100 - n))
 
   // The joints at a moment between two looks. A joint that only one of them has is where that one saw it.
   function between(a, b, at) {
@@ -127,7 +130,7 @@
       if (!Number.isFinite(at) || !(wide >= 40 && wide <= 250) || !people.every(isFine)) return
       let to = looks.length
       while (to && looks[to - 1].at > at) to--
-      looks.splice(to, 0, { at, wide, people })
+      looks.splice(to, 0, { at, wide, people: people.map(mirrored) })
       if (looks.length > KEPT_LOOKS) looks.shift()
     }
 

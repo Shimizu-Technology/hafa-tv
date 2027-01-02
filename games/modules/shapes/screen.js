@@ -327,6 +327,8 @@
       wallInk = wallCanvas.getContext('2d')
     },
     begin: function () { heard = null },
+    // The Mac draws it, and its video is on the screen. The page's own canvas goes, and its sounds stay.
+    away: function () {},
     unmount: function () { wallCanvas = wallInk = null },
     back: back,
     demo: function (g, ms) {

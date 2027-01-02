@@ -155,8 +155,8 @@ test('warming up ends with the games, and whatever is wrong with it is nothing t
   }
 })
 
-test('the games open on the TV: that warms up once, unless the only game with a painter is hidden, and it ends with them', async t => {
-  const hidden = hide('lantern')
+test('the games open on the TV: that warms up once, unless every game with a painter is hidden, and it ends with them', async t => {
+  const hidden = hide(...modules.filter(({ manifest }) => manifest.stage).map(({ manifest }) => manifest.id))
   t.after(hidden.remove)
   for (const [dir, showsHidden, warm] of [[MODULES_DIR, false, 1], [hidden.dir, true, 1], [hidden.dir, false, 0]]) {
     const { chromes, launch } = pretendChrome(), lines = []

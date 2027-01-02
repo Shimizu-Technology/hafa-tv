@@ -114,13 +114,14 @@ export function validateManifest(manifest, folder) {
   check(kind === 'turns' || kind === 'live', 'kind must be turns or live')
   check(thumb === undefined || (kind === 'live' && THUMBS.includes(thumb)), `thumb is for a live game, and one of ${THUMBS.join(', ')}`)
   check(body === undefined || (kind === 'live' && typeof body?.sit === 'boolean' &&
-    (hasKeys(body, ['sit']) || (hasKeys(body, ['sit', 'mirror']) && body.mirror === 'large'))),
-    'body needs a live game, a boolean sit, and may ask for a large camera picture')
+    (hasKeys(body, ['sit']) || (hasKeys(body, ['sit', 'mirror']) && (body.mirror === 'large' || (body.mirror === 'live' && stage))))),
+    'body needs a live game, a boolean sit, and may ask for a large camera picture, or for a live one if it has a stage')
   check(look === undefined || (typeof look === 'string' && Object.hasOwn(LOOKS, look) && body), `look is for a body game, and one of ${Object.keys(LOOKS).join(', ')}`)
-  const { still = [], ...drawn } = isObject(stage) ? stage : {}
+  const { still = [], borrows, ...drawn } = isObject(stage) ? stage : {}
   check(stage === undefined || (body && hasKeys(drawn, ['painter', 'scripts']) && PAINTER_RE.test(stage.painter) && Array.isArray(stage.scripts) &&
     stage.scripts.every(file => ending(String(file)) === 'js' && file !== 'screen.js' && manifest.tv?.includes?.(file))),
   'stage is for a body game: { painter: "look/<name>.js", scripts: [ ] }, and its scripts are some of those in tv')
+  check(borrows === undefined || (typeof borrows === 'string' && ID_RE.test(borrows) && borrows !== id), 'borrows in stage names the other game whose look the painter uses too')
   check(Array.isArray(still) && still.length <= 2 && still.every(file => STILL_RE.test(file)), 'still in stage is a list of one or two "look/<name>.jpg"')
   check(Array.isArray(options) && options.length <= 3 && new Set(options.map(row => row?.key)).size === options.length,
     'options must be at most 3 different rows')
@@ -207,14 +208,16 @@ function listFiles(dir, prefix = '') {
 }
 
 // The painter and all it imports, by their place in the game's folder. Its studio and tools, beside it, aren't.
-function painterFiles(dir, painter) {
+// What isn't there is looked for in the game it borrows from: the water, the wood and the light are made once.
+function painterFiles(dir, { painter, borrows }) {
+  const places = [dir, ...(borrows ? [join(dir, '..', borrows)] : [])]
   const files = new Map()
   let size = 0
   for (const waiting = [painter]; waiting.length > 0;) {
     const file = waiting.pop()
     if (files.has(file)) continue
-    const path = join(dir, file)
-    must(existsSync(path) && lstatSync(path).isFile(), 'missing-file', `${file} is part of the painter but isn't there`)
+    const path = places.map(place => join(place, file)).find(one => existsSync(one) && lstatSync(one).isFile())
+    must(path, 'missing-file', `${file} is part of the painter but isn't there`)
     const bytes = readFileSync(path)
     size += bytes.length
     must(size <= MAX_PAINTER_BYTES, 'too-big', `the painter is over ${MAX_PAINTER_BYTES} bytes`)
@@ -301,16 +304,17 @@ export async function loadModule(dir, folder) {
     [`/games/${manifest.id}/${file}`, { type: TYPES[ending(file)], bytes: bytes.get(file) }]))
   const files = { phone: web(manifest.phone), tv: web(manifest.tv) }
   if (manifest.stage) {
-    files.stage = new Map([...manifest.stage.scripts.map(file => [file, { type: TYPES.js, bytes: bytes.get(file) }]), ...painterFiles(dir, manifest.stage.painter)])
+    files.stage = new Map([...manifest.stage.scripts.map(file => [file, { type: TYPES.js, bytes: bytes.get(file) }]), ...painterFiles(dir, manifest.stage)])
     addStills(dir, manifest, files.tv)
   }
   if (manifest.body) addBodyFiles(manifest, files, LOOKS[manifest.look])
   // The manifest is the single switch for both ends. Only the camera phone learns its upload format.
-  if (manifest.body?.mirror === 'large') {
+  const picture = manifest.body?.mirror
+  if (picture) {
     const phone = rules.phone
     rules = { ...rules, phone(state, context) {
       const view = phone(state, context)
-      return view?.body?.role === 'camera' ? { ...view, body: { ...view.body, picture: 'large' } } : view
+      return view?.body?.role === 'camera' ? { ...view, body: { ...view.body, picture } } : view
     } }
   }
   const data = Object.fromEntries(manifest.server.filter(file => ending(file) === 'json').map(file =>

@@ -29,6 +29,7 @@
   let hasDrawn = false
   let isBroken = false
   let video = null
+  const camera = root.HafaCameraPicture.create()
   let step = 0 // Of the round, in the picture that's being drawn.
   let run = null // What's counted of the run that's on.
   const sent = new Map() // A frame's numbers -> when they left the server, until they're in a picture.
@@ -45,7 +46,7 @@
   }
 
   function paint(picture) {
-    painter.draw({ ...picture, at: pictureAt })
+    painter.draw({ ...picture, at: pictureAt, camera: camera.show() })
     hasDrawn = true
   }
 
@@ -156,6 +157,13 @@
       video.stats.fullMost, video.stats.refused, video.stats.keyWaits, video.stats.asked, video.stats.keys, video.stats.rate, ...share(video.stats.queue).slice(1)] })
   }
 
+  // The phone that is the camera wants a line for its large picture, or ends the one there is.
+  async function line({ n, sdp }) {
+    if (!sdp) return camera.close()
+    const answer = await camera.take(sdp).catch(() => null)
+    void fetch('camera', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ n, sdp: answer }) }).catch(() => {})
+  }
+
   let feed = null
   function connect() {
     if (feed) feed.close()
@@ -165,6 +173,7 @@
     on('scene', (data, at) => { sent.set(data.f, at); live.scene(data) })
     on('frame', (data, at) => { sent.set(data.f, at); live.frame(data) })
     on('answer', ({ n, sdp }) => { if (video) video.answer(n, sdp) })
+    on('camera', line)
     on('intent', (data, at) => { if (run) cueSent = at; live.intent(data) })
   }
 

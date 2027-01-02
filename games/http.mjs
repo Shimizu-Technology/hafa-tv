@@ -6,6 +6,7 @@ import { readFileSync } from 'node:fs'
 import { createServer } from 'node:https'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { readLineAddress } from './camera-line.mjs'
 import { LARGE_PICTURE_MAX_BYTES, MIRROR_MAX_BYTES, MIRROR_PER_SEC_LIMIT, MIRROR_READ_MS, cleanPicture, readPicturePose, readSendAddress } from './mirror-picture.mjs'
 import { DOINGS } from './house-camera.mjs'
 import { WAVES } from './far/rules.mjs'
@@ -33,6 +34,8 @@ export const SHARED_PEER_SOCKET_LIMIT = 64
 export const SHARED_PEER_TRY_LIMIT = 50
 export const COMMAND_PER_SEC_LIMIT = 5
 export const INPUT_PER_SEC_LIMIT = 80
+export const LINES_PER_SEC_LIMIT = 4
+const LINE_BYTES = 32 * 1024
 export const MAX_INPUT_BYTES = 704 // Room for 72 numbers in `more`.
 const MAX_MORE = 72 // Over 40 only from the camera of a body game: stream.mjs.
 
@@ -532,6 +535,21 @@ export function createGuestHandler({
     return hub.mirror(tokenHash, ask, picture, pose)
   }
 
+  // Two ends find each other for the large, moving picture: camera-line.mjs. { sdp } gives the answer, { off: true } ends the line.
+  async function takeLine(req, res, tokenHash, ask, { peer, expect }) {
+    // The line may only lead to the very device that asks. Where nobody knows which one that is, there's none.
+    if (sharedPeer === null || peer === sharedPeer) throw new HttpError(403, 'home-only')
+    secondLimits.check(`line:${tokenHash}`, LINES_PER_SEC_LIMIT)
+    secondLimits.take(`line:${tokenHash}`)
+    const first = await hub.cameraLine(tokenHash, ask)
+    if (!first.ok) return first
+    if (expect) res.writeContinue?.()
+    const body = await readJsonBody(req, { maxBytes: LINE_BYTES, timeoutMs: bodyTimeout })
+    if (body?.off === true) return hub.cameraLine(tokenHash, ask, false)
+    if (typeof body?.sdp !== 'string') throw new HttpError(400, 'invalid-offer')
+    return hub.cameraLine(tokenHash, ask, { sdp: body.sdp, peer: String(peer).replace(/^::ffff:/, '') })
+  }
+
   const readConnection = ({ connection }) => {
     if (typeof connection !== 'string' || connection === '') throw new HttpError(400, 'invalid-connection')
     return connection
@@ -625,9 +643,9 @@ export function createGuestHandler({
         return { isStream: false }
       }
 
-      const mirrorAsk = readSendAddress(path)
+      const mirrorAsk = readSendAddress(path), lineAsk = readLineAddress(path), pictureAsk = mirrorAsk ?? lineAsk
       const ofCamera = hub.camera && CAMERA_METHODS.has(path)
-      const expectedMethod = mirrorAsk ? 'POST' : ofCamera ? CAMERA_METHODS.get(path) : API_METHODS.get(path)
+      const expectedMethod = pictureAsk ? 'POST' : ofCamera ? CAMERA_METHODS.get(path) : API_METHODS.get(path)
       if (!expectedMethod) {
         throw new HttpError(404, 'not-found')
       }
@@ -646,7 +664,7 @@ export function createGuestHandler({
         }
       }
 
-      const cookie = parseGameCookie(req, mirrorAsk?.house ? cameraCookieName : cookieName)
+      const cookie = parseGameCookie(req, pictureAsk?.house ? cameraCookieName : cookieName)
       if (ofCamera) return await takeCamera(req, res, path, { peer, seat: cookie, expect })
 
       if (path === '/api/stream') {
@@ -662,9 +680,9 @@ export function createGuestHandler({
         return { isStream: true }
       }
 
-      if (mirrorAsk) {
+      if (pictureAsk) {
         if (!cookie.hash) throw new HttpError(401, 'cookie-required')
-        sendRoomResult(res, await takeMirror(req, res, cookie.hash, mirrorAsk, { peer, expect }))
+        sendRoomResult(res, await (mirrorAsk ? takeMirror : takeLine)(req, res, cookie.hash, pictureAsk, { peer, expect }))
         return { isStream: false }
       }
 

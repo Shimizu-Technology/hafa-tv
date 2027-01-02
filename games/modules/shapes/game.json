@@ -10,7 +10,8 @@
   "icon": "icon.svg",
   "points": false,
   "thumb": "none",
-  "body": { "sit": true },
+  "body": { "sit": true, "mirror": "live" },
+  "stage": { "painter": "look/painter.js", "scripts": [], "borrows": "lantern" },
   "doing": {
     "ready": "Everybody: pick a camera phone",
     "camera": "Everybody: pick a camera phone",

@@ -43,7 +43,7 @@ export async function createPeople(canvas, { who, width = 1280, height = 960, ba
   renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 1.0
   renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap
   const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(52, width / height, 0.1, 200)
-  camera.position.set(0, 1.02, 0); camera.rotation.x = 0.015
+  camera.position.set(0, 1.02, 0); camera.rotation.x = 0.015; camera.updateMatrixWorld()
   const textures = new THREE.TextureLoader(), load = async (path, colour = false) => { const map = await textures.loadAsync(base + path); if (colour) map.colorSpace = THREE.SRGBColorSpace; map.anisotropy = 8; return map }
   const [room, sky] = await Promise.all([load(`hdri/${home}.jpg`, true), new HDRLoader().loadAsync(`${base}hdri/${home}.hdr`)])
   sky.mapping = THREE.EquirectangularReflectionMapping
@@ -123,6 +123,17 @@ export async function createPeople(canvas, { who, width = 1280, height = 960, ba
     bones.LFoot.getWorldPosition(v); bones.RFoot.getWorldPosition(w)
     place.position.y = hop + 0.085 * (one.scale ? 1 : 1) - Math.min(v.y, w.y)
   }
+  // The 13 joints as a camera page would send them: 26 numbers in % of the picture, x as in a mirror. Only for looking at the painter; the film asks the real model.
+  const JOINTS = ['Head', 'LUpperArm', 'RUpperArm', 'LForearm', 'RForearm', 'LHand', 'RHand', 'LThigh', 'RThigh', 'LCalf', 'RCalf', 'LFoot', 'RFoot']
+  function joints(i) {
+    return JOINTS.flatMap((name, k) => {
+      people[i].bones[name].getWorldPosition(v)
+      if (!k) { v.y += 0.07; v.z += 0.10 }
+      v.project(camera)
+      const x = 50 - v.x * 50, y = 50 - v.y * 50
+      return x < 0 || x > 100 || y < 0 || y > 100 ? [-1, -1] : [x, y]
+    })
+  }
   function turnRoom(to) { ball.rotation.y = scene.environmentRotation.y = to * turn }
-  return { turnRoom, renderer, scene, camera, people, pose, sun, draw() { renderer.render(scene, camera) } }
+  return { joints, turnRoom, renderer, scene, camera, people, pose, sun, draw() { renderer.render(scene, camera) } }
 }

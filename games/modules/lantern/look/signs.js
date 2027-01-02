@@ -231,3 +231,5 @@ export class Signs {
   draw(gl) { gl.setRenderTarget(null); gl.render(this.scene, this.camera) }
   close() { for (const one of this.panels) for (const sign of one.all) sign.close(); this.logo.close(); this.spot.close(); for (const one of this.extra) one.close(); this.plane.dispose() }
 }
+
+export { Sign, letters, lamp, medal, plate, star } // Also for the painters of other games.

@@ -177,7 +177,7 @@ function compare(tv, stage) {
 }
 
 // Each reel at sixty even pictures a second: at each moment the newest picture there was.
-async function even(path, times, [wide, high], from, to, out, format = 'h264') {
+export async function even(path, times, [wide, high], from, to, out, format = 'h264') {
   const size = wide * high * 1.5, slots = Math.floor((to - from) * 60 / 1000)
   const reader = spawn('ffmpeg', ['-v', 'error', '-f', format, '-i', path, '-fps_mode', 'passthrough', '-vf', `scale=${wide}:${high}:flags=area`, '-f', 'rawvideo', '-pix_fmt', 'yuv420p', '-'], { stdio: ['ignore', 'pipe', 'inherit'] })
   const writer = spawn('ffmpeg', ['-v', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'yuv420p', '-s', `${wide}x${high}`, '-r', '60', '-i', '-', '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '10', out], { stdio: ['pipe', 'inherit', 'inherit'] })

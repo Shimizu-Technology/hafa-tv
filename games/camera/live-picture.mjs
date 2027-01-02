@@ -5,6 +5,7 @@
 //   const live = createLivePicture({ now, ask(sdp) -> the Mac's answer or null, changed() })
 //   live.start(), live.stop()
 //   live.take(frame, at, turn)     a VideoFrame of the camera, which is closed here, and when it was taken
+//   live.check()                   now and then: gives the line up for good when the camera stands still because of it
 //   live.joints(at, wide, people)  what the body model saw in the picture of that moment: 26 numbers each in % of it, or null
 //
 // The browser's own encoder makes H.264 of it, each picture from the one before. So none may be missing over there: what has been encoded is
@@ -24,6 +25,9 @@ const KEY_EVERY_MS = 10_000
 const AGAIN_MS = 700
 const OPEN_MS = 5_000
 const MOST_ENCODING = 3
+const STUCK_MS = 1_200
+const STUCK_TIMES = 3
+const QUIET_MS = 2_000 // The other end asks for the time four times a second. Without that it's gone.
 
 // [picture number, its moment in ms, whole or not, part, parts] and then the bytes.
 export function packets(number, at, isKey, bytes) {
@@ -47,6 +51,9 @@ export function createLivePicture({ now = () => performance.now(), ask, changed 
   let timer = null
   let number = 0
   let encoding = 0
+  let takenAt = null // The camera's last picture since the encoder is there.
+  let stuck = 0
+  let isOver = false
   let isReady = false // The encoder has done its first one.
   let lastAt = -Infinity
   let needsKey = true
@@ -62,6 +69,7 @@ export function createLivePicture({ now = () => performance.now(), ask, changed 
     worker = null
     encoding = 0
     isReady = false
+    takenAt = null
     clearTimeout(timer)
     if (mine) {
       clearTimeout(mine.timer)
@@ -84,10 +92,12 @@ export function createLivePicture({ now = () => performance.now(), ask, changed 
           if (line !== mine || mine.pictures.readyState !== 'open' || mine.words.readyState !== 'open') return
           clearTimeout(mine.timer)
           mine.isOpen = needsKey = true
+          mine.heardAt = now()
           changed()
         }
       }
       mine.words.onmessage = ({ data }) => {
+        mine.heardAt = now()
         if (data === 'key') needsKey = true
         else if (/^t\d{1,12}$/.test(data)) mine.words.send(`${data}:${now().toFixed(1)}`) // So that the other end knows how old a picture is.
       }
@@ -147,7 +157,7 @@ export function createLivePicture({ now = () => performance.now(), ask, changed 
     stats,
     isOpen: () => Boolean(line?.isOpen),
     start() {
-      if (isOn) return
+      if (isOn || isOver) return
       isOn = true
       void open()
     },
@@ -155,8 +165,21 @@ export function createLivePicture({ now = () => performance.now(), ask, changed 
       isOn = false
       drop(false)
     },
+    // A browser can lend out all its camera pictures to an encoder that hangs, and then none comes any more, for the body model either. The game
+    // goes before the picture: the line ends, the camera goes on, and the small pictures come back.
+    check() {
+      const isStuck = worker && takenAt !== null && now() - takenAt >= STUCK_MS
+      stuck = isStuck ? stuck + 1 : 0
+      if (stuck < STUCK_TIMES) return // After a pause of the whole page, this may be asked before the next picture is there.
+      isOver = true
+      isOn = false
+      stats.stuck = true
+      drop(false)
+    },
     take(frame, at, turn = 0) {
       if (line && !worker) warm(frame, turn)
+      if (worker) takenAt = now()
+      if (line?.isOpen && now() - line.heardAt > QUIET_MS) drop()
       if (!line?.isOpen || !isReady || at - lastAt < GAP_MS) return frame.close()
       const late = waited()
       fit(late)

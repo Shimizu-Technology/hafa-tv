@@ -123,9 +123,9 @@ async function look({ picture, at, playing, running }) {
   if (!use) bodies = []
   const uprightWidth = turn ? 1 / raw : raw
   reasons.length = 0
-  const mode = [playing.arms, playing.people, playing.intent].join(':')
+  const mode = [playing.arms, playing.people, playing.intent, playing.fine].join(':')
   if (mode !== movesMode) {
-    const options = { arms: playing.arms, people: playing.people, preview: playing.intent, rejected: why => reasons.push(why) }
+    const options = { arms: playing.arms, people: playing.people, preview: playing.intent, fine: playing.fine, rejected: why => reasons.push(why) }
     moves = playing.people ? createBodyMoves(options) : createMoves({ ...options, outline: true })
     movesMode = mode
   }
