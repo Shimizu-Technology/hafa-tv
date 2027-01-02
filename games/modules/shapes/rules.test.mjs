@@ -756,3 +756,30 @@ test('repeated pauses cannot extend the scheduled deck beyond the shared 90-seco
   assert.equal(round.index, 9)
   assert.equal(round.next, 90000)
 })
+
+test('an arm that was there at the wall has been, also when the camera lost the other hand just then', () => {
+  const run = game()
+  preview(run, [0, 0, 0, 0])
+  const wrong = at => look(at, [0, 0, 0, 0]), left = at => { const one = look(at, [-90, 0, 0, 0]); one.points[6] = null; return one }
+  run.tick(run.arrival + 20, wrong(run.arrival))
+  run.tick(run.arrival + 120, left(run.arrival + 100))
+  for (const at of [300, 460, 600]) run.tick(run.arrival + at + 20, wrong(run.arrival + at))
+  assert.equal(run.outcome(), BONK)
+  assert.equal(run.round.lanes[0].mask, 1)
+  assert.equal(run.round.log[0].at(-1)[2], 2, 'only the right arm was missing')
+})
+
+test('whoever had the shape keeps it when there is no time left to show the wall again, and each wall is in the log', () => {
+  const run = game(2), { round, tick, arrival } = run
+  preview(run, [-90, -90, 0, 0], [0, 0, 0, 0])
+  round.lateGoal = round.late = 300 // They see the wall later, so nothing is decided when it's there.
+  for (const at of [300, 367]) tick(arrival + at, look(arrival + at - 50, [-120, -120, 0, 0]), look(arrival + at - 50, [0, 0, 0, 0]))
+  assert.deepEqual(round.lanes.map(({ outcome, best }) => [outcome, best]), [[PENDING, THROUGH], [PENDING, BONK]])
+  round.extension = 90_000 - DURATIONS.reduce((sum, ms) => sum + ms, 0) // All of it has been used up.
+  tick(arrival + 400, absent(arrival + 317), absent(arrival + 317))
+  const back = round.next + 100
+  tick(back, look(back - 50, [0, 0, 0, 0]), look(back - 50, [0, 0, 0, 0]))
+  assert.equal(round.index, 1)
+  assert.deepEqual(round.each, [1, 0])
+  assert.deepEqual(round.log.map(log => log.map(([, outcome]) => outcome)), [[THROUGH], [SINK]])
+})

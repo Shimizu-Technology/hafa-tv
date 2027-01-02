@@ -19,9 +19,10 @@ function openPage() {
     close() { this.state = 'closed' }
   }
   const pcs = []
+  let refuses = null
   class RTCPeerConnection {
     constructor() { pcs.push(this); this.iceGatheringState = 'complete'; this.connectionState = 'new' }
-    async setRemoteDescription() {}
+    async setRemoteDescription() { if (refuses) throw refuses }
     async createAnswer() { return {} }
     async setLocalDescription() { this.localDescription = { sdp: 'the answer' } }
     close() { this.isClosed = true }
@@ -41,7 +42,7 @@ function openPage() {
       pc.ondatachannel({ channel: said })
       Object.assign(this, { part: packet => pictures.onmessage({ data: packet.buffer }), hears: text => said.onmessage({ data: text }) })
     },
-    wait(ms) { time += ms }, beat: () => timers.at(-1)(),
+    wait(ms) { time += ms }, beat: () => timers.at(-1)(), refuses(error) { refuses = error },
   }
 }
 const person = (x, y = 50) => Array.from({ length: 26 }, (_, k) => (k % 2 ? y : x))
@@ -261,4 +262,100 @@ test('the report says how the large picture went, and nothing of what was in it'
   phone.live.stop()
   phone.wait(60_000)
   assert.equal(phone.live.words(), words)
+})
+
+// The camera goes on, and its encoder gives nothing back for it.
+function goesOn(phone, ms) {
+  const said = []
+  for (let n = 0; n < ms / 33; n++) {
+    phone.wait(33)
+    phone.take()
+    if (n % 8 === 0) { phone.pc.channels[1].onmessage({ data: 't1' }); said.push(phone.live.check()) }
+  }
+  return said
+}
+
+test('an encoder that gives nothing back while the camera goes on is changed for the second one, and the small picture may stand in until pictures leave again', async () => {
+  for (const isReady of [false, true]) {
+    const phone = openPhone()
+    phone.live.start()
+    await settle()
+    phone.take()
+    if (isReady) {
+      phone.says({ ready: 400 })
+      phone.wait(33)
+      phone.take()
+      assert.equal(phone.live.isGoing(), false, 'open, and nothing has left yet')
+      phone.says({ bytes: new ArrayBuffer(10), at: 33, isKey: true, ms: 5 })
+      assert.equal(phone.live.isGoing(), true)
+    }
+    goesOn(phone, 1_200)
+    assert.deepEqual([phone.live.isOpen(), phone.live.isGoing()], [true, false], 'the small one is there while it waits')
+    assert.equal(phone.workers[0].isGone, undefined, 'a slow one gets its time')
+    assert.ok(goesOn(phone, isReady ? 1_200 : 6_000).every(one => !one), 'the camera is fine, and stays as it is')
+    assert.ok(phone.workers[0].isGone)
+    await phone.again()
+    phone.take()
+    assert.deepEqual([phone.workers.length, phone.posted.findLast(({ trial }) => trial).isSoft], [2, true])
+    phone.says({ ready: 5 })
+    phone.wait(33)
+    phone.take()
+    phone.says({ bytes: new ArrayBuffer(10), at: 33, isKey: true, ms: 5 })
+    assert.equal(phone.live.isGoing(), true)
+    assert.match(phone.live.words(), /the encoder gave nothing 1 x, second encoder$/)
+  }
+})
+
+test('one that is only slow, or idle because the line is full, is kept, and a second one that never worked is the last', async () => {
+  const phone = openPhone()
+  phone.live.start()
+  await settle()
+  phone.take()
+  phone.says({ ready: 5 })
+  for (let n = 0; n < 10; n++) { goesOn(phone, 1_000); phone.says({ bytes: new ArrayBuffer(10), at: 1, isKey: false, ms: 900 }) }
+  for (let n = 0; n < 3; n++) phone.says({ bytes: new ArrayBuffer(10), at: 1, isKey: false, ms: 900 })
+  phone.pc.channels[0].bufferedAmount = 1e6
+  goesOn(phone, 4_000)
+  assert.equal(phone.workers.length, 1)
+  phone.pc.channels[0].bufferedAmount = 0
+  for (let n = 0; n < 2; n++) { goesOn(phone, 8_000); await phone.again(); phone.take() }
+  assert.match(phone.live.words(), /the encoder gave nothing 2 x, second encoder, given up$/)
+  assert.equal(phone.workers.length, 2)
+})
+
+test('an encoder that gives nothing back and has stopped the camera too: the camera is opened again, and the second encoder still gets its turn', async () => {
+  const phone = openPhone()
+  phone.live.start()
+  await settle()
+  phone.take()
+  phone.says({ ready: 5 })
+  goesOn(phone, 2_400)
+  assert.ok(phone.workers[0].isGone)
+  phone.wait(1_300)
+  assert.deepEqual([phone.live.check(), phone.live.check(), phone.live.check()], [false, false, true])
+  await phone.again()
+  phone.take()
+  assert.deepEqual([phone.workers.length, phone.posted.at(-1).isSoft], [2, true])
+})
+
+test('a picture never gets joints from more than a quarter of a second before or after it', async () => {
+  for (const [at, count] of [[2000, 0], [1260, 0], [1240, 1], [760, 1], [740, 0]]) {
+    const page = openPage()
+    await page.open()
+    send(page, 1, 1000, true)
+    page.hears(look(at, person(30)))
+    page.wait(80)
+    assert.deepEqual([page.camera.show().at, page.camera.show().people.length], [1000, count], `joints of ${at}`)
+  }
+})
+
+test('an offer that leads to nothing leaves nothing behind, and ends no newer line', async () => {
+  const page = openPage()
+  page.refuses(new Error('not an offer'))
+  await assert.rejects(page.open(), /not an offer/)
+  assert.equal(page.camera.isOn(), false)
+  assert.ok(page.pcs[0].isClosed)
+  page.refuses(null)
+  await page.open()
+  assert.equal(page.camera.isOn(), true)
 })

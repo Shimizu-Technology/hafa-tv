@@ -16,9 +16,9 @@ The server only passes on the two descriptions by which phone and Mac find each 
 
 ## Three ways in numbers
 
-`ways.mjs`, with the real camera page and the real body model, 1280 x 960 at 30 a second, on an M1 Max that was very busy with other work (load 165 to 324). The made-up Wi-Fi is `games/test-line.mjs`. Three numbers are middle / 95 % / worst.
+`ways.mjs`, with the real camera page and the real body model, 1280 x 960 at 30 a second, on an M1 Max that was very busy with other work (load 165 to 324). The made-up Wi-Fi is `games/test-line.mjs`. Three numbers are middle / 95 % / worst. The last column is how far the moment that came with a picture was from the one at which the camera took it: with a moment that's right, the joints of that picture can be found.
 
-| Way | Wi-Fi | Lines | Pictures a second | Camera to drawn, ms | Between two pictures, ms | Mbit/s | Joints and picture apart, ms |
+| Way | Wi-Fi | Lines | Pictures a second | Camera to drawn, ms | Between two pictures, ms | Mbit/s | Its moment off by, ms |
 |---|---|---:|---:|---:|---:|---:|---:|
 | **H.264 with its moment (chosen)** | clean | 960 | 29.9 | 48 / 77 / 95 | 33 / 50 / 67 | 4.3 | 0 |
 | | hops | 960 | 28.4 | 64 / 79 / 133 | 33 / 50 / 101 | 4.2 | 0 |
@@ -144,9 +144,9 @@ Two pairs of poses are new, **Slide** (both arms in one slanting line) and **Dis
 ### It follows the player, quietly
 
 - Two misses in a row, and the next shapes come half as much earlier for that player. Three Perfects in a row, and they come a quarter later. With two, every two shapes that somebody is behind also count as a step. Both have the same shape on the same wall. Nothing says it.
-- With two, one step at most goes on into the next round of the evening. In a first try without that and the step before it, a child of 5 beside an adult lost 76 of 100 rounds. As it is now they win or draw 17 of 36 on level 3 (`rules.test.mjs` plays these).
+- With two, one step at most goes on into the next round of the evening. In a first try without that and the step before it, a child of 5 beside an adult lost 76 of 100 rounds. As it is now they win or draw 19 of 36 on level 3 (`rules.test.mjs` plays these).
 - Alone it goes one step either way, because there the level is what makes it harder. After three losses in a row on a level there's a little more time, until it's done.
-- Somebody who looks closely can see it: with two, one hole may turn up to a second before the other.
+- With two, one hole may turn up to a second before the other. **That's the quiet help itself:** the shape, the wall's speed and the moment it arrives are the same for both, and only the time to get into the shape differs. So it stays. When both do equally well, both holes turn at once. Somebody who looks closely can see it.
 
 ### Who gets through how many
 

@@ -536,18 +536,19 @@ export function createGuestHandler({
   }
 
   // Two ends find each other for the large, moving picture: camera-line.mjs. { sdp } gives the answer, { off: true } ends the line, and
-  // { round: [numbers] } says for the log how it went.
+  // { round: [numbers] } says for the log how it went, also from a phone that gets no line.
   async function takeLine(req, res, tokenHash, ask, { peer, expect }) {
     // The line may only lead to the very device that asks. Where nobody knows which one that is, there's none.
-    if (sharedPeer === null || peer === sharedPeer) throw new HttpError(403, 'home-only')
+    const isHome = sharedPeer !== null && peer !== sharedPeer
     secondLimits.check(`line:${tokenHash}`, LINES_PER_SEC_LIMIT)
     secondLimits.take(`line:${tokenHash}`)
     const first = await hub.cameraLine(tokenHash, ask)
     if (!first.ok) return first
     if (expect) res.writeContinue?.()
     const body = await readJsonBody(req, { maxBytes: LINE_BYTES, timeoutMs: bodyTimeout })
-    if (body?.off === true) return hub.cameraLine(tokenHash, ask, false)
     if (body?.round !== undefined) return hub.cameraLine(tokenHash, ask, { round: body.round || [] })
+    if (!isHome) throw new HttpError(403, 'home-only')
+    if (body?.off === true) return hub.cameraLine(tokenHash, ask, false)
     if (typeof body?.sdp !== 'string') throw new HttpError(400, 'invalid-offer')
     return hub.cameraLine(tokenHash, ask, { sdp: body.sdp, peer: String(peer).replace(/^::ffff:/, '') })
   }

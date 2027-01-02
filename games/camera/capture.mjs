@@ -248,6 +248,7 @@ export function createCamera({ video, change, frame, stopped, poses = 1, light =
         nextTry(mine)
       })
     }
+    mine.next?.frame?.close()
     Object.assign(mine, { step: 'load', trying: delegate, seen: 0, times: [], withBody: [], tryUntil: null, bodyUntil: null, busy: false, next: null })
     mine.worker.postMessage({ start: delegate })
     change(mine)

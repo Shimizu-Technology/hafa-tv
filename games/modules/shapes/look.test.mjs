@@ -2,6 +2,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { Lane } from './look/painter.js'
+import { Person } from './look/person.js'
+import { BONK, PENDING, THROUGH } from './rules.mjs'
 import { far, holeOf, jointsOf, windowOf } from './look/body.js'
 import { cubHole, cubJoints } from './look/stand-in.js'
 import { SHAPES, STRONG_ARMS, partsOf } from './look/shapes.js'
@@ -72,4 +74,41 @@ test('the round window has room for somebody from head to foot, for Pip too, and
     assert.equal(window.a.length, hole.a.length)
     assert.equal(window.r.length, hole.r.length)
   }
+})
+
+// Everybody's 13 joints as the camera sends them, in % of its picture.
+const seen = ({ shoulders = true } = {}) => {
+  const j = jointsOf(SHAPES[0]), at = ([x, y]) => [50 + x * 20, 90 - y * 30]
+  const all = [j.head, j.left[0], j.right[0], j.left[1], j.right[1], j.left[2], j.right[2], [j.hip[0] - 0.1, j.hip[1]], [j.hip[0] + 0.1, j.hip[1]], j.legs[0][0], j.legs[1][0], j.legs[0][1], j.legs[1][1]].map(at)
+  return all.flatMap((one, k) => (!shoulders && (k === 1 || k === 2) ? [-1, -1] : one))
+}
+
+test('somebody whose shoulders are out of the picture is out of it, for as long as that lasts', () => {
+  const person = new Person({ texture: null })
+  let at = 0
+  const see = options => { person.see({ at: at += 33, wide: 133, people: [seen(options)] }, 0); return person.isHere }
+  assert.equal(see(), true)
+  const body = person.body
+  for (let i = 0; i < 60; i++) assert.equal(see({ shoulders: false }), false)
+  assert.equal(person.body, body, 'their last shape is there for the moment until Pip comes')
+  assert.equal(see(), true)
+  person.close()
+})
+
+test('when it is decided, the stars show the best they did and not their last moment, and stay like that', () => {
+  const wall = { dress() {}, show() {}, hide() {} }, lit = [], spot = () => ({ visible: false, position: { set() {}, z: 0 }, material: { uniforms: { uOn: { value: 0 }, uShow: { value: 0 }, uMissed: { value: 0 }, uLook: { value: { set() {}, x: 0 } } } } })
+  const open = () => {
+    const lane = Object.assign(Object.create(Lane.prototype), { which: 0, middle: 0, half: 1.5, isCub: true, wasLost: true, metAt: -9, hereAt: null, walls: [wall, { ...wall }], wall: null, index: -1, id: null, was: PENDING, fall: null, lit: [], there: [], stars: [], open: 1,
+      person: { see() {}, isHere: false, fit: { feet: true, arms: 1 }, group: {} }, cub: { show() {} }, bits: { sparkle() {}, puff() {}, random: () => 1 }, spots: Array.from({ length: 5 }, spot), settled() {} })
+    let clock = 10
+    return (mask, outcome, approach = 100) => { clock += 1 / 60; lane.show({ index: 0, approach, contact: 0, row: [0, mask, outcome, ...SHAPES[0], 0, 1, 0], clock, dt: 1 / 60, camera: null, joints: null, still: true }); return lane.stars.map(({ bit }, k) => (lane.lit[k] > 0 ? bit : 0)).reduce((a, b) => a | b, 0) }
+  }
+  for (const [before, mask, outcome] of [[1, 2, BONK], [0, 3, THROUGH], [3, 1, BONK]]) {
+    const show = open()
+    for (let i = 0; i < 20; i++) lit.push(show(before, PENDING, 90))
+    assert.equal(lit.at(-1), before)
+    assert.equal(show(mask, outcome), mask)
+    for (let i = 0; i < 20; i++) assert.equal(show(mask, outcome), mask)
+  }
+  assert.equal(open()(3, THROUGH), 3, 'also when the first that is heard of a wall is its end')
 })

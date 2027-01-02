@@ -205,7 +205,7 @@ try {
   const when = (name, what, run) => (has(name) ? [[Number(option(name, 20)), what, run], ...[1, 2.5, 4, 8].map(more => [Number(option(name, 20)) + more, `${what}, ${more} s later`, () => shot(`${name}-${more}`)])] : [])
   const EVENTS = [[6, 'a look', () => shot('play')],
     // A track that is stopped by its page says nothing: to the camera page it just brings no more pictures, as with an encoder that keeps them.
-    ...when('still', 'the camera stands still', () => phone.run('window.camera.stop()')), ...when('outline', '"Outline only"', () => phone.run(press('Outline only'))), ...when('gone', 'the phone is gone', () => phone.send('Page.navigate', { url: 'about:blank' }))]
+    ...when('still', 'the camera stands still', () => phone.run('window.camera.stop()')), ...when('outline', '"Outline only"', () => phone.run(press('Outline only'))), ...when('gone', 'the phone is gone', () => phone.send('Page.navigate', { url: 'about:blank' }))].sort(([a], [b]) => a - b)
   const from = performance.now(), load = [loadavg()[0]], walls = []
   while (game()?.step === 'play' && performance.now() - from < seconds * 1000) {
     const last = newest?.f[0] === 2 ? newest.f[4] : null
@@ -216,19 +216,23 @@ try {
   }
   load.push(loadavg()[0])
   if (has('shots') && game()?.step === 'rest') { await pause(2_500); await shot('rest'); await pause(2_000); await shot('rest-later') }
+  const keepFilm = async () => {
+    const data = []
+    writeFileSync(join(out, 'stage.json'), JSON.stringify(await stage('endReel()')))
+    for (let piece; (piece = await stage('reel()')) !== null;) data.push(Buffer.from(piece, 'base64'))
+    writeFileSync(join(out, 'stage.h264'), Buffer.concat(data))
+  }
   if (!stage || has('gone')) {
     await pause(3_000)
     await shot('after')
+    if (stage && has('film')) await keepFilm()
     console.log(JSON.stringify({ walls, results: game()?.results, step: game()?.step, log: lines.filter(line => /gamesShow|gamesCamera/.test(line)), wrong: await tv.run('wrong') }, null, 1))
     for (const run of after.reverse()) await run()
     process.exit(0)
   }
   if (has('film')) {
     await pause(1_500)
-    const data = []
-    writeFileSync(join(out, 'stage.json'), JSON.stringify(await stage('endReel()')))
-    for (let piece; (piece = await stage('reel()')) !== null;) data.push(Buffer.from(piece, 'base64'))
-    writeFileSync(join(out, 'stage.h264'), Buffer.concat(data))
+    await keepFilm()
   }
   writeFileSync(join(out, 'joints.json'), JSON.stringify(await stage('joints')))
   // What the lead will read on a real phone. This computer's own clipboard stays as it is.

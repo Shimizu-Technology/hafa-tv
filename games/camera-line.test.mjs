@@ -151,3 +151,25 @@ test('no line from far away, without a page that draws, or for a game that shows
     assert.deepEqual([reply.status, reply.data.error], [status, error], game)
   }
 })
+
+test('the numbers of a round get to the log from a camera that gets no line, and nothing else does', { timeout: 60_000 }, async t => {
+  for (const options of [{ atHome: false }, { stage: null }]) {
+    const said = [], { camera, other, start } = await openHouse(t, { ...options, report: line => said.push(line) })
+    await start('shapes')
+    const round = ROUND_NUMBERS.map((_, i) => (i === 1 ? 2 : i)), status = async (who, body, connection) => (await who.line(body, connection)).status
+    assert.equal(await status(other, { round }), 409)
+    assert.equal(await status(camera, { round }, 'made-up'), 409)
+    assert.equal(await status(camera, { round: ['a name'] }), 400)
+    const isFar = options.atHome === false
+    if (isFar) {
+      assert.equal(await status(camera, { off: true }), 403)
+      await new Promise(resolve => setTimeout(resolve, 1_100)) // Only so many a second.
+      assert.equal(await status(camera, { sdp: OFFER }), 403)
+    }
+    assert.equal(await status(camera, { round }), 200)
+    assert.equal(said.filter(line => /^gamesCamera:shapes:round:.*line=refused/.test(line)).length, 1)
+  }
+  const { camera, start } = await openHouse(t, { stage: null })
+  await start('reach')
+  assert.equal((await camera.line({ round: ROUND_NUMBERS.map(() => 0) })).status, 409, 'a game that shows nobody has no such round')
+})

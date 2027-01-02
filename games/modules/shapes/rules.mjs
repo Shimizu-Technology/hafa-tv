@@ -232,7 +232,9 @@ function restartWall(round, at) {
   const frozen = at - round.at
   // What the wall still has to do comes with its whole time after a pause, even if the wall was far away when we stopped.
   const lead = Math.max(0, ...round.lanes.flatMap(({ outcome, turns }) => (outcome === PENDING ? turns.map(({ lead }) => lead + 250) : [])))
-  const delay = Math.min(MOST_SECONDS * 1000 - lengthOf(round.pace) - round.extension, Math.max(frozen, at + Math.max(RETRY, lead) - round.arrival))
+  const wanted = Math.max(frozen, at + Math.max(RETRY, lead) - round.arrival), delay = Math.min(MOST_SECONDS * 1000 - lengthOf(round.pace) - round.extension, wanted)
+  // There's no time left to show them this wall once more: whoever had its shape is through.
+  if (delay < wanted) round.lanes.forEach((lane, i) => { if (lane.outcome === PENDING && lane.best >= THROUGH) settle(round, lane, i, at, lane.best) })
   round.extension += delay
   // Move the start and arrival together for the frozen interval so the wall cannot skip ahead.
   round.opened += Math.min(frozen, delay)
@@ -294,7 +296,10 @@ export function playWall(round, places, { at }) {
       round.lanes.some(lane => lane.shown && lane.outcome === PENDING)) restartWall(round, at)
   round.paused = false
   round.emptyAt = null
-  if (at >= round.next && round.index < DURATIONS.length - 1) openWall(round)
+  if (at >= round.next) {
+    round.lanes.forEach((lane, i) => { if (lane.outcome === PENDING) settle(round, lane, i, at, lane.best >= THROUGH ? lane.best : SINK) }) // So that each wall counts once and is in the log.
+    if (round.index < DURATIONS.length - 1) openWall(round)
+  }
   const { arrival } = round
   round.at = at
   const approach = 100 * clamp((at - round.opened) / (arrival - round.opened), 0, 1)
@@ -324,9 +329,10 @@ export function playWall(round, places, { at }) {
       lane.mask = fresh.mask
     } else if (!points) lane.mask = 0
 
-    if (fresh && fresh.grade !== null && saw >= arrival - BEFORE && saw <= arrival + AFTER &&
-        (lane.change === null || saw >= lane.change)) {
-      if (count(fresh.mask) > count(lane.fit) || fresh.grade > lane.best) lane.fit = fresh.mask
+    const counts = fresh && saw >= arrival - BEFORE && saw <= arrival + AFTER && (lane.change === null || saw >= lane.change)
+    // An arm that was there has been, also when the camera lost the other one just then. The whole shape needs both.
+    if (counts && (count(fresh.mask) > count(lane.fit) || (fresh.grade !== null && fresh.grade > lane.best))) lane.fit = fresh.mask
+    if (counts && fresh.grade !== null) {
       // Whoever the camera lost for that very moment, and who's there when it sees them again, was in time.
       const isLate = saw > arrival + ON_TIME && before > arrival - DOUBT
       if (saw > before) lane.best = Math.max(lane.best, isLate ? Math.min(fresh.grade, THROUGH) : fresh.grade)

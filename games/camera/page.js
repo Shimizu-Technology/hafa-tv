@@ -44,7 +44,7 @@ let autoStart = location.hash === '#now'
 const invited = readHash(location.hash)
 if (location.hash) history.replaceState(history.state, '', location.pathname + location.search)
 let tapNeeded = false
-let awayFromHome = false // No picture of this device gets to the TV from where it is.
+let refusedOn = null // The connection on which no picture of this device gets to the TV, because it isn't at home. The next one may be.
 
 // --- The house's camera ---
 const AUTO_TRIES = 3
@@ -147,7 +147,7 @@ const pictures = createPictures({
   take: () => largePicture() ? pairedPicture.take() : smallPicture.take(),
   letGo() { pairedPicture.letGo(); smallPicture.letGo() },
   seat: () => connection && isCamera() ? target() : null,
-  aim: () => attempt?.preview && !live.isOpen() && synced && connection && awayAt === null && !document.hidden && isCamera() && (!largePicture() || stepOf() === 'play') ? target() : null,
+  aim: () => attempt?.preview && !live.isGoing() && synced && connection && awayAt === null && !document.hidden && isCamera() && (!largePicture() || stepOf() === 'play') ? target() : null,
   reply: () => input.reply() ?? hereLine.reply() ?? 0,
   hasRoom: () => input.waiting() <= 2,
   gap: () => pictureGap({ running: running(), model: attempt?.model, large: largePicture() }),
@@ -182,12 +182,13 @@ pictures.outlineOnly(outlineOnly)
 const live = createLivePicture({
   now, changed: () => render(),
   async ask(sdp) {
-    const answer = connection ? await post(`${api('live')}?connection=${connection}`, { sdp }) : null
-    if (answer?.data?.error === 'home-only') awayFromHome = true
+    const mine = connection, answer = mine ? await post(`${api('live')}?connection=${mine}`, { sdp }) : null
+    if (answer?.data?.error === 'home-only') refusedOn = mine
     return answer?.ok ? answer.data.sdp : null
   },
 })
-const wantsLive = () => shared()?.picture === 'live' && !outlineOnly && !awayFromHome
+const awayFromHome = () => connection !== null && refusedOn === connection
+const wantsLive = () => shared()?.picture === 'live' && !outlineOnly && !awayFromHome()
 const mayShow = () => wantsLive() && attempt?.preview && synced && connection && awayAt === null && !document.hidden && isCamera()
 // With "Outline only" the page on the Mac hears it too, whatever has become of the line.
 function checkLive(off = false) {
@@ -199,7 +200,7 @@ function checkLive(off = false) {
 // How the round went, for the Mac's log: whole numbers about the line, the camera and this device, nothing of anybody.
 const OFF = 7, FAR = 8
 function tellRound() {
-  const round = live.round(outlineOnly ? OFF : awayFromHome ? FAR : null)
+  const round = live.round(outlineOnly ? OFF : awayFromHome() ? FAR : null)
   if (round && connection && isCamera()) void post(`${api('live')}?connection=${connection}`, { round })
 }
 
@@ -361,7 +362,7 @@ function render() {
   $('outline-only').hidden = mode === 'end' || isWaiting || !(mine || canStart()) || pictures.refused()
   $('outline-only').setAttribute('aria-checked', String(outlineOnly))
   setText('privacy', hasLeft || (mode === 'end' && !usedCamera) ? '' : isWaiting ? (permission.keeps() ? 'The camera stays open, so Safari doesn’t ask again. No picture is taken.' : 'The camera is off.')
-    : outlineOnly ? 'No picture leaves this device.' : awayFromHome || pictures.refusal() === 'home-only' ? HOME_ONLY
+    : outlineOnly ? 'No picture leaves this device.' : awayFromHome() || pictures.refusal() === 'home-only' ? HOME_ONLY
     : pictures.refused() ? 'No picture leaves this device.' : 'Your picture goes only to your TV. Nothing is saved.')
   $('info').setAttribute('aria-expanded', String(reportOpen))
   $('report').hidden = isWaiting || !(usedCamera && (!mine || reportOpen))

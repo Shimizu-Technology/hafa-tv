@@ -18,6 +18,7 @@
   const WAIT_MS = 70 // For the joints.
   const GONE_MS = 900 // Nothing new for so long: nobody is there.
   const MISSING_MS = 350 // Then it's given up, and a whole picture is asked for.
+  const APART_MS = 250 // Joints from longer before or after a picture aren't where the person in it is.
   const MOST_HELD = 4
   const KEPT_LOOKS = 24
 
@@ -158,8 +159,13 @@
         mine.needsKey = true
         word('key')
       }, 250)
-      await pc.setRemoteDescription({ type: 'offer', sdp })
-      await pc.setLocalDescription(await pc.createAnswer())
+      try {
+        await pc.setRemoteDescription({ type: 'offer', sdp })
+        await pc.setLocalDescription(await pc.createAnswer())
+      } catch (error) {
+        if (line === mine) drop()
+        throw error
+      }
       if (pc.iceGatheringState !== 'complete') await new Promise(done => { pc.onicegatheringstatechange = () => { if (pc.iceGatheringState === 'complete') done() } })
       return line === mine ? pc.localDescription.sdp : null
     }
@@ -179,8 +185,8 @@
         if (!joints && time - one.came < WAIT_MS) continue
         for (const old of held.splice(0, i + 1)) if (old !== one) old.frame.close()
         shown?.frame.close()
-        const last = looks.at(-1)
-        const { wide, people, how } = joints ?? { wide: last?.wide ?? 100 * one.frame.displayWidth / one.frame.displayHeight, people: last && one.at - last.at < 250 ? last.people : [], how: 'alone' }
+        const far = look => Math.abs(look.at - one.at), near = looks.reduce((best, look) => (!best || far(look) < far(best) ? look : best), null)
+        const { wide, people, how } = joints ?? { wide: near?.wide ?? 100 * one.frame.displayWidth / one.frame.displayHeight, people: near && far(near) < APART_MS ? near.people : [], how: 'alone' }
         stats[how]++
         shown = { frame: one.frame, at: one.at, came: one.came, wide, people, age: 0 }
         break

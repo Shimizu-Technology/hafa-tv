@@ -286,7 +286,7 @@ async function cameraPage({ noTv = false, inTrouble = false, step = 'camera', ro
     createShrinker: () => ({ take: async () => 'a small picture', letGo() {} }), pictureGap,
     createLivePicture: ({ ask }) => ({
       start() { if (!line.isOn) { line.isOn = true; void ask('the offer').then(sdp => { line.sdps.push(sdp); line.isOpen = line.isOn && Boolean(sdp) }) } },
-      stop() { line.isOn = line.isOpen = false }, take() {}, check: () => { const is = line.isStuck; line.isStuck = false; return is }, looked: ms => line.looks.push(ms), begin() { line.round = [1] }, round(off) { const told = line.round && [...line.round, off ?? 0]; line.round = null; return told }, isOpen: () => line.isOpen, stats: { lines: 0 }, words: () => 'Large picture', joints: (...list) => line.joints.push(list),
+      stop() { line.isOn = line.isOpen = false }, take() {}, check: () => { const is = line.isStuck; line.isStuck = false; return is }, looked: ms => line.looks.push(ms), begin() { line.round = [1] }, round(off) { const told = line.round && [...line.round, off ?? 0]; line.round = null; return told }, isOpen: () => line.isOpen, isGoing: () => line.isOpen && !line.isMute, stats: { lines: 0 }, words: () => 'Large picture', joints: (...list) => line.joints.push(list),
     }),
     isIPad: () => false, createLine, createReport, HOME_ONLY, WORDS, createOutline: () => ({ draw() {}, clear() {} }),
     createRestGesture: () => () => false, SIGN,
@@ -326,6 +326,7 @@ async function cameraPage({ noTv = false, inTrouble = false, step = 'camera', ro
     offline: () => { offline = true; streams.at(-1).onerror() },
     online: () => { offline = false },
     expireHere: () => { hereStatus = 409 },
+    mirror: status => { mirrorStatus = status },
     refuseJump: () => { refuseJump = true },
     trouble: on => { troubled = on },
     answerAfter: ms => { inputMs = ms },
@@ -1612,4 +1613,37 @@ test('the line is never asked for with "Outline only" from the last time, or in 
     assert.equal(asked(page), times)
     if (times) assert.equal(page.privacy(), HOME_ONLY)
   }
+})
+
+test('away from home counts for the connection it was said on: the next one gets its line, and the round still has its numbers', async () => {
+  const options = { sharedBody: { people: 1, sit: true, picture: 'live' }, mirrorStatus: 403, mirrorError: 'home-only' }
+  const page = await cameraPage(options), sent = () => page.requests.filter(({ path }) => path.startsWith('/api/live?'))
+  await page.start()
+  await page.advance(1_500)
+  assert.equal(sent().length, 1)
+  page.stage('play', 'camera')
+  page.stage('rest', 'camera')
+  await page.advance(300)
+  assert.deepEqual(JSON.parse(JSON.stringify(sent().at(-1).body)), { round: [1, 8] })
+  page.mirror(200)
+  page.expireHere() // And so there's another connection.
+  await page.advance(4_500)
+  assert.deepEqual(JSON.parse(JSON.stringify(sent().at(-1).body)), { sdp: 'the offer' })
+  assert.equal(page.line.isOpen, true)
+  assert.notEqual(page.privacy(), HOME_ONLY)
+})
+
+test('while the line is open and nothing leaves it, the small picture goes on', async () => {
+  const page = await cameraPage({ sharedBody: { people: 1, sit: true, picture: 'live' } })
+  await page.start()
+  page.line.isMute = true
+  await page.advance(1_500)
+  const small = page.small.length
+  assert.equal(page.line.isOpen, true)
+  assert.ok(small > 2, String(small))
+  page.line.isMute = false
+  await page.advance(200)
+  const then = page.small.length
+  await page.advance(1_000)
+  assert.equal(page.small.length, then)
 })

@@ -111,6 +111,7 @@ export class Person {
     this.joints = p.map(one => one && this.fit.on(one))
     const seen = personOf(this.joints)
     if (seen) this.body = seen
+    else this.joints = null // Without shoulders it's nobody, and the last shape stays only as long as for somebody who's out of the picture.
   }
   get isHere() { return this.joints !== null && this.body !== null }
   put(key, { a, r }) { const A = this.own[key].value, R = this.own[key + 'R'].value; for (let i = 0; i < STICKS; i++) { A[i].set(a[i * 4], a[i * 4 + 1], a[i * 4 + 2], a[i * 4 + 3]); R[i].set(r[i * 2], r[i * 2 + 1]) } }

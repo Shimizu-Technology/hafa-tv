@@ -4,7 +4,8 @@
 //   the camera page -> POST /api/camera/live, or /api/live from a player's seat (http.mjs) -> hub.cameraLine() (stream.mjs) -> show.camera() (show.mjs)
 //
 // Only the device that is this game's camera gets an answer, only at home, and only for a game that shows people as they are. The line
-// ends with its seat, its connection or the game, and at once with "Outline only": then the page forgets the picture too.
+// ends with its seat, its connection or the game, and at once with "Outline only": then the page forgets the picture too. How a round went
+// is only numbers. The camera may say that from anywhere, and without a page that draws: it's how the log knows why there was no line.
 
 import { isFar } from './far/seat.mjs'
 import { HOUSE } from './house-camera.mjs'
@@ -52,8 +53,8 @@ export function createCameraLine({ here, ask, house = () => null }) {
   return {
     off,
     isOn: () => on !== null,
-    refuse(state, player) {
-      if (!showsPeople(state) || !here()) return 'no-stage'
+    refuse(state, player, isReport = false) {
+      if (!showsPeople(state) || !(isReport || here())) return 'no-stage'
       return isFar(player) || cameraSeat(state) !== player.id ? 'not-camera' : null
     },
     async offer(state, player, { connection }, offer) {

@@ -82,7 +82,7 @@ try {
   if (film) {
     const [from, to] = times, ff = spawn('ffmpeg', ['-v', 'error', '-y', '-f', 'image2pipe', '-framerate', '60', '-c:v', 'mjpeg', '-i', '-', '-c:v', 'libx264', '-crf', '17', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', film], { stdio: ['pipe', 'inherit', 'inherit'] })
     for (let i = Math.round(-plan.first * 60); i < to * 60; i++) { const data = await tab.run(`take(${i * 1000 / 60}, ${i < from * 60}, 0.95)`); if (data && !ff.stdin.write(Buffer.from(data, 'base64'))) await new Promise(done => ff.stdin.once('drain', done)) }
-    ff.stdin.end(); await new Promise(done => ff.once('close', done))
+    ff.stdin.end(); const code = await new Promise(done => ff.once('close', done)); if (code !== 0) throw new Error(`ffmpeg ended with ${code}`)
   } else {
     let i = Math.round(-plan.first * 60)
     for (const [k, time] of times.entries()) {

@@ -127,7 +127,8 @@ export class Lane {
     let z = approach < IN ? mix(FROM, NEAR, 1 - (1 - slide) ** 2.6) : mix(NEAR, -0.50, rest ** 1.15) + (this.half < 1.2 ? 0.24 : 0.50) * lunge * lunge
     const hit = approach >= 100 ? contact : -1, here = person.isHere
     this.seen = mix(this.seen ?? 0, here ? 1 : 0, 1 - Math.exp(-dt * 9))
-    if (outcome !== PENDING && this.was === PENDING) { this.was = outcome; this.fall = { at: clock - since, how: outcome }; this.settled(outcome) }
+    const isSettled = outcome !== PENDING && this.was === PENDING
+    if (isSettled) { this.was = outcome; this.fall = { at: clock - since, how: outcome }; this.settled(outcome) }
     const age = this.fall ? clock - this.fall.at : -1
 
     // --- The stars. One lights up when the rules count it, and never for anything else: all of them lit and then a bonk would be unfair.
@@ -137,7 +138,8 @@ export class Lane {
     this.stars.forEach(({ joint, bit, at: [sx, sy] }, k) => {
       const on = this.lit[k] > 0, near = Boolean(mask & bit) || (on && clock - (this.there[k] ?? -9) < 0.15)
       if (mask & bit) this.there[k] = clock
-      if (this.fall) { /* As it was when it ended. */ } else if (near && !on && approach > IN) { this.lit[k] = clock; bits.sparkle(this.middle + sx, sy, z + 0.25, 9, null, [2.0, 1.3, 0.5]) } else if (!near && on) this.lit[k] = -9
+      if (isSettled) this.lit[k] = mask & bit ? (on ? this.lit[k] : clock) : -9 // The best they did counts, not their last moment. And then it stays.
+      else if (this.fall) { /* As it was when it ended. */ } else if (near && !on && approach > IN) { this.lit[k] = clock; bits.sparkle(this.middle + sx, sy, z + 0.25, 9, null, [2.0, 1.3, 0.5]) } else if (!near && on) this.lit[k] = -9
       all &&= this.lit[k] > 0
       const mesh = this.spots[k], u = mesh.material.uniforms, since2 = clock - this.lit[k], glad = this.lit[k] > 0, pop = glad && since2 < 0.5 ? 1 + 0.55 * Math.exp(-since2 * 9) * Math.cos(since2 * 17) : 1
       mesh.visible = there > 0.01 && !(this.fall && age > 0.16); mesh.position.set(this.middle + sx, sy, z + 0.14)

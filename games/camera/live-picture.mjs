@@ -4,6 +4,7 @@
 //
 //   const live = createLivePicture({ now, ask(sdp) -> the Mac's answer or null, changed() })
 //   live.start(), live.stop()
+//   live.isGoing()                 pictures really leave. Until they do, and when they stop, the small ones of the page may stand in
 //   live.take(frame, at, turn)     a VideoFrame of the camera, which is closed here, and when it was taken
 //   live.check()                   now and then: true when the camera stands still because of the encoder, and has to be opened again
 //   live.looked(ms)                the body model has done one picture, in so many ms
@@ -17,7 +18,8 @@
 //
 // A browser's encoder can also keep the camera's pictures, and then none comes any more. Nobody walks to the phone in the middle of a
 // round, so the page opens the camera again by itself, and the next line has the other kind of encoder, on the processor. When that one
-// doesn't work either, the game goes on without this picture.
+// doesn't work either, the game goes on without this picture. Or the camera goes on and the encoder gives nothing back: then the other
+// one comes at once, and the camera stays as it is.
 import { createEnds } from './numbers.mjs'
 
 const PART = 15_000
@@ -35,6 +37,9 @@ const OPEN_MS = 5_000
 const MOST_ENCODING = 3
 const STUCK_MS = 1_200
 const STUCK_TIMES = 3
+const TRIAL_MS = 6_000 // A phone's encoder can take seconds for its very first picture, but not longer than this.
+const MUTE_MS = 1_500 // And later not so long for any.
+const GOING_MS = 1_000
 // Why there's no line, by its place in LINE_WORDS of games/camera-line.mjs.
 const WHY = { open: 0, never: 1, refused: 2, noWay: 3, ended: 4, encoder: 5, still: 6 }
 const QUIET_MS = 2_000 // The other end asks for the time four times a second. Without that it's gone.
@@ -63,6 +68,10 @@ export function createLivePicture({ now = () => performance.now(), ask, changed 
   let encoding = 0
   let takenAt = null // The camera's last picture since the encoder is there.
   let stuck = 0
+  let waitsSince = null // When the encoder was last given something, or last gave something back while it had more.
+  let mute = 0
+  let hasWorked = false // This encoder has made one of the camera's pictures.
+  let sentAt = -Infinity
   let isOver = false
   let isSoft = false // The second kind of encoder.
   let why = WHY.never
@@ -73,7 +82,7 @@ export function createLivePicture({ now = () => performance.now(), ask, changed 
   let keyAt = -Infinity
   let bitrate = BITRATE
   let looks = 0, busy = 0, calm = 0
-  const stats = { sent: 0, bytes: 0, left: 0, full: 0, keys: 0, least: BITRATE, encode: [], lines: 0, openMs: 0, size: null, still: 0 }
+  const stats = { sent: 0, bytes: 0, left: 0, full: 0, keys: 0, least: BITRATE, encode: [], lines: 0, openMs: 0, size: null, still: 0, mute: 0 }
   const openFor = () => stats.openMs + (line?.isOpen ? now() - line.since : 0)
 
   function drop(again = true) {
@@ -83,7 +92,9 @@ export function createLivePicture({ now = () => performance.now(), ask, changed 
     worker = null
     encoding = 0
     isReady = false
-    takenAt = null
+    takenAt = waitsSince = null
+    mute = 0
+    sentAt = -Infinity
     clearTimeout(timer)
     if (mine) {
       if (mine.isOpen) stats.openMs += now() - mine.since
@@ -100,6 +111,13 @@ export function createLivePicture({ now = () => performance.now(), ask, changed 
     if (isSoft) isOver = true
     isSoft = true
     drop()
+  }
+
+  // The camera's pictures go in and nothing comes out. When the camera stands still too, it's that, and check() sees it.
+  function isMute() {
+    const isLate = worker && waitsSince !== null && now() - waitsSince >= (isReady ? MUTE_MS : TRIAL_MS) && now() - takenAt < STUCK_MS
+    mute = isLate ? mute + 1 : 0
+    return mute >= STUCK_TIMES
   }
 
   async function open() {
@@ -146,12 +164,15 @@ export function createLivePicture({ now = () => performance.now(), ask, changed 
   }
 
   function encoded({ bytes, at, isKey, ms, size, error, ready }) {
-    if (ready !== undefined) { isReady = true; stats.ready = ready; return }
+    if (ready !== undefined) { isReady = true; waitsSince = null; stats.ready = ready; return }
     encoding = Math.max(0, encoding - 1)
+    waitsSince = encoding ? now() : null
     if (error) return isReady ? drop() : nextEncoder(WHY.encoder)
     if (!line?.isOpen || !bytes) return
     if (isKey) { stats.keys++; keyAt = now() }
     for (const packet of packets(++number, at, isKey, new Uint8Array(bytes))) line.pictures.send(packet)
+    hasWorked = true
+    sentAt = now()
     line.total += bytes.byteLength
     line.out.push({ end: line.total, at: now() })
     stats.sent++
@@ -163,6 +184,8 @@ export function createLivePicture({ now = () => performance.now(), ask, changed 
 
   function warm({ displayWidth, displayHeight }, turn) {
     const mine = worker = newWorker()
+    hasWorked = false
+    waitsSince = now()
     mine.onmessage = ({ data }) => { if (worker === mine) encoded(data) }
     mine.onerror = () => { if (worker === mine) drop() }
     mine.postMessage({ trial: turn ? [displayHeight, displayWidth] : [displayWidth, displayHeight], bitrate, isSoft })
@@ -190,10 +213,11 @@ export function createLivePicture({ now = () => performance.now(), ask, changed 
   return {
     stats,
     isOpen: () => Boolean(line?.isOpen),
+    isGoing: () => Boolean(line?.isOpen) && now() - sentAt < GOING_MS,
     words() {
       const open = openFor() / 1_000, ms = [...stats.encode].sort((a, b) => a - b), part = share => Math.round(ms[Math.floor(ms.length * share)] ?? 0)
       if (!stats.lines) return 'Large picture to the Mac: never got through'
-      return `Large picture to the Mac: ${stats.size ?? 'none yet'}, ${open ? (stats.sent / open).toFixed(1) : 0} a second, ${open ? (stats.bytes * 8e-6 / open).toFixed(1) : 0} Mbit/s, encoder ${part(0.5)} / ${part(0.95)} ms, left out ${stats.left + stats.full}, lines ${stats.lines}${stats.still ? `, the camera stood still ${stats.still} x` : ''}${isSoft ? ', second encoder' : ''}${isOver ? ', given up' : ''}`
+      return `Large picture to the Mac: ${stats.size ?? 'none yet'}, ${open ? (stats.sent / open).toFixed(1) : 0} a second, ${open ? (stats.bytes * 8e-6 / open).toFixed(1) : 0} Mbit/s, encoder ${part(0.5)} / ${part(0.95)} ms, left out ${stats.left + stats.full}, lines ${stats.lines}${stats.still ? `, the camera stood still ${stats.still} x` : ''}${stats.mute ? `, the encoder gave nothing ${stats.mute} x` : ''}${isSoft ? ', second encoder' : ''}${isOver ? ', given up' : ''}`
     },
     start() {
       if (isOn || isOver) return
@@ -205,12 +229,20 @@ export function createLivePicture({ now = () => performance.now(), ask, changed 
       drop(false)
     },
     check() {
-      const isStuck = worker && takenAt !== null && now() - takenAt >= STUCK_MS
+      if (isMute()) {
+        const at = takenAt
+        stats.mute++
+        if (isSoft && hasWorked) { why = WHY.encoder; drop() } else nextEncoder(WHY.encoder) // The second one that has worked gets another go.
+        takenAt = at // It may have kept the camera's pictures too, and then the camera has to be opened again after all.
+        return false
+      }
+      const isStuck = takenAt !== null && now() - takenAt >= STUCK_MS
       stuck = isStuck ? stuck + 1 : 0
       if (stuck < STUCK_TIMES) return false // After a pause of the whole page, this may be asked before the next picture is there.
       stuck = 0
       stats.still++
-      nextEncoder(WHY.still)
+      if (worker) nextEncoder(WHY.still)
+      else takenAt = null // The encoder that did it is gone already.
       return true
     },
     looked(ms) { round?.ends.add('looks', ms) },
@@ -226,7 +258,7 @@ export function createLivePicture({ now = () => performance.now(), ask, changed 
     },
     take(frame, at, turn = 0) {
       if (line && !worker) warm(frame, turn)
-      if (worker) takenAt = now()
+      if (worker || takenAt !== null) takenAt = now()
       stuck = 0
       round?.ends.add('camera', 0)
       if (line?.isOpen && now() - line.heardAt > QUIET_MS) drop()
@@ -240,7 +272,7 @@ export function createLivePicture({ now = () => performance.now(), ask, changed 
       lastAt = at
       const isKey = needsKey || now() - keyAt > KEY_EVERY_MS
       if (isKey) { needsKey = false; keyAt = now() }
-      encoding++
+      if (!encoding++) waitsSince = now()
       worker.postMessage({ frame, at, turn, isKey, bitrate }, [frame])
     },
     joints(at, wide, people) {

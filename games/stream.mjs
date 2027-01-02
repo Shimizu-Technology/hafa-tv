@@ -919,12 +919,13 @@ export function createRoomHub({
     return code ? { ok: false, status: 409, code } : { ok: true, status: 200 }
   }
 
-  // The phone's offer for the line of its large picture. Without one it only asks whether it may, and `false` ends the line.
+  // The phone's offer for the line of its large picture. Without one it only asks whether it's the camera at all, `false` ends the line, and
+  // { round } needs none.
   async function cameraLine(tokenHash, ask, offer = null) {
     if (!room) return { ok: false, status: 410, code: 'room-closed' }
     const { player, refuse } = pictureOf(tokenHash, ask)
     if (refuse) return refuse
-    const code = line.refuse(room.getState(), player)
+    const code = line.refuse(room.getState(), player, offer === null || Boolean(offer.round))
     if (code) return { ok: false, status: 409, code }
     if (offer === false) line.off()
     if (!offer) return { ok: true, status: 200 }

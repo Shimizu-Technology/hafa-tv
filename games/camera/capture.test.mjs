@@ -6,8 +6,8 @@ import { createCamera } from './capture.mjs'
 const settle = async () => { for (let i = 0; i < 12; i++) await new Promise(resolve => setImmediate(resolve)) }
 
 // A browser with one camera. `picture()` is the camera's next one.
-async function openPhone(t) {
-  const tracks = [], asked = [], stops = [], sent = [], frames = []
+async function openPhone(t, { chip = 'CPU' } = {}) {
+  const tracks = [], asked = [], stops = [], sent = [], started = [], frames = []
   let refuses = null, next = null, worker = null
   const newTrack = () => {
     const track = Object.assign(new EventTarget(), { isLive: true, stop() { track.isLive = false }, getSettings: () => ({ deviceId: 'front-fixture', width: 960, height: 1280 }) })
@@ -26,9 +26,9 @@ async function openPhone(t) {
     } },
     document: { hidden: false },
     fetch: async () => new Response('file', { headers: { 'Hafa-Size': '4' } }),
-    Worker: class { constructor() { worker = this; this.isThere = true } postMessage(said) { if (said.start) queueMicrotask(() => this.onmessage({ data: { started: said.start } })); else if (said.picture) sent.push(said) } terminate() { this.isThere = false } },
+    Worker: class { constructor() { worker = this; this.isThere = true } postMessage(said) { if (said.start) { started.push(said.start); queueMicrotask(() => this.onmessage({ data: { started: said.start } })) } else if (said.picture) sent.push(said) } terminate() { this.isThere = false } },
     VideoFrame: class { constructor() { frames.push(this) } clone() { return new VideoFrame() } close() { this.isClosed = true } },
-    sessionStorage: { getItem: () => 'CPU', setItem() {}, removeItem() {} },
+    sessionStorage: { getItem: () => chip, setItem() {}, removeItem() {} },
   }
   for (const [name, value] of Object.entries(stand)) {
     const old = Object.getOwnPropertyDescriptor(globalThis, name)
@@ -40,7 +40,7 @@ async function openPhone(t) {
   void camera.open('user', true)
   await settle()
   t.after(() => camera.stop())
-  return { camera, video, tracks, asked, stops, taken, sent, frames, worker: () => worker, refuse(why) { refuses = why },
+  return { camera, video, tracks, asked, stops, taken, sent, started, frames, worker: () => worker, refuse(why) { refuses = why },
     picture() { const run = next; next = null; run?.(performance.now(), {}) }, hears: data => worker.onmessage({ data }) }
 }
 
@@ -77,4 +77,15 @@ test('when the browser doesn’t give it back, the page says so and waits for a 
   assert.ok(phone.frames.filter(frame => !frame.isClosed).length <= 1, 'only the one that the model has')
   await phone.camera.refresh() // Nothing is on.
   assert.equal(phone.asked.length, 1)
+})
+
+test('the picture that waits while the model changes to the other chip is given back', async t => {
+  const phone = await openPhone(t, { chip: null })
+  for (let n = 0; n < 2; n++) { phone.picture(); await settle() }
+  const before = phone.started.length, open = () => phone.frames.filter(frame => !frame.isClosed).length
+  assert.ok(open() >= 2, 'one is with the model, and the next one waits')
+  phone.hears({ error: 'this chip cannot' })
+  await settle()
+  assert.equal(phone.started.length, before + 1, 'the other chip')
+  assert.equal(open(), 1, 'only the one that the model had')
 })
