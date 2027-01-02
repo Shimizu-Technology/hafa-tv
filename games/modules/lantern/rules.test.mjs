@@ -7,7 +7,7 @@ import { startTable } from '../../table.mjs'
 import { newCamera, openCamera, playBodyRound, PEOPLE } from '../../test-body.mjs'
 import { loadModule, MODULES_DIR } from '../../modules.mjs'
 import { begin, cueMotion, isDone, play, result, show } from './run.mjs'
-import { checkCourses, course, distanceAt, randomFor, verifyCourse } from './course.mjs'
+import { course, distanceAt, randomFor, verifyCourse } from './course.mjs'
 import { advance, phone, start, step, tv, world as bodyWorld } from './rules.mjs'
 import { pilot, PROFILES } from './bot.test.mjs'
 import { race } from './replay.test.mjs'
@@ -16,14 +16,8 @@ import { LAST_GATE_MS, LANE, MOVE, OUTCOME, PACE, RUN_MS, STAGES, TIERS } from '
 
 const folder = new URL('.', import.meta.url)
 
-test('fixed and seeded courses have reachable adjacent routes and room to recover', () => {
-  for (let seed = 0; seed < 500; seed++) assert.equal(checkCourses(seed, false), true, seed)
-  assert.equal(checkCourses(0, true), true)
-  for (let chapter = 0; chapter < STAGES.length; chapter++) {
-    const variants = new Set(Array.from({ length: 36 }, (_, seed) => JSON.stringify(course(seed, 'standard', chapter))))
-    assert.ok(variants.size >= 2, `phrase ${chapter + 1}`)
-  }
-  assert.deepEqual(course(1, 'standard', 1, true), course(2, 'standard', 1, true))
+test('the course for measuring is reachable, always the same, and has room to recover', () => {
+  for (const tier of TIERS) assert.ok(verifyCourse(STAGES.flatMap((_, chapter) => course(tier, chapter)), tier), tier)
   assert.equal(distanceAt(0), 0)
   assert.equal(distanceAt(RUN_MS), 907)
   assert.ok(distanceAt(RUN_MS, 'easy') < 700)
@@ -31,7 +25,7 @@ test('fixed and seeded courses have reachable adjacent routes and room to recove
   assert.ok(distanceAt(1_000) > 11 && distanceAt(1_000) < 12)
   assert.ok(distanceAt(RUN_MS) - distanceAt(RUN_MS - 1_000) > 18.9)
   for (const tier of TIERS) {
-    const rows = STAGES.flatMap((_, chapter) => course(10, tier, chapter, true))
+    const rows = STAGES.flatMap((_, chapter) => course(tier, chapter))
     assert.ok(rows.some(row => row.archAt > 0))
     const gaps = rows.slice(1).map((row, i) => row.at - rows[i].at)
     assert.equal(gaps.filter(gap => gap >= 2500).length, 3)
@@ -58,18 +52,18 @@ test('a raised route cannot pass through a blocked lane in a mixed obstacle', ()
 })
 
 test('the distance marker outlives the score history', () => {
-  const { state } = start({ options: { pace: 'standard', course: 'fixed' }, random: () => 0, seats: [], now: 0 })
+  const { state } = start({ options: { pace: 'standard', level: 'fixed' }, random: () => 0, seats: [], now: 0 })
   const attempts = [[907, 8540], [834, 11420], ...Array(7).fill([150, 900])]
   const results = attempts.map(([distance, score]) => ({ score, runners: [{ score, distance }] }))
   const before = { ...state, step: 'play', results: results.slice(0, -1) }
   const { state: after } = advance(before, { now: 0, seats: [], outcome: { result: results.at(-1) } })
   assert.equal(after.results.length, 8)
-  assert.equal(tv(after, { seats: [] }).eveningBest, 11420)
+  assert.equal(tv(after, { seats: [] }).levelBest, 11420)
   assert.equal(tv(after, { seats: [] }).bestDistance, 907)
 })
 
 test('the phone and the TV say why a runner with every lantern did not light the tower', () => {
-  const { state } = start({ options: { pace: 'easy', course: 'fixed' }, random: () => 0, seats: [], now: 0 })
+  const { state } = start({ options: { pace: 'easy', level: 'fixed' }, random: () => 0, seats: [], now: 0 })
   const lineOf = (...runners) => {
     const { state: rest } = advance({ ...state, step: 'play' }, { now: 0, seats: [], outcome: { result: { score: 0, runners: runners.map(one => ({ score: 0, distance: 0, ...one })) } } })
     const lines = [tv(rest, { seats: [] }).line, phone(rest, { seats: [], player: { id: 'p1' }, now: 0 }).line]
@@ -104,7 +98,7 @@ test('a wrist dropout in a held flare cannot arm the server retry', () => {
 })
 
 test('a 15-to-6 fps camera keeps the Regular course and its recovery spacing', () => {
-  const wanted = STAGES.flatMap((_, chapter) => course(0, 'standard', chapter))
+  const wanted = STAGES.flatMap((_, chapter) => course('standard', chapter))
   const round = begin({ people: 1, options: { pace: 'standard', seed: 0 } })
   const [runner] = round.runners
   let look
@@ -125,7 +119,7 @@ test('a 15-to-6 fps camera keeps the Regular course and its recovery spacing', (
 })
 
 test('the fixed Regular run gives at least six lane decisions that change the next demand', () => {
-  const rows = STAGES.flatMap((_, chapter) => course(0, 'standard', chapter, true))
+  const rows = STAGES.flatMap((_, chapter) => course('standard', chapter))
   let decisions = 0
   for (const [index, row] of rows.slice(0, -1).entries()) {
     if (row.high < 0 || row.wave || rows[index + 1].wave) continue
@@ -150,7 +144,7 @@ test('a missing camera look cannot spend a pip and cannot score a clear', () => 
 })
 
 test('a charged flare spends once at an arch and protects exactly one hit', () => {
-  const round = begin({ people: 1, options: { pace: 'standard', course: 'fixed' } })
+  const round = begin({ people: 1, options: { pace: 'standard' } })
   const [one] = round.runners
   one.sparks = 2
   // Start after the opening to isolate two confirmed failures around an arch.
@@ -173,7 +167,7 @@ test('a charged flare spends once at an arch and protects exactly one hit', () =
 test('a confirmed hit makes covered demands harmless until mercy expires', () => {
   for (const pace of TIERS) {
     const immunity = 2_000
-    const round = begin({ people: 1, options: { pace, course: 'fixed' } })
+    const round = begin({ people: 1, options: { pace } })
     const [runner] = round.runners
     runner.rows = [3000, 3000 + immunity - 100, 3600 + immunity].map((at, index) => ({
       id: index + 1, at, tier: pace, lanes: [2,2,2], reward: -1, status: OUTCOME.coming,
@@ -189,7 +183,7 @@ test('a confirmed hit makes covered demands harmless until mercy expires', () =>
 test('a duo on the same seed sees the same opening, regardless of the phone seats', async () => {
   const mod = await loadModule(MODULES_DIR + '/lantern', 'lantern')
   assert.equal(mod.manifest.order, 20)
-  const room = await startTable({ folder, players: 1, options: { people: 'two', course: 'fixed' } })
+  const room = await startTable({ folder, players: 1, options: { people: 'two', level: 'fixed' } })
   openCamera(room)
   const idle = PEOPLE.stand
   playBodyRound(room, { a: idle, b: idle, camera: newCamera({ count: 2, age: 100 }) })
@@ -214,7 +208,7 @@ function runnerCamera(seat, pace, strategy = 'plan') {
 
 test('two moving camera players complete a live round with room in every frame', async t => {
   const pace = 'standard'
-  const table = await startTable({ folder, options: { people: 'two', course: 'fixed', pace } })
+  const table = await startTable({ folder, options: { people: 'two', level: 'fixed', pace } })
   openCamera(table)
   const camera = newCamera({ count: 2, age: 120 })
   const a = runnerCamera(0, pace)
@@ -240,7 +234,7 @@ test('two moving camera players complete a live round with room in every frame',
 test('a lone camera player keeps either seat after hello and only they earn a medal', async () => {
   for (const seat of [0, 1]) {
     const pace = 'easy'
-    const table = await startTable({ folder, options: { people: 'two', course: 'fixed', pace } })
+    const table = await startTable({ folder, options: { people: 'two', level: 'fixed', pace } })
     openCamera(table)
     const camera = newCamera({ count: 2, age: 120 })
     const stand = PEOPLE.stand
@@ -265,7 +259,7 @@ test('a lone camera player keeps either seat after hello and only they earn a me
 
 test('a camera dropout gives the runner eight seconds and keeps their result if they leave', async () => {
   const pace = 'easy'
-  const table = await startTable({ folder, options: { people: 'two', course: 'fixed', pace } })
+  const table = await startTable({ folder, options: { people: 'two', level: 'fixed', pace } })
   openCamera(table)
   const camera = newCamera({ count: 2, age: 120 })
   playBodyRound(table, { a: PEOPLE.stand, b: PEOPLE.stand, camera })
@@ -297,7 +291,7 @@ test('a camera dropout gives the runner eight seconds and keeps their result if 
 
 test('a solo loss pauses after 1.5 seconds and resumes after three fresh seconds', async () => {
   const pace = 'easy'
-  const table = await startTable({ folder, options: { people: 'one', course: 'fixed', pace } })
+  const table = await startTable({ folder, options: { people: 'one', level: 'fixed', pace } })
   openCamera(table)
   const camera = newCamera({ age: 120 })
   playBodyRound(table, { a: PEOPLE.stand, camera })
@@ -324,7 +318,7 @@ test('a solo loss pauses after 1.5 seconds and resumes after three fresh seconds
 test('solo waits use a separate five-minute wall limit', async () => {
   for (const returns of [true, false]) {
     const pace = 'easy'
-    const table = await startTable({ folder, options: { people: 'one', course: 'fixed', pace } })
+    const table = await startTable({ folder, options: { people: 'one', level: 'fixed', pace } })
     openCamera(table)
     const camera = newCamera({ age: 120 })
     playBodyRound(table, { a: PEOPLE.stand, camera })
@@ -393,7 +387,7 @@ test('the last picture can be missing or stale without taking away a delivery', 
 })
 
 function isolatedGesture({ pace, gate, start, delay, jitter, stepHop = false }) {
-  const round = begin({ people: 1, options: { pace, course: 'fixed' } })
+  const round = begin({ people: 1, options: { pace } })
   const [runner] = round.runners
   const gateTime = 48_000
   const row = { id: 1, at: gateTime, cm: Math.round(distanceAt(gateTime, pace) * 100), tier: pace,
@@ -453,7 +447,7 @@ const pulse = (amount, length) => (at, start) =>
 
 function cameraGate({ pace, at: gateAt = 48_000, lanes, from = LANE.middle, side, bend, hop, wave = 0, roller = 0,
   start, delay, jitter, fps, phase, seed, noise = 0 }) {
-  const round = begin({ people: 1, options: { pace, course: 'fixed' } })
+  const round = begin({ people: 1, options: { pace } })
   const [runner] = round.runners
   runner.rows = [{ id: 1, at: gateAt, cm: Math.round(distanceAt(gateAt, pace) * 100), tier: pace,
     lanes: [...lanes], reward: -1, status: OUTCOME.coming, wave, roller }]
@@ -608,12 +602,12 @@ test('fixed pace bot results spread by skill, with the median ordinary loss in t
 })
 
 test('a fork holds either choice through three beats and openly rejoins', () => {
-  const [entry, ...phrase] = course(0, 'standard', 1, true).slice(0, 4)
+  const [entry, ...phrase] = course('standard', 1).slice(0, 4)
   assert.deepEqual(phrase.map(row => row.phrase), [2, 3, 4])
   assert.equal(entry.high, 3)
   const checked = []
   for (const raised of [true, false]) {
-    const round = begin({ people: 1, options: { pace: 'standard', course: 'fixed' } })
+    const round = begin({ people: 1, options: { pace: 'standard' } })
     const [runner] = round.runners
     for (let at = entry.at - 1_350; at <= entry.joinAt + 450; at += 50) {
       const seemsRight = at < entry.at + 400 ? raised : !raised
@@ -657,7 +651,7 @@ test('camera intent is seat-scoped, uses fresh evidence, and leaves the judgemen
 })
 
 test('the same camera jump clears the first rail with a writable or backed-up TV', async () => {
-  const table = await startTable({ folder, options: { pace: 'standard', course: 'fixed' } })
+  const table = await startTable({ folder, options: { pace: 'standard', level: 'fixed' } })
   openCamera(table)
   playBodyRound(table, { a: PEOPLE.stand })
   const state = table.room.getState()
@@ -749,9 +743,9 @@ test('planning the reward line beats playing it safe on the same course', t => {
 })
 
 test('the barrel locks to the occupied lane 1.6 seconds out, then gives the runner a way around it', () => {
-  const round = begin({ people: 1, options: { pace: 'standard', course: 'fixed' } })
+  const round = begin({ people: 1, options: { pace: 'standard' } })
   const [runner] = round.runners
-  const row = course(0, 'standard', 2, true).find(row => row.roller)
+  const row = course('standard', 2).find(row => row.roller)
   runner.rows = [{ ...row, tier: 'standard', status: OUTCOME.coming }]
   runner.nextStage = STAGES.length
   for (let at = 38_600; at <= 42_060; at += 20) {
@@ -768,9 +762,9 @@ test('the barrel locks to the occupied lane 1.6 seconds out, then gives the runn
 test('storm damage follows the painted edge as it reaches the right and middle lanes', () => {
   const { waterEdge, laneOf } = world.HafaLanternWorld
   for (const [lane, side, expectedWaves] of [[0, -80, []], [1, 0, [2]], [2, 80, [1, 2]]]) {
-    const round = begin({ people: 1, options: { pace: 'standard', course: 'fixed' } })
+    const round = begin({ people: 1, options: { pace: 'standard' } })
     const [runner] = round.runners
-    runner.rows = course(0, 'standard', 2, true).filter(row => row.wave)
+    runner.rows = course('standard', 2).filter(row => row.wave)
       .map(row => ({ ...row, tier: 'standard', status: OUTCOME.coming }))
     runner.nextStage = STAGES.length
     for (let at = 35300; at <= 41900; at += 25) {

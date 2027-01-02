@@ -63,6 +63,7 @@
  */
 (function (root) {
   'use strict'
+  var FAR = 6400, CLEARS = 420
   var RANGE = 121, LANE_WIDTH = 1.72, POST_INTERVAL = 3.5
   var STEP = 1000 / 30
   var OPEN = 0, BLOCK = 1, RAIL = 2, BOOM = 3
@@ -194,6 +195,7 @@
   function create(options) {
     options = options || {}
     var motion = !options.steady
+    var sight = FAR, calm = false // What's further ahead than `sight` ms is still in the mist. calm: the water never gets to the middle.
     var breaths = [[13350,16400],[30500,33500],[45400,48500]]
     var events = [], runnerIndex = -1
     function event(kind, rowId, lane) {
@@ -271,6 +273,8 @@
       } else if (fromPlay && next.step !== 'play') emit('@title') // Stopped in the middle.
       view = next
       grade = courseOf(next.pace).grade
+      sight = next.sight || FAR
+      calm = next.calm === undefined ? next.pace === 'easy' : next.calm
     }
 
     // The hit that takes the last lantern comes with the result instead of a frame: it breaks what was just touched, or else what was about to be.
@@ -456,14 +460,15 @@
       for (var beat = 0; beat < rows.length; beat++) {
         var ahead = rows[beat][1] - time
         if (rows[beat][12] > 0 && ahead >= 0 && ahead <= 2200) {
-          return rows[beat][1] < 20000 ? 'High road: duck, jump, two sparks' : 'High road: jump for a spark'
+          return highRoad(rows, rows[beat][12] - 1)
         }
         if (rows[beat][13] && ahead >= 0 && ahead <= 1600) return 'Barrel ahead'
       }
-      if (time >= 1700 && time < 2200) return 'Hurdle ahead'
+      if (view.news && rows[0] && rows[0][0] === 1 && FREE.indexOf(view.news) >= 0 && time < rows[0][1]) return 'Just a try'
+      if (time >= 1700 && time < 2200 && rows[0] && rows[0][2] === RAIL && rows[0][3] === RAIL && rows[0][4] === RAIL) return 'Hurdle ahead'
       for (var i = 0; i < rows.length; i++) {
         var row = rows[i]
-        if (row[1] < time || row[1] - time > 1920) continue
+        if (row[1] < time || row[1] - time > Math.min(1920, sight)) continue
         var kind = row[13] ? 4 : row[runner[3] + 2]
         // Too late to act on, it would only flash: the next one can teach it. And what one of two has seen, the other still hasn't.
         if (!kind || known[kind] || learned[kind] || row[1] - time < 700) continue
@@ -475,6 +480,19 @@
       return ''
     }
 
+
+    // What the high road asks for, from its own gates.
+    function highRoad(rows, lane) {
+      var moves = [], sparks = 0
+      rows.forEach(function (row) {
+        if (row[12] !== -lane - 1) return
+        var word = row[2 + lane] === RAIL ? 'jump' : row[2 + lane] === BOOM ? 'duck' : ''
+        if (word && moves.indexOf(word) < 0) moves.push(word)
+        if (row[6] && row[5] === lane) sparks++
+      })
+      if (sparks) moves.push(['', 'a spark', 'two sparks', 'three sparks'][Math.min(3, sparks)])
+      return 'High road: ' + moves.join(', ')
+    }
 
     function poseOf(actor, time, title) {
       var body = actor.body || movement(actor.motion, time)
@@ -622,7 +640,7 @@
       var surge = actor.surge || []
       var rise = ease((time - 33100) / 3800) * (1 - ease((time - 41900) / 1200))
       var pushback = surge[0] === 1 ? 4 * ease((time - surge[1]) / 360) : 0
-      var edge = waterEdge(time, surge[0] === 1 ? surge[1] : null, view.pace === 'easy')
+      var edge = waterEdge(time, surge[0] === 1 ? surge[1] : null, calm)
       var lanes = edge <= 0 ? [2,1] : edge <= LANE_WIDTH ? [2] : []
       var reach = (3.65 + 1.66 * ease((time - 38000) / 1200)) * rise
       var flash = surge[0] === 1 ? ease(1 - (time - surge[1]) / 950) : 0
@@ -756,7 +774,7 @@
         var obstacles = data ? placeObstacles(data[9], distance, visualClock, boards, actor) : []
         for (var obstacle = 0; obstacle < obstacles.length; obstacle++) {
           var depth = obstacles[obstacle].z - camera.z
-          obstacles[obstacle].lensFade = ease((depth - 1.95) / 2.8)
+          obstacles[obstacle].lensFade = ease((depth - 1.95) / 2.8) * (sight < FAR ? ease((sight + CLEARS + obstacles[obstacle].ageMs) / CLEARS) : 1)
         }
         animTime = stopped ? visualClock : animTime
         var pose = poseOf(actor, animTime, title)
@@ -808,7 +826,29 @@
     return result && result.almost ? ['Step, jump and duck', 'to light the tower'] : result && result.unseen ? ['The camera lost you', 'at the very end'] : null
   }
 
-  root.HafaLanternWorld = { create: create, whyNot: whyNot, roadAt: roadAt, course: courseOf, raised: raised, laneOf: laneOf,
+  // What a level brings that the one before didn't have. The first of them is a try, and takes no lantern (levels.mjs).
+  var NEWS = { barrel: 'The barrel rolls to your lane', squeeze: 'Only one way through', both: 'Step aside, then jump or duck', fork: 'The high road has the sparks',
+    storm: 'The water reaches the middle', quick: 'One right after the other', mixed: 'Jump or duck? Look at your lane', mist: 'Mist. Look closely' }
+  var FREE = ['barrel', 'squeeze', 'both', 'quick', 'mixed', 'mist']
+  function levelOf(view) {
+    return view && view.level ? { name: 'Level ' + view.level, news: view.news ? 'New: ' + NEWS[view.news] : '' } : null
+  }
+  // The card of a run that's over, and what comes next. Both painters have the words from here.
+  function cardOf(view, result, score) {
+    var best = Math.max(view.levelBest || 0, score), isBest = result.score > 0 && result.score >= best, number = function (n) { return Math.round(n).toLocaleString('en-US') }
+    var toStorm = Math.round(courseOf(view.pace).places[2]) - 8, next = result.endedAt < 33500 ? toStorm : view.courseLength || courseOf(view.pace).goal
+    var on = view.level ? ' on level ' + view.level : ''
+    return {
+      title: !result.delivered ? '' : view.level ? 'Level ' + view.level + ' done!' : 'Lantern delivered!',
+      isBest: isBest,
+      best: isBest ? (on ? 'New best' + on + '!' : 'Best of the evening!') : (on ? 'Best' + on + ': ' : 'Evening best ') + number(best),
+      line: !result.delivered ? number(Math.max(1, next - result.distance)) + ' m to the ' + (next === toStorm ? 'storm' : 'tower')
+        : view.level ? 'Level ' + (view.level + 1) + ' is open!' : 'Next: ' + number(Math.ceil((best + 1) / 500) * 500),
+      again: !view.levelNext ? 'Both hands up to run again' : view.last ? 'Next time: level ' + view.levelNext : 'Both hands up for level ' + view.levelNext
+    }
+  }
+
+  root.HafaLanternWorld = { create: create, whyNot: whyNot, level: levelOf, card: cardOf, roadAt: roadAt, course: courseOf, raised: raised, laneOf: laneOf,
     waterEdge: waterEdge,
     motion: { times: [2, 5, 6, 7, 9], initial: function () { return IDLE_MOTION.slice() }, at: movement, update: updateMotion,
       contactZ: CONTACT_Z, collides: collides, width: collisionWidth } }

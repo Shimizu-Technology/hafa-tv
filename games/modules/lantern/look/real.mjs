@@ -10,7 +10,7 @@ import { distanceAt, randomFor } from '../course.mjs'
 const { open, jump, duck } = MOVE
 // `gone`: [seat, ms] when that runner walks out of the camera's view. `flare`: raises both arms at the arch; [0] when only the first one does. `wet`: seats that stay on the right when the water comes. `miss`: row ids that are run into. `until`: when the last lamp goes out.
 export function record({ people = 1, flare = false, miss = [], pace = 'standard', lanes: wish = [[303, 1]], gone = null, wet = [] } = {}) {
-  const round = begin({ people, options: { pace, course: 'fixed', seed: 1 } }), frames = [], codes = []
+  const round = begin({ people, options: { pace } }), frames = [], codes = []
   const bots = Array.from({ length: people }, (_, i) => ({ i, lane: 1, done: new Set(), crouch: 0, hands: false }))
   for (let at = 0; at <= RUN_MS + 1; at += STEP_MS) {
     const places = bots.map(bot => {
@@ -41,10 +41,10 @@ export function record({ people = 1, flare = false, miss = [], pace = 'standard'
 }
 
 // The run of evidence/p30.1/lantern-run.mp4, picture by picture: the same bot, the same mistakes, the same gestures read by the same camera code (race() in replay.test.mjs).
-// `centre`: from when to when it's led into the crate at the first fork.
-export function judged({ people = 1, seed = 17, profile = 'ordinary', strategy = 'plan', pace = 'standard', centre = [14600, 21650] } = {}) {
-  const round = begin({ people, options: { seed, pace, course: 'fixed' } }), rng = randomFor(seed + 100), frames = [], codes = []
-  const bots = Array.from({ length: people }, (_, i) => pilot(PROFILES[i === 0 ? profile : 'good'], seed * 137 + i, strategy)), last = Array(people).fill(null), rising = Array(people).fill(false), sees = Array.from({ length: people }, createIntent), seen = Array.from({ length: people }, createIntent)
+// `centre`: from when to when it's led into the crate at the first fork. `level`: the course of that one.
+export function judged({ people = 1, seed = 17, profile = 'ordinary', strategy = 'plan', pace = 'standard', level = null, centre = level ? null : [14600, 21650] } = {}) {
+  const round = begin({ people, options: { pace, run: level && { level, kind: 0 } } }), rng = randomFor(seed + 100), frames = [], codes = []
+  const bots = Array.from({ length: people }, (_, i) => pilot(PROFILES[i === 0 ? profile : 'good'], seed * 137 + i, strategy, Boolean(level))), last = Array(people).fill(null), rising = Array(people).fill(false), sees = Array.from({ length: people }, createIntent), seen = Array.from({ length: people }, createIntent)
   for (let tick = 0; tick <= 1800 && !isDone(round); tick++) {
     const at = tick * STEP_MS
     const places = round.runners.map((runner, i) => {

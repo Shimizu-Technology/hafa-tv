@@ -235,11 +235,22 @@
       return isAwake ? '' : words[1] + view.house.name + words[2]
     }
 
+    // Beside Start there's room for eight. A long row, as the one of levels, keeps its first one, the chosen one and the last
+    // ones. All of them are in the settings.
+    function roomFor(row) {
+      var last = row.values.length - 7
+      if (last < 2) return row.values
+      var chosen = row.values.map(function (one) { return one.value }).indexOf(row.value)
+      if (chosen > 0 && chosen < last) last++
+      return row.values.filter(function (one, i) { return i === 0 || i === chosen || i >= last })
+    }
+
     function fillChoices(setup, before) {
       var options = setup.chosen === before.game
         ? before.choices.map(function (key) { return setup.options.filter(function (row) { return row.key === key })[0] }).filter(Boolean)
+          .map(function (row) { return { key: row.key, label: row.label, value: row.value, values: roomFor(row) } })
         : []
-      var sig = before.game + '|' + options.map(function (row) { return row.key + '=' + row.values.length }).join('|')
+      var sig = before.game + '|' + options.map(function (row) { return row.key + '=' + row.values.map(function (one) { return one.value }).join() }).join('|')
       if (shown.choicesSig !== sig) {
         shown.choicesSig = sig
         shown.choiceNodes = {}

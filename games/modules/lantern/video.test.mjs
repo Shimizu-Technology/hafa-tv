@@ -6,23 +6,25 @@ import { startTable } from '../../table.mjs'
 import { newCamera, openCamera, playBodyRound, PEOPLE } from '../../test-body.mjs'
 import { STEP_MS } from '../../live/world.mjs'
 import { pilot, PROFILES } from './bot.test.mjs'
+import { LAST_LEVEL, levelOf } from './levels.mjs'
+import { KINDS, player, seen } from './players.test.mjs'
 import { OUTCOME } from './tuning.mjs'
 
 const folder = new URL('.', import.meta.url)
 const AGE_MS = 120 // How old the camera's look is when it gets here.
 
 // A whole run. People react to what's on the glass, which shows the frame of `delay` ms ago, and the rules are told `told` ms.
-async function run({ delay, told = delay, profile, seed, still = false, pace = 'standard', blind = () => false, onStep = () => {} }) {
-  const table = await startTable({ folder, options: { people: 'one', course: 'fixed', pace } })
+async function run({ delay, level = 'fixed', who = null, told = delay, profile, seed, still = false, pace = 'standard', blind = () => false, onStep = () => {} }) {
+  const table = await startTable({ folder, options: { people: 'one', level, pace } })
   openCamera(table)
   const camera = newCamera({ count: 1, age: AGE_MS })
   playBodyRound(table, { a: PEOPLE.stand, camera, seed })
-  const person = pilot(PROFILES[profile], seed, 'plan'), frames = []
+  const person = who ?? pilot(PROFILES[profile], seed, 'plan'), frames = []
   const late = () => {
     const at = frames.length - 1 - (AGE_MS + delay) / STEP_MS, numbers = frames[Math.floor(at)]
     if (still || !numbers) return PEOPLE.stand()
     const runner = numbers[4][2][0]
-    return person((runner?.[9] ?? []).map(([id, at, a, b, c, reward, spark]) => ({ id, at, lanes: [a, b, c], reward, spark, tier: pace })),
+    return person((runner?.[9] ?? []).map(([id, at, a, b, c, reward, spark, archAt, , , , , high, , wave]) => ({ id, at, lanes: [a, b, c], reward, spark, archAt, high, wave, tier: pace })),
       (numbers[1][0] + at % 1) * STEP_MS, runner?.[11])
   }
   const { result } = playBodyRound(table, {
@@ -70,4 +72,22 @@ test('nobody is hit while the picture stands still, and right after it they can 
   assert.equal(pips(until), pips(from))
   assert.ok(contacts.length > 0)
   assert.equal(one.health, 0)
+})
+
+// Somebody who makes no mistakes (players.test.mjs), as a body in front of the camera.
+function exact(calm) {
+  const person = player(KINDS.exact, 1)
+  let upAt = -Infinity
+  return (rows, clock, route) => {
+    const { side, duck, jump } = person(seen(rows, calm).filter(row => row.at >= clock - 120), clock, route)
+    if (jump) upAt = clock
+    return { side: side / 100, duck: duck / 100, jump: Number(clock - upAt < 250) }
+  }
+}
+
+test('every level can be brought home without a lost lantern, with the video 0 and 300 ms behind, on Regular and on Gentle', { timeout: 240_000 }, async () => {
+  for (let n = 1; n <= LAST_LEVEL; n++) for (const pace of ['standard', 'easy']) for (const delay of [0, 300]) {
+    const one = await run({ delay, level: `level-${n}`, who: exact(pace === 'easy' || !levelOf(n).storm), seed: n, pace })
+    assert.deepEqual([one.delivered, one.health], [true, 3], `level ${n}, ${pace}, ${delay} ms`)
+  }
 })

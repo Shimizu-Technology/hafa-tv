@@ -61,14 +61,26 @@ export function readSettings(games, { chosen, options = {} } = {}) {
   return settings
 }
 
+const levelIn = value => Number(/^level-(\d+)$/.exec(value)?.[1] ?? 0)
+
 // A row can depend on another one of its game: `when: { play: 'solo' }`. Without that it's always there.
 const isWanted = (row, chosen) => Object.entries(row.when ?? {}).every(([key, value]) => chosen[key] === value)
 
 // The chosen game's rows as a page shows them. A row with only one choice isn't a choice, and one that does nothing
-// with what's chosen in another row isn't there. Its value stays for when it's back.
-export function shownOptions(games, settings) {
+// with what's chosen in another row isn't there. Its value stays for when it's back. In a row with `reached` only the
+// levels up to there are shown, and with `hidden` some values are for tests and demos alone.
+export function shownOptions(games, settings, reached = 1) {
   const chosen = settings.options[settings.chosen]
   return games.get(settings.chosen).options
+    .map(({ hidden = [], reached: hasLevels = false, ...row }) => ({ ...row, values: row.values.filter(({ value }) =>
+      !hidden.includes(value) && !(hasLevels && (levelIn(value) > reached || reached === 1))) }))
     .filter(row => row.values.length > 1 && isWanted(row, chosen))
     .map(({ when, ...row }) => ({ ...row, value: chosen[row.key] }))
+}
+
+// A level that somebody chose is where this one game begins, and the next one goes on as ever. It also goes when nobody who's
+// in is that far, `reached`: somebody else plays now, or at another pace.
+export function afterStart(games, settings, id, reached = 0) {
+  const rows = games.get(id).options.filter(row => row.reached && levelIn(settings.options[id][row.key]) > reached)
+  return rows.length === 0 ? settings : { ...settings, options: { ...settings.options, [id]: { ...settings.options[id], ...Object.fromEntries(rows.map(row => [row.key, row.value])) } } }
 }

@@ -25,7 +25,7 @@ The packs of OpenGameArt and FreePats are unpacked by hand, and the MP3 is fetch
 
 "Beatboxin' Whistlin' And Clickin'" by John Bartmann: whistling over a beatbox, in C. It was chosen by ear, out of four ([`evidence/p30.5/choices`](../../../../evidence/p30.5/choices/README.md), film D).
 
-It runs at 120 beats a minute, as the course does, so a bar is 2 s and every place begins on one. The recording is made of parts of four bars, and `cut.mjs` puts them in another order:
+It runs at 120 beats a minute, as the course does, so a bar is 2 s and every place begins on one. Every level has its gates on a beat or between two (`levels.mjs`), and the breaths, the forks and the wave at the same time as all the others, so the piece fits them all. The recording is made of parts of four bars, and `cut.mjs` puts them in another order:
 
 | Where | Bars of the recording | What is heard |
 | --- | --- | --- |

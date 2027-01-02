@@ -8,6 +8,9 @@
 // After EVENING_MS without a change nobody is in any more: whoever played last is then offered first, and not put in.
 // A guest is a place as well, `g0` to `g7`, and nothing else is kept of them.
 //
+// How far everybody is in a game with levels is here too, as numbers alone (`progress`, by their place, and the house's own
+// where nobody said who plays). It goes with the person.
+//
 // And which games this house plays, so that they come first on every list (`againOf` in shelf.mjs).
 
 import { chmodSync, constants, linkSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
@@ -23,7 +26,7 @@ export const PEOPLE = Object.freeze(Array.from({ length: MAX_PEOPLE }, (_, i) =>
 export const GUESTS = Object.freeze(Array.from({ length: MAX_GUESTS }, (_, i) => `g${i}`))
 
 const FILE = 'people.json'
-const MOST_BYTES = 8 * 1024
+const MOST_BYTES = 16 * 1024
 const isPlace = id => PEOPLE.includes(id) || GUESTS.includes(id)
 const isSlot = n => Number.isInteger(n) && n >= 0 && n < COLORS
 
@@ -39,7 +42,19 @@ const MOST_KEPT = 9
 const GAME = /^[a-z0-9-]{1,32}$/
 const MOST_GAMES = 64
 const latest = played => Object.fromEntries(Object.entries(played).sort(([, [, a]], [, [, b]]) => b - a).slice(0, MOST_GAMES))
-const EMPTY = { people: [], tonight: { at: 0, in: [], won: {} }, last: [], medals: true, played: {} }
+
+// What a game may say about how far somebody is: { level: 4, best: [3200, 2100] } or one such thing for each of a few names.
+const isWhole = n => Number.isSafeInteger(n) && n >= 0
+const isNumbers = (value, deep = 1) => value !== null && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).length <= 4 &&
+  Object.entries(value).every(([key, one]) => /^[a-z]{1,12}$/.test(key) &&
+    (isWhole(one) || (Array.isArray(one) && one.length <= 20 && one.every(isWhole)) || (deep > 0 && isNumbers(one, deep - 1))))
+export const isProgress = value => isNumbers(value) && JSON.stringify(value).length <= 400
+const HOUSE = 'house' // Whoever plays where nobody said who.
+const progressFrom = (given, people) => Object.fromEntries(Object.entries(given ?? {})
+  .filter(([who]) => who === HOUSE || people.some(({ person }) => person === who))
+  .map(([who, games]) => [who, Object.fromEntries(Object.entries(games ?? {}).filter(([id, value]) => GAME.test(id) && isProgress(value)).slice(0, 4))]))
+
+const EMPTY = { people: [], tonight: { at: 0, in: [], won: {} }, last: [], medals: true, played: {}, progress: {} }
 
 // Without a folder they last as long as the server does.
 export function createPeopleFile(dir, report = () => {}) {
@@ -65,7 +80,7 @@ export function createPeopleFile(dir, report = () => {}) {
     read() {
       try {
         const bytes = readFileSync(path, { flag: constants.O_RDONLY | constants.O_NOFOLLOW })
-        const { v, people, tonight, last, medals, played } = bytes.length > MOST_BYTES ? {} : JSON.parse(bytes.toString('utf8'))
+        const { v, people, tonight, last, medals, played, progress } = bytes.length > MOST_BYTES ? {} : JSON.parse(bytes.toString('utf8'))
         const read = people?.map(personFrom)
         const isRight = v === 1 && read.every(Boolean) && new Set(read.map(({ person }) => person)).size === read.length &&
           Number.isFinite(tonight.at) && [...tonight.in, ...last].every(isPlace)
@@ -76,6 +91,7 @@ export function createPeopleFile(dir, report = () => {}) {
         return {
           people: read, tonight: { at: tonight.at, in: tonight.in, won: Object.fromEntries(won) }, last, medals: medals !== false,
           played: latest(Object.fromEntries(games)),
+          progress: progressFrom(progress, read),
         }
       } catch (error) {
         if (error?.code !== 'ENOENT') keepBeside()
@@ -141,6 +157,14 @@ export function createPeople({ file = createPeopleFile(null), now = Date.now } =
     played: () => all.played,
     plays(game) { keep({ played: latest(playedOnce(all.played, game)) }) },
 
+    // How far everybody is, { h0: { lantern: {…} }, house: {…} }, and what a game has just said about some of them.
+    progress: () => all.progress,
+    cameTo(game, changes) {
+      const next = { ...all.progress }
+      for (const [who, value] of Object.entries(changes)) next[who] = { ...next[who], [game]: value }
+      keep({ progress: progressFrom(next, all.people) })
+    },
+
     // How many games everybody has won tonight, { h0: 2 }, and null for a house that doesn't count.
     medals: () => (all.medals ? wonTonight() : null),
     won(people) {
@@ -179,7 +203,9 @@ export function createPeople({ file = createPeopleFile(null), now = Date.now } =
     },
     remove(person) {
       if (!all.people.some(one => one.person === person)) return refuse('unknown-person')
+      const { [person]: _, ...progress } = all.progress
       return keepPeople(all.people.filter(one => one.person !== person), {
+        progress,
         last: all.last.filter(id => id !== person),
         tonight: { ...all.tonight, in: all.tonight.in.filter(id => id !== person), won: Object.fromEntries(Object.entries(all.tonight.won).filter(([id]) => id !== person)) },
       })

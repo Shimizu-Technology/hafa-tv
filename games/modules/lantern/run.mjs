@@ -1,6 +1,7 @@
 import { INTENT } from '../../camera/intent.mjs'
 import { STEP_MS } from '../../live/world.mjs'
 import { course, distanceAt, stageOf } from './course.mjs'
+import { levelCourse, levelOf } from './levels.mjs'
 import world from './world.js'
 import {
   BREATHS, ARCH_EARLY_MS, ARCH_LATE_MS, ARMS_DOWN, ARMS_HOLD_MS, ARMS_UP, BRUSH_MS, CAMERA_BLINK_MS, CROUCH_DOWN, CROUCH_UP, MERCY_MS,
@@ -27,10 +28,13 @@ function newRunner(tier, seat) {
   }
 }
 
-export function begin({ people, options }) {
-  const tier = TIERS.includes(options.pace) ? options.pace : 'standard'
+export function begin({ people, options, gates = null }) {
+  const given = TIERS.includes(options.pace) ? options.pace : 'standard'
+  const level = options.run ? levelOf(options.run.level) : null // Without one it's the course for measuring.
+  const tier = level && given !== 'easy' ? 'standard' : given
   const round = {
-    at: 0, started: false, holding: false, resumeLeft: RESUME_MS, presenceAt: null, visibleAt: -Infinity, pace: tier, seed: options.seed ?? 0, fixed: options.course === 'fixed',
+    level, gates: gates ?? (level && levelCourse(level.number, { gentle: tier === 'easy', kind: options.run.kind })), calm: tier === 'easy' || level !== null && !level.storm,
+    at: 0, started: false, holding: false, resumeLeft: RESUME_MS, presenceAt: null, visibleAt: -Infinity, pace: tier,
     runners: Array.from({ length: people }, (_, seat) => newRunner(tier, seat)),
   }
   for (const runner of round.runners) appendStage(round, runner)
@@ -137,7 +141,7 @@ function appendStage(round, runner) {
   const tier = runner.tier
   runner.profile.push(tier)
   const previous = runner.rows.at(-1)
-  const rows = course(round.seed, tier, stage, round.fixed)
+  const rows = round.gates ? round.gates.filter(row => row.place === stage) : course(tier, stage)
   const delay = previous ? Math.max(0, previous.at + PACE[tier].recovery - rows[0].at) : 0
   const fork = rows.find(row => row.high > 0)
   if (fork) runner.boardwalk = [Math.round(distanceAt(fork.at, round.pace) * 100), Math.round(distanceAt(fork.joinAt, round.pace) * 100), fork.high]
@@ -178,6 +182,7 @@ function scoreClear(runner, row, lane, pass, reward) {
 
 function missed(runner, row, at) {
   const [contact, , kind] = row.contact
+  if (row.free) { row.status = mercy; return } // The first of something new.
   const late = runner.looks.find(look => look.at > contact &&
     (kind === block ? row.lanes[look.lane] === open : kind === duck && look.tucked))
   if (late) runner.missesMs.push(Math.round(late.at - contact))
@@ -214,10 +219,10 @@ function crossed(looks, index, from) {
     (sample.side - origin.side) * toward >= 8 && (next.side - sample.side) * toward >= 8)
 }
 
-function madeTheMove(runner, row, contact, lane, move) {
+function madeTheMove(runner, row, contact, lane, move, calm) {
   const hopped = runner.jumps.some(time => time >= contact - HOP_GRACE_MS && time <= contact + 55)
   if (!row.wave && move === jump && hopped) return true
-  const edge = row.wave ? waterEdge(contact, null, row.tier === 'easy') : null
+  const edge = row.wave ? waterEdge(contact, null, calm) : null
   return runner.looks.some((sample, index, looks) => {
     if (sample.at < contact - DODGE_GRACE_MS || sample.at > contact + LOOK_TAIL_MS) return false
     if (row.wave) {
@@ -238,7 +243,7 @@ function looksAcross(runner, at) {
     runner.looks.some(sample => sample.at >= at && sample.at <= at + 120)
 }
 
-function judge(runner, row, at, distance, pose, isBlind) {
+function judge(runner, row, at, distance, pose, { isBlind, calm }) {
   if (row.archAt && !row.usedFlare && !runner.armed && runner.sparks >= SPARKS_PER_FLARE &&
       runner.here && !runner.armsUsed && runner.seenAt >= row.archAt - ARCH_EARLY_MS && runner.seenAt <= row.archAt + ARCH_LATE_MS &&
       runner.seenAt - runner.armsAt >= ARMS_HOLD_MS) {
@@ -277,14 +282,14 @@ function judge(runner, row, at, distance, pose, isBlind) {
       const starts = row.wave === 1 ? 36500 : 39000
       const ends = row.wave === 1 ? 39000 : 41350
       if (at >= starts && at < ends && recent &&
-          (pose.x < waterEdge(at, null, row.tier === 'easy') || pose.hop > 0.22 || runner.surge === 1)) row.passed = true
-      if (at >= ends || row.wave === 2 && row.tier === 'easy') {
-        row.status = row.passed || row.wave === 2 && row.tier === 'easy' ? clear : unsure
+          (pose.x < waterEdge(at, null, calm) || pose.hop > 0.22 || runner.surge === 1)) row.passed = true
+      if (at >= ends || row.wave === 2 && calm) {
+        row.status = row.passed || row.wave === 2 && calm ? clear : unsure
         if (row.status === unsure) runner.uncertain++
         return
       }
       if (at < starts || immune || runner.surge === 1 ||
-          pose.x < waterEdge(at, null, row.tier === 'easy') || pose.hop > 0.22) return
+          pose.x < waterEdge(at, null, calm) || pose.hop > 0.22) return
       row.contact = [Math.round(at), lane, block, 0]
       if (!runner.surge) { runner.surge = 2; runner.surgeAt = Math.round(at) }
     } else {
@@ -318,7 +323,7 @@ function judge(runner, row, at, distance, pose, isBlind) {
   const pendingStep = look && look.candidate !== look.lane && look.candidate !== lane
   if ((!enough || !runner.here) && at < deadline || !enough && pendingStep && at < deadline + 2 * STEP_MS) return
   const observed = !row.cameraGap || looksAcross(runner, contact)
-  if (look && observed && madeTheMove(runner, row, contact, lane, move)) {
+  if (look && observed && madeTheMove(runner, row, contact, lane, move, calm)) {
     row.status = clear
     row.passed = true
     row.effect = 1
@@ -368,7 +373,7 @@ export function play(round, places, { at, wallAt = at }) {
         row.rollLocked = true
       }
       if (row.wave ? at < 36500 || at > 41700 : row.at > at + ARMS_HOLD_MS || row.at < at - JUDGE_TAIL_MS) continue
-      judge(runner, row, at, runner.viewDistance, pose, round.isBlind)
+      judge(runner, row, at, runner.viewDistance, pose, round)
     }
     for (const [i, [from, to]] of BREATHS.entries()) {
       const midpoint = (from + to) / 2
@@ -471,7 +476,7 @@ export function show(round) {
 // unseen: so far with a lantern too, but the camera didn't see them at the end, so nobody knows whether they were there.
 export function result(round) {
   const runners = round.runners.filter(runner => runner.joined).map(runner => {
-    const gates = runner.rows.filter(row => row.wave ? row.wave !== 2 || row.tier !== 'easy' : row.lanes.some(Boolean))
+    const gates = runner.rows.filter(row => row.wave ? row.wave !== 2 || !round.calm : row.lanes.some(Boolean))
     const passed = gates.filter(row => row.passed && (row.status === clear || row.status === mercy)).length
     const endedAt = runner.endedAt ?? runner.retiredAt ?? round.at
     const lasted = runner.endedAt === null && runner.retiredAt === null && round.at >= RUN_MS
