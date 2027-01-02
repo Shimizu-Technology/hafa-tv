@@ -181,9 +181,10 @@ try {
     if (index < 0 || key === seen) return
     seen = key
     const isWrong = misses.includes(index + 1)
+    // A is on the left of the TV, as in a mirror, and so on the right before the camera: the last of the made people.
     void phone.run(`wall(${JSON.stringify(lanes.map(([id], who) => (contact > 0
       ? [[950, isWrong && who === count - 1 ? 'hips' : 'cheer', 420], [1800, 'stand', 420]]
-      : [[(index === 0 ? 1100 : 1350) + who * 350, isWrong && who === count - 1 ? ['hips', 'wave'][index % 2] : GOOD[id], 620]])))})`).catch(() => {})
+      : [[(index === 0 ? 1100 : 1350) + who * 350, isWrong && who === count - 1 ? ['hips', 'wave'][index % 2] : GOOD[id], 620]])).reverse())})`).catch(() => {})
   } }, { get: (all, name) => all[name] ?? (() => undefined) }))
 
   const reach = (step, what) => until(() => game()?.step === step, what, 22_000).catch(async error => {

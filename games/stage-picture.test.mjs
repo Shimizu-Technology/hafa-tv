@@ -29,6 +29,7 @@ async function pretendStage() {
   const canvas = {}, body = { dataset: { painter: 'game/look/painter.js', height: '1080' }, appendChild: node => node }
   const window = {
     HafaLive: { STEP_MS, createPlayer: options => { player = options; return { round() {}, attach: to => { panel = to }, stats: () => ({ behind: 0 }), scene() {}, frame() {} } } },
+    HafaCameraPicture: { create: () => ({ show: () => null }) },
     HafaShowVideo: { create: () => ({ picture() {}, answer() {}, begin() {}, stats: { sent: 0, filled: 0, left: 0, encode: [], fullMost: 0, refused: 0, keyWaits: 0, asked: 0, keys: 0, rate: 0, queue: [] } }) },
   }
   class EventSource { addEventListener(type, run) { on[type] = run } }
@@ -51,8 +52,8 @@ async function pretendStage() {
   }
 }
 
-// The time of a page is its own, and the Mac's isn't told who plays: no names go there.
-const plain = ({ at, view, ...picture }) => JSON.parse(JSON.stringify({ ...picture, ...(view && { view: { ...view, players: undefined } }) }))
+// The time of a page is its own, the camera's large picture is only on the Mac, and that one isn't told who plays: no names go there.
+const plain = ({ at, view, camera, ...picture }) => JSON.parse(JSON.stringify({ ...picture, ...(view && { view: { ...view, players: undefined } }) }))
 
 test('the painter on the Mac and the one on the TV are given the same, for two people, somebody who goes away, and a hold-up', { timeout: 120_000 }, async () => {
   const tv = notebook(), stage = await pretendStage()

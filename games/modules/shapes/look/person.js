@@ -65,7 +65,7 @@ const SHADER = /* glsl */`
     vec3 sharp = texture2D( uFilm, uv ).rgb, soft = textureLod( uFilm, uv, 5.0 ).rgb * 0.6 + textureLod( uFilm, uv, 6.5 ).rgb * 0.4;
     // The person stands in the light of the festival; the room behind them goes dim and soft.
     float l = dot( sharp, vec3( 0.25, 0.62, 0.13 ) );
-    vec3 lively = max( mix( vec3( l ), sharp, 1.06 ), 0.0 ) * vec3( 1.24, 1.22, 1.24 ); lively = mix( lively, lively * lively * ( 3.0 - 2.0 * min( lively, 1.0 ) ), 0.30 );
+    vec3 lively = max( mix( vec3( l ), sharp, 1.06 ), 0.0 ) * vec3( 1.24, 1.22, 1.24 ); lively = mix( lively, lively * lively * ( 3.0 - 2.0 * min( lively, 1.0 ) ), 0.55 );
     float top = max( lively.r, max( lively.g, lively.b ) ); lively *= mix( 1.0, ( 0.58 + 0.24 * ( 1.0 - exp( -( top - 0.58 ) / 0.3 ) ) ) / max( top, 0.01 ), step( 0.58, top ) ); // Nothing of the room may shine.
     vec3 room = soft * vec3( 0.22, 0.15, 0.28 ) + vec3( 0.018, 0.008, 0.028 );
     float near = smoothstep( 0.030, -0.018, person );
@@ -84,7 +84,7 @@ const SHADER = /* glsl */`
       if ( abs( vSpot.x ) > uHalf || vSpot.y > 2.66 ) discard;
       float h = farFrom( vSpot + vec2( 0.05, 0.085 ), uHole, uHoleR ), e = farFrom( vSpot, uHole, uHoleR );
       c *= mix( 0.50, 1.0, smoothstep( 0.03, -0.14, h ) ) * mix( 0.72, 1.0, smoothstep( 0.0, -0.06, e ) );
-      c += uTone * uGlow * exp( e * 9.0 ) * 0.22;
+      c += uTone * uGlow * exp( e * 14.0 ) * 0.10;
     }
     gl_FragColor = vec4( c, a );
   }`

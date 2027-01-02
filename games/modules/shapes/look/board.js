@@ -30,7 +30,7 @@ export class Board {
       else {
         side.word.paint(word[0], (g, w, h) => letters(g, word[0], w / 2, h * 0.72, 190, { align: 'center', top: word[1], low: word[2], edge: 0.22, most: 820 }))
         const pop = 1 - Math.exp(-9 * since) * Math.cos(13 * since)
-        side.word.put(middle, 905, { size: (two ? 0.80 : 1) * Math.max(0.05, pop), turn: 0.05 * (i ? -1 : 1), alpha: 1 - smooth(1.0, 1.25, since) })
+        side.word.put(middle, 935, { size: (two ? 0.80 : 1) * Math.max(0.05, pop), turn: 0.05 * (i ? -1 : 1), alpha: 1 - smooth(1.0, 1.25, since) })
       }
     })
     if (walls && !count) { this.wall.paint(walls.join('/'), (g, w, h) => { plate(g, 8, 8, w - 16, h - 16); letters(g, `${walls[0]} of ${walls[1]}`, w / 2, 75, 58, { align: 'center', edge: 0.16 }) }); this.wall.put(lanes[1] ? 960 : 1920 - 180, lanes[1] ? 62 : 86) } else this.wall.hide()

@@ -22,14 +22,14 @@ const FROM = -44, NEAR = -0.85, IN = 15 // It slides in fast while the first 15 
 const FRONT = -0.42 // Where somebody stands who has no wall before them: the feet and a little of the floor can be seen.
 const back = t => 1 + 2.7 * (t - 1) ** 3 + 1.7 * (t - 1) ** 2 // A little too far, and settles.
 
-// The stars to reach: at the hands, and for some shapes at the head or the feet. x and y are where the joint should be; `at` is where the star hangs, just past it, so
-// that it never covers a hand or a face.
+// The stars to reach: at the hands, and for some shapes at the head or the feet. `at` is where one hangs, just past the joint, so
+// that it never covers a hand or a face. The first is the bit 1 of a row's mask, the second 2, and all others 4.
 function starsOf(id, shape, arm) {
   const j = jointsOf(shape, { arm, strong: id === STRONG }), list = []
-  for (const [joint, [, elbow, hand]] of [[5, j.left], [6, j.right]]) { const d = [hand[0] - elbow[0], hand[1] - elbow[1]], l = Math.hypot(...d); list.push({ joint, x: hand[0], y: hand[1], at: [hand[0] + d[0] / l * 0.17, hand[1] + d[1] / l * 0.17] }) }
+  for (const [joint, [, elbow, hand]] of [[5, j.left], [6, j.right]]) { const d = [hand[0] - elbow[0], hand[1] - elbow[1]], l = Math.hypot(...d); list.push({ joint, at: [hand[0] + d[0] / l * 0.17, hand[1] + d[1] / l * 0.17] }) }
   const tilt = [j.head[0] - j.top[0], j.head[1] - j.top[1]]
-  if (id === 4 || id === 5) list.push({ joint: 0, x: j.head[0], y: j.head[1], at: [j.head[0] + tilt[0] * 0.95, j.head[1] + tilt[1] * 0.95] })
-  if (id === STAR) for (const [k, joint] of [[0, 11], [1, 12]]) { const x = j.legs[k][1][0]; list.push({ joint, x, y: 0.10, at: [x * 1.16, 0.10] }) }
+  if (id === 4 || id === 5) list.push({ joint: 0, at: [j.head[0] + tilt[0] * 0.95, j.head[1] + tilt[1] * 0.95] })
+  if (id === STAR) for (const [k, joint] of [[0, 11], [1, 12]]) { const x = j.legs[k][1][0]; list.push({ joint, at: [x * 1.16, 0.10] }) }
   return list
 }
 
@@ -64,7 +64,7 @@ class Lane {
     })
     this.reset()
   }
-  reset() { Object.assign(this, { index: -1, id: null, was: PENDING, done: null, hit: -9, lit: [], freed: null, puffed: false }); for (const one of this.walls) one.hide(); this.wall = null }
+  reset() { Object.assign(this, { index: -1, id: null, was: PENDING, done: null, hit: -9, lit: [], there: [], freed: null, puffed: false }); for (const one of this.walls) one.hide(); this.wall = null }
   size(half) { if (this.half === half) return; for (const one of this.walls) { this.scene.remove(one.group); one.close() } this.half = half; this.walls = [0, 1].map(() => { const wall = this.maker.make(half); this.scene.add(wall.group); return wall }); this.wall = null }
 
   // row: [id, mask, outcome, ...shape, since it was settled, shown, switched] of rules.mjs.
@@ -76,21 +76,22 @@ class Lane {
       if (isNew) { this.leaving = this.wall ? { wall: this.wall, state: this.fall, from: clock } : null; this.wall = this.walls.find(one => one !== this.wall) }
       this.index = index; this.id = id; this.was = PENDING; this.fall = null; this.puffed = false; this.sits = !person.fit.feet; this.arm = person.fit.arms
       this.hole = holeOf(shape, { arm: this.arm, strong: id === STRONG, sits: this.sits && id !== STAR })
-      this.wall.dress(this.hole, index); this.stars = starsOf(id, shape, this.arm); this.lit = this.stars.map(() => -9)
+      this.wall.dress(this.hole, index); this.stars = starsOf(id, shape, this.arm); this.lit = this.stars.map(() => -9); this.there = []
       if (!isNew) bits.sparkle(this.middle, 1.3, 0.2, 30, null)
     }
-    const a = approach / 100, slide = clamp(approach / IN), rest = clamp((approach - IN) / (96 - IN)), lunge = clamp((approach - 96) / 4)
-    let z = approach < IN ? mix(FROM, NEAR, 1 - (1 - slide) ** 2.6) : mix(NEAR, -0.50, rest ** 1.15) + 0.50 * lunge * lunge
+    const slide = clamp(approach / IN), rest = clamp((approach - IN) / (96 - IN)), lunge = clamp((approach - 96) / 4)
+    let z = approach < IN ? mix(FROM, NEAR, 1 - (1 - slide) ** 2.6) : mix(NEAR, -0.50, rest ** 1.15) + (this.half < 1.2 ? 0.24 : 0.50) * lunge * lunge
     const hit = approach >= 100 ? contact : -1, here = person.isHere
     this.seen = mix(this.seen ?? 0, here ? 1 : 0, 1 - Math.exp(-dt * 9))
     if (outcome !== PENDING && this.was === PENDING) { this.was = outcome; this.fall = { at: clock - since, how: outcome }; this.settled(outcome) }
     const age = this.fall ? clock - this.fall.at : -1
 
-    // --- The stars. Here it's only whether they light up; whether it counts, the rules say.
+    // --- The stars. One lights up when the rules count it, and never for anything else: all of them lit and then a bonk would be unfair.
     let all = this.stars.length > 0
     const there = smooth(IN - 2, IN + 3, approach)
-    this.stars.forEach(({ joint, x, y, at: [sx, sy] }, k) => {
-      const at = person.joints?.[joint], on = this.lit[k] > 0, reach = joint === 0 ? 0.20 : 0.235, near = Boolean(at) && Math.hypot(at[0] - x, at[1] - y) < reach + (on ? 0.06 : 0)
+    this.stars.forEach(({ joint, at: [sx, sy] }, k) => {
+      const on = this.lit[k] > 0, near = Boolean(mask & 1 << Math.min(k, 2)) || (on && clock - (this.there[k] ?? -9) < 0.15)
+      if (mask & 1 << Math.min(k, 2)) this.there[k] = clock
       if (this.fall) { /* As it was when it ended. */ } else if (near && !on && approach > IN) { this.lit[k] = clock; bits.sparkle(this.middle + sx, sy, z + 0.25, 9, null, [2.0, 1.3, 0.5]) } else if (!near && on) this.lit[k] = -9
       all &&= this.lit[k] > 0
       const mesh = this.spots[k], u = mesh.material.uniforms, since2 = clock - this.lit[k], glad = this.lit[k] > 0, pop = glad && since2 < 0.5 ? 1 + 0.55 * Math.exp(-since2 * 9) * Math.cos(since2 * 17) : 1
@@ -98,10 +99,9 @@ class Lane {
       u.uOn.value = glad ? 1 : 0; u.uShow.value = there * (this.fall ? 1 - smooth(0, 0.16, age) : 1); u.uLook.value.set((joint === 0 ? 0.85 : 1) * (glad ? 0.94 : 0.92 + 0.07 * Math.sin(clock * 6 + k * 2)) * pop, 0.10 * Math.sin(clock * 2.1 + k * 1.7), 0, 0)
     })
     for (let k = this.stars.length; k < this.spots.length; k++) this.spots[k].visible = false
-    void mask; void a
 
     // --- The wall.
-    let lean = 0, sink = 0, roll = 0, rim = all ? 0.95 : 0.16 + 0.05 * Math.sin(clock * 5), tone = all ? GREEN : GOLD, bulbs = 0
+    let lean = 0, sink = 0, roll = 0, rim = all ? 0.52 : 0.16 + 0.05 * Math.sin(clock * 5), tone = all ? GREEN : GOLD, bulbs = 0
     if (approach < IN) { lean = -0.10 * Math.sin(Math.PI * slide) ; roll = 0.012 * Math.sin(clock * 31) * (1 - slide) }
     if (approach > 72 && hit < 0) { const beat = (approach - 72) / 28; roll += 0.006 * beat * Math.sin(clock * 34) * (still ? 0 : 1); bulbs = 0.5 * beat * (0.5 + 0.5 * Math.sin(clock * (9 + 14 * beat))) }
     if (hit >= 0) z += 0.06 * Math.exp(-hit * 7) * Math.sin(hit * 26)
@@ -143,11 +143,11 @@ class Lane {
     if (outcome === SINK) return
     if (outcome === BONK) {
       for (let i = 0; i < 9; i++) bits.add({ kind: KIND.star, p: [middle + bits.random.between(-0.5, 0.5), 1.35 + bits.random.between(-0.5, 0.6), 0.5], v: [bits.random.between(-3, 3), bits.random.between(-1, 3.5), 0], fall: 3, life: bits.random.between(0.4, 0.8), size: bits.random.between(0.08, 0.17), tint: [2.2, 0.9, 0.4], spin: 4 })
-      bits.add({ kind: KIND.star, p: [middle, 1.5, 0.3], life: 0.26, size: 1.5, turn: 0.3, drag: 0, tint: [2.3, 1.2, 0.5] })
+      bits.add({ kind: KIND.star, p: [middle, 1.5, 0.3], life: 0.22, size: 0.62, turn: 0.3, drag: 0, tint: [1.3, 0.62, 0.26] }) // Small: nobody gets a bright flash over the whole screen.
       return
     }
     const many = outcome === PERFECT ? 64 : 34
-    for (const ring of outlineOf(this.hole, { cell: 0.16 })) for (const [x, y] of ring) if (y > 0.1 && bits.random() < (outcome === PERFECT ? 1 : 0.5)) bits.sparkle(middle + x, y, 0.2, 2, null) // From the rim, not before the face.
+    for (const ring of outlineOf(this.hole, { cell: 0.16 })) for (const [x, y] of ring) if (y > 0.1 && bits.random() < (outcome === PERFECT ? 0.7 : 0.35)) bits.sparkle(middle + x * 1.06, y + 0.03, 0.2, 1, null) // From the rim, not before the face.
     for (let i = 0; i < many; i++) {
       const s = i % 2 ? 1 : -1, r = bits.random
       bits.add({ kind: i % 3 ? KIND.petal : KIND.paper, p: [middle + s * r.between(0.3, 1.15), r.between(0.3, 1.0), r.between(-0.2, 0.7)], v: [s * r.between(-0.4, 1.6), r.between(3.0, 6.2), r.between(-0.4, 0.6)], fall: 5.2, drag: 1.1, life: r.between(1.2, 2.1), size: r.between(0.032, 0.062), spin: r.between(-7, 7), tint: r.pick([[1.1, 0.30, 0.22], [1.1, 0.66, 0.14], [0.10, 0.66, 0.62], [1.05, 0.90, 0.64], [0.95, 0.34, 0.52]]) })
@@ -207,7 +207,7 @@ export function create(host, options = {}) {
     for (const lane of lanes.slice(0, people)) if (lane.fall && lane.age >= 0 && lane.age < dt * 1.5) shake = lane.outcome === BONK ? 1 : lane.outcome >= THROUGH ? 0.45 : 0
     shake *= Math.exp(-dt * 6)
     const calm = options.steady ? 0 : 1
-    camera.position.set((0.05 * Math.sin(clock * 0.43) + 0.035 * shake * Math.sin(clock * 57)) * calm, 1.36 + (0.02 * Math.sin(clock * 0.61) + 0.03 * shake * Math.sin(clock * 49)) * calm, people === 2 ? 3.84 : 3.52)
+    camera.position.set((0.05 * Math.sin(clock * 0.43) + 0.035 * shake * Math.sin(clock * 57)) * calm, (people === 2 ? 1.36 : 1.29) + (0.02 * Math.sin(clock * 0.61) + 0.03 * shake * Math.sin(clock * 49)) * calm, people === 2 ? 3.84 : 3.26)
     camera.rotation.set(-0.022, -0.010 * Math.sin(clock * 0.43) * calm, 0)
     camera.updateMatrixWorld()
     const uFeet = light.uFeet.value

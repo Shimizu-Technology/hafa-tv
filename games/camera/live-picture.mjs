@@ -179,6 +179,7 @@ export function createLivePicture({ now = () => performance.now(), ask, changed 
     take(frame, at, turn = 0) {
       if (line && !worker) warm(frame, turn)
       if (worker) takenAt = now()
+      stuck = 0
       if (line?.isOpen && now() - line.heardAt > QUIET_MS) drop()
       if (!line?.isOpen || !isReady || at - lastAt < GAP_MS) return frame.close()
       const late = waited()

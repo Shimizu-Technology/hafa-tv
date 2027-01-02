@@ -7,11 +7,11 @@ import { join, resolve } from 'node:path'
 import { even } from '../../games/test-show.mjs'
 
 const [film, ...parts] = process.argv.slice(2), made = []
-await Promise.all(parts.map(async (part, i) => {
+for (const [i, part] of parts.entries()) {
   const [folder, from, to] = part.split(':'), times = JSON.parse(readFileSync(join(folder, 'stage.json')))
   made[i] = `${resolve(film)}.${i}.mp4`
   await even(join(folder, 'stage.h264'), times, [1920, 1080], times[0] + from * 1000, times[0] + to * 1000, made[i])
-}))
-execFileSync('ffmpeg', ['-v', 'error', '-y', ...made.flatMap(path => ['-i', path]), '-filter_complex', `${made.map((_, i) => `[${i}:v]`).join('')}concat=n=${made.length}:v=1:a=0`, '-an', '-c:v', 'libx264', '-preset', 'medium', '-crf', '18', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', film])
+}
+execFileSync('ffmpeg', ['-v', 'error', '-y', ...made.flatMap(path => ['-i', path]), '-filter_complex', `${made.map((_, i) => `[${i}:v]`).join('')}concat=n=${made.length}:v=1:a=0`, '-an', '-c:v', 'libx264', '-threads', '3', '-preset', 'medium', '-crf', '18', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', film])
 for (const path of made) rmSync(path)
 process.exit()

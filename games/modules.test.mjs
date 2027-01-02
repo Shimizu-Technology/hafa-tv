@@ -173,13 +173,19 @@ test('a painter for the TV\'s video comes with all it imports, and neither the T
     'no-still': [painted('no-still', { stage: { ...stage, still: ['look/title.jpg'] } }), 'missing-file'],
     'big-still': [painted('big-still', { stage: { ...stage, still: ['look/title.jpg'] } }, { 'look/title.jpg': 'x'.repeat(MAX_STILL_BYTES + 1) }), 'too-big'],
     'bad-still': [painted('bad-still', { stage: { ...stage, still: ['look/../icon.svg'] } }), 'bad-manifest'],
+    borrower: [painted('borrower', { body: { sit: true, mirror: 'live' }, stage: { ...stage, borrows: 'good' } }, { 'look/sea.js': null, 'look/sky.js': 'export const sky = 2\n' })],
+    'borrows-nothing': [painted('borrows-nothing', { stage: { ...stage, borrows: 'plain' } }, { 'look/sky.js': null, 'look/painter.js': "import './moon.js'\n" }), 'missing-file'],
+    'borrows-up': [painted('borrows-up', { stage: { ...stage, borrows: '../good' } }), 'bad-manifest'],
+    'borrows-itself': [painted('borrows-itself', { stage: { ...stage, borrows: 'borrows-itself' } }), 'bad-manifest'],
+    'live-alone': [painted('live-alone', { body: { sit: true, mirror: 'live' }, stage: undefined }), 'bad-manifest'],
     heavy: [painted('heavy', {}, { 'look/sky.js': `//${'x'.repeat(MAX_PAINTER_BYTES)}` }), 'too-big'],
   }
   const { modules, rejected } = await loadModules([folder(t, Object.fromEntries(Object.entries(games).map(([id, [files]]) => [id, files])))])
   assert.deepEqual(Object.fromEntries(rejected.map(({ id, code }) => [id, code])), Object.fromEntries(Object.entries(games).filter(([, [, code]]) => code).map(([id, [, code]]) => [id, code])))
-  const { good, plain, still } = Object.fromEntries(modules.map(module => [module.manifest.id, module]))
+  const { good, plain, still, borrower } = Object.fromEntries(modules.map(module => [module.manifest.id, module]))
   assert.deepEqual([...good.files.stage.keys()].sort(), ['look/painter.js', 'look/sea.js', 'look/sky.js', 'world.js'])
   assert.equal(plain.files.stage, undefined)
+  assert.deepEqual([...borrower.files.stage].map(([file, { bytes }]) => [file, String(bytes)]).filter(([file]) => /sea|sky/.test(file)).sort(), [['look/sea.js', "export * from './sky.js'\n"], ['look/sky.js', 'export const sky = 2\n']], 'its own first, and the other game\'s where it has none')
   for (const { files } of [good, plain]) for (const path of [...files.tv.keys(), ...files.phone.keys()]) assert.doesNotMatch(path, /look/)
   assert.deepEqual([...still.files.tv.keys(), ...still.files.phone.keys()].filter(path => /look/.test(path)), ['/games/still/look/title.jpg']) // For the TV alone.
   assert.equal(still.files.tv.get('/games/still/look/title.jpg').type, 'image/jpeg')

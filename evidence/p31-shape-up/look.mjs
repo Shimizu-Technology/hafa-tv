@@ -30,7 +30,7 @@ try {
   const frame = ms => {
     const s = ms / 1000, index = Math.max(0, walls.findLastIndex(one => s >= one.open)), wall = walls[index], scores = [0, 1].map(who => walls.filter(one => s >= one.there && one.lanes[who][1] >= 3).length)
     const approach = Math.round(100 * Math.min(1, Math.max(0, (s - wall.open) / (wall.there - wall.open)))), contact = Math.round(Math.max(0, s - wall.there) * 100)
-    return [index, approach, contact, ...scores, Array.from({ length: plan.people }, (_, who) => { const [id, how] = wall.lanes[who], wait = how === 4 ? 0 : how === 3 ? 0.45 : 0.5, over = s - wall.there - wait; return [id, 0, over >= 0 ? how : 0, ...SHAPES[id], over >= 0 ? Math.round(over * 100) : 0, 1, 0] })]
+    return [index, approach, contact, ...scores, Array.from({ length: plan.people }, (_, who) => { const [id, how] = wall.lanes[who], wait = how === 4 ? 0 : how === 3 ? 0.45 : 0.5, over = s - wall.there - wait; return [id, how >= 3 && s > wall.open + 2.3 ? 7 : 0, over >= 0 ? how : 0, ...SHAPES[id], over >= 0 ? Math.round(over * 100) : 0, 1, 0] })]
   }
   let at = 0, shot = -1, camera = null
   window.step = (ms, skip) => { // One picture of the game at 60 a second, and one of the camera at 30.
