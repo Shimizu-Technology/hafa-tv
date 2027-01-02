@@ -41,7 +41,20 @@ async function start(delegate) {
   })
 }
 
+// The model makes every picture small itself. A large one from a camera that also goes to the TV is made smaller here first, which is quicker.
+const SMALL = 640
+let small = null
+function shrink(frame) {
+  const part = Math.min(1, SMALL / Math.max(frame.displayWidth, frame.displayHeight))
+  const [width, height] = [frame.displayWidth, frame.displayHeight].map(n => Math.round(n * part))
+  if (small?.width !== width || small.height !== height) small = Object.assign(new OffscreenCanvas(width, height), { close() {} })
+  small.getContext('2d', { alpha: false }).drawImage(frame, 0, 0, width, height)
+  frame.close()
+  return small
+}
+
 async function look({ picture, at, playing, running }) {
+  if (typeof VideoFrame !== 'undefined' && picture instanceof VideoFrame) picture = shrink(picture)
   const raw = picture.width / picture.height
   if (playing && shape !== raw) {
     const saved = playing.rotation
