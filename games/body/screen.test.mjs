@@ -200,3 +200,36 @@ test('a game with a painter on a TV without the video plays on its own canvas, w
   assert.equal(isWhole(withVideo), false)
   for (const page of [withVideo, without]) page.panel.unmount()
 })
+
+// A TV has too little left for the video if it goes on painting behind it. Shape Up did, and there were 29 pictures a second in place of 60.
+test('a game paints nothing of its own while its video is on the screen, and everything at once when that is gone', async () => {
+  const shapes = new URL('../modules/shapes/', import.meta.url)
+  let isShown = false, changed = null
+  const video = { ...Object.fromEntries(['cover', 'wait', 'take', 'follow', 'leave', 'close'].map(name => [name, () => {}])), isShown: () => isShown, isOff: () => false, glass: () => null }
+  const page = await pretendBodyTv(shapes, { prepare(_, ctx) { ctx.video = (_parent, run) => { changed = run; return video } } })
+  const t = await startTable({ folder: shapes, options: { people: 'one' } }), painted = { play: [0, 0], rest: [0, 0] }
+  openCamera(t)
+  const paint = numbers => {
+    const { step } = t.state()
+    page.draws = 0
+    page.paint(t, numbers)
+    if (painted[step]) painted[step][Number(isShown)] = Math.max(painted[step][Number(isShown)], page.draws)
+  }
+  const show = is => { isShown = is; page.draws = 0; changed(is); return page.draws }
+  const camera = newCamera({ count: 1 })
+  let steps = 0, back = 0
+  for (let i = 0; i < 2; i++) playBodyRound(t, { a: PEOPLE.stand, b: null, camera, onStep(numbers) {
+    paint(numbers)
+    if (t.state().step !== 'play') return
+    steps++
+    if (steps === 100) show(true)
+    if (steps === 200) back = show(false)
+    if (steps === 300) show(true)
+  } })
+  assert.equal(t.state().step, 'rest')
+  show(true)
+  playBodyRound(t, { a: PEOPLE.stand, b: null, camera, onStep(numbers) { if (t.room.getState().game && t.state().step === 'rest') paint(numbers) } }) // And what comes after it.
+  assert.ok(painted.play[0] > 20 && back > 20, JSON.stringify({ painted, back }))
+  assert.deepEqual([painted.play[1], painted.rest[1]], [0, 0])
+  page.panel.unmount()
+})

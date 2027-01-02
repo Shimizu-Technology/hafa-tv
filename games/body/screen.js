@@ -920,6 +920,7 @@
       return
     }
     follow(fresh, at)
+    if (to[0] >= 2 && video && video.isShown()) return // It lies over this canvas, and a TV that painted both had too little left for the video.
     if (to[0] === 1) drawMeet(fresh, at)
     if (to[0] === 2) drawPlay(from, to, mixed, fresh, at)
     if (to[0] === 3) {
@@ -1216,6 +1217,7 @@
       if (view.step === 'ready' && loop === null) runDemo()
     }
     game.away(isPainted() || video.isShown())
+    if (!video.isShown() && !game.ownsPlay && drew && drew.stage === view.stageNumber) draw(drew.from, drew.to, drew.mixed, drew.newest) // What's on it is from before the video.
     showCanvas()
   }
 
