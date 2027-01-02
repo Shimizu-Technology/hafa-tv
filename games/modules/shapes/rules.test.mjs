@@ -6,8 +6,9 @@ import { startTable } from '../../table.mjs'
 import { BONK, PENDING, PERFECT, SHAPES, SINK, THROUGH, measure, playWall, showWall, startRound, frame, late, step, world } from './rules.mjs'
 import { TALL, jointsOf } from './look/body.js'
 import { NONE, STAR, STRONG_ARMS, flipOf, missing, movesOf, othersOf, partsOf } from './look/shapes.js'
-import { DURATIONS, FOLLOW, ON_TIME, PACES, WALLS } from './tuning.mjs'
-import { measureRounds } from '../../test-shape-people.mjs'
+import { DURATIONS, ENOUGH, FOLLOW, KINDER, LEVELS, NEW, ON_TIME, REACTION, SHOWN, TWISTS } from './tuning.mjs'
+import { levelOf, progressOf } from './levels.mjs'
+import { measureRounds, playRound } from '../../test-shape-people.mjs'
 import bot from './bot.test.mjs'
 
 const folder = new URL('.', import.meta.url)
@@ -33,10 +34,12 @@ function look(seenAt, [left, right, lean, spread], { sits = false, seatedLegs = 
   }
 }
 
-function game(people = 1, random = () => 0) {
-  const round = startRound(people)
-  const tick = (at, ...places) => playWall(round, places, { at, random })
+// Its first wall wants both arms up.
+function game(people = 1, { id = 0, ...options } = {}) {
+  const round = startRound(people, options)
+  const tick = (at, ...places) => playWall(round, places, { at })
   tick(0, ...Array.from({ length: people }, () => absent(0)))
+  plain(round, id)
   return { round, tick, arrival: round.arrival, outcome: () => round.lanes[0].outcome }
 }
 
@@ -122,7 +125,7 @@ test('a small outline lights up the left and right arms independently', () => {
 
 test('whoever leans early and holds it keeps all of it, also when the hips tilt along', () => {
   for (const way of [-1, 1]) for (const ms of [33, 66]) {
-    const run = game(1, () => (way < 0 ? 0 : 0.99)), tilt = 8 * way
+    const run = game(), tilt = 8 * way
     let at = 50
     for (; run.round.index < 3; at += ms) run.tick(at, look(at, SHAPES[1]))
     const id = way < 0 ? 4 : 5
@@ -170,7 +173,7 @@ test('hands together, hands on the head and straight-up arms all fit', () => {
 
 test('the correct arms without a lean do not pass jittery hips, but a ten degree lean fits', () => {
   for (const camera of [-8, 0, 8]) for (const way of [-1, 1]) for (const degrees of [0, 10]) {
-    const run = game(1, () => way < 0 ? 0 : 0.99)
+    const run = game()
     while (run.round.index < 3) run.tick(run.round.next, absent(run.round.next))
     const { arrival } = run.round
     const arms = way < 0 ? [-18, 78] : [78, -18]
@@ -189,43 +192,74 @@ test('the correct arms without a lean do not pass jittery hips, but a ten degree
   }
 })
 
-function schedule(seed, how, steps = 69000) {
-  const random = mulberry32(seed)
-  const round = startRound(how.length)
+function schedule(level, how) {
+  const round = startRound(how.length, { level })
   const walls = []
-  for (let at = 0; at < steps; at += 100) {
+  for (let at = 0; round.index < 9 || at < round.next; at += 100) {
     const seen = at - 200
-    playWall(round, how.map(mode => mode === 'gone' ? absent(seen) : look(seen, SHAPES[1], mode)), { at, random })
+    playWall(round, how.map(mode => mode === 'gone' ? absent(seen) : look(seen, SHAPES[1], mode)), { at })
     walls[round.index] = round.lanes.map(({ id, turns }) => turns.at(-1)?.id ?? id)
   }
   return walls
 }
 
-test('ten seeded walls are the same for both, and have a star only when everybody there stands', () => {
+test('a level has the same walls every time and for both, no two alike in a row, and a star only when everybody there stands', () => {
   const seen = new Set()
   let stars = 0
-  for (let seed = 1; seed <= 40; seed++) {
-    const walls = schedule(seed, [{}, {}])
-    assert.deepEqual(walls, schedule(seed, [{}, {}]))
+  for (let level = 1; level <= LEVELS.length + 6; level++) {
+    const walls = schedule(level, [{}, {}])
+    assert.deepEqual(walls, schedule(level, [{}, {}]))
     assert.equal(walls.length, 10)
-    assert.ok(walls.slice(0, 2).flat().every(id => id < 2))
     assert.ok(walls.every(([a, b], i) => a === b && (i === 0 || a !== walls[i - 1][0])), JSON.stringify(walls))
-    assert.ok(walls.some(([a]) => a === STAR), 'everybody who stands gets a star in each round')
     stars += walls.filter(([a]) => a === STAR).length
     seen.add(JSON.stringify(walls))
     for (const who of [[{}, { seatedLegs: true }], [{ sits: true }, {}], [{ sits: true }, 'gone']]) {
-      const one = schedule(seed, who)
+      const one = schedule(level, who)
       assert.ok(one.every(([a, b]) => a === b && a !== STAR))
+      assert.deepEqual(one, schedule(level, who))
     }
-    assert.ok(schedule(seed, [{}, 'gone']).some(([a]) => a === STAR), 'somebody who has left keeps nobody from it')
+    assert.equal(schedule(level, [{}, 'gone']).some(([a]) => a === STAR), walls.some(([a]) => a === STAR), 'somebody who has left keeps nobody from it')
   }
-  assert.ok(seen.size > 15)
-  assert.ok(stars >= 40 && stars <= 120, stars)
+  assert.equal(seen.size, LEVELS.length + 6)
+  assert.ok(stars >= LEVELS.length, stars)
+  assert.equal(DURATIONS.length, 10)
+  const all = DURATIONS.reduce((sum, ms) => sum + ms, 0)
+  assert.ok(all >= 60000 && all <= 75000)
+})
 
-  const { round, tick } = game(1, () => 0.99)
-  while (round.index < 9) tick(round.next, absent(round.next))
-  assert.equal(round.next, DURATIONS.reduce((sum, ms) => sum + ms, 0))
-  assert.ok(round.next >= 60000 && round.next <= 75000)
+test('each level is a step: ten walls, one new thing at a time with more time for it, and less time than the one before', () => {
+  const known = new Set('.')
+  LEVELS.forEach(({ walls, time }, i) => {
+    assert.match(walls, /^\.[.flmsg]{9}$/)
+    assert.ok(i === 0 || time < LEVELS[i - 1].time)
+    const fresh = [...new Set(walls)].filter(one => !known.has(one))
+    assert.ok(fresh.length <= (i === 0 ? 2 : 1), `level ${i + 1}: ${fresh}`)
+    const round = startRound(1, { level: i + 1 })
+    for (let n = 0; n < 10; n++) {
+      playWall(round, [absent(round.next)], { at: round.next })
+      const isNew = fresh.includes(walls[n]) && walls.indexOf(walls[n]) === n
+      if (walls[n] !== '.') assert.equal(round.lanes[0].turns.at(-1).lead, Math.round(TWISTS[walls[n]].lead * time * (isNew ? NEW : 1)), `level ${i + 1}, wall ${n + 1}`)
+    }
+    for (const one of fresh) known.add(one)
+  })
+  assert.equal(known.size, Object.keys(TWISTS).length)
+  assert.notEqual(levelOf(13).walls, levelOf(14).walls)
+  assert.deepEqual(levelOf(20), levelOf(20))
+  assert.equal(levelOf(99).time, LEVELS.at(-1).time)
+})
+
+test('enough walls open the next level, a lost one is on again, and each of two counts from where they are themselves', () => {
+  const won = (level, who, from = 1) => ({ level, isDone: true, who, from }), lost = (level, who, from = 1) => ({ level, isDone: false, who, from })
+  const at = (results, up = ['a'], options = {}) => progressOf({ results, up, options })
+  assert.deepEqual(at([]), { level: 1, losses: 0 })
+  assert.deepEqual(at([won(1, ['a']), lost(2, ['a']), lost(2, ['a'])]), { level: 2, losses: 2 })
+  assert.deepEqual(at([lost(1, ['a']), won(1, ['a'])]), { level: 2, losses: 0 })
+  assert.equal(at([won(1, ['a']), won(2, ['a'])], ['b']).level, 1, 'a guest begins at the beginning')
+  assert.equal(at([won(1, ['a']), won(2, ['a']), won(1, ['b'])], ['a', 'b']).level, 2, 'two play the lower one')
+  assert.equal(at([won(1, ['a', 'b'])], ['b']).level, 2, 'and it opens for both')
+  assert.equal(at([won(1), won(2)], []).level, 3, 'without names it goes on from the last round')
+  assert.deepEqual(at([won(1, ['a']), won(2, ['a'])], ['a'], { level: 'level-7' }), { level: 7, losses: 0 })
+  assert.equal(at([won(1, ['a']), won(7, ['a'], 7)], ['a'], { level: 'level-7' }).level, 8)
 })
 
 test('a mirrored pose is another pose: with the same wall before both, only the right side counts', () => {
@@ -262,8 +296,8 @@ test('whoever fills the hole as it is cut has every star, and nobody has one tha
 
 // Everybody reacts to the wall they see, and that is `delay` ms older than the rules' own.
 function verdicts(delay, { told = delay, seed, blind = () => false } = {}) {
-  const random = mulberry32(seed), people = [0, 1].map(who => mulberry32(seed * 10 + who)), step = 1000 / 30
-  const state = { kind: 'play', round: startRound(2) }, { round } = state, seen = [], all = []
+  const people = [0, 1].map(who => mulberry32(seed * 10 + who)), step = 1000 / 30
+  const state = { kind: 'play', round: startRound(2, { level: 1 + seed % 9 }) }, { round } = state, seen = [], all = []
   const ways = [0, 1].map(() => ({ wall: -1 }))
   for (let n = 1; n * step < 69000; n++) {
     const at = n * step, then = at - 150 // Two looks at once and a picture that's 150 ms old, as a camera has it.
@@ -279,7 +313,7 @@ function verdicts(delay, { told = delay, seed, blind = () => false } = {}) {
       return look(then, isIn ? [a + way.off, b + way.off, lean, spread] : [60, 60, 0, 0], way.id === STRONG_ARMS && isIn ? { error: -30 } : {})
     })
     late(state, told, blind(at))
-    playWall(round, places, { at, random })
+    playWall(round, places, { at })
     seen.push({ at, wall: round.index, id: round.shape, arrival: round.arrival })
     all[round.index] = round.lanes.map(({ outcome }) => outcome)
   }
@@ -305,27 +339,31 @@ test('nobody is bonked by a wall that stood still on the TV, and whoever fits is
   assert.ok(all.includes(PERFECT) && all.includes(SINK) && !all.includes(BONK))
 })
 
-test('a small seated player clears real camera frames through a round and can play again', async () => {
+test('a small seated player clears real camera frames level after level, and a lost level is on again', async () => {
   const t = await startTable({ folder, players: 1 })
   const pose = bot.person(0, 1)
-  const a = helloThen(now => ({ ...pose(now), sits: true }))
+  const a = helloThen(now => ({ ...pose(now), sits: true })), tired = helloThen(() => ({ sits: true }))
   const camera = newCamera({ age: 500, wide: 75, torso: 10 })
+  const rounds = []
   openCamera(t)
-  playBodyRound(t, { a, camera })
-  const first = playBodyRound(t, { a, camera })
-  const rounds = [first, ...playBody(t, { a }).filter(({ result }) => result)]
-  assert.equal(rounds.length, 6)
-  assert.ok(rounds.every(({ result }) => result.score >= 7 && result.score <= 10))
-  assert.match(t.view().moment.title, /^Best: ([789]|10) shapes!$/)
+  for (const who of [a, a, tired, a]) {
+    playBodyRound(t, { a, camera }) // The hello, and later the rest: both arms up for another one.
+    assert.equal(t.tv().pill, `Level ${t.tv().level}`)
+    rounds.push(playBodyRound(t, { a: who, camera }).result)
+    assert.deepEqual([t.tv().level, t.tv().enough, t.tv().result.isDone], [rounds.at(-1).level, ENOUGH, who === a])
+  }
+  assert.deepEqual(rounds.map(({ level }) => level), [1, 2, 3, 3])
+  assert.ok([0, 1, 3].every(i => rounds[i].score >= 7))
+  assert.match(t.tv().line, /Level 3 is done! Level 4 is open\.|What a run of perfect fits! Level 4 is open\./)
 })
 
-test('whoever plays alone sees their own best of this evening at the end, and two people do not', async () => {
-  const pose = bot.person(0, 1), plays = helloThen(pose), stands = helloThen(() => ({}))
+test('whoever plays alone sees their own best on this level at the end, and two people do not', async () => {
+  const pose = bot.person(0, 1), plays = helloThen(now => (now.show?.[0] < 6 ? pose(now) : {})), stands = helloThen(() => ({}))
   const t = await startTable({ folder, players: 1 }), owns = [], scores = []
   openCamera(t)
   const camera = newCamera({ count: 1 })
   for (const a of [stands, plays, stands]) {
-    playBodyRound(t, { a: plays, camera }) // The hello, and later the rest: both arms up for another one.
+    playBodyRound(t, { a: helloThen(pose), camera }) // The hello, and later the rest: both arms up for another one.
     scores.push(playBodyRound(t, { a, camera }).result.score)
     assert.equal(t.state().step, 'rest')
     owns.push(t.tv().own)
@@ -365,7 +403,7 @@ test('two people play independently when one leaves, with sounds and room in the
 })
 
 function openStar() {
-  const playing = game(1, () => 0.99)
+  const playing = game()
   const { round, tick } = playing
   while (round.index < 6) {
     const next = round.next
@@ -416,17 +454,18 @@ test('only feet apart make a star Perfect and missing feet can still give an upp
 })
 
 // A wall of this kind, with somebody there whose arms hang down.
-function twist(kind, people = 1, random = mulberry32(5)) {
-  const run = game(people, random), { round, tick } = run, idle = at => round.players.map(() => look(at - 60, [60, 60, 0, 0]))
-  while (WALLS[round.index].twist !== kind) for (const at of [round.next - 400, round.next]) tick(at, ...idle(at))
+function twist(kind = '', people = 1, nth = 0) {
+  const [level, index] = LEVELS.flatMap(({ walls }, i) => [...walls].flatMap((one, n) => (n > 0 && TWISTS[one].kind === kind ? [[i + 1, n]] : [])))[nth]
+  const run = game(people, { level }), { round, tick } = run, idle = at => round.players.map(() => look(at - 60, [60, 60, 0, 0]))
+  while (round.index < index) for (const at of [round.next - 400, round.next]) tick(at, ...idle(at))
   run.goes = (to, each = () => {}) => { for (let at = Math.max(round.at + 33, round.opened + 33); at <= to; at += 33) { tick(at, ...idle(at)); each(at) } }
   return run
 }
 
 test('a wall turns as its kind says: with its time before it is there, never near the moment that counts, and a word for it', () => {
   const words = { late: 2, flip: 3, move: 4, switch: 1 }
-  for (const kind of ['late', 'flip', 'move', 'switch', 'golden']) for (let seed = 1; seed <= 12; seed++) {
-    const { round, goes } = twist(kind, 1, mulberry32(seed)), seen = []
+  for (const kind of ['late', 'flip', 'move', 'switch', 'golden']) for (let nth = 0; nth < 7; nth++) {
+    const { round, goes } = twist(kind, 1, nth), seen = []
     goes(round.arrival, at => {
       const [[id, , , ...rest]] = showWall(round)[5]
       if (seen.at(-1)?.id !== id) seen.push({ id, left: round.arrival - at, how: rest.at(-1) })
@@ -457,55 +496,82 @@ test('nobody hears what a shape will be before it comes, and the window asks for
 const frameOf = round => showWall(round)[5]
 
 test('two misses in a row give that player more time and three Perfects less, the other one keeps theirs, and the shape is the same', () => {
-  const [plainLead, ahead, behind] = [[0, 0], [-1, 0], [0, 1]].map(levels => {
-    const run = game(2, mulberry32(4)), { round, tick } = run
-    while (round.index < 3) { round.players.forEach((player, i) => { player.level = levels[i] }); tick(round.next, absent(round.next), absent(round.next)) }
-    return round.lanes.map(({ turns }) => [turns[0].id, turns[0].lead])
-  })
-  const [[id, lead]] = plainLead
-  assert.deepEqual(plainLead, [[id, lead], [id, lead]])
-  assert.deepEqual(ahead, [[id, Math.round(WALLS[3].lead * FOLLOW.less)], [id, lead]])
-  assert.deepEqual(behind, [[id, lead], [id, Math.round(WALLS[3].lead * FOLLOW.more)]])
+  const leads = (times, each = [0, 0]) => {
+    const { round, tick } = game(2)
+    while (round.index < 3) {
+      round.players.forEach((player, i) => { player.level = times[i] })
+      round.each = each.slice()
+      tick(round.next, absent(round.next), absent(round.next))
+    }
+    assert.equal(round.lanes[0].turns[0].id, round.lanes[1].turns[0].id)
+    return round.lanes.map(({ turns }) => turns[0].lead)
+  }
+  const usual = TWISTS.f.lead * LEVELS[0].time * NEW, most = DURATIONS[3] - REACTION - SHOWN[0]
+  assert.deepEqual(leads([0, 0]), [usual, usual].map(Math.round))
+  assert.deepEqual(leads([-1, 0]), [usual * FOLLOW.less, usual].map(Math.round))
+  assert.deepEqual(leads([0, 1]), [usual, Math.min(most, usual * FOLLOW.more)].map(Math.round))
+  assert.deepEqual(leads([0, 0], [1 + FOLLOW.behind, 1]), [usual, Math.min(most, usual * FOLLOW.more)].map(Math.round), 'and so does being behind')
 
-  const run = game(2, () => 0), { round, tick } = run, levels = []
+  const { round, tick } = game(2), times = [], alone = game(1)
   for (let at = 33; round.index < 4; at += 33) {
     const wall = round.index
     tick(at, look(at - 100, SHAPES[round.lanes[0].id] ?? [60, 60, 0, 0]), look(at - 100, [60, 60, 0, 0]))
-    if (round.index !== wall) levels.push(round.players.map(({ level }) => level))
+    if (round.index !== wall) times.push(round.players.map(({ level }) => level))
   }
-  assert.deepEqual(levels, [[0, 0], [0, 1], [-1, 2], [-1, 3]])
+  assert.deepEqual(times, [[0, 0], [0, 1], [-1, 2], [-1, 3]])
   assert.deepEqual(round.each, [4, 0])
-  assert.equal(round.lanes[1].turns[0].lead > round.lanes[0].turns[0].lead, true)
+  for (let at = 33; alone.round.index < 9; at += 33) alone.tick(at, look(at - 100, [60, 60, 0, 0]))
+  assert.equal(alone.round.players[0].level, FOLLOW.alone, 'alone the level is what makes it hard')
 })
 
-test('whoever needed more time begins the next round with a little more, each of two for themselves', () => {
-  const state = { step: 'play', people: 2, camera: 'p1', thumb: null, options: {}, up: ['b', 'a'], results: [{ who: ['a', 'b'], levels: [-3, 2] }, { who: ['c'], levels: [4] }] }
-  assert.deepEqual(world(state, { seats: [], random: () => 0 }).round.players.map(({ level }) => level), [FOLLOW.keep, -FOLLOW.keep])
-  assert.deepEqual(world({ ...state, up: ['d'] }, { seats: [], random: () => 0 }).round.players.map(({ level }) => level), [0, 0])
+test('the next round begins where each of two left off, and a level that was lost a few times is a little kinder until it is done', () => {
+  const state = { step: 'play', people: 2, camera: 'p1', thumb: null, options: {}, up: ['b', 'a'],
+    results: [{ who: ['a', 'b'], times: [-3, 2], level: 3, from: 1, isDone: true }, { who: ['c'], times: [4], level: 1, from: 1, isDone: false }] }
+  const begins = (over = {}) => { const { round } = world({ ...state, ...over }, { seats: [], random: () => 0 }); return [round.level, ...round.players.map(({ level }) => level)] }
+  assert.deepEqual(begins(), [4, FOLLOW.keep, -FOLLOW.keep])
+  assert.deepEqual(begins({ up: ['d'] }), [1, 0, 0])
+  const lost = Array.from({ length: KINDER.losses }, () => ({ who: ['d'], times: [1], level: 2, from: 1, isDone: false }))
+  assert.deepEqual(begins({ up: ['d'], people: 1, results: lost.slice(1) }).slice(0, 2), [2, 0])
+  assert.deepEqual(begins({ up: ['d'], people: 1, results: lost }).slice(0, 2), [2, KINDER.level])
+  assert.deepEqual(begins({ up: ['d'], people: 1, results: [...lost, { ...lost[0], isDone: true }] }).slice(0, 2), [3, 0])
 })
 
 test('a gentle pace has longer walls and more time for each shape, a fast one less, and all of them end within the limit', () => {
   const [easy, standard, fast] = ['easy', 'standard', 'fast'].map(pace => {
-    const round = startRound(1, pace), leads = []
-    for (let n = 0; n < 10; n++) { playWall(round, [absent(round.next)], { at: round.next, random: () => 0 }); leads.push(round.lanes[0].turns.at(-1)?.lead ?? 0) }
+    const round = startRound(1, { pace }), leads = []
+    for (let n = 0; n < 10; n++) { playWall(round, [absent(round.next)], { at: round.next }); leads.push(round.lanes[0].turns.at(-1)?.lead ?? 0) }
     return { leads, ends: round.next }
   })
-  easy.leads.forEach((lead, i) => assert.ok(WALLS[i].twist ? lead > standard.leads[i] && standard.leads[i] > fast.leads[i] : lead === 0))
-  assert.deepEqual(standard.leads.filter(Boolean), WALLS.flatMap(({ lead }) => lead ?? []))
+  easy.leads.forEach((lead, i) => assert.ok(LEVELS[0].walls[i] === '.' ? lead === 0 : lead > standard.leads[i] && standard.leads[i] > fast.leads[i]))
   assert.ok(easy.ends > standard.ends && standard.ends > fast.ends && easy.ends <= 82000)
-  assert.equal(startRound(1, 'nonsense').pace, 'standard')
-  assert.equal(PACES.standard.time, 1)
+  assert.equal(startRound(1, { pace: 'nonsense' }).pace, 'standard')
 })
 
 // Who gets through how many, with their mistakes and a video that's 300 ms late: the whole table is in evidence/p31-shape-up/README.md.
-test('an ordinary adult gets through about 7 of 10, somebody good misses one or two, and a small child or an old hand in an armchair gets at least 4', t => {
-  const many = kind => measureRounds([kind], { rounds: 40 })[0], adult = many('adult, first evening'), good = many('adult, good at it')
-  const slow = ['child of 5', 'grandparent of 85, seated'].map(many)
-  t.diagnostic(JSON.stringify([adult, good, ...slow].map(({ through, perfect, least }) => [through, perfect, least])))
-  for (const one of [adult, good, ...slow]) assert.ok(one.walls.slice(0, 3).every(share => share >= 0.95), 'the first three are for everybody')
-  assert.ok(adult.through >= 6.5 && adult.through <= 8 && adult.perfect >= 3 && adult.perfect <= 4.8)
-  assert.ok(good.through >= 8 && good.through <= 9.2 && good.full < 0.4)
-  for (const one of slow) assert.ok(one.through >= 5 && one.through < adult.through && one.least >= 4)
+test('level 1 is for everybody, an ordinary adult needs a few tries later on, and only somebody good gets through the last ones', t => {
+  const many = (kind, level, options) => measureRounds([kind], { rounds: 40, level, ...options })[0]
+  const adult = [1, 6, 10].map(level => many('adult, first evening', level)), good = [1, 12].map(level => many('adult, good at it', level))
+  const slow = [many('child of 5', 1), many('grandparent of 85, seated', 1)], gentle = many('grandparent of 85, seated', 1, { pace: 'easy' })
+  t.diagnostic(JSON.stringify([...adult, ...good, ...slow, gentle].map(({ through, perfect, least, done }) => [through, perfect, least, done])))
+  for (const one of [adult[0], good[0], ...slow]) assert.ok(one.walls.slice(0, 3).every(share => share >= 0.95), 'the first three are for everybody')
+  assert.ok(adult[0].done > 0.9 && adult[1].through >= 6.5 && adult[1].through <= 8 && adult[1].perfect >= 3 && adult[2].done < 0.4)
+  assert.ok(good[1].done > 0.5 && good[1].full < 0.2)
+  for (const one of slow) assert.ok(one.through >= 6 && one.least >= 4)
+  assert.ok(gentle.done > 0.8)
+})
+
+test('a child beside an adult has a fair fight, once it is known how they play', t => {
+  const wins = [0, 0, 0], level = 3
+  for (let evening = 1; evening <= 12; evening++) {
+    let times = [0, 0]
+    for (let n = 0; n < 4; n++) {
+      const log = playRound(['adult, first evening', 'child of 5'], { seed: evening * 50 + n, level, times }), [a, b] = log.map(walls => walls.filter(([, outcome]) => outcome >= THROUGH).length)
+      times = log.times.map(one => Math.max(-FOLLOW.keep, Math.min(FOLLOW.keep, one)))
+      if (n > 0) wins[a > b ? 0 : a === b ? 1 : 2] += 1
+    }
+  }
+  t.diagnostic(`adult ${wins[0]}, level ${wins[1]}, child ${wins[2]}`)
+  assert.ok(wins[1] + wins[2] >= 12, 'at least one in three')
 })
 
 test('a short shin, bent knees or one straight glimpse cannot unlock a star', () => {
@@ -514,7 +580,7 @@ test('a short shin, bent knees or one straight glimpse cannot unlock a star', ()
     points => { points[11][0] -= 92; points[12][0] += 92 },
     (points, n) => { if (n % 10 !== 8) points[11] = null },
   ]) {
-    const { round, tick } = game(1, () => 0.99)
+    const { round, tick } = game()
     for (let n = 1; n * 67 < 67000; n++) {
       const at = n * 67
       const picture = look(at - 200, [0, 0, 0, 0])
@@ -541,6 +607,7 @@ test('a whole-room camera or player pause backs up the wall and gives everybody 
     const camera = newCamera({ age: 220 })
     const feed = how => step(room, how === undefined ? {} : { p1: { more: camera(how), moreMs: 0 } }, random)
     for (let n = 0; n < 300 && (room.round.index < 0 || room.round.arrival - room.clock * 1000 / 30 > before); n++) feed({})
+    plain(room.round, 0)
     const arrival = room.round.arrival
     const time = frame(room)[1][2]
     const cached = camera({})
@@ -590,6 +657,7 @@ test('a held perfect pose survives a 0.7 to 1 second camera dropout just before 
     const held = camera({ left: 'up', right: 'up' })
     const feed = (moreMs = 0) => step(state, { p1: { more: held, moreMs } }, random)
     for (let n = 0; n < 300 && (state.round.index < 0 || state.round.arrival - state.round.at > before); n++) feed()
+    plain(state.round, 0)
     const arrival = state.round.arrival
     for (let age = 1000 / 30; age <= silence + 0.01; age += 1000 / 30) feed(Math.round(age))
     for (let n = 0; n < 100 && state.round.lanes[0].outcome === PENDING; n++) feed()

@@ -48,6 +48,15 @@ export function holeOf(shape, { arm, strong, sits = false } = {}) {
   return body(sticks)
 }
 
+// A round window, while the wall keeps its shape to itself: whoever is behind it can be seen from head to foot. One stick makes it. The others wait inside,
+// each about where it will be, so that the window closes in on the shape from all around.
+export function windowOf(hole, wide = 0.80) {
+  const low = 0.50, high = 1.52, a = hole.a.slice(), r = hole.r.map(() => 0.02)
+  for (let i = 0; i < a.length; i += 2) { a[i] = clamp(a[i], -0.3, 0.3); a[i + 1] = clamp(a[i + 1], low, high) }
+  a.splice(12, 4, 0, high, 0, low); r.splice(6, 2, wide, wide) // The trunk.
+  return { a, r }
+}
+
 // The person, from the 13 joints of the camera's picture as they lie on the wall (null for one that isn't seen). Without shoulders there's nobody.
 export function personOf([nose, ls, rs, le, re, lh, rh, lhip, rhip, lk, rk, lf, rf]) {
   if (!ls || !rs) return null

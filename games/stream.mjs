@@ -148,8 +148,11 @@ export function createRoomHub({
           [byMove, late, endedAt, distance, Number(delivered)])
         report(`gamesLanternRound:${JSON.stringify(counts)}`)
       }
-      // How late the video was, and then for each of them every wall: settle() in games/modules/shapes/rules.mjs.
-      if (room?.getState().game?.kind === 'shapes' && command.outcome?.result) report(`gamesShapesRound:${JSON.stringify([command.outcome.result.late, ...command.outcome.result.walls])}`)
+      // How late the video was, the level, the pace, and then for each of them every wall: settle() in games/modules/shapes/rules.mjs.
+      if (room?.getState().game?.kind === 'shapes' && command.outcome?.result) {
+        const { late, level, pace, walls } = command.outcome.result
+        report(`gamesShapesRound:${JSON.stringify([late, level, ['easy', 'standard', 'fast'].indexOf(pace), ...walls])}`)
+      }
       return dispatch(command)
     },
   })

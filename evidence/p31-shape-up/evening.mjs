@@ -3,7 +3,7 @@
 // with the real body model, the line for the large picture, the rules, the stage that draws and the video. The phone's camera is a made room with made people
 // (people.js), who get into each shape that the game asks for. Nothing can be heard, and it all stays on this computer.
 //
-//   node evidence/p31-shape-up/evening.mjs --out folder [--two] [--for 30] [--film] [--seed 5] [--miss 2,4 (walls somebody gets wrong)] [--height 1080] [--hardware (the Mac's own encoder for the phone)]
+//   node evidence/p31-shape-up/evening.mjs --out folder [--two] [--for 30] [--film] [--seed 5] [--miss 2,4 (walls somebody gets wrong)] [--level 1|4|7|10] [--pace easy|standard|fast] [--height 1080] [--hardware (the Mac's own encoder for the phone)]
 //        [--still 20 | --outline 20 | --gone 20 (so many seconds into the round the camera stands still, somebody taps "Outline only", or the phone is gone)] [--no-stage] [--shots]
 //
 // It writes numbers.json: how the camera's pictures came, and how old they were on the stage and on the TV's page. With --film also stage.h264 and its times:
@@ -117,7 +117,7 @@ const TV = `${WRONG}
 
 const share = (list, ...parts) => { const sorted = [...list].sort((a, b) => a - b); return parts.map(part => Math.round(10 * (sorted[Math.max(0, Math.ceil(sorted.length * part) - 1)] ?? NaN)) / 10) }
 const press = text => `(() => { const button = [...document.querySelectorAll('button')].find(node => !node.disabled && node.innerText.includes(${JSON.stringify(text)})); button?.click(); return Boolean(button) })()`
-const GOOD = ['up', 'wide', 'rightUp', 'leftUp', 'leanRight', 'leanLeft', 'strong', 'star'] // As the camera sees somebody who stands before a mirror.
+const GOOD = ['up', 'wide', 'rightUp', 'leftUp', 'leanRight', 'leanLeft', 'strong', 'star', 'slideRight', 'slideLeft', 'discoRight', 'discoLeft'] // As the camera sees somebody who stands before a mirror.
 
 // The game's dice, the same each time. What nobody may guess still comes from elsewhere.
 let seed = Number(option('seed', 5))
@@ -163,6 +163,8 @@ try {
   await phone.until(`document.querySelector('.btn-who')?.click() || document.querySelector('.player-bar, .play-shell') !== null`)
   const { tokenHash } = room().players[0], command = more => { const done = hub.dispatch({ tokenHash, stage: room().stageNumber, ...more }); if (!done.ok) throw new Error(JSON.stringify(done)) }
   command({ type: 'set-option', game: 'shapes', key: 'people', value: count === 2 ? 'two' : 'one' })
+  command({ type: 'set-option', game: 'shapes', key: 'level', value: `level-${option('level', '1')}` })
+  command({ type: 'set-option', game: 'shapes', key: 'pace', value: option('pace', 'standard') })
   command({ type: 'start-game', game: 'shapes' })
   if (!has('no-stage')) await until(() => stage, 'the stage')
   if (stage) await until(() => lines.some(line => /gamesShow:shapes:(ready|painter|chrome)/.test(line)), 'the first picture of the stage', 60_000)
@@ -180,12 +182,13 @@ try {
     const [index, , contact, , , lanes] = newest.f[4]
     const key = `${index}:${lanes.map(one => one[0])}:${contact > 0}`
     if (index < 0 || key === seen) return
+    const isTurn = seen.startsWith(`${index}:`) // The same wall, and another shape.
     seen = key
     const isWrong = misses.includes(index + 1)
     // A is on the left of the TV, as in a mirror, and so on the right before the camera: the last of the made people.
     void phone.run(`wall(${JSON.stringify(lanes.map(([id], who) => (contact > 0
       ? [[950, isWrong && who === count - 1 ? 'hips' : 'cheer', 420], [1800, 'stand', 420]]
-      : [[(index === 0 ? 1100 : 1350) + who * 350, isWrong && who === count - 1 ? ['hips', 'wave'][index % 2] : GOOD[id], 620]])).reverse())})`).catch(() => {})
+      : [[(isTurn ? 420 : index === 0 ? 1100 : 1350) + who * (isTurn ? 160 : 350), isWrong && who === count - 1 ? ['hips', 'wave'][index % 2] : GOOD[id] ?? 'stand', isTurn ? 480 : 620]])).reverse())})`).catch(() => {})
   } }, { get: (all, name) => all[name] ?? (() => undefined) }))
 
   const reach = (step, what) => until(() => game()?.step === step, what, 22_000).catch(async error => {

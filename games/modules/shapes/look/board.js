@@ -10,7 +10,7 @@ export class Board {
   constructor() {
     this.scene = new Scene(); this.camera = new OrthographicCamera(0, 1920, 1080, 0, 0, 2); this.plane = new PlaneGeometry(1, 1)
     this.sides = [0, 1].map(() => ({ score: new Sign(this, 330, 230), word: new Sign(this, 900, 260), says: new Sign(this, 620, 130), how: new Sign(this, 900, 300), total: new Sign(this, 520, 330), was: null, at: -9 }))
-    this.wall = new Sign(this, 300, 110); this.big = new Sign(this, 600, 420); this.logo = new Sign(this, 1000, 620); this.spot = new Sign(this, 900, 150); this.best = new Sign(this, 620, 330); this.again = new Sign(this, 1000, 190); this.stop = new Sign(this, 1100, 170)
+    this.wall = new Sign(this, 300, 110); this.big = new Sign(this, 600, 420); this.logo = new Sign(this, 1000, 620); this.spot = new Sign(this, 900, 150); this.best = new Sign(this, 620, 330); this.again = new Sign(this, 1000, 190); this.stop = new Sign(this, 1100, 170); this.level = new Sign(this, 900, 330); this.next = new Sign(this, 900, 170)
     const ring = this.ring = new Mesh(this.plane, new ShaderMaterial({ transparent: true, depthTest: false, depthWrite: false, premultipliedAlpha: true, uniforms: { uAt: { value: new Vector4() }, uLook: { value: new Vector4(1, 0, 1, 0) } }, vertexShader: GLSL,
       fragmentShader: 'varying vec2 vUv; uniform vec4 uLook; void main() { vec2 q = ( vUv - 0.5 ) * 2.0; float d = length( q ), a = fract( atan( q.x, q.y ) / 6.28319 + 1.0 ), w = fwidth( d ), band = smoothstep( 0.76 - w, 0.76 + w, d ) * smoothstep( 0.98 + w, 0.98 - w, d ); gl_FragColor = vec4( mix( vec3( 0.145, 0.086, 0.227 ), vec3( 0.27, 0.84, 0.76 ), step( a, uLook.w ) ) * band, band ); }' }))
     ring.frustumCulled = false; ring.visible = false; ring.renderOrder = 99; this.scene.add(ring)
@@ -33,9 +33,14 @@ export class Board {
   // How it went. One: how many of ten, and their own best. Two: how many each has, and who won.
   end(end, clock, people, still) {
     const hide = list => { for (const one of list) one.hide() }
+    if (!end?.result?.level) this.next.hide(); else { // What comes now: the next level, or how far away it is.
+      const { level, isDone, each } = end.result, far = end.enough - Math.max(...each), text = isDone ? `Level ${level + 1} is next!` : `${far} more for level ${level + 1}`
+      this.plate(this.next, text, text, 84, isDone ? '#ffc24b' : '#ffd98c'); this.next.put(960, people > 1 ? 165 : 815, { size: (people > 1 ? 1 : 0.9) * (still ? 1 : Math.max(0.02, spring((end.since - 1.1) * 1.9))) })
+    }
     if (!end?.result) hide([this.best, ...this.sides.flatMap(side => [side.how, side.total])])
     if (!end?.again) { this.again.hide(); this.ring.visible = false } else {
-      this.again.paint('again', (g, w, h) => { plate(g, 10, 12, w - 20, h - 28); armsUp(g, 130, h / 2 + 12, 62); letters(g, 'Both arms up: again!', 235, h / 2 + 24, 76, { edge: 0.10, most: w - 290 }) })
+      const go = end.result?.isDone ? `Both arms up: level ${end.result.level + 1}!` : 'Both arms up: again!'
+      this.again.paint(go, (g, w, h) => { plate(g, 10, 12, w - 20, h - 28); armsUp(g, 130, h / 2 + 12, 62); letters(g, go, 235, h / 2 + 24, 76, { edge: 0.10, most: w - 290 }) })
       this.again.put(960, 978, { size: still ? 0.9 : 0.9 + 0.014 * Math.sin(clock * 4) })
       this.ring.visible = end.hold > 0; this.ring.material.uniforms.uAt.value.set(960 - 370 * 0.9, 1080 - 978, 190, 190); this.ring.material.uniforms.uLook.value.w = clamp(end.hold)
     }
@@ -58,13 +63,19 @@ export class Board {
     })
     if (people === 1 && best !== null) { this.best.paint(`${best}/${isBest}`, (g, w, h) => { plate(g, 14, 20, w - 28, h - 44, 70); letters(g, isBest ? 'New best' : 'Your best', w / 2, 125, 78, { align: 'center', edge: 0.12, low: '#fff3d2' }); star(g, w / 2 - 80, 215, 50, true); letters(g, String(best), w / 2 + 50, 258, 128, { align: 'center', edge: 0.14, low: '#ffc24b' }) }); this.best.put(1920 - 330, 470, { size: jump(0.5, 0.92) }) } else this.best.hide()
   }
-  show({ lanes, walls, clock, count, title, end, people, still, stop }) {
+  // Which level it is, while it counts down and a moment after that.
+  begins(level, still) {
+    if (!level?.level) return this.level.hide()
+    this.level.paint(`${level.level}`, (g, w) => { letters(g, `Level ${level.level}`, w / 2, 160, 170, { align: 'center', low: '#ffc24b', edge: 0.17, most: w - 40 }); g.font = `900 52px ${FONT}`; const text = `${level.enough} walls open the next`, long = Math.min(w - 16, g.measureText(text).width + 90); plate(g, (w - long) / 2, 208, long, 92); letters(g, text, w / 2, 272, 52, { align: 'center', edge: 0.10, low: '#fff3d2', most: w - 90 }) })
+    this.level.put(960, 190, { size: still ? 1 : Math.max(0.02, spring(level.since * 1.9)) })
+  }
+  show({ lanes, walls, level, clock, count, title, end, people, still, stop }) {
     if (stop) { this.plate(this.stop, stop, stop, 84, '#ffd98c'); this.stop.put(960, 250, { size: still ? 1 : 1 + 0.015 * Math.sin(clock * 3) }) } else this.stop.hide()
-    this.title(title, clock, people, still); this.end(end, clock, people, still)
+    this.begins(level, still); this.title(title, clock, people, still); this.end(end, clock, people, still)
     this.sides.forEach((side, i) => {
       const lane = lanes[i]
       if (!lane) { side.score.hide(); side.word.hide(); side.says.hide(); side.was = null; return }
-      const { score, outcome, since, middle, missed } = lane, says = missed && since < 2.2 ? missed : lane.says, two = people > 1
+      const { score, outcome, since, middle, missed, isLoud } = lane, says = missed && since < 2.2 ? missed : lane.says, two = people > 1
       if (side.was !== null && score > side.was) side.at = clock
       side.was = score
       side.score.paint(`${score}/${i}/${two}`, (g, w, h) => {
@@ -75,7 +86,9 @@ export class Board {
       const hop = clock - side.at, jump = hop < 0.6 ? 1 + 0.34 * Math.exp(-hop * 8) * Math.cos(hop * 15) : 1
       side.score.put(two ? (i ? 1920 - 190 : 190) : 190, 140, { size: jump, bright: 0.5 * Math.exp(-hop * 5) })
       // In Pip's hole the shapes look more alike, so their names are there too.
-      if (says) { this.plate(side.says, says, says, 66, '#fff3d2'); side.says.put(middle, 1000, { size: two ? 0.84 : 0.95 }) } else side.says.hide()
+      if (says) { if (side.said !== says) { side.said = says; side.saidAt = clock }
+        const jump = isLoud && !still ? 0.30 * Math.exp(-(clock - side.saidAt) * 7) * Math.cos((clock - side.saidAt) * 15) : 0
+        this.plate(side.says, says, says, isLoud ? 92 : 66, isLoud ? '#ffc24b' : '#fff3d2'); side.says.put(middle, isLoud ? 985 : 1000, { size: (two ? 0.84 : 0.95) * (1 + jump) }) } else { side.said = null; side.says.hide() }
       const word = WORDS[outcome]
       if (!word || since < 0 || since > (missed ? 1.9 : 1.25)) side.word.hide()
       else {
@@ -91,5 +104,5 @@ export class Board {
     } else this.big.hide()
   }
   draw(gl) { gl.setRenderTarget(null); gl.render(this.scene, this.camera) }
-  close() { for (const one of [...this.sides.flatMap(side => [side.score, side.word, side.says, side.how, side.total]), this.wall, this.big, this.logo, this.spot, this.best, this.again, this.stop]) one.close(); this.ring.material.dispose(); this.plane.dispose() }
+  close() { for (const one of [...this.sides.flatMap(side => [side.score, side.word, side.says, side.how, side.total]), this.wall, this.big, this.logo, this.spot, this.best, this.again, this.stop, this.level, this.next]) one.close(); this.ring.material.dispose(); this.plane.dispose() }
 }

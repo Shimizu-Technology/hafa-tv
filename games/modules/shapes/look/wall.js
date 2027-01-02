@@ -149,13 +149,13 @@ class Wall {
     for (const one of [this.frame, this.bulbs, this.face, this.edge, this.inside]) { one.frustumCulled = false; one.layers.enable(1); this.tilt.add(one) }
   }
   // A new hole and new paint.
-  dress(hole, which) {
+  dress(hole, which, cell = 0.04) {
     const { own } = this, [one, two, three, line, kind] = PAINTS[which % PAINTS.length]
     this.hole = hole
     for (let i = 0; i < STICKS; i++) { own.uHole.value[i].set(...hole.a.slice(i * 4, i * 4 + 4)); own.uWide.value[i].set(hole.r[i * 2], hole.r[i * 2 + 1]) }
     own.uOne.value.copy(one); own.uTwo.value.copy(two); own.uThree.value.copy(three); own.uLine.value.copy(line); own.uKind.value = kind
     const rim = new Mold(), side = new Mold()
-    for (const ring of outlineOf(hole)) {
+    for (const ring of outlineOf(hole, { cell })) {
       const closed = [...ring, ring[0], ring[1]], n = ring.length
       // A fat rope, two-coloured, laid round the hole.
       rim.add(tube(ring, 0.046, 9), (p, normal, u) => shade(C.cream, C.gold, 0.15 + 0.75 * smooth(0.25, 0.75, 0.5 + 0.5 * Math.sin(u * n * 0.62 + Math.atan2(normal[2], normal[0]) * 0))), { at: [0, 0, 0.045] })

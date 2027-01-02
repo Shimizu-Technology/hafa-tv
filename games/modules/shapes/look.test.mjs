@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { Lane } from './look/painter.js'
+import { far, holeOf, jointsOf, windowOf } from './look/body.js'
 import { cubHole, cubJoints } from './look/stand-in.js'
 import { SHAPES, STRONG_ARMS, partsOf } from './look/shapes.js'
 
@@ -60,5 +61,15 @@ test('Pip’s hole has room for Pip in every shape, and no two shapes that the r
   for (let a = 0; a < hands.length; a++) for (let b = 0; b < a; b++) {
     const most = Math.max(...hands[a].map((at, i) => Math.hypot(at[0] - hands[b][i][0], at[1] - hands[b][i][1])))
     assert.ok(most > 0.12, `${a} and ${b} look the same: ${most}`)
+  }
+})
+
+test('the round window has room for somebody from head to foot, for Pip too, and the wall keeps its edges', () => {
+  for (const half of [1.00, 1.52]) for (const [hole, j] of [[holeOf(SHAPES[0]), jointsOf([75, 75, 0, 0])], [cubHole(SHAPES[0]), cubJoints([60, 60, 0, 0])]]) {
+    const window = windowOf(hole, half < 1.2 ? 0.72 : 0.80)
+    for (const at of [j.head, j.hip, ...j.left, ...j.right, j.legs[0][0], j.legs[1][0]]) assert.ok(far(...at, window) < -0.05, `${half}: ${at}`)
+    assert.ok(far(half - 0.1, 1.2, window) > 0 && far(0, 2.5, window) > 0)
+    assert.equal(window.a.length, hole.a.length)
+    assert.equal(window.r.length, hole.r.length)
   }
 })

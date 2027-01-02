@@ -1,6 +1,7 @@
 import { NOSE, LEFT_ELBOW, LEFT_FOOT, LEFT_HAND, LEFT_HIP, LEFT_KNEE, LEFT_SHOULDER, STOPS, MOST_SECONDS, bodyGame } from '../../body/body.mjs'
+import { firstOf, levelOf, progressOf, seedOf } from './levels.mjs'
 import { LEFT_ARM, NONE, RIGHT_ARM, SHAPES, STAR, STRONG_ARMS, TRUNK_OR_LEGS, flipOf, movesOf, othersOf, partsOf } from './look/shapes.js'
-import { AFTER, APART, ARM, BEFORE, BENT, DOUBT, DURATIONS, FOLLOW, GAP, GOLDEN, LEAN, ON_TIME, PACES, PREVIEW, REACTION, RETRY, SHOWN, STAR_FROM, UP, WAIT, WALLS } from './tuning.mjs'
+import { AFTER, APART, ARM, BEFORE, BENT, DOUBT, DURATIONS, ENOUGH, FOLLOW, GAP, GOLDEN, KINDER, LEAN, LEAST, LEVELS, NEW, ON_TIME, PACES, PREVIEW, REACTION, RETRY, SHOWN, STAR_FROM, TWISTS, UP, WAIT } from './tuning.mjs'
 
 export { SHAPES }
 export { demo } from './pilot.mjs'
@@ -102,9 +103,9 @@ const count = bits => (bits & 1) + (bits >> 1 & 1) + (bits >> 2 & 1)
 const pick = (list, random) => list[Math.floor(random() * list.length)]
 const standing = (tracker, at) => at - tracker.ready <= STANCE_MEMORY && !tracker.seated
 
-export function startRound(people, pace = 'standard') {
+export function startRound(people, { pace = 'standard', level = 1 } = {}) {
   return {
-    index: -1, next: 0, lanes: [], each: [0, 0], perfect: 0, bonks: 0, pace: PACES[pace] ? pace : 'standard',
+    index: -1, next: 0, lanes: [], each: [0, 0], perfect: 0, bonks: 0, level, from: level, pace: PACES[pace] ? pace : 'standard',
     players: Array.from({ length: people }, () => ({
       seen: -Infinity, looks: [], ready: -Infinity, seated: false, shortSince: null, rolls: 0, rollX: 0, rollY: 0, lean: 0,
       level: 0, misses: 0, perfects: 0,
@@ -127,7 +128,7 @@ function canStar(round, at) {
 }
 
 // The shapes of a wall, one after the other: [how it comes, shape], the first one from the beginning.
-function shapesOf({ from, twist }, { isSure, withStar, last, random }) {
+function shapesOf({ from, kind: twist }, { isSure, withStar, last, random }) {
   const may = ids => ids.filter(id => (id !== STAR || withStar) && id !== last)
   const choose = ids => (isSure && ids.includes(STAR) ? STAR : pick(ids, random))
   if (twist === 'late') return [['', NONE], ['late', choose(may(from))]]
@@ -142,15 +143,17 @@ function shapesOf({ from, twist }, { isSure, withStar, last, random }) {
 
 // Since the shapes are the same for both, only the time is a player's own: a wall turns a little sooner for somebody who just missed two.
 function timeOf(round, i) {
-  const behind = Math.max(...round.each) - round.each[i], level = Math.min(FOLLOW.most, round.players[i].level + (round.players.length > 1 ? Math.floor(behind / FOLLOW.behind) : 0))
+  const isAlone = round.players.length === 1, behind = Math.max(...round.each) - round.each[i]
+  const level = isAlone ? round.players[0].level : Math.min(FOLLOW.most, round.players[i].level + Math.floor(behind / FOLLOW.behind))
   return PACES[round.pace].time * (level > 0 ? FOLLOW.more ** level : FOLLOW.less ** -level)
 }
 
-function openWall(round, random) {
-  const index = round.index + 1, wall = WALLS[index], ms = Math.round(DURATIONS[index] * PACES[round.pace].walls)
+// The same level has the same walls every time: what's chosen hangs on its number only. (Somebody who sits gets another shape for a star.)
+function openWall(round) {
+  const index = round.index + 1, ms = Math.round(DURATIONS[index] * PACES[round.pace].walls), { walls, time } = levelOf(round.level)
+  const wall = TWISTS[walls[index]], isNew = wall.lead && walls.indexOf(walls[index]) === index && !LEVELS.slice(0, round.level - 1).some(before => before.walls.includes(walls[index]))
   const withStar = round.shape !== STAR && canStar(round, round.next)
-  // Save a guaranteed chance for the last two walls if no star has come up yet.
-  const shapes = shapesOf(wall, { isSure: index >= STAR_FROM && round.stars === 0, withStar, last: round.shape, random })
+  const shapes = shapesOf(wall, { isSure: index >= STAR_FROM && round.stars === 0, withStar, last: round.shape, random: seedOf(round.level, index) })
   round.arrival = round.next + ms - REACTION
   round.opened = round.next
   round.glide = null
@@ -160,7 +163,7 @@ function openWall(round, random) {
   if (round.shape === STAR) round.stars += 1
   const [[, first], ...rest] = shapes, most = round.arrival - round.opened - SHOWN[first === NONE ? 1 : 0]
   round.lanes = round.players.map((_, player) => {
-    const lead = Math.round(Math.min(wall.lead * timeOf(round, player) || 0, most - (rest.length > 1 ? GOLDEN : 0)))
+    const lead = Math.round(Math.min(Math.max(LEAST, wall.lead * time * (isNew ? NEW : 1) * timeOf(round, player) || 0), most - (rest.length > 1 ? GOLDEN : 0)))
     return { ...newLane(first), turns: rest.map(([how, id], i) => ({ how, id, lead: lead + (i < rest.length - 1 ? GOLDEN : 0) })) }
   })
 }
@@ -171,8 +174,8 @@ function turn(lane, { how, id, lead }, at) {
 }
 
 // Somebody sits, so there's no star for anybody: not one that's still to come, and not one that there's time to change.
-function noStar(round, at, random) {
-  const id = pick(WALLS[round.index].from.filter(id => id !== STAR && !round.lanes.some(lane => lane.id === id)), random)
+function noStar(round, at) {
+  const id = pick(TWISTS[levelOf(round.level).walls[round.index]].from.filter(id => id !== STAR && !round.lanes.some(lane => lane.id === id)), seedOf(round.level, round.index))
   round.shape = id
   for (const lane of round.lanes) {
     for (const next of lane.turns) if (next.id === STAR) next.id = id
@@ -252,17 +255,18 @@ function settle(round, lane, i, at, outcome) {
   if (outcome >= THROUGH) round.each[i] += 1
   if (outcome === PERFECT) round.perfect += 1
   if (outcome === BONK) round.bonks += 1
-  follow(round.players[i], outcome)
+  follow(round.players[i], outcome, round.players.length === 1)
 }
 
 // How the next walls are for this player. A wall that nobody was there for says nothing.
-function follow(player, outcome) {
+function follow(player, outcome, isAlone) {
   if (outcome === SINK) return
   player.misses = outcome === BONK ? player.misses + 1 : 0
   player.perfects = outcome === PERFECT ? player.perfects + 1 : 0
-  if (player.misses >= FOLLOW.misses) player.level = Math.min(FOLLOW.most, player.level + 1)
+  const [least, most] = isAlone ? [-FOLLOW.alone, FOLLOW.alone] : [FOLLOW.least, FOLLOW.most]
+  if (player.misses >= FOLLOW.misses) player.level = Math.min(Math.max(most, player.level), player.level + 1)
   if (player.perfects < FOLLOW.perfects) return
-  player.level = Math.max(FOLLOW.least, player.level - 1)
+  player.level = Math.max(least, player.level - 1)
   player.perfects = 0
 }
 
@@ -272,7 +276,7 @@ export function late(world, ms, isBlind) {
   if (world.kind === 'play') Object.assign(world.round, { lateGoal: clamp(ms, 0, MOST_LATE), isBlind })
 }
 
-export function playWall(round, places, { at, random }) {
+export function playWall(round, places, { at }) {
   round.late = round.late === null ? round.lateGoal : round.late + clamp(round.lateGoal - round.late, -LATE_STEP, LATE_STEP)
   const pictures = places.map((place, i) => {
     const { seenAt } = place
@@ -290,7 +294,7 @@ export function playWall(round, places, { at, random }) {
       round.lanes.some(lane => lane.shown && lane.outcome === PENDING)) restartWall(round, at)
   round.paused = false
   round.emptyAt = null
-  if (at >= round.next && round.index < WALLS.length - 1) openWall(round, random)
+  if (at >= round.next && round.index < DURATIONS.length - 1) openWall(round)
   const { arrival } = round
   round.at = at
   const approach = 100 * clamp((at - round.opened) / (arrival - round.opened), 0, 1)
@@ -302,7 +306,7 @@ export function playWall(round, places, { at, random }) {
   round.contact = Math.round(Math.max(0, at - arrival) / 10)
   const left = arrival - at, over = at - round.late - arrival // For the wall, and for those who see it later.
   const sits = round.shape === STAR && places.some((_, i) => pictures[i] && round.players[i].seated)
-  if (sits && (left >= SIT_LEAD || !round.lanes.some(({ id }) => id === STAR))) noStar(round, at, random)
+  if (sits && (left >= SIT_LEAD || !round.lanes.some(({ id }) => id === STAR))) noStar(round, at)
   for (const lane of round.lanes) while (lane.outcome === PENDING && lane.turns.length > 0 && left <= lane.turns[0].lead) turn(lane, lane.turns.shift(), at)
 
   places.forEach(({ seenAt }, i) => {
@@ -342,51 +346,62 @@ export function playWall(round, places, { at, random }) {
 }
 
 // Wall number, approach %, time since contact in centiseconds, both scores, then each cutout and its result. A shape that hasn't come yet is NONE, and
-// what it will be stays here. The last number: what it just did, by its place in TURNS.
-export const showWall = ({ index, approach, contact, each, lanes, at }) =>
+// what it will be stays here. Its last number: what it just did, by its place in TURNS. And then which level it is.
+export const showWall = ({ index, approach, contact, each, lanes, at, level }) =>
   [index, approach, contact, ...each, lanes.map(({ id, mask, outcome, resolved, shown, change, how }) =>
     [id, mask, outcome, ...(SHAPES[id] ?? [0, 0, 0, 0]), resolved === null ? 0 : Math.round((at - resolved) / 10), Number(shown),
-      change !== null && at - change < TURN_MS ? how : 0])]
+      change !== null && at - change < TURN_MS ? how : 0]), level]
 
-export const { body, actions, start, deadline, advance, act, seat, skip, tv: bodyTv, phone, finished, world: bodyWorld, step: bodyStep, frame: bodyFrame, scene, over } = bodyGame({
+export const { body, actions, start, deadline, advance, act, seat, skip, tv: bodyTv, phone: bodyPhone, finished, world: bodyWorld, step: bodyStep, frame: bodyFrame, scene, over } = bodyGame({
   sit: true,
   seconds: MOST_SECONDS,
-  isDone: round => round.index === WALLS.length - 1 && round.at >= round.next,
+  isDone: round => round.index === DURATIONS.length - 1 && round.at >= round.next,
   unit: ['shape', 'shapes'],
-  begin: ({ people, options }) => startRound(people, options?.pace),
+  begin: ({ people, options }) => startRound(people, { pace: options.pace }),
+  lastRound: () => false, // It goes on from level to level until they've had enough.
   play: playWall,
   show: showWall,
-  result: ({ each, perfect, bonks, log, late, pace, players }) => ({ score: each[0] + each[1], each, perfect, bonks, walls: log, late: Math.round(late ?? 0), pace, levels: players.map(({ level }) => level) }),
+  result: ({ each, perfect, bonks, log, late, pace, players, level, from }) => ({ score: each[0] + each[1], each, perfect, bonks, walls: log, late: Math.round(late ?? 0), pace, level, from, isDone: Math.max(...each) >= ENOUGH, times: players.map(({ level }) => level) }),
   line(results) {
-    const { score, perfect, bonks } = results.at(-1)
-    if (perfect >= 4) return 'What a run of perfect fits!'
-    if (score >= 6) return 'You made it through the reef!'
-    if (bonks > 2) return 'Look at all those coral hats!'
-    return score ? 'Nice shapes!' : 'Another wall, another try!'
+    const { score, perfect, each, level, isDone } = results.at(-1), most = Math.max(...each)
+    if (isDone) return perfect >= 5 ? `What a run of perfect fits! Level ${level + 1} is open.` : `Level ${level} is done! Level ${level + 1} is open.`
+    return most >= ENOUGH - 2 ? `So close! ${ENOUGH - most} more and level ${level} is done.` : score ? 'Nice shapes! The same walls again.' : 'Another wall, another try!'
   },
 })
 
-// Whoever needed more time in their last round begins the next one with a little more, and the other way round.
+// The level of this round, whoever plays it: levels.mjs. Whoever needed more time in their last round begins with a little more, and the other way
+// round, and so does somebody who has lost this level a few times.
 export function world(state, context) {
   const next = bodyWorld(state, context)
-  if (next?.kind === 'play') state.up.forEach((id, i) => {
-    const last = state.results.findLast(({ who }) => who?.includes(id))
-    if (last && next.round.players[i]) next.round.players[i].level = clamp(last.levels[last.who.indexOf(id)], -FOLLOW.keep, FOLLOW.keep)
+  if (next?.kind !== 'play') return next
+  const { round } = next, { level, losses } = progressOf(state)
+  Object.assign(round, { level, from: firstOf(state.options) })
+  round.players.forEach((player, i) => {
+    const last = state.results.findLast(({ who }) => who?.includes(state.up[i]))
+    player.level = (last && round.players.length > 1 ? clamp(last.times[last.who.indexOf(state.up[i])], -FOLLOW.keep, FOLLOW.keep) : 0) + (losses >= KINDER.losses ? KINDER.level : 0)
   })
   return next
 }
 
-// What whoever plays alone did before this evening's last round, for the picture at the end: { best, isBest }, or null the first time.
+// What whoever plays alone did on this level before this evening's last round, for the picture at the end: { best, isBest }, or null the first time.
 function ownBest({ results }) {
   const last = results.at(-1)
-  const before = results.slice(0, -1).filter(one => one.who?.join() === last.who?.join()).map(({ score }) => score)
+  const before = results.slice(0, -1).filter(one => one.level === last.level && one.who?.join() === last.who?.join()).map(({ score }) => score)
   return before.length > 0 ? { best: Math.max(last.score, ...before), isBest: last.score > Math.max(...before) } : null
 }
 
+// Which level is on, or in a rest the one that was, and how many walls open the next one. It says so instead of counting rounds.
+const withLevel = (view, state) => {
+  const level = view.step === 'rest' ? state.results.at(-1)?.level ?? 1 : progressOf(state).level
+  return { ...view, level, enough: ENOUGH, ...(view.pill ? { pill: `Level ${level}` } : {}) }
+}
+
 export function tv(state, context) {
-  const view = bodyTv(state, context)
+  const view = withLevel(bodyTv(state, context), state)
   return view.step === 'rest' && view.result && view.people === 1 ? { ...view, own: ownBest(state) } : view
 }
+
+export const phone = (state, context) => withLevel(bodyPhone(state, context), state)
 
 // The shared clock stops during a real pause. Report that pause even if the last cached photo
 // made the gap look shorter on the game clock.

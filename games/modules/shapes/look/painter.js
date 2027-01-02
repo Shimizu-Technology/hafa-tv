@@ -11,9 +11,9 @@ import { Picture } from '../../../painting/picture.js'
 import { woodGrain } from '../../../painting/pier.js'
 import { makeBody } from '../../../painting/pip-body.js'
 import { Board } from './board.js'
-import { holeOf, jointsOf, outlineOf } from './body.js'
+import { between, holeOf, jointsOf, outlineOf, windowOf } from './body.js'
 import { Film, Person } from './person.js'
-import { NAMES, SHAPES, missing, STAR, STRONG_ARMS, partsOf } from './shapes.js'
+import { NAMES, NONE, SHAPES, missing, STAR, STRONG_ARMS, partsOf } from './shapes.js'
 import { Square } from './square.js'
 import { StandIn, cubHole, cubJoints, jointsIn } from './stand-in.js'
 import { WallMaker } from './wall.js'
@@ -26,6 +26,9 @@ const FROM = -44, NEAR = -0.85, IN = 15 // It slides in fast while the first 15 
 const FRONT = -0.42 // Where somebody stands who has no wall before them: the feet and a little of the floor can be seen.
 const TITLES = [STAR, 0, 5, STRONG_ARMS, 2] // What Pip shows on the title.
 const back = t => 1 + 2.7 * (t - 1) ** 3 + 1.7 * (t - 1) ** 2 // A little too far, and settles.
+
+const TURNING = 0.30 // Seconds a hole takes to become another one.
+const TURNS = ['', 'Switch!', 'Now!', 'Flip!', 'One arm!'] // By their number in a row of rules.mjs.
 
 const GONE = 0.8, BACK = 0.3 // Seconds without a player in the picture until Pip stands in, and with them until they're back.
 
@@ -84,15 +87,28 @@ export class Lane {
     return true
   }
   // The hole for whoever is there, and the stars round it.
-  cutHole(wall, id, index) {
-    const shape = SHAPES[id], strong = id === STRONG_ARMS, { person } = this
+  cutHole(wall, id, index, turning = false) {
+    const from = turning ? this.hole : null, isWindow = id === NONE, shape = SHAPES[isWindow ? 0 : id], strong = id === STRONG_ARMS, { person } = this
     this.sits = !person.fit.feet; this.arm = person.fit.arms
     this.hole = this.isCub ? cubHole(shape, { strong }) : holeOf(shape, { arm: this.arm, strong, sits: this.sits && id !== STAR })
-    wall.dress(this.hole, index)
-    this.stars = starsOf(id, this.isCub ? cubJoints(shape, { strong }) : jointsOf(shape, { arm: this.arm, strong }))
+    if (isWindow) this.hole = windowOf(this.hole, this.half < 1.2 ? 0.72 : 0.80)
+    this.turned = null
+    if (from && from !== this.hole) { this.turned = { from, to: this.hole, age: 0 }; this.hole = from } else wall.dress(this.hole, index)
+    this.stars = isWindow ? [] : starsOf(id, this.isCub ? cubJoints(shape, { strong }) : jointsOf(shape, { arm: this.arm, strong }))
   }
 
-  // row: [id, mask, outcome, ...shape, since it was settled, shown, switched] of rules.mjs.
+  // One hole becomes the other, with fewer points while it moves.
+  turnHole(dt) {
+    const { turned } = this
+    if (!turned) return
+    turned.age += dt
+    const t = clamp(turned.age / TURNING), isOver = t >= 1
+    this.hole = isOver ? turned.to : between(turned.from, turned.to, smooth(0, 1, t))
+    this.wall.dress(this.hole, this.index, isOver ? undefined : 0.08)
+    if (isOver) this.turned = null
+  }
+
+  // row: [id, mask, outcome, ...shape, since it was settled, shown, how it just turned] of rules.mjs.
   show({ index, approach, contact, row, clock, dt, camera, joints, still }) {
     const { person, cub, bits } = this, [id, mask, outcome] = row, since = outcome === PENDING ? null : row[7] / 100
     person.see(camera, this.which)
@@ -101,9 +117,11 @@ export class Lane {
       const isNew = index !== this.index
       if (isNew) { this.leaving = this.wall ? { wall: this.wall, state: this.fall, from: clock } : null; this.wall = this.walls.find(one => one !== this.wall) }
       this.index = index; this.id = id; this.was = PENDING; this.fall = null; this.puffed = false
-      this.cutHole(this.wall, id, index); this.lit = this.stars.map(() => -9); this.there = []
-      if (!isNew) bits.sparkle(this.middle, 1.3, 0.2, 30, null)
+      this.cutHole(this.wall, id, index, !isNew); this.lit = this.stars.map(() => -9); this.there = []
+      if (this.turned) for (const ring of outlineOf(this.turned.to, { cell: 0.2 })) for (const [x, y] of ring) if (y > 0.1 && bits.random() < 0.35) bits.sparkle(this.middle + x * 1.08, y + 0.03, 0.2, 1, null) // Round the new hole: nothing may cover it, or a face.
     } else if (swapped) this.cutHole(this.wall, id, index)
+    this.turnHole(dt)
+    this.says = outcome === PENDING ? TURNS[row[9]] || (id === NONE && approach > IN ? 'Wait for it…' : null) : null
     const slide = clamp(approach / IN), rest = clamp((approach - IN) / (96 - IN)), lunge = clamp((approach - 96) / 4)
     let z = approach < IN ? mix(FROM, NEAR, 1 - (1 - slide) ** 2.6) : mix(NEAR, -0.50, rest ** 1.15) + (this.half < 1.2 ? 0.24 : 0.50) * lunge * lunge
     const hit = approach >= 100 ? contact : -1, here = person.isHere
@@ -113,7 +131,7 @@ export class Lane {
 
     // --- The stars. One lights up when the rules count it, and never for anything else: all of them lit and then a bonk would be unfair.
     let all = this.stars.length > 0
-    const there = smooth(IN - 2, IN + 3, approach)
+    const there = smooth(IN - 2, IN + 3, approach) * (this.turned ? clamp(this.turned.age / TURNING * 2 - 1) : 1)
     this.mask = mask
     this.stars.forEach(({ joint, bit, at: [sx, sy] }, k) => {
       const on = this.lit[k] > 0, near = Boolean(mask & bit) || (on && clock - (this.there[k] ?? -9) < 0.15)
@@ -150,7 +168,7 @@ export class Lane {
     if (this.isCub) {
       person.group.visible = false
       const isGlad = this.fall && outcome >= THROUGH && age > 0.3, isHurt = this.fall && outcome === BONK && age < 1.6
-      cub.show({ x: this.middle, z: depth(0.02), hop: hop + (isGlad ? 0 : joy), roll: wob, size, joints, shape: SHAPES[id], strong: id === STRONG_ARMS, mask: this.fall ? 0 : mask, mood: isGlad ? 'delivered' : null, face: isHurt ? 'ouch' : undefined, dt, clock, still })
+      cub.show({ x: this.middle, z: depth(0.02), hop: hop + (isGlad ? 0 : joy), roll: wob, size, joints, shape: SHAPES[id] ?? null, strong: id === STRONG_ARMS, mask: this.fall ? 0 : mask, mood: isGlad ? 'delivered' : null, face: isHurt ? 'ouch' : undefined, dt, clock, still })
     } else {
       cub.hide()
       person.group.position.set(this.middle, hop + joy, depth(0.16)); person.group.scale.setScalar(size); person.group.rotation.set(0, 0, wob)
@@ -164,7 +182,7 @@ export class Lane {
     person.see(camera, this.which)
     if (shape === null) this.choose({ camera, clock, isFree: true }); else this.isCub = this.wasLost = true
     this.seen = mix(this.seen ?? 0, person.isHere ? 1 : 0, 1 - Math.exp(-dt * 9))
-    this.fall = null; this.open = 1; this.age = -1; this.outcome = PENDING
+    this.fall = null; this.says = null; this.open = 1; this.age = -1; this.outcome = PENDING
     const hop = won && !still ? Math.abs(Math.sin(clock * 5.2 + this.which)) * 0.07 : 0, at = this.middle + x
     if (won && clock - this.glad > 0.42) { this.glad = clock; for (let i = 0; i < 7; i++) this.paper(bits.random.between(-1, 1) < 0 ? -1 : 1, z) }
     if (this.isCub) {
@@ -237,7 +255,7 @@ export function create(host, options = {}) {
   const lanes = [0, 1].map(which => new Lane(which, { scene, maker, film, bits, body }))
   scene.add(square.group, bits.mesh)
   light.uKindle.value.x = 1e5
-  let clock = 0, lastAt = null, round = null, shake = 0, restAt = null
+  let clock = 0, lastAt = null, round = null, shake = 0, restAt = null, playAt = null
   const sunAt = new Vector3()
 
   function draw(next) {
@@ -252,6 +270,7 @@ export function create(host, options = {}) {
     const now = next.to?.length ? next : null, rows = now?.to[5] ?? [], isOn = now && now.to[0] >= 0 && now.ms >= 0, still = Boolean(options.steady)
     const isTitle = ['ready', 'camera', 'meet'].includes(panel.step), isRest = panel.step === 'rest', result = isRest ? panel.result : null
     if (!isRest) restAt = null; else restAt ??= clock
+    if (panel.step !== 'play') playAt = null; else playAt ??= clock
     const top = result?.each ? Math.max(...result.each.slice(0, people)) : 0, won = i => Boolean(result) && top > 0 && (people === 1 || result.each[i] === top)
     const turnOf = i => TITLES[(Math.floor(clock / 3.4) + i * 2) % TITLES.length]
     lanes.forEach((lane, i) => {
@@ -298,9 +317,9 @@ export function create(host, options = {}) {
       const wait = now && now.ms < 0 ? Math.ceil(-now.ms / 1000) : 0, go = now && now.ms >= 0 && now.ms < 650
       const middle = i => (people === 2 ? (i ? 1400 : 520) : 960)
       board.show({ clock, still, people, stop: now?.isStill ? STOPS[next.sign] ?? 'One moment' : null, title: isTitle ? (panel.step === 'ready' ? 'OK to play' : 'Step into your spot') : null,
-        walls: isOn ? [Math.min(WALLS, now.to[0] + 1), WALLS] : null, count: wait && wait <= 3 ? [String(wait), 1 - ((-now.ms / 1000) % 1 || 1)] : go ? ['Go!', now.ms / 1000] : null,
-        lanes: isOn ? lanes.slice(0, people).map((lane, i) => ({ score: now.to[3 + i], outcome: lane.outcome ?? 0, since: lane.age ?? -1, middle: middle(i), missed: lane.fall && lane.outcome === BONK ? missing(lane.id, lane.mask) : null, says: lane.isCub && !lane.fall && now.to[1] > IN ? NAMES[lane.id] : null })) : [],
-        end: isRest ? { result, since: clock - restAt, best: panel.own?.best ?? null, isBest: Boolean(panel.own?.isBest), won, middle, hold: next.retryProgress ?? 0, again: !panel.last && panel.camera && !panel.lost && !(next.breath > 0) } : null })
+        walls: isOn ? [Math.min(WALLS, now.to[0] + 1), WALLS] : null, level: panel.step === 'play' && now && now.ms < 900 ? { level: panel.level, enough: panel.enough, since: clock - playAt } : null, count: wait && wait <= 3 ? [String(wait), 1 - ((-now.ms / 1000) % 1 || 1)] : go ? ['Go!', now.ms / 1000] : null,
+        lanes: isOn ? lanes.slice(0, people).map((lane, i) => ({ score: now.to[3 + i], outcome: lane.outcome ?? 0, since: lane.age ?? -1, middle: middle(i), missed: lane.fall && lane.outcome === BONK ? missing(lane.id, lane.mask) : null, says: lane.says ?? (lane.isCub && !lane.fall && now.to[1] > IN ? NAMES[lane.id] ?? null : null), isLoud: Boolean(lane.says) && lane.id !== NONE })) : [],
+        end: isRest ? { enough: panel.enough, result, since: clock - restAt, best: panel.own?.best ?? null, isBest: Boolean(panel.own?.isBest), won, middle, hold: next.retryProgress ?? 0, again: !panel.last && panel.camera && !panel.lost && !(next.breath > 0) } : null })
       board.draw(gl)
     }
   }

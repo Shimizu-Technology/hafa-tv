@@ -40,6 +40,17 @@
         { "value": "standard", "label": "Regular" },
         { "value": "fast", "label": "Fast" }
       ]
+    },
+    {
+      "key": "level",
+      "label": "Begin at level",
+      "value": "level-1",
+      "values": [
+        { "value": "level-1", "label": "1" },
+        { "value": "level-4", "label": "4" },
+        { "value": "level-7", "label": "7" },
+        { "value": "level-10", "label": "10" }
+      ]
     }
   ],
   "howTo": [{ "picture": "icon.svg", "size": 78, "x": 50, "y": 50, "move": "grow" }],
@@ -47,5 +58,5 @@
   "kind": "live",
   "phone": ["phone.js", "phone.css"],
   "tv": ["screen.js", "screen.css"],
-  "server": ["pilot.mjs", "tuning.mjs"]
+  "server": ["levels.mjs", "pilot.mjs", "tuning.mjs"]
 }

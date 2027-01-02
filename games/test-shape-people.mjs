@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Made-up people who play whole rounds of Shape Up, from a small child to somebody in an armchair, to see how hard it is before anybody real plays:
 //
-//   node games/test-shape-people.mjs [--rounds 300] [--pace easy|standard|fast]
+//   node games/test-shape-people.mjs [--rounds 60] [--pace easy|standard|fast] [--only 'child of 5']
 //
 // They see the TV late, as its video is, need time to see what a shape wants and then to get there, take left for right now and then, miss a shape
 // altogether, are never quite exact, and put an arm right when its star stays dark. The camera sees them late too, and a little wrong. What they're like
@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url'
 import { mulberry32 } from './test-helpers.mjs'
 import { jointsOf } from './modules/shapes/look/body.js'
 import { NONE, SHAPES, STRONG_ARMS, flipOf } from './modules/shapes/look/shapes.js'
+import { ENOUGH, LEVELS } from './modules/shapes/tuning.mjs'
 import { PERFECT, THROUGH, late, playWall, showWall, startRound } from './modules/shapes/rules.mjs'
 
 // see: ms until they know what to do, and how much that varies. move: ms to get there. off: degrees an arm is wrong. swap: how often left is taken for
@@ -77,10 +78,10 @@ export function newPerson(kind, random) {
 }
 
 // A whole round. -> [[shape, outcome, missing, when, lead] per wall] for each of them.
-export function playRound(kinds, { seed, delay = 300, pace = 'standard', levels = [] }) {
-  const random = mulberry32(seed), people = kinds.map((kind, i) => newPerson(kind, mulberry32(seed * 101 + i * 7 + 1)))
-  const state = { kind: 'play', round: startRound(kinds.length, pace) }, { round } = state, shown = [], looks = kinds.map(() => [])
-  round.players.forEach((player, i) => { player.level = levels[i] ?? 0 })
+export function playRound(kinds, { seed, delay = 300, pace = 'standard', level = 1, times = [] }) {
+  const people = kinds.map((kind, i) => newPerson(kind, mulberry32(seed * 101 + i * 7 + 1)))
+  const state = { kind: 'play', round: startRound(kinds.length, { pace, level }) }, { round } = state, shown = [], looks = kinds.map(() => [])
+  round.players.forEach((player, i) => { player.level = times[i] ?? 0 })
   let tookAt = -Infinity
   for (let n = 0; round.index < 9 || round.at < round.next; n++) {
     const at = n * 1000 / 30
@@ -92,13 +93,13 @@ export function playRound(kinds, { seed, delay = 300, pace = 'standard', levels 
     }
     for (const list of looks) while (list.length > 1 && list[1].seenAt <= at - CAMERA_MS) list.shift()
     late(state, delay, false)
-    playWall(round, looks.map(([one]) => (one && one.seenAt <= at - CAMERA_MS ? { here: true, sign: 0, ...one } : { here: false, sign: 4, seenAt: at, points: null })), { at, random })
+    playWall(round, looks.map(([one]) => (one && one.seenAt <= at - CAMERA_MS ? { here: true, sign: 0, ...one } : { here: false, sign: 4, seenAt: at, points: null })), { at })
     if (round.index >= 0) shown.push({ at, wall: structuredClone(showWall(round)) })
   }
-  return Object.assign(round.log, { levels: round.players.map(({ level }) => level) })
+  return Object.assign(round.log, { times: round.players.map(({ level }) => level) })
 }
 
-// Many rounds of one: how many walls they get through, how many are Perfect, and each wall's share.
+// Many rounds of a level: how many walls they get through, how many are Perfect, each wall's share, and how often that's enough for the next level.
 export function measureRounds(kinds, { rounds = 200, ...options } = {}) {
   const all = kinds.map(() => ({ through: [], perfect: [], walls: Array(10).fill(0) }))
   for (let seed = 1; seed <= rounds; seed++) playRound(kinds, { seed, ...options }).forEach((log, i) => {
@@ -107,18 +108,18 @@ export function measureRounds(kinds, { rounds = 200, ...options } = {}) {
     log.forEach(([, outcome], wall) => { all[i].walls[wall] += outcome >= THROUGH ? 1 / rounds : 0 })
   })
   const mean = list => list.reduce((sum, n) => sum + n, 0) / list.length, share = (list, test) => list.filter(test).length / list.length
-  return all.map(({ through, perfect, walls }) => ({ through: mean(through), perfect: mean(perfect), least: through.toSorted((a, b) => a - b)[Math.floor(rounds * 0.05)], full: share(through, n => n === 10), walls }))
+  return all.map(({ through, perfect, walls }) => ({
+    through: mean(through), perfect: mean(perfect), least: through.toSorted((a, b) => a - b)[Math.floor(rounds * 0.05)], full: share(through, n => n === 10), done: share(through, n => n >= ENOUGH), walls,
+  }))
 }
 
+// Every level for each kind: "walls they get through / how often in 100 that's enough".
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const option = (name, fallback) => (process.argv.includes(`--${name}`) ? process.argv[process.argv.indexOf(`--${name}`) + 1] : fallback)
-  const rounds = Number(option('rounds', 200)), pace = option('pace', 'standard'), percent = n => String(Math.round(n * 100))
-  console.log(`| ${pace} | Through | Perfect | 19 of 20 get at least | All ten | Wall 1 to 10, % |\n|---|---|---|---|---|---|`)
-  const line = (name, { through, perfect, least, full, walls }) => console.log(`| ${name} | ${through.toFixed(1)} | ${perfect.toFixed(1)} | ${least} | ${percent(full)} % | ${walls.map(percent).join(' ')} |`)
-  const only = option('only', null)
-  for (const kind of Object.keys(PEOPLE)) if (!only || kind === only) line(kind, measureRounds([kind], { rounds, pace })[0])
-  if (!only) {
-  const two = ['adult, first evening', 'child of 5']
-  measureRounds(two, { rounds, pace }).forEach((one, i) => line(`${two[i]}, beside ${i ? 'an adult' : 'a child of 5'}`, one))
-  }
+  const rounds = Number(option('rounds', 60)), pace = option('pace', 'standard'), only = option('only', null)
+  if (!only) console.log(`| ${pace} | ${LEVELS.map((_, i) => i + 1).join(' | ')} |\n|---|${LEVELS.map(() => '---').join('|')}|`)
+  for (const kind of Object.keys(PEOPLE)) if (!only || kind === only) console.log(`| ${kind} | ${LEVELS.map((_, i) => {
+    const { through, perfect, done } = measureRounds([kind], { rounds, pace, level: i + 1 })[0]
+    return `${through.toFixed(1)} (${perfect.toFixed(1)}) ${Math.round(done * 100)}`
+  }).join(' | ')} |`)
 }

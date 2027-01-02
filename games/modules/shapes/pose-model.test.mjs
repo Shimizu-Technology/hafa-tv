@@ -141,7 +141,7 @@ test('lost leg joints still allow standing stars across camera heights, while a 
           here: true, sign: 0, seenAt: at - 220,
           points: picture(points, [1.8, 2.5, 3.5, 4][seed % 4], [0.6, 0.75, 0.95, 1.3][Math.floor(seed / 4) % 4], random, 0.05),
         }))
-        playWall(round, places, { at, random })
+        playWall(round, places, { at })
       }
       return round.stars
     }
@@ -166,7 +166,7 @@ test('a tilted camera with noisy hips distinguishes a real ten-degree lean from 
         const photo = pose(body, shape, [0, 0], false, false, way * degrees)
         const tick = at => playWall(round, [{
           here: true, sign: 0, seenAt: at - 220, points: picture(photo, distance, 0.6, noise, 0, 0.12, roll, 2.1),
-        }], { at, random })
+        }], { at })
         tick(0)
         while (round.index < 3) tick(round.next)
         round.shape = shape

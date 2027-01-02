@@ -6,7 +6,8 @@
   var INK = '#182a3a'
   var CREAM = '#fff2be'
   var MINT = '#a4ffbf'
-  var LABELS = ['Arms up', 'Arms wide', 'One arm up', 'One arm up', 'Lean over', 'Lean over', 'Strong arms', 'Star shape']
+  var LABELS = ['Arms up', 'Arms wide', 'One arm up', 'One arm up', 'Lean over', 'Lean over', 'Strong arms', 'Star shape', 'Slide', 'Slide', 'Disco', 'Disco']
+  var TURNS = ['', 'Switch!', 'Now!', 'Flip!', 'One arm!'] // What the shape just did, by its number in rules.mjs.
   var RESULTS = ['', '', 'Bonk!', 'Through!', 'Perfect!']
   var SOUNDS = ['', 'splash', 'bonk', 'good', 'gold']
   var CORAL = [
@@ -134,6 +135,11 @@
     return { arms: arms, legs: legs, lean: item[5], star: item[6], head: [middle + (middle - x) * 0.14, 166], axis: [[middle, shoulderY + 12], [x, hipY - 9]] }
   }
 
+  // No shape yet: a round window, and whoever is there can be seen.
+  function porthole(g, x, edge) {
+    stroke(g, [[x, 205], [x, 372]], 190 + (edge ? 14 : 0), edge ? CREAM : '#000')
+  }
+
   function hole(g, figure, edge, mask) {
     var colour = edge ? CREAM : '#000'
     var trim = edge ? 7 : 0
@@ -193,16 +199,18 @@
   function coral(g, x, item, pose, advance, contact, reaction, colours) {
     var outcome = item[2]
     var c = wallInk
-    var figure = target(x, item, pose)
+    var figure = item[0] < 0 ? null : target(x, item, pose)
     if (outcome === 2 || outcome >= 3 && reaction >= 0.76 || outcome === 1 && reaction >= 0.91) return
     c.clearRect(0, 0, BUFFER_WIDTH, 540)
     c.save()
     c.translate(BUFFER_WIDTH / 2 - x, 0)
     slab(c, x, WALL_WIDTH, 82, 385, colours)
     // Draw the bright rim first, then punch a real window through the slab.
-    hole(c, figure, true, item[1])
+    if (figure) hole(c, figure, true, item[1])
+    else porthole(c, x, true)
     c.globalCompositeOperation = 'destination-out'
-    hole(c, figure, false, 0)
+    if (figure) hole(c, figure, false, 0)
+    else porthole(c, x, false)
     c.restore()
 
     g.save()
@@ -293,11 +301,11 @@
     // The wall and its hole are a different size until contact. Never draw coral over the live figure.
     drawFigure(g, one, pose, outcome)
     g.restore()
-    if (!outcome && !kit.still && advance < 0.78) {
+    if (!outcome && !kit.still && advance < 0.78 && item[0] >= 0) {
       guide(g, target(x, item, pose), item[1], Math.min(0.65, (0.78 - advance) * 3))
     }
     effects(g, x, outcome, reaction, pose, colours)
-    var words = RESULTS[outcome] || (outcome === 1 ? '' : LABELS[item[0]])
+    var words = RESULTS[outcome] || (outcome === 1 ? '' : LABELS[item[0]] || 'Wait for it…')
     if (words) {
       polygon(g, [x - 125, 471, x - 113, 463, x + 113, 463, x + 125, 471, x + 125, 510,
         x + 111, 520, x - 111, 520, x - 125, 510], outcome >= 3 ? '#154f46' : '#193b50', 4)
@@ -305,7 +313,7 @@
     }
     if (item[9] && !outcome) {
       polygon(g, [x - 79, 74, x + 79, 74, x + 88, 91, x + 79, 108, x - 79, 108, x - 88, 91], '#78496c', 4)
-      kit.write('Switch!', x, 91, 30, CREAM)
+      kit.write(TURNS[item[9]], x, 91, 30, CREAM)
     }
     if ((grand && outcome >= 3) || outcome === 4) {
       var cheer = kit.still ? 0.45 : Math.min(1, item[7] / 170)
@@ -387,6 +395,7 @@
         lane(g, now.people[i], i, show[5].length, item, advance / 100, reaction, colours, wall === 9)
       })
       kit.write(String(wall + 1) + ' / 10', 73, 28, 28, CREAM)
+      if (show[6]) kit.write('Level ' + show[6], 880, 28, 28, CREAM)
       kit.write(String(show[3] + show[4]) + ' fit', 73, 58, 24, CREAM)
       if (wall === 9) kit.write('Golden wall', 480, 59, 24, CREAM)
     }

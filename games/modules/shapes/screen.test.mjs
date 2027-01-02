@@ -46,7 +46,7 @@ function screen() {
     },
   })
   const draw = (items, people = [], advance = 100, wall = 2) => {
-    const drawing = [wall, advance, 0, 0, 0, items]
+    const drawing = [wall, advance, 0, 0, 0, items, 4]
     game.draw(main, { from: drawing, to: drawing, newest: drawing, mix: 0, ms: 200, people })
   }
   const frame = (items, advance = 100, wall = 2) => game.frame([wall, advance, 0, 0, 0, items])
@@ -161,4 +161,23 @@ test('three approach beats and the switch cue are distinct from the fit and bonk
   draw([passed, bonk], [shifted(0, 245), shifted(1, 605)], 100, 9)
   assert.deepEqual(words.filter(w => ['Perfect!', 'Bonk!', 'Golden wall'].includes(w)), ['Perfect!', 'Bonk!', 'Golden wall'])
   assert.ok(paints.some(p => p.context === 'tv' && p.colour === '#fff2be'), 'the cheer remains visible after the gold wall lifts')
+})
+
+test('before its shape comes the slab has a round window and no stars or lines, and each turn has its own word', () => {
+  const { draw, frame, sounds, words, paints } = screen()
+  const waits = [-1, 0, 0, 0, 0, 0, 0, 0, 1, 0]
+  draw([waits], [shifted(0, 480)], 50)
+  const cut = paints.filter(({ context, mode }) => context === 'wall' && mode === 'destination-out')
+  assert.equal(cut.length, 1)
+  assert.equal(cut[0].path[0][0], cut[0].path[1][0], 'one fat line from top to bottom')
+  assert.ok(words.includes('Wait for it…') && !words.includes(undefined))
+  assert.ok(!paints.some(({ colour }) => colour === '#a4ffbf'))
+  for (const [how, word] of [[1, 'Switch!'], [2, 'Now!'], [3, 'Flip!'], [4, 'One arm!']]) {
+    draw([[8, 0, 0, -42, 42, 0, 0, 0, 1, how]], [shifted(0, 480)], 70)
+    assert.ok(words.includes(word) && words.includes('Slide'), word)
+  }
+  assert.ok(words.includes('Level 4'))
+  frame([waits], 50)
+  frame([[8, 0, 0, -42, 42, 0, 0, 0, 1, 2]], 60)
+  assert.deepEqual(sounds, ['side'])
 })
