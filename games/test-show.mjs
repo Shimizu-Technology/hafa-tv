@@ -331,7 +331,7 @@ export async function playShow({ out = null, count = 1, height = 1080, pace = 's
       void post('/api/input', { connection, round: room().stageNumber, n: ++n, x, y, button: 0, more: camera(...poses) }).catch(() => {})
     })
 
-    for (const [key, chosen] of Object.entries({ people: count === 2 ? 'two' : 'one', pace, course: 'fixed' })) await command({ type: 'set-option', game: 'lantern', key, value: chosen })
+    for (const [key, chosen] of Object.entries({ people: count === 2 ? 'two' : 'one', pace, level: 'fixed' })) await command({ type: 'set-option', game: 'lantern', key, value: chosen })
     const load = [loadavg()[0]]
     opened = since()
     const started = await command({ type: 'start-game', game: 'lantern' })

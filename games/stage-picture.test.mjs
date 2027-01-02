@@ -57,7 +57,7 @@ const plain = ({ at, view, ...picture }) => JSON.parse(JSON.stringify({ ...pictu
 test('the painter on the Mac and the one on the TV are given the same, for two people, somebody who goes away, and a hold-up', { timeout: 120_000 }, async () => {
   const tv = notebook(), stage = await pretendStage()
   const page = await pretendBodyTv(folder, { prepare: window => Object.defineProperty(window, 'HafaLanternScene', { get: () => ({ create: () => tv.painter }), set() {} }) })
-  const table = await startTable({ folder, options: { people: 'two', course: 'fixed' } })
+  const table = await startTable({ folder, options: { people: 'two', level: 'fixed' } })
   const showView = () => {
     const { panel, stageNumber } = table.view()
     stage.view({ ...panel, stageNumber })

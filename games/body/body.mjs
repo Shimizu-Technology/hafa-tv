@@ -81,7 +81,8 @@ const clean = value => JSON.parse(JSON.stringify(value))
 //   result(round)                                        -> { score, each: [a, b], ... } plain data for `line` and the TV
 //   line(results)                                        -> one friendly, true line about the last one of them
 //   tv(state)                                            optional: more for the TV's view, such as an option
-export function bodyGame({ sit, seated = () => true, seconds, unit, thumb = false, begin, play, show, isDone = () => false, lastRound = state => state.round >= ROUNDS, settling = () => false, waitForBody = null, continuous = false, result, line, retry = null, tv: own = () => ({}) }) {
+//   pill(state)                                          optional: what the small sign says in a round and its rest, or null
+export function bodyGame({ sit, seated = () => true, seconds, unit, thumb = false, begin, play, show, isDone = () => false, lastRound = state => state.round >= ROUNDS, settling = () => false, waitForBody = null, continuous = false, result, line, retry = null, pill = null, tv: own = () => ({}) }) {
   const canSit = state => sit && Boolean(seated(state))
   if (typeof sit !== 'boolean' || !(seconds >= 30 && seconds <= MOST_SECONDS)) throw new TypeError(`a body game needs sit and 30 to ${MOST_SECONDS} seconds`)
   const PLAY_STEPS = seconds * 30
@@ -330,7 +331,7 @@ export function bodyGame({ sit, seated = () => true, seconds, unit, thumb = fals
       lost: isLost(state, { seats, house }),
       house: house && { rev: house.rev, name: house.name, doing: house.doing, ...(house.isNew ? { isNew: true } : {}) },
       unit,
-      pill: ['play', 'rest'].includes(state.step) ? (retry ? `Run ${state.round}` : `Round ${state.round} of ${Math.max(state.round, state.turns ? roundsFor(state.turns, ROUNDS) : ROUNDS)}`) : '',
+      pill: ['play', 'rest'].includes(state.step) ? pill?.(state) ?? (retry ? `Run ${state.round}` : `Round ${state.round} of ${Math.max(state.round, state.turns ? roundsFor(state.turns, ROUNDS) : ROUNDS)}`) : '',
       ...turnsView(state),
     }
   }

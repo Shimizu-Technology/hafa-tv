@@ -21,13 +21,14 @@ const defaults = {
 }
 
 // A demo of a game, in place of any measuring: one part alone, as in [{ "show": "lantern", "seconds": 60 }]. games/demo.mjs plays it.
+// `level` is for a game that has some. Without it, it's the course that's always been measured.
 // `kill` is the second of the run in which the stage's Chrome is killed.
 const demoFields = {
   show: id => typeof id === 'string' && /^[a-z][a-z0-9-]{1,19}$/.test(id), seconds: n => int(n, 10, 60), people: oneOf(1, 2),
-  pace: oneOf('easy', 'standard', 'fast'), height: oneOf(1080, 720), kill: n => int(n, 1, 59), sound: oneOf(true, false),
+  pace: oneOf('easy', 'standard', 'fast'), level: n => int(n, 1, 12), height: oneOf(1080, 720), kill: n => int(n, 1, 59), sound: oneOf(true, false),
   early: n => int(n, 0, 300), // HafaSound.early in live/sound.js, for this demo.
 }
-const demoDefaults = { seconds: 60, people: 1, pace: 'standard', height: 1080, kill: null, sound: false, early: null }
+const demoDefaults = { seconds: 60, people: 1, pace: 'standard', level: null, height: 1080, kill: null, sound: false, early: null }
 function demoPlan(raw) {
   const [part] = raw
   if (raw.length !== 1 || !Object.entries(part).every(([key, value]) => Object.hasOwn(demoFields, key) && demoFields[key](value))) return null

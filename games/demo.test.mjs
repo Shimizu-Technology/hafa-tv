@@ -107,10 +107,11 @@ test('this Mac is told that the games are open on the TV: not before it signed i
 })
 
 test('the marker for a demo is one part alone, with its own few options', () => {
-  assert.deepEqual(stagePlan('[{"show":"lantern","seconds":60,"people":1,"pace":"standard"}]'), { demo: { show: 'lantern', seconds: 60, people: 1, pace: 'standard', height: 1080, kill: null, sound: false, early: null } })
-  assert.deepEqual(stagePlan('[{"show":"lantern","people":2,"kill":18,"height":720,"sound":true,"early":120}]').demo, { show: 'lantern', seconds: 60, people: 2, pace: 'standard', height: 720, kill: 18, sound: true, early: 120 })
+  assert.deepEqual(stagePlan('[{"show":"lantern","seconds":60,"people":1,"pace":"standard"}]'), { demo: { show: 'lantern', seconds: 60, people: 1, pace: 'standard', level: null, height: 1080, kill: null, sound: false, early: null } })
+  assert.deepEqual(stagePlan('[{"show":"lantern","people":2,"kill":18,"height":720,"sound":true,"early":120,"level":4}]').demo, { show: 'lantern', seconds: 60, people: 2, pace: 'standard', level: 4, height: 720, kill: 18, sound: true, early: 120 })
   for (const wrong of ['[{"show":"lantern"},{"seconds":5}]', '[{"seconds":5},{"show":"lantern"}]', '[{"show":"lantern","seconds":61}]', '[{"show":"lantern","seconds":9}]', '[{"show":"lantern","people":3}]',
-    '[{"show":"../x"}]', '[{"show":"lantern","behind":150}]', '[{"show":"lantern","kill":0}]', '[{"show":"lantern","sound":"on"}]', '[{"show":"lantern","early":301}]', '[{"show":"lantern","early":-1}]', '[{"show":"lantern","height":1440}]']) assert.equal(stagePlan(wrong), null, wrong)
+    '[{"show":"../x"}]', '[{"show":"lantern","behind":150}]', '[{"show":"lantern","kill":0}]', '[{"show":"lantern","sound":"on"}]', '[{"show":"lantern","early":301}]', '[{"show":"lantern","early":-1}]', '[{"show":"lantern","height":1440}]',
+    '[{"show":"lantern","level":0}]', '[{"show":"lantern","level":13}]', '[{"show":"lantern","level":"4"}]']) assert.equal(stagePlan(wrong), null, wrong)
   assert.equal(Array.isArray(stagePlan('[{"seconds":5}]')), true) // The measuring is as ever.
 })
 
@@ -151,7 +152,7 @@ test('whatever breaks while it begins, at any point: stop() takes away all there
 // Mostly waiting, so side by side.
 describe('a demo', { concurrency: 3 }, () => {
   test('the whole demo: title, hello, run and result with a made-up person, nobody can find it, one line says how it went, and then the photos', { timeout: 60_000 }, async t => {
-    const tv = await house(t, { isHidden: true })
+    const tv = await house(t, { isHidden: true, plan: { ...PLAN, level: 3 } })
     const reply = await tv.open()
     assert.equal(existsSync(join(tv.stateDir, 'tv-stage.once')), false) // Once.
     assert.equal(reply.quiet, true)
@@ -171,6 +172,7 @@ describe('a demo', { concurrency: 3 }, () => {
       'ready', 'meet', 'play', 'rest'])
     assert.ok(heard.frames > 300, heard.frames)
     assert.match(tv.says(/^gamesDemo:lantern/), /^gamesDemo:lantern:done:ms=\d+:people=1:height=1080:painter=none:video=\d+:told=none:lost=no:score=\d+$/)
+    assert.match(tv.says(/^gamesLanternRound/), /^gamesLanternRound:\[\[.*\]\]:3,0,standard$/) // Which level it was, how much kinder, and the pace.
     assert.ok(Number(/score=(\d+)/.exec(tv.says(/^gamesDemo:lantern/))[1]) > 0, 'they really ran')
     assert.ok(tv.says(/^tvFinishSent:demo-done$/))
     await until(() => tv.chromes.length === 1 && tv.chromes[0].isGone && tv.says(/^gamesShow:lantern:end/), 'nothing of it to be left')

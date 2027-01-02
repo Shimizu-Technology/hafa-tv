@@ -551,25 +551,20 @@
         var one = view.result && view.result.runners && view.result.runners[index]
         var deliveredHere = one && one.delivered
         var score = one ? one.score : actor.score
-        var best = Math.max(score, view.eveningBest || 0)
-        var goal = Math.ceil((best + 1) / 500) * 500
-        var toStorm = Math.round(course(view.pace).places[2]) - 8
-        var next = one && one.endedAt < 33500 ? toStorm : view.courseLength || course(view.pace).goal
+        var words = root.HafaLanternWorld.card(view, one || { score: score, endedAt: time, distance: metres }, score)
         var why = root.HafaLanternWorld.whyNot(one)
         var card = deliveredHere && !small ? 232 : mid
         pill(card - 182, 106, 364, 263, 'rgba(17,24,34,.89)')
-        text(deliveredHere ? 'Lantern delivered' : one && one.left ? 'Run ended' : why ? 'So close!' : 'Lantern out', card, 134, 27, '#ffd585', 'center')
+        text(deliveredHere ? words.title : one && one.left ? 'Run ended' : why ? 'So close!' : 'Lantern out', card, 134, 27, '#ffd585', 'center')
         text(score.toLocaleString() + ' points', card, 174, 32, '#fff1cd', 'center')
         if (one) text(one.streak + ' best streak  ·  ' + (one.sparks || 0) + ' sparks', card, 220, 22, '#eaf2ee', 'center')
-        text('Evening best ' + best.toLocaleString(), card, 253, 22, '#fff1cd', 'center')
+        text(words.best, card, 253, 22, '#fff1cd', 'center')
         if (why) {
           text(why[0], card, 280, 22, '#ffe197', 'center')
           text(why[1], card, 304, 22, '#ffe197', 'center')
-        } else text(deliveredHere ? 'Next  ' + goal.toLocaleString() + ' points'
-          : Math.max(1, next - (one ? one.distance : metres)) + ' m to ' + (next === toStorm ? 'the storm' : 'the tower'),
-          card, 291, 22, '#ffe197', 'center')
+        } else text(words.line, card, 291, 22, '#ffe197', 'center')
         if (ended) {
-          text('Both hands up to run again', card + 13, 334, 21, '#ffffff', 'center')
+          text(words.again, card + 13, 334, 21, '#ffffff', 'center')
           var ringX = card - 146, ringY = 340
           g.lineWidth = 3
           g.strokeStyle = '#627883'
@@ -587,6 +582,12 @@
         text('Hold your spot', mid, 244, 28, '#ffffff', 'center')
       } else if (time < 0 || time < 380) {
         text(time < 0 ? Math.ceil(-time / 1000) : 'Go', mid, 214, 76, '#ffd783', 'center')
+        var level = time < 0 && root.HafaLanternWorld.level(view)
+        if (level) {
+          pill(mid - 205, 84, 410, level.news ? 88 : 54, 'rgba(17,24,34,.89)')
+          text(level.name, mid, 112, 36, '#ffd585', 'center')
+          if (level.news) text(level.news, mid, 149, 24, '#fff1cd', 'center')
+        }
       } else if (at - actor.brush < 320) {
         text('Close!', mid, 210, 23, '#fff1c1', 'center')
       }

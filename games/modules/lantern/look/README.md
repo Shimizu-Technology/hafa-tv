@@ -13,7 +13,7 @@
 
 **Paces**
 
-The course goes by time, so an easy run is 664 m long, a normal one 907 m and a fast one 1,036 m. `world.js` knows where the places begin at each pace (`COURSES`), and the painter builds its way for the `pace` in `view()`. So give the pace with the first `view()`. If it changes later, the way is built again, which took 1.0 to 1.4 s on an M1 Max. Single spots in this folder are written in metres of the normal run, and `real()` in `mood.js` turns them into metres of this one.
+The course goes by time, so an easy run is 664 m long, a normal one 907 m and a fast one 1,036 m. `world.js` knows where the places begin at each pace (`COURSES`), and the painter builds its way for the `pace` in `view()`. So give the pace with the first `view()`. Levels 1 to 6 are on the normal run and the ones after them on the fast one. If it changes later, the way is built again, which took 1.0 to 1.4 s on an M1 Max. Single spots in this folder are written in metres of the normal run, and `real()` in `mood.js` turns them into metres of this one.
 
 **Hits**
 

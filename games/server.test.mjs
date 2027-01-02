@@ -1246,3 +1246,37 @@ test('party mode starts cleanly with only games/ and lan-tls.mjs (without choice
   ])
   assert.equal(exitCode, 0)
 })
+
+test('how far somebody is in a game is there after a restart, and another person begins at the beginning', async t => {
+  const stateDir = join(root, `s${++fixtureSeq}`)
+  mkdirSync(stateDir, { mode: 0o700 })
+  const open = async () => {
+    const games = await startGames({ ...baseConfig(), stateDir }, { publicDir, screenDir, allowedPeer: peer => peer === '127.0.0.1', watchIntervalMs: 0 })
+    const does = command => { const result = games.hub.dispatch(command); assert.ok(result.ok, `${command.type}: ${result.code}`) }
+    const state = () => games.hub.getRoom().getState(), stage = () => state().stageNumber
+    return { games, does, state, stage, plays() {
+      does({ type: 'house-camera', camera: { rev: 'abcdefgh', name: 'iPad', doing: 'ready' } })
+      does({ type: 'choose', game: 'lantern' })
+      does({ type: 'operator-start', game: 'lantern', stage: stage() })
+      does({ type: 'house-act', stage: stage(), action: 'camera', fields: { on: 'yes' } })
+      for (let i = 0; i < 4 && state().game.state.step !== 'play'; i++) does({ type: 'operator-skip', stage: stage() })
+      return state().game.state.options.run.level
+    } }
+  }
+  const before = await open()
+  for (const name of ['Kai', 'Lani']) before.games.hub.people.edit('add', { name, little: false })
+  before.does({ type: 'operator-out', person: 'h1' }) // Whoever is added is in.
+  assert.equal(before.plays(), 1)
+  before.does({ type: 'world', stage: before.stage(), outcome: { why: 'done', quiet: false, result: { score: 900, each: [900], runners: [{ seat: 0, score: 900, distance: 907, delivered: true }] } } })
+  await before.games.close()
+  const kept = readFileSync(join(stateDir, 'people.json'), 'utf8')
+  assert.match(kept, /"progress":\{"h0":\{"lantern":\{"standard":\{"level":2,/)
+
+  const after = await open()
+  t.after(() => after.games.close())
+  assert.equal(after.plays(), 2)
+  after.does({ type: 'operator-stop', game: 'lantern', stage: after.stage() })
+  after.does({ type: 'operator-out', person: 'h0' })
+  after.does({ type: 'operator-in', person: 'h1' })
+  assert.equal(after.plays(), 1)
+})

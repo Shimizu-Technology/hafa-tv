@@ -5,6 +5,7 @@ import { runInNewContext } from 'node:vm'
 import { createIntent } from '../../camera/intent.mjs'
 import { race } from './replay.test.mjs'
 import { course, distanceAt } from './course.mjs'
+import { FAR_MS, LAST_LEVEL } from './levels.mjs'
 import { show } from './run.mjs'
 import { RUN_MS, STAGES, TIERS } from './tuning.mjs'
 
@@ -40,20 +41,21 @@ test('Lantern Run presents consistent contact, movement and scoring for 36 bots 
     const strategy = ['plan', 'safe', 'natural'][seed % 3]
     const snapshots = []
     const intent = createIntent()
-    race({ tier, seed, profile, strategy, fixed: seed % 2 === 0, every: seed % 6 === 0 ? 5 : 2,
+    const level = seed % 2 ? (seed - 1) / 2 % LAST_LEVEL + 1 : null // All the levels, and the course for measuring.
+    const { round } = race({ tier, seed, level, profile, strategy, every: seed % 6 === 0 ? 5 : 2,
       sample(round, [pose], at) {
         const cue = pose?.here ? intent({ ...pose, jump: pose.jumped, sign: 0 }, pose.seenAt) : intent(null, at)
         snapshots.push({ data: show(round), cue, age: pose?.here ? at - pose.seenAt : 0 })
       },
     })
     const world = create()
-    world.view({ step: 'play', stageNumber: 1, people: 1, pace: tier })
+    world.view({ step: 'play', stageNumber: 1, people: 1, pace: round.pace, level, calm: round.calm, sight: tier !== 'easy' && level ? round.level.sight : FAR_MS })
     let previous = null, tick = -1
     const contacts = new Map(), overlaps = new Map(), shownHits = []
     let lastObstacles = new Map(), hintAt = -1e6
     function fail(kind, at, detail) {
       failures[kind]++
-      examples[kind] ??= { tier, seed, at: Math.round(at), detail }
+      examples[kind] ??= { tier, seed, level, at: Math.round(at), detail }
     }
     for (let index = 0; index < snapshots.length * 2 - 1; index++) {
       const at = index * FRAME
@@ -254,7 +256,7 @@ test('the places of each pace stand where the course reaches them', () => {
   for (const tier of TIERS) {
     const { places, high, real, standard, goal } = courseOf(tier)
     assert.deepEqual(Array.from(places), [...STAGES, RUN_MS].map(at => distanceAt(at, tier)))
-    const forks = STAGES.flatMap((_, place) => course(7, tier, place).filter(row => row.high > 0)).map(row => [Math.round(distanceAt(row.at, tier) * 100), Math.round(distanceAt(row.joinAt, tier) * 100), row.high])
+    const forks = STAGES.flatMap((_, place) => course(tier, place).filter(row => row.high > 0)).map(row => [Math.round(distanceAt(row.at, tier) * 100), Math.round(distanceAt(row.joinAt, tier) * 100), row.high])
     assert.deepEqual(JSON.parse(JSON.stringify(high)), forks)
     for (let d = -12, before = -Infinity; d < goal + 60; d += 7.3) {
       assert.ok(Math.abs(real(standard(d)) - d) < 1e-9 && standard(d) > before); before = standard(d)
@@ -265,16 +267,18 @@ test('the places of each pace stand where the course reaches them', () => {
 
 test('a touch is only heard when the game has booked it', () => {
   const heard = [], counts = { heard: 0, silent: 0 }
-  for (const [tier, seed, fixed] of [['standard', 5, true], ['fast', 1, false]]) {
+  for (const isBooked of [true, false]) {
     const frames = [], world = create({ sound: name => heard.push(name) })
-    race({ tier, seed, profile: 'clumsy', fixed, sample: round => frames.push(show(round)) })
-    world.view({ step: 'play', stageNumber: 1, people: 1, pace: tier })
+    const { round } = race({ seed: 5, profile: 'clumsy', sample: round => frames.push(show(round)) })
+    // The same run again, as if the game never booked any of it.
+    if (!isBooked) for (const row of frames.flatMap(frame => frame[2][0][9])) if (row[15]) row[15] = []
+    world.view({ step: 'play', stageNumber: 1, people: 1, pace: round.pace })
     for (let i = 0; i < frames.length - 1; i++) {
       const at = i * FRAME * 2; heard.length = 0
       const { events } = world.draw({ from: frames[i], to: frames[i + 1], newest: frames[i + 1], mix: 0, ms: at, at })
       const touch = events.find(event => event.kind === 'contact'), row = touch && frames[i][2][0][9].find(row => row[0] === touch.rowId)
       const booked = Boolean(row?.[15]?.length)
-      assert.equal(heard.includes('scrape'), booked, `${tier}, ${Math.round(at)} ms`)
+      assert.equal(heard.includes('scrape'), booked, `${Math.round(at)} ms`)
       if (touch) counts[booked ? 'heard' : 'silent']++
     }
   }

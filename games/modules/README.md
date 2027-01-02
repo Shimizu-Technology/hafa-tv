@@ -28,6 +28,8 @@ Up to 3 rows in `"options"`. A row that only matters with one choice in a row ab
 
 Your rules still get the hidden row's value in `options`, as it was last chosen.
 
+`"hidden": ["fixed"]` in a row lists values that no screen shows, for tests and demos. A row of levels has `"reached": true`, and its values are `level-1`, `level-2` and so on, 16 at most, after one for going on: it shows the levels that somebody who's in has reached, and isn't there before the second. Rules that say how far somebody is export `reached`: `module-game.mjs` has all of it, and Lantern Run is the example.
+
 ## The shelf, and the moment before the game
 
 Both come from `game.json`. No page has a line for your game.
@@ -424,7 +426,7 @@ Two more things make a game ready for it:
 - **`away(yes)` in the panel of `screen.js`**: the video is on the screen now, or your own canvas is back. While it's away, paint nothing and keep everything else going: sounds, numbers and what the next picture needs. Without `away` the game never gets the video.
 - **`late(world, ms, isBlind)` in `rules.mjs`**: how much later than usual people see the picture, 0 to 400 ms, before every step. Judge what they do by what they saw then, and go on sending what's ahead of them as early as ever. `isBlind` means that the picture stands still, and nobody may lose anything for it. Change the delay in small steps, so that no moment is judged twice or left out. Test that the same people get the same verdicts with 0 and with 300 ms, as in Lantern Run's `video.test.mjs`.
 
-For a demo on the TV ("A demo on the TV" in `games/README.md`), `rules.mjs` also exports `demo`: `{ settings(plan), player({ place, people, pace, seconds }) }`. `settings` gives the game's settings for it, and `player` somebody who plays: a function that gets the newest frame, the clock of the run in ms and how many ms ago they saw that, and returns how they stand, as in `games/made-up-body.mjs`. Lantern Run's is in `pilot.mjs`.
+For a demo on the TV ("A demo on the TV" in `games/README.md`), `rules.mjs` also exports `demo`: `{ settings(plan), player({ place, people, pace, level, seconds }) }`. `settings` gives the game's settings for it, and `player` somebody who plays: a function that gets the newest frame, the clock of the run in ms and how many ms ago they saw that, and returns how they stand, as in `games/made-up-body.mjs`. Lantern Run's is in `pilot.mjs`.
 
 `node games/test-show.mjs --out folder` plays a real round with a made-up person, with the real page of the TV and the video on it. It compares what both pages were given to draw and says how even the pictures were and how long they took from the server to the TV. `--watch` films the TV's page, `--journey` loses a run first, `--kill 20` ends the Mac's Chrome in the run, and `--film` films both pictures. `--cut` makes the films. `--demo` plays the demo.
 

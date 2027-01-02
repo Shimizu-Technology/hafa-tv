@@ -40,16 +40,31 @@
         { "value": "easy", "label": "Gentle" },
         { "value": "standard", "label": "Regular" },
         { "value": "fast", "label": "Fast" }
-      ]
+      ],
+      "hidden": ["fast"]
     },
     {
-      "key": "course",
-      "label": "Course",
-      "value": "evening",
+      "key": "level",
+      "label": "Level",
+      "value": "next",
+      "reached": true,
       "values": [
-        { "value": "evening", "label": "Tonight's course" },
-        { "value": "fixed", "label": "Fixed course" }
-      ]
+        { "value": "next", "label": "Go on" },
+        { "value": "level-1", "label": "1" },
+        { "value": "level-2", "label": "2" },
+        { "value": "level-3", "label": "3" },
+        { "value": "level-4", "label": "4" },
+        { "value": "level-5", "label": "5" },
+        { "value": "level-6", "label": "6" },
+        { "value": "level-7", "label": "7" },
+        { "value": "level-8", "label": "8" },
+        { "value": "level-9", "label": "9" },
+        { "value": "level-10", "label": "10" },
+        { "value": "level-11", "label": "11" },
+        { "value": "level-12", "label": "12" },
+        { "value": "fixed", "label": "For measuring" }
+      ],
+      "hidden": ["fixed"]
     }
   ],
   "needs": [],
@@ -57,5 +72,5 @@
   "phone": ["phone.js", "phone.css"],
   "tv": ["mesh.js", "music.js", "audio.js", "world.js", "scene.js", "screen.js", "screen.css",
     "sound/effects.m4a", "sound/title.m4a", "sound/run.m4a", "sound/home.m4a", "sound/lost.m4a"],
-  "server": ["course.mjs", "pilot.mjs", "run.mjs", "tuning.mjs"]
+  "server": ["course.mjs", "levels.mjs", "pilot.mjs", "run.mjs", "tuning.mjs"]
 }

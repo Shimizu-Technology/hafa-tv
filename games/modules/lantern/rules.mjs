@@ -1,6 +1,8 @@
 import { INTENT } from '../../camera/intent.mjs'
 import { bodyGame, readMore, STOPS } from '../../body/body.mjs'
+import { upNow } from '../../turns.mjs'
 import { distanceAt } from './course.mjs'
+import { FAR_MS, levelOf } from './levels.mjs'
 import { begin, cueMotion, isDone, play, result, show, waitForRunner } from './run.mjs'
 import { INTENT_REPEAT_MS, LATE_STEP_MS, MAX_AGE_MS, RETRY, RUN_MS, SWIPE_DISTANCE, THUMB_DUCK_MS, THUMB_FLARE_MS, THUMB_THRESHOLD } from './tuning.mjs'
 
@@ -28,10 +30,11 @@ export function participants(options) {
   return options.people === 'two' ? 2 : 1
 }
 
-function farthest(state) {
-  const distances = state.results.flatMap(round => round.runners.filter(one => !one.interrupted).map(one => one.distance))
-  return Math.max(state.bestDistance ?? 0, ...distances)
-}
+// The level that's on, or the next one while nobody runs. Null on the course for measuring.
+const levelNow = state => (isFixed(state) ? null : ['play', 'rest'].includes(state.step) && state.options.run ? state.options.run.level : state.ahead ?? 1)
+// How far they've been on it in this game. `far` is from the results that are gone.
+const farthest = state => Math.max(state.far?.level === levelNow(state) ? state.far.metres : 0, ...state.results.filter(({ level = null }) => level === levelNow(state))
+  .flatMap(({ runners }) => runners.filter(one => !one.interrupted).map(one => one.distance)))
 
 const game = bodyGame({
   sit: true, seated: state => state.options.pace === 'easy', seconds: RUN_MS / 1000, unit: ['point', 'points'], thumb: true, retry: RETRY, begin,
@@ -49,17 +52,27 @@ const game = bodyGame({
   show, isDone, result, waitForBody: waitForRunner,
   lastRound: () => false,
   line(results) {
-    const { runners } = results.at(-1)
-    return runners.some(runner => runner.delivered) ? 'Lantern delivered!'
+    const { runners, level, next } = results.at(-1)
+    const isHome = runners.some(runner => runner.delivered)
+    const line = isHome ? (level ? `Level ${level} done!` : 'Lantern delivered!')
       : runners.some(runner => runner.almost) ? 'So close! Step, jump and duck to light the tower.'
         : runners.some(runner => runner.unseen) ? 'So close! The camera lost you at the very end.' : 'Lantern out!'
+    return next ? `${line} Next: level ${next}${next === level ? ' again' : ''}.` : line
   },
+  pill: state => (levelNow(state) ? `Level ${levelNow(state)}` : null),
   tv(state) {
-    return { pace: state.options.pace, fixed: state.options.course === 'fixed', bestDistance: farthest(state), eveningBest: Math.max(0, ...state.results.flatMap(round => round.runners.map(runner => runner.score))), courseLength: Math.round(distanceAt(RUN_MS, state.options.pace)) }
+    const number = levelNow(state), level = number && levelOf(number), isGentle = state.options.pace === 'easy'
+    const pace = !level || isGentle ? state.options.pace : level.fast ? 'fast' : 'standard'
+    return {
+      pace, bestDistance: farthest(state), courseLength: Math.round(distanceAt(RUN_MS, pace)),
+      levelBest: Math.max(number ? state.best ?? 0 : 0, ...state.results.filter(one => (one.level ?? null) === number).flatMap(round => round.runners.map(runner => runner.score))),
+      level: number, levelNext: isFixed(state) ? null : state.ahead ?? null, news: isGentle ? null : level?.news ?? null,
+      calm: isGentle || Boolean(level) && !level.storm, sight: isGentle ? FAR_MS : level?.sight ?? FAR_MS,
+    }
   },
 })
 
-export const { body, actions, deadline, seat, tv, finished, world, scene, over } = game
+export const { body, actions, deadline, tv, finished, world, scene, over } = game
 
 export function phone(state, context) {
   const view = game.phone(state, context)
@@ -114,36 +127,81 @@ export function intent(world, id, input, now) {
   })
 }
 
-export function start(context) {
-  const opening = game.start(context)
-  const seed = context.kept?.seed ?? Math.floor(context.random() * 2 ** 32)
-  const nextRun = context.kept?.nextRun ?? 0
-  const people = participants(context.options)
-  return { ...opening, state: { ...opening.state, people, eveningSeed: seed, nextRun,
-    options: { ...opening.state.options, seed } }, keep: { seed, nextRun } }
+// ---- The levels
+
+const HOUSE = 'house' // Whoever plays where nobody said who.
+const LOSSES = [3, 5] // After so many on one level it gets a little kinder, and once more.
+const MOST_BESTS = 20
+const own = (progress, who, options) => progress[who]?.[options.pace === 'easy' ? 'easy' : 'standard'] ?? { level: 1, lost: [1, 0], best: [] }
+
+// How far somebody is. Gentle counts apart, so a child there is never on the level of whoever plays Regular.
+export const reached = (one, options) => own({ one }, 'one', options).level
+
+const isFixed = ({ options }) => options.level === 'fixed'
+const whoOf = (ids, progress) => [...new Set(ids.length > 0 ? ids.map(id => (Object.hasOwn(progress, id) ? id : HOUSE)) : [HOUSE])]
+// Two play the level of the one who's less far, unless somebody chose one. Then it goes on from there for everybody.
+const levelFor = ({ from, options }, who, progress) => Math.min(...who.map(one => from[one] ?? from.all ?? own(progress, one, options).level))
+const upcoming = state => (state.turns ? upNow(state.turns) : [])
+
+function begun(state, progress) {
+  const who = whoOf(state.up, progress), level = levelFor(state, who, progress)
+  const lost = Math.max(...who.map(one => { const [at, times] = own(progress, one, state.options).lost; return at === level ? times : 0 }))
+  const best = Math.max(0, ...who.map(one => own(progress, one, state.options).best[level - 1] ?? 0))
+  return { ...state, best, options: { ...state.options, run: { level, kind: LOSSES.filter(n => lost >= n).length } } }
 }
 
-function enterPlay(state, next) {
-  if (state.step === 'play' || next.state?.step !== 'play' || state.options.course === 'fixed') return next
-  const eveningSeed = state.eveningSeed ?? state.options.seed
-  const nextRun = state.nextRun ?? 0
-  return {
-    ...next,
-    state: { ...next.state, eveningSeed, nextRun: nextRun + 1, options: { ...next.state.options, seed: eveningSeed + nextRun } },
-    keep: { seed: eveningSeed, nextRun: nextRun + 1 },
+// A run is over. One of two at home is enough for both, and who was lost to the camera hasn't lost.
+function counted(state, progress) {
+  const { run, pace } = state.options, { level } = run, result = state.results.at(-1)
+  const who = whoOf(state.up, progress), isHome = result.runners.some(one => one.delivered)
+  const isLost = !isHome && result.runners.some(one => !one.left && !one.unseen)
+  const changes = {}, from = { ...state.from }
+  for (const one of who) {
+    const before = own(progress, one, state.options), best = [...before.best]
+    const score = Math.max(0, ...result.runners.filter(({ seat }) => who.length === 1 || whoOf([state.up[seat]], progress)[0] === one).map(({ score }) => score))
+    if (level <= MOST_BESTS) {
+      while (best.length < level) best.push(0)
+      best[level - 1] = Math.max(best[level - 1], score)
+    }
+    const times = before.lost[0] === level ? before.lost[1] : 0
+    const lost = isHome ? [level, 0] : isLost ? [level, Math.min(times + 1, 99)] : before.lost
+    changes[one] = { ...progress[one], [pace === 'easy' ? 'easy' : 'standard']: { level: isHome ? Math.max(before.level, level + 1) : before.level, lost, best } }
+    if (isHome && (from[one] ?? from.all)) from[one] = level + 1
   }
+  return { changes, state: { ...state, from, results: [...state.results.slice(0, -1), { ...result, level }] } }
 }
 
-export const act = (state, context) => enterPlay(state, game.act(state, context))
-export const skip = (state, context) => enterPlay(state, game.skip(state, context))
+// What the game itself does comes first. Here it hears which level that is, and what comes next.
+function withLevels(before, next, { progress }) {
+  if (next.refuse || isFixed(next.state)) return next
+  let { state } = next, changes = null
+  if (before.step === 'play' && state.results.length > before.results.length) ({ state, changes } = counted(state, progress))
+  const now = { ...progress, ...changes }
+  if (before.step !== 'play' && state.step === 'play') state = begun(state, now)
+  // `next` is for who has just run, and `ahead` for who comes now: with turns that's somebody else.
+  const mine = levelFor(state, whoOf(state.up, now), now)
+  state = { ...state, ahead: levelFor(state, whoOf(upcoming(state), now), now) }
+  if (changes) state = { ...state, results: [...state.results.slice(0, -1), { ...state.results.at(-1), next: mine }] }
+  return { ...next, state, ...(changes ? { progress: changes } : {}) }
+}
+
+export function start(context) {
+  const { state } = game.start(context), chosen = Number(/^level-(\d+)$/.exec(context.options.level)?.[1] ?? 0)
+  // `from`: where somebody chose to begin, and how far each of them has come from there.
+  return withLevels(state, { state: { ...state, from: chosen ? { all: chosen } : {} } }, context)
+}
+
+export const act = (state, context) => withLevels(state, game.act(state, context), context)
+export const skip = (state, context) => withLevels(state, game.skip(state, context), context)
+export const seat = (state, context) => withLevels(state, game.seat(state, context), context)
 
 export function advance(state, context) {
-  const next = enterPlay(state, game.advance(state, context))
+  const next = withLevels(state, game.advance(state, context), context)
   // A session can retry until the room is done. Keep a bounded recent history and the best result.
   if (next.state.results.length > 8) {
     const results = next.state.results
     const best = results.slice(0, -7).reduce((a, b) => a.score >= b.score ? a : b)
-    return { ...next, state: { ...next.state, bestDistance: farthest(next.state), results: [best, ...results.slice(-7)] } }
+    return { ...next, state: { ...next.state, far: { level: levelNow(next.state), metres: farthest(next.state) }, results: [best, ...results.slice(-7)] } }
   }
   return next
 }
