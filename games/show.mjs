@@ -36,6 +36,11 @@ const LINE_MS = 4_000
 const WARM_VIEW = JSON.stringify({ step: 'ready', people: 1, stageNumber: 0 }) // The title, as every painter has one.
 const NUMBERS = ['pictures', 'fps10', 'gap', 'gapMost', 'late', 'draw', 'draw95', 'drawMost', 'feed', 'feed95', 'feedMost', 'cues', 'cue', 'cueMost', 'behind', 'encode', 'encode95', 'encodeMost', 'filled', 'left', 'full',
   'fullMost', 'refused', 'keyWaits', 'asked', 'keys', 'rate', 'queue95', 'queueMost'] // All about the line to the TV: show-video.js says what each of them is.
+// The camera's picture in a game that shows people as they are. Pictures of the game, and how many of them had none of the camera. New ones,
+// and looks of the body model, ten times as many as in a second, in the first and the last ten seconds of the round. ms from the camera to this page's
+// drawing, and half of that at the start and the end. How the joints came to their pictures: of that very moment, between two looks, or not at all.
+// Pictures that were lost on the way, and how often the line began.
+export const CAMERA_NUMBERS = ['drawn', 'without', 'pictures10', 'pictures10End', 'looks10', 'looks10End', 'age', 'age95', 'ageMost', 'ageStart', 'ageEnd', 'exact', 'mixed', 'alone', 'lost', 'lines']
 
 const isCount = n => Number.isInteger(n) && n >= 0 && n <= 1_000_000
 
@@ -45,6 +50,7 @@ export function showLine(said) {
   if (Array.isArray(said?.run) && said.run.length === NUMBERS.length && said.run.every(isCount)) {
     return `run:${said.run.map((n, i) => `${NUMBERS[i]}=${n}`).join(':')}`
   }
+  if (areCounts(said?.camera, CAMERA_NUMBERS)) return `camera:${said.camera.map((n, i) => `${CAMERA_NUMBERS[i]}=${n}`).join(':')}`
   return null
 }
 

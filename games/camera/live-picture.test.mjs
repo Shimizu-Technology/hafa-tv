@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { runInNewContext } from 'node:vm'
 import test from 'node:test'
+import { ROUND_NUMBERS, roundLine } from '../camera-line.mjs'
 import { HEADER, createLivePicture, packets } from './live-picture.mjs'
 
 const settle = () => new Promise(resolve => setImmediate(resolve))
@@ -111,8 +112,9 @@ test('nothing is left of the picture when the line ends, and nobody is there whe
 function openPhone() {
   let time = 0
   const posted = [], sent = [], workers = [], asked = []
+  let next = null
   const live = createLivePicture({
-    now: () => time, ask: async sdp => { asked.push(sdp); return 'the answer' },
+    now: () => time, setTimer: run => { next = run }, ask: async sdp => { asked.push(sdp); return 'the answer' },
     newPeer: () => {
       const pc = { iceGatheringState: 'complete', channels: [], close() { pc.isClosed = true }, async createOffer() {}, async setLocalDescription() { pc.localDescription = { sdp: 'the offer' } },
         async setRemoteDescription() { for (const channel of pc.channels) { channel.readyState = 'open'; channel.onopen() } },
@@ -123,7 +125,7 @@ function openPhone() {
     newWorker: () => { const worker = { postMessage: said => posted.push(said), terminate() { worker.isGone = true } }; workers.push(worker); return worker },
   })
   const frame = () => ({ displayWidth: 1280, displayHeight: 960, isClosed: false, close() { this.isClosed = true } })
-  const phone = { live, posted, sent, workers, asked, frame, wait(ms) { time += ms }, take() { const one = frame(); live.take(one, time); return one }, says: data => workers.at(-1).onmessage({ data }) }
+  const phone = { async again() { next?.(); next = null; await settle() }, live, posted, sent, workers, asked, frame, wait(ms) { time += ms }, take() { const one = frame(); live.take(one, time); return one }, says: data => workers.at(-1).onmessage({ data }) }
   return phone
 }
 
@@ -156,25 +158,91 @@ test('the phone sends nothing before its encoder is ready, leaves pictures out w
   assert.equal(phone.live.isOpen(), false)
 })
 
-test('a camera that stands still because of the encoder gets its pictures back, and the line stays off', async () => {
+// Three looks with nothing new from the camera: that's its encoder.
+function standsStill(phone) {
+  phone.take()
+  phone.wait(1_300)
+  phone.pc.channels[1].onmessage({ data: 't1' })
+  return [phone.live.check(), phone.live.check(), phone.live.check()]
+}
+
+test('a camera that stands still because of the encoder is opened again, the line comes back with the other encoder, and there is no third try', async () => {
   const phone = openPhone()
   phone.live.start()
   await settle()
   phone.take()
   phone.wait(1_500)
-  phone.live.check() // The whole page may have been held up, and the next picture is on its way.
-  phone.take()
-  phone.wait(1_300)
-  phone.pc.channels[1].onmessage({ data: 't1' })
-  for (let i = 0; i < 2; i++) phone.live.check()
-  assert.ok(phone.live.isOpen())
-  phone.live.check()
+  assert.equal(phone.live.check(), false) // The whole page may have been held up, and the next picture is on its way.
+  assert.equal(phone.posted[0].isSoft, false)
+  assert.deepEqual(standsStill(phone), [false, false, true])
   assert.equal(phone.live.isOpen(), false)
-  assert.ok(phone.workers[0].isGone)
+  assert.ok(phone.workers[0].isGone, 'with every picture it kept')
+  assert.equal(phone.live.check(), false, 'once is enough')
+  await phone.again()
+  assert.ok(phone.live.isOpen())
+  phone.take()
+  assert.deepEqual([phone.workers.length, phone.posted.at(-1).isSoft], [2, true])
+  assert.deepEqual(standsStill(phone), [false, false, true], 'the camera has to come back this time too')
+  await phone.again()
   phone.live.start()
   await settle()
-  assert.equal(phone.asked.length, 1)
+  assert.equal(phone.asked.length, 2)
+  assert.match(phone.live.words(), /the camera stood still 2 x, second encoder, given up$/)
 })
+
+test('a device without an encoder that works asks for the line twice and not forever', async () => {
+  const phone = openPhone()
+  phone.live.start()
+  await settle()
+  for (let i = 0; i < 4; i++) {
+    phone.take()
+    phone.says({ error: 'no encoder' })
+    await phone.again()
+  }
+  assert.equal(phone.asked.length, 2)
+  // One that has worked is asked again, as often as it takes.
+  const other = openPhone()
+  other.live.start()
+  await settle()
+  for (let i = 0; i < 4; i++) {
+    other.take()
+    other.says({ ready: 5 })
+    other.says({ error: 'broke' })
+    await other.again()
+  }
+  assert.equal(other.asked.length, 5)
+  assert.ok(other.posted.every(({ isSoft }) => !isSoft))
+})
+
+test('how a round went is told in whole numbers, its start and its end apart, and why there was no line', async () => {
+  const phone = openPhone()
+  assert.equal(phone.live.round(), null)
+  phone.live.begin()
+  phone.wait(20_000)
+  const named = list => Object.fromEntries(list.map((n, i) => [ROUND_NUMBERS[i], n])), none = phone.live.round()
+  assert.match(roundLine(none), /^round:seconds=20:line=never-tried:toOpen=0:openShare=0:/)
+  assert.match(roundLine(openPhoneRound(phone, 7)), /:line=outline-only:/)
+  phone.live.start()
+  await settle()
+  phone.take()
+  phone.says({ ready: 5 })
+  phone.live.begin()
+  for (let n = 0; n < 900; n++) {
+    const isLate = n >= 450
+    phone.pc.channels[1].onmessage({ data: 't1' })
+    phone.take()
+    phone.says({ bytes: new ArrayBuffer(10_000), at: n, isKey: !n, ms: isLate ? 30 : 8, size: '1280 x 960' })
+    if (!isLate || n % 2) phone.live.looked(isLate ? 40 : 20)
+    phone.wait(40)
+  }
+  const told = phone.live.round(), numbers = named(told)
+  assert.deepEqual([numbers.seconds, numbers.line, numbers.openShare, numbers.wide, numbers.high, numbers.kbit], [36, 0, 100, 1280, 960, 2000])
+  assert.deepEqual([numbers.model, numbers.modelEnd, numbers.encode, numbers.encodeEnd], [20, 40, 8, 30])
+  assert.ok(Math.abs(numbers.looks10 - 250) < 5 && Math.abs(numbers.looks10End - 125) < 5 && Math.abs(numbers.camera10End - 250) < 5, JSON.stringify(numbers))
+  assert.match(roundLine(told), /:line=open:/)
+  for (const wrong of [null, [], told.slice(1), told.map(String), told.with(1, 99), told.with(0, -1), told.with(0, 0.5)]) assert.equal(roundLine(wrong), null)
+})
+function openPhoneRound(phone, off) { phone.live.begin(); phone.wait(1_000); return phone.live.round(off) }
 
 test('the report says how the large picture went, and nothing of what was in it', async () => {
   const phone = openPhone()

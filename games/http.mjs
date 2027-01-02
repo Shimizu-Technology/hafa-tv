@@ -535,7 +535,8 @@ export function createGuestHandler({
     return hub.mirror(tokenHash, ask, picture, pose)
   }
 
-  // Two ends find each other for the large, moving picture: camera-line.mjs. { sdp } gives the answer, { off: true } ends the line.
+  // Two ends find each other for the large, moving picture: camera-line.mjs. { sdp } gives the answer, { off: true } ends the line, and
+  // { round: [numbers] } says for the log how it went.
   async function takeLine(req, res, tokenHash, ask, { peer, expect }) {
     // The line may only lead to the very device that asks. Where nobody knows which one that is, there's none.
     if (sharedPeer === null || peer === sharedPeer) throw new HttpError(403, 'home-only')
@@ -546,6 +547,7 @@ export function createGuestHandler({
     if (expect) res.writeContinue?.()
     const body = await readJsonBody(req, { maxBytes: LINE_BYTES, timeoutMs: bodyTimeout })
     if (body?.off === true) return hub.cameraLine(tokenHash, ask, false)
+    if (body?.round !== undefined) return hub.cameraLine(tokenHash, ask, { round: body.round || [] })
     if (typeof body?.sdp !== 'string') throw new HttpError(400, 'invalid-offer')
     return hub.cameraLine(tokenHash, ask, { sdp: body.sdp, peer: String(peer).replace(/^::ffff:/, '') })
   }

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { networkInterfaces } from 'node:os'
 import test from 'node:test'
-import { createCameraLine, readLineAddress, showsPeople } from './camera-line.mjs'
+import { ROUND_NUMBERS, createCameraLine, readLineAddress, showsPeople } from './camera-line.mjs'
 import { call, startTvServer, until } from './live/tv-server.mjs'
 import { MODULES_DIR, SAMPLES_DIR } from './modules.mjs'
 import { DEFAULT_AVATARS } from './packs.mjs'
@@ -49,14 +49,14 @@ test('the line ends with its seat, its connection or the game, and a late answer
 })
 
 // The real server with the real game, a phone, and in place of Chrome whoever reads the stage's feed.
-async function openHouse(t, { atHome = true, stage = '720' } = {}) {
+async function openHouse(t, { atHome = true, stage = '720', report } = {}) {
   const lan = Object.values(networkInterfaces()).flat().find(one => one.family === 'IPv4' && !one.internal)?.address ?? '127.0.0.1'
   let page = null
   const launch = async () => {
     const child = Object.assign(new EventEmitter(), { kill: () => child.emit('gone') }), exited = new Promise(resolve => child.once('gone', resolve))
     return { child, exited, pipe: { open: async url => { page = url }, close: async () => child.emit('gone') } }
   }
-  const house = await startTvServer({ moduleDirs: [MODULES_DIR, SAMPLES_DIR], config: stage ? { stage } : {}, options: { howToMs: 0, sharedPeer: atHome ? '192.0.2.1' : '127.0.0.1', showOptions: { launch } } })
+  const house = await startTvServer({ report, moduleDirs: [MODULES_DIR, SAMPLES_DIR], config: stage ? { stage } : {}, options: { howToMs: 0, sharedPeer: atHome ? '192.0.2.1' : '127.0.0.1', showOptions: { launch } } })
   t.after(() => house.close())
   await house.sign('focus')
   house.matched()
@@ -130,6 +130,17 @@ test('the camera at home gets the answer of the page that draws, each address ma
   await camera.does({ type: 'end-games' })
   await until(() => heard.at(-1) === null || heard.length >= 4, 'the end with the game').catch(() => {}) // The page itself may be gone first.
   assert.equal((await camera.line({ sdp: OFFER })).status, 409)
+})
+
+test('how a round went is in the log in whole numbers, and only the camera can say it', { timeout: 60_000 }, async t => {
+  const said = [], { camera, other, start, listen } = await openHouse(t, { report: line => said.push(line) })
+  await start('shapes')
+  await listen()
+  const round = ROUND_NUMBERS.map((_, i) => (i === 1 ? 0 : i))
+  assert.equal((await other.line({ round })).status, 409)
+  assert.equal((await camera.line({ round: ['a name'] })).status, 400)
+  assert.equal((await camera.line({ round })).status, 200)
+  assert.deepEqual(said.filter(line => /^gamesCamera/.test(line)), [`gamesCamera:shapes:round:${ROUND_NUMBERS.map((name, i) => `${name}=${i === 1 ? 'open' : i}`).join(':')}`])
 })
 
 test('no line from far away, without a page that draws, or for a game that shows nobody', { timeout: 60_000 }, async t => {

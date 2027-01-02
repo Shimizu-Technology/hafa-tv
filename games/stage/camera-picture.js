@@ -41,7 +41,7 @@
     let looks = []
     let sooner = null // The phone's clock minus this one's.
     let timer = null
-    const stats = { pictures: 0, decode: [], lost: 0, exact: 0, mixed: 0, alone: 0 }
+    const stats = { lines: 0, pictures: 0, looks: 0, decode: [], lost: 0, exact: 0, mixed: 0, alone: 0 }
 
     function empty() {
       for (const { frame } of held) frame.close()
@@ -132,10 +132,12 @@
       while (to && looks[to - 1].at > at) to--
       looks.splice(to, 0, { at, wide, people: people.map(mirrored) })
       if (looks.length > KEPT_LOOKS) looks.shift()
+      stats.looks++
     }
 
     async function take(sdp) {
       drop()
+      stats.lines++
       const pc = new RTCPeerConnection({ iceServers: [] }), mine = line = { pc, words: null, parts: new Map(), next: 1, needsKey: true }
       begin(mine)
       pc.ondatachannel = ({ channel }) => {

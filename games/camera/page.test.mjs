@@ -90,7 +90,7 @@ async function cameraPage({ noTv = false, inTrouble = false, step = 'camera', ro
   const said = []
   let loads = 0
   let pairedDrops = 0
-  const line = { isOn: false, isOpen: false, sdps: [], joints: [] } // To the page on the Mac.
+  const line = { isOn: false, isOpen: false, sdps: [], joints: [], looks: [], refreshes: 0 } // To the page on the Mac.
   const saved = new Map(Object.entries(kept))
   const tabSaved = new Map()
   const game = sharedBody ? 'bubbles' : 'pier'
@@ -274,7 +274,7 @@ async function cameraPage({ noTv = false, inTrouble = false, step = 'camera', ro
           callbacks.change(current)
         },
         stop() { stopped++; live = false; element('video').srcObject?.getVideoTracks()[0].stop(); element('video').srcObject = null },
-        getFiles: () => Promise.resolve(), percent: () => 100, current: () => null,
+        refresh() { line.refreshes++ }, getFiles: () => Promise.resolve(), percent: () => 100, current: () => null,
       }
     },
     createCameraInput: options => createCameraInput({ ...options, setTimer: time.setTimeout, clearTimer: time.clearTimeout }),
@@ -286,7 +286,7 @@ async function cameraPage({ noTv = false, inTrouble = false, step = 'camera', ro
     createShrinker: () => ({ take: async () => 'a small picture', letGo() {} }), pictureGap,
     createLivePicture: ({ ask }) => ({
       start() { if (!line.isOn) { line.isOn = true; void ask('the offer').then(sdp => { line.sdps.push(sdp); line.isOpen = line.isOn && Boolean(sdp) }) } },
-      stop() { line.isOn = line.isOpen = false }, take() {}, check() {}, isOpen: () => line.isOpen, stats: { lines: 0 }, words: () => 'Large picture', joints: (...list) => line.joints.push(list),
+      stop() { line.isOn = line.isOpen = false }, take() {}, check: () => { const is = line.isStuck; line.isStuck = false; return is }, looked: ms => line.looks.push(ms), begin() { line.round = [1] }, round(off) { const told = line.round && [...line.round, off ?? 0]; line.round = null; return told }, isOpen: () => line.isOpen, stats: { lines: 0 }, words: () => 'Large picture', joints: (...list) => line.joints.push(list),
     }),
     isIPad: () => false, createLine, createReport, HOME_ONLY, WORDS, createOutline: () => ({ draw() {}, clear() {} }),
     createRestGesture: () => () => false, SIGN,
@@ -1579,6 +1579,27 @@ test('a game that shows people as they are gets the line from the camera, and "O
   page.hide(true)
   await page.advance(300)
   assert.equal(page.line.isOn, false, 'nor while the page is hidden')
+})
+
+test('a camera that stands still is opened again by the page, and each round ends with its numbers for the log', async () => {
+  const page = await cameraPage({ sharedBody: { people: 1, sit: true, picture: 'live' } })
+  await page.start()
+  await page.advance(500)
+  const told = () => JSON.parse(JSON.stringify(page.requests.filter(({ path, body }) => path.startsWith('/api/live?') && body.round).map(({ body }) => body.round)))
+  page.line.isStuck = true
+  await page.advance(600)
+  assert.equal(page.line.refreshes, 1)
+  page.stage('play', 'camera')
+  await page.advance(300)
+  assert.deepEqual(told(), [])
+  page.stage('rest', 'camera')
+  await page.advance(300)
+  assert.deepEqual(told(), [[1, 0]])
+  page.stage('play', 'camera')
+  page.tap('outline-only')
+  page.stage('rest', 'camera')
+  await page.advance(300)
+  assert.deepEqual(told(), [[1, 0], [1, 7]])
 })
 
 test('the line is never asked for with "Outline only" from the last time, or in any other game, and only once from far away', async () => {

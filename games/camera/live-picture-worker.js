@@ -5,6 +5,7 @@ const LONG = 1280, SHORT = 960
 let encoder = null
 let settings = ''
 let canvas = null
+let isSoft = false // On the processor: for a device whose own encoder doesn't work.
 const began = new Map()
 
 function encoded(chunk) {
@@ -24,7 +25,7 @@ function encode(width, height, bitrate, at, isKey, isTrial = false) {
       if (encoder && encoder.state !== 'closed') encoder.close()
       encoder = new VideoEncoder({ output: encoded, error: error => postMessage({ error: String(error) }) })
     }
-    encoder.configure({ codec: 'avc1.42e020', width, height, bitrate, framerate: 30, latencyMode: 'realtime', avc: { format: 'annexb' } })
+    encoder.configure({ codec: 'avc1.42e020', width, height, bitrate, framerate: 30, latencyMode: 'realtime', avc: { format: 'annexb' }, ...(isSoft ? { hardwareAcceleration: 'prefer-software' } : {}) })
     settings = wanted
   }
   const picture = new VideoFrame(canvas, { timestamp })
@@ -38,9 +39,10 @@ function setCanvas(width, height) {
   return canvas.getContext('2d', { alpha: false })
 }
 
-onmessage = ({ data: { frame, at, turn, isKey, bitrate, trial } }) => {
+onmessage = ({ data: { frame, at, turn, isKey, bitrate, trial, isSoft: soft } }) => {
   try {
     if (trial) {
+      isSoft = Boolean(soft)
       // The first picture can take a phone's encoder seconds. Nobody's picture waits for that.
       setCanvas(...trial).fillRect(0, 0, 1, 1)
       return encode(...trial, bitrate, 0, true, true)

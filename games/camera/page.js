@@ -196,6 +196,13 @@ function checkLive(off = false) {
   if (off && connection && isCamera() && shared()?.picture === 'live') void post(`${api('live')}?connection=${connection}`, { off: true })
 }
 
+// How the round went, for the Mac's log: whole numbers about the line, the camera and this device, nothing of anybody.
+const OFF = 7, FAR = 8
+function tellRound() {
+  const round = live.round(outlineOnly ? OFF : awayFromHome ? FAR : null)
+  if (round && connection && isCamera()) void post(`${api('live')}?connection=${connection}`, { round })
+}
+
 async function post(path, body, { signal = AbortSignal.timeout(5_000), ...options } = {}) {
   try {
     const answer = await fetch(path, {
@@ -378,6 +385,8 @@ function take(next) {
   const nextStep = (next.panel?.body ?? next.panel)?.step
   if (next.stageNumber !== view?.stageNumber || nextStep !== stepOf()) {
     stageAt = now()
+    if (next.panel?.body?.picture === 'live' && nextStep === 'play') live.begin()
+    else tellRound()
     if (largePicture()) pictures.stop()
     const newRound = next.stageNumber !== view?.stageNumber
     if (attempt) {
@@ -776,6 +785,7 @@ const capture = createCamera({
     mine.lastLook = at
     mine.model = data.model
     report.look(at, { ...data, pose: primary }, current.trying)
+    if (!measuring) live.looked(data.model)
     if (at >= mine.drawAt) {
       mine.drawAt = at + (running() ? 100 : 30)
       const shown = data.body?.map(player => player.sign === SIGN.nobody ? null : player.outline)
@@ -1101,7 +1111,7 @@ const waiting = setInterval(() => {
   const nextSlow = slowLine()
   if (nextSlow !== wasSlow || needLight(at) !== lastLightHint || (attempt && awayAt !== null)) render()
   wasSlow = nextSlow
-  live.check()
+  if (live.check()) void capture.refresh()
   checkLive()
   void pictures.next()
   maybeStart()

@@ -10,7 +10,7 @@ import test from 'node:test'
 import { call, startTvServer, until } from './live/tv-server.mjs'
 import { MODULES_DIR, loadModules } from './modules.mjs'
 import { configFromEnv, startGames } from './server.mjs'
-import { createShow, showLine, tvSaid } from './show.mjs'
+import { CAMERA_NUMBERS, createShow, showLine, tvSaid } from './show.mjs'
 import { CHROME, launchStageChrome, sweepStageProfiles } from './stage-chrome.mjs'
 import { openCamera, playBodyRound, PEOPLE } from './test-body.mjs'
 import { hide } from './test-hidden.mjs'
@@ -247,7 +247,8 @@ test('what the page says is a line of whole numbers or nothing, and a painter th
   assert.equal(showLine({ ready: 2100 }), 'ready:painter=2100')
   assert.match(showLine({ run: Array.from({ length: 29 }, (_, i) => i) }),
     /^run:pictures=0:fps10=1:.*:behind=14:encode=15:encode95=16:encodeMost=17:filled=18:left=19:full=20:fullMost=21:refused=22:keyWaits=23:asked=24:keys=25:rate=26:queue95=27:queueMost=28$/)
-  for (const said of [null, {}, { ready: 'soon' }, { ready: -1 }, { ready: 1.5 }, { run: [1] }, { run: Array(29).fill('x') }]) assert.equal(showLine(said), null)
+  assert.match(showLine({ camera: CAMERA_NUMBERS.map((_, i) => i) }), /^camera:drawn=0:without=1:pictures10=2:pictures10End=3:looks10=4:looks10End=5:age=6:.*:lines=15$/)
+  for (const said of [{ camera: [1] }, { camera: CAMERA_NUMBERS.map(() => -1) }, null, {}, { ready: 'soon' }, { ready: -1 }, { ready: 1.5 }, { run: [1] }, { run: Array(29).fill('x') }]) assert.equal(showLine(said), null)
 
   const { lines, chromes, show } = setUp(t)
   show.published(room('lantern'), tvView(1, 'ready'))

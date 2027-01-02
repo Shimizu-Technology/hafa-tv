@@ -5,7 +5,7 @@ import { randomBytes } from 'node:crypto'
 import { isFar } from './far/seat.mjs'
 import { HOUSE } from './house-camera.mjs'
 import { createLiveClock } from './live/world.mjs'
-import { createCameraLine } from './camera-line.mjs'
+import { createCameraLine, roundLine } from './camera-line.mjs'
 import { cameraSeat, createMirror, takesLargePicture } from './mirror-picture.mjs'
 import { createPasses } from './passes.mjs'
 import { GUESTS, PEOPLE } from './people.mjs'
@@ -923,6 +923,11 @@ export function createRoomHub({
     if (code) return { ok: false, status: 409, code }
     if (offer === false) line.off()
     if (!offer) return { ok: true, status: 200 }
+    if (offer.round) {
+      const said = roundLine(offer.round)
+      if (said) report(`gamesCamera:${room.getState().game.kind}:${said}`)
+      return said ? { ok: true, status: 200 } : { ok: false, status: 400, code: 'invalid-round' }
+    }
     const answer = await line.offer(room.getState(), player, ask, offer)
     return answer ? { ok: true, status: 200, reply: { sdp: answer } } : { ok: false, status: 409, code: 'no-stage' }
   }

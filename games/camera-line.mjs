@@ -11,6 +11,19 @@ import { HOUSE } from './house-camera.mjs'
 import { cameraSeat } from './mirror-picture.mjs'
 import { phonesOf } from './who.mjs'
 
+// What the camera says after a round, as a line for the log. The first and the last ten seconds of it each have their own number, since a phone
+// that gets warm is slower at the end, and "10" is ten times as many as in a second. The camera's pictures, the looks of its body model and ms
+// for each, pictures sent and ms for the encoder, how large, kbit a second, pictures left out because the encoder or the line was full, how often
+// the line began and the camera stood still, and which encoder it was.
+export const ROUND_NUMBERS = ['seconds', 'line', 'toOpen', 'openShare', 'camera10', 'camera10End', 'looks10', 'looks10End', 'model', 'modelEnd', 'pictures10', 'pictures10End', 'encode', 'encodeEnd',
+  'wide', 'high', 'kbit', 'left', 'full', 'lines', 'stoodStill', 'encoder']
+const LINE_WORDS = ['open', 'never-tried', 'refused', 'no-way', 'ended', 'encoder-failed', 'camera-stood-still', 'outline-only', 'not-at-home']
+
+export function roundLine(said) {
+  if (!Array.isArray(said) || said.length !== ROUND_NUMBERS.length || !said.every(n => Number.isInteger(n) && n >= 0 && n <= 1_000_000) || !LINE_WORDS[said[1]]) return null
+  return `round:${said.map((n, i) => `${ROUND_NUMBERS[i]}=${i === 1 ? LINE_WORDS[n] : n}`).join(':')}`
+}
+
 const SEND_ADDRESS = /^\/api\/(camera\/)?live\?connection=([\w-]{1,64})$/
 
 export function readLineAddress(path) {

@@ -14,6 +14,7 @@
   const LEAST_DELAY_MS = STEP_MS + 2 // Frames come from this computer, so only their timers are a little uneven.
   const CALM_MS = 20 // So after a stall the picture is soon as close behind the game as before.
   const LATE_MS = 25
+  const END_MS = 10000 // A phone that gets warm is slower at the end of a round than at its start.
   const OFFER_MS = 500
   const WAITS = { at: 0, ms: -3000, mix: 0, isStill: true } // Before the first frame of a run: as it stands at "3".
   const { painter: file, height } = document.body.dataset
@@ -46,7 +47,9 @@
   }
 
   function paint(picture) {
-    painter.draw({ ...picture, at: pictureAt, camera: camera.show() })
+    const seen = camera.show()
+    painter.draw({ ...picture, at: pictureAt, camera: seen })
+    if (run) run.camera.push([pictureAt, camera.stats.pictures, camera.stats.looks, seen ? seen.age : -1])
     hasDrawn = true
   }
 
@@ -93,7 +96,7 @@
       step = 0
       if (next.step === 'play') {
         last = null
-        run = { first: null, at: null, gaps: [], draws: [], feeds: [], cues: [], behind: 0 }
+        run = { first: null, at: null, gaps: [], draws: [], feeds: [], cues: [], behind: 0, camera: [], before: { ...camera.stats } }
         if (video) video.begin()
       }
     }
@@ -147,9 +150,20 @@
     return [0.5, 0.95, 1].map(part => Math.round(sorted[Math.max(0, Math.ceil(sorted.length * part) - 1)] ?? 0))
   }
 
+  // And the camera's picture, in a game that has it: CAMERA_NUMBERS in games/show.mjs.
+  function tellCamera({ camera: list, before }) {
+    if (!camera.stats.lines || list.length < 60) return
+    const from = list[0][0], to = list[list.length - 1][0], ends = [list.filter(([at]) => at <= from + END_MS), list.filter(([at]) => at >= to - END_MS)]
+    const often = k => ends.map(some => (some[some.length - 1][k] - some[0][k]) * 10000 / (some[some.length - 1][0] - some[0][0]))
+    const ages = some => share(some.filter(([, , , age]) => age !== null && age >= 0).map(([, , , age]) => age)), since = name => camera.stats[name] - before[name]
+    void say({ camera: [list.length, list.filter(([, , , age]) => age === -1).length, ...often(1), ...often(2), ...ages(list), ages(ends[0])[0], ages(ends[1])[0],
+      since('exact'), since('mixed'), since('alone'), since('lost'), since('lines')].map(Math.round) })
+  }
+
   function tell() {
     const mine = run
     run = null
+    if (mine) tellCamera(mine)
     if (!mine || mine.gaps.length < 60) return
     const gap = share(mine.gaps), cue = share(mine.cues)
     void say({ run: [mine.draws.length, Math.round(10000 * mine.gaps.length / (mine.at - mine.first)), gap[0], gap[2],

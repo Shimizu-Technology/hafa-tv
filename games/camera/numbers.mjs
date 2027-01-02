@@ -10,6 +10,25 @@ export function share(values, part) {
   return sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * part))]
 }
 
+// How often something happened at the start and at the end of a stretch, since a phone that gets warm is slower at its end.
+//
+//   add(name, ms)      it happened now, and took so long
+//   perSecond(name)    ten times as often as in a second, in the first ten seconds and in the last ten
+//   half(name)         half of them took no longer, in both
+const END_MS = 10_000
+export function createEnds(now) {
+  const from = now(), all = {}
+  const both = name => {
+    const to = now(), list = all[name] ?? []
+    return [[from, Math.min(to, from + END_MS)], [Math.max(from, to - END_MS), to]].map(([a, b]) => ({ ms: b - a, took: list.filter(([at]) => at >= a && at <= b).map(([, ms]) => ms) }))
+  }
+  return {
+    add(name, ms) { (all[name] ??= []).push([now(), ms]) },
+    perSecond: name => both(name).map(({ ms, took }) => (ms ? 10_000 * took.length / ms : 0)),
+    half: name => both(name).map(({ took }) => share(took, 0.5) ?? 0),
+  }
+}
+
 const ms = value => (value === null ? 'no number' : `${Math.round(value)} ms`)
 const time = msWhole => {
   const seconds = Math.round(msWhole / 1000)
