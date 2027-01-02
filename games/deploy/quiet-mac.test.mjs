@@ -190,8 +190,8 @@ describe('a made-up Mac', { concurrency: 4 }, () => {
     m.begin(52, { parent: 10, path: TV })
     m.begin(53, { parent: 52 })
     m.begin(54, { parent: 10, path: '/usr/libexec/thing' })
-    assert.ok(m.slow(51))
     await m.is(SLOW)
+    for (const pid of [50, 52, 54]) assert.ok(m.told().some(line => line.startsWith(`${pid} `) && line.endsWith(' 0')), `${pid} was slow first`)
   })
 
   test('a number that was used again is another program', options, async t => {
