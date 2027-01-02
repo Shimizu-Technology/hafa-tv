@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { guid } from '../../control/deploy/fake-mac.fixture.mjs'
-import { GamesMac, far, farGid, farJob, gamesControlGid, gamesGid, gamesJob, host, radioJob } from './games-mac.fixture.mjs'
+import { GamesMac, far, farGid, farJob, gamesControlGid, gamesGid, gamesJob, host, quietJob, radioJob } from './games-mac.fixture.mjs'
 
 const script = fileURLToPath(new URL('./install-games.sh', import.meta.url))
 const base = { concurrency: 4, timeout: 900_000 }
@@ -380,6 +380,125 @@ describe('the radio of AirDrop and AirPlay', base, () => {
     assert.equal(mac.jobs[radioJob].loaded, true)
     rmSync(join(mac.gamesCode, 'games/tv-open.mjs')) // From before there was one.
     assert.match((await works(mac, 'radio')).text, /doesn't say yet when it's open on the TV/)
+  })
+})
+
+describe('slowing the programs of one account', base, () => {
+  const settings = { GAMES_SLOW_ACCOUNT: 'agent' }
+  const is = mac => [mac.jobs[quietJob].loaded, existsSync(mac.quietPlist), existsSync(mac.quietCode), mac.othersSlow, existsSync(mac.quietNote)]
+  const without = [false, false, false, false, false], withIt = [true, true, true, false, false]
+  // As quiet-mac.pl does while the games are open on the TV.
+  const slow = mac => { mac.write(mac.quietNote, '', 0o600); mac.othersSlow = true; mac.put(join(mac.controlLink, 'tv-open'), 370, gamesControlGid, 0o600) }
+  const withAccount = async (t, ...steps) => {
+    const mac = await installed(t, ...running)
+    mac.configure(settings)
+    await does(mac, ...steps)
+    return mac
+  }
+
+  test('no other step brings its program, which is put in, checked and taken out on its own, and the radio and the games go on', async t => {
+    const mac = await withAccount(t, 'radio', 'verify')
+    assert.deepEqual(is(mac), without)
+    const clean = mac.picture()
+    for (const step of ['quiet', 'verify', 'quiet', 'quiet-off', 'quiet-off']) {
+      const before = mac.picture()
+      assert.equal((await works(mac, step, { dry: true })).changes, 0)
+      same(mac.picture(), before, step + ' --dry-run')
+      await works(mac, step)
+      assert.deepEqual(is(mac), step === 'quiet-off' ? without : withIt, step)
+      assert.deepEqual([mac.playing(), mac.jobs[radioJob].running], ['one', true])
+      if (step !== 'quiet') continue
+      assert.equal(lstatSync(mac.quietPlist).mode & 0o777, 0o644)
+      assert.equal(lstatSync(mac.quietLog).mode & 0o777, 0o600)
+      const plist = readFileSync(mac.quietPlist, 'utf8')
+      assert.match(plist, /<key>RunAtLoad<\/key><true\/>\s*<key>KeepAlive<\/key><true\/>/)
+      assert.ok(plist.includes(`<string>${mac.quietLog}</string>`) && !/@[A-Z_]+@/.test(plist))
+    }
+    rmSync(mac.quietLog) // That's all that stays.
+    same(mac.picture(), clean)
+  })
+
+  test('only for the one account, and at one of two levels', async t => {
+    const mac = await installed(t, ...running), before = mac.picture()
+    await fails(mac, 'quiet', /Whose programs\? Add GAMES_SLOW_ACCOUNT=agent/)
+    same(mac.picture(), before)
+    for (const [change, reason] of [
+      ...['root', '_hafagames', 'somebody', 'agent2'].map(GAMES_SLOW_ACCOUNT => [{ GAMES_SLOW_ACCOUNT }, /GAMES_SLOW_ACCOUNT is missing or wrong/]),
+      [{ ...settings, GAMES_SLOW_LEVEL: 'most' }, /GAMES_SLOW_LEVEL is missing or wrong/],
+    ]) {
+      mac.configure(change)
+      await fails(mac, 'quiet', reason)
+    }
+    mac.configure({ ...settings, GAMES_SLOW_LEVEL: 'busy' })
+    await does(mac, 'quiet')
+    assert.match((await works(mac, 'verify')).text, /programs of agent are slow: busy\./)
+    mac.configure()
+    assert.match((await works(mac, 'verify')).text, /GAMES_SLOW_ACCOUNT isn't set, so quiet-mac\.pl slows nobody/)
+    await works(mac, 'quiet-off')
+  })
+
+  test('taking it out puts them all back, also when its program was killed, and not before that has worked', async t => {
+    const mac = await withAccount(t)
+    for (const killedQuiet of [false, true]) {
+      await works(mac, 'quiet')
+      slow(mac)
+      Object.assign(mac, { killedQuiet })
+      await works(mac, 'quiet-off')
+      assert.deepEqual(is(mac), without, String(killedQuiet))
+    }
+    await works(mac, 'quiet')
+    slow(mac)
+    mac.stuckOthers = true
+    await fails(mac, 'quiet-off', /Not every program could be put back. Run 'quiet-off' again/)
+    assert.ok(existsSync(mac.quietNote) && existsSync(mac.quietPlist))
+    mac.stuckOthers = false
+    await works(mac, 'quiet-off')
+    assert.deepEqual(is(mac), without)
+  })
+
+  test('killed at any point, the same step again ends the same, with nobody slow', async t => {
+    for (const step of ['quiet', 'quiet-off']) {
+      const mac = await withAccount(t, 'quiet') // An update, or the end of it, while the games are open.
+      slow(mac)
+      const start = mac.save()
+      t.after(start.remove)
+      await works(mac, step)
+      const wanted = mac.picture()
+      let stopAt = 1
+      for (; ; stopAt++) {
+        start.restore()
+        const { code } = await mac.run(step, { stopAt, how: 'SIGKILL' })
+        if (code === 0) break
+        await works(mac, step)
+        assert.deepEqual(is(mac), step === 'quiet' ? withIt : without, `${step} at ${stopAt}`)
+        same(mac.picture(), wanted, `${step} at ${stopAt}`)
+      }
+      assert.ok(stopAt > 3, `${stopAt} points`)
+    }
+  })
+
+  test('verify says what is wrong with it, and an update or a way back of the games leaves it', async t => {
+    const mac = await withAccount(t, 'quiet')
+    const program = join(mac.quietCode, 'quiet-mac.pl')
+    for (const [spoil, reason] of [
+      [() => mac.write(program, 'something else'), /isn't the one in this release/],
+      [() => mac.owners.set(mac.key(program), { uid: 370, gid: 0 }), /Only root may own/],
+      [() => mac.stopNow(quietJob), /doesn't run/],
+      [() => chmodSync(mac.quietLog, 0o644), /hafa-games-quiet.log is wrong/],
+      [() => { slow(mac); rmSync(join(mac.controlLink, 'tv-open')) }, /some programs are still slow/],
+    ]) {
+      spoil()
+      await fails(mac, 'verify', reason)
+      await works(mac, 'quiet')
+      await works(mac, 'verify')
+    }
+    slow(mac)
+    await works(mac, 'verify')
+    mac.release('two')
+    await does(mac, 'code', 'start', 'rollback')
+    assert.equal(mac.jobs[quietJob].loaded, true)
+    rmSync(join(mac.gamesCode, 'games/tv-open.mjs')) // From before there was one.
+    assert.match((await works(mac, 'quiet')).text, /doesn't say yet when it's open on the TV/)
   })
 })
 
