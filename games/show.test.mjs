@@ -34,9 +34,9 @@ function pretendChrome({ leaves = true } = {}) {
   return { chromes, launch }
 }
 
-function setUp(t, { player, holes, ...options } = {}) {
+function setUp(t, { holes, ...options } = {}) {
   const lines = [], { chromes, launch } = pretendChrome(options)
-  const show = createShow({ modules, player, holes, report: line => lines.push(line), launch })
+  const show = createShow({ modules, holes, report: line => lines.push(line), launch })
   t.after(() => show.close())
   return { lines, chromes, show }
 }
@@ -298,8 +298,8 @@ test('the page\'s offer waits for the TV, the TV\'s answer goes to the page once
   assert.deepEqual(again.map(({ event }) => event), ['view', 'answer'])
 })
 
-test('the offer may be for two lines, and say what a demo wants of the TV\'s player, and the page says when it hears nothing from the TV', async t => {
-  const { chromes, show } = setUp(t, { player: 'wait', holes: [700, 1500] }), heard = []
+test('the offer may be for two lines, and the page says when it hears nothing from the TV', async t => {
+  const { chromes, show } = setUp(t, { holes: [700, 1500] }), heard = []
   show.onTv(said => heard.push(said))
   show.published(room('lantern'), tvView(1, 'ready'))
   await until(() => chromes[0]?.url, 'the page')
@@ -311,7 +311,6 @@ test('the offer may be for two lines, and say what a demo wants of the TV\'s pla
   const offer = show.offer()
   assert.match(offer.sdp, / 39001 typ host/)
   assert.match(offer.spare, /udp 100 127\.0\.0\.1 39002 typ host/)
-  assert.equal(offer.player, 'wait')
   const events = await listen(t, url + 'feed')
   await until(() => show.watching(), 'the stream')
   assert.equal(show.answer({ n: 1, sdp: SDP, spare }, '192.0.2.9'), true)
@@ -343,9 +342,9 @@ test('what the TV says of its video is a delay, a standstill or one of four word
     assert.equal(show.said({ round: 1, lost }), true)
     assert.equal(lines.at(-1), `gamesShow:lantern:tv:lost:rule=${rule}:picture=${lost[0]}:moment=${lost[1]}:reserve=0:packet=740:whole=2:missing=3:paused=1:asked=1:givenUp=0`)
   }
-  assert.equal(show.said({ round: 1, stood: [1_480, 1_390, 65, 0, 1, 1] }), true)
-  assert.equal(lines.at(-1), 'gamesShow:lantern:tv:stood:ms=1480:silent=1390:after=65:dry=0:braked=1:shown=1')
-  for (const stood of [[1], [1, 2, 3, 0, 1, -1], 'x']) assert.equal(tvSaid({ round: 1, stood }), null)
+  assert.equal(show.said({ round: 1, stood: [1_480, 1_390, 65, 1, 1] }), true)
+  assert.equal(lines.at(-1), 'gamesShow:lantern:tv:stood:ms=1480:silent=1390:after=65:dry=1:shown=1')
+  for (const stood of [[1], [1, 2, 3, 0, -1], 'x']) assert.equal(tvSaid({ round: 1, stood }), null)
   for (const lost of [[1], [1_040, 1_040, ...has, 1], [1_040, 1_040, ...has.slice(1), 'x'], 'picture']) assert.equal(tvSaid({ round: 1, lost }), null)
 })
 
@@ -443,7 +442,7 @@ test('a hole of 1.3 s in the Wi-Fi leaves the video where it is, and after one o
   assert.ok(short.stood[1] < 1_300 + 1_000, JSON.stringify(short))
   assert.ok(long.took[1][1] < 2_500 + 2_000, JSON.stringify(long))
   assert.match(said.find(line => line.includes(':tv:lost:')), /:tv:lost:rule=picture:picture=[12]\d\d\d:.*:packet=[1-9]\d\d+:/) // Nothing came, so it's not the player's fault.
-  assert.match(said.find(line => line.includes(':tv:stood:')), /:tv:stood:ms=\d+:silent=\d+:after=\d+:dry=[01]:braked=[01]:shown=1$/)
+  assert.match(said.find(line => line.includes(':tv:stood:')), /:tv:stood:ms=\d+:silent=\d+:after=\d+:dry=[01]:shown=1$/)
 })
 
 for (const [count, journey] of [[1, true], [2, false]]) {

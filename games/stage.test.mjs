@@ -464,8 +464,8 @@ test('an encoder that is behind gets no picture twice and never more than three,
 
 // The sender and its own packets, with an encoder whose pictures are as big as its bitrate says (a whole one four times that), and a line that
 // takes away what it's given at the rate it's told, in bits a second.
-async function onLine(play) {
-  const encoded = [], bitrates = [], sent = [], channels = [], silent = [], timers = []
+async function onLine(play, { hasSpare = true } = {}) {
+  const offers = [], encoded = [], bitrates = [], sent = [], channels = [], silent = [], timers = []
   let output = null, now = 0, bitrate = 0
   class VideoEncoder {
     static async isConfigSupported() { return { supported: true } }
@@ -479,13 +479,14 @@ async function onLine(play) {
   class RTCPeerConnection {
     iceGatheringState = 'complete'
     localDescription = { sdp: 'mine' }
+    isSpare = channels.length > 0
     createDataChannel(label, options) {
       const channel = { label, options, readyState: 'open', bufferedAmount: 0, asked: 0, send(packet) { if (packet === '["there"]') { this.asked++; return } this.bufferedAmount += packet.byteLength; this.sent = media.pieceHeader(packet); sent.push(this.sent) } }
       channels.push(channel)
       return channel
     }
     async createOffer() {}
-    async setLocalDescription() {}
+    async setLocalDescription() { if (!hasSpare && this.isSpare) throw new Error('no second line') }
     close() {}
   }
   const scope = { Map, Math, ArrayBuffer, DataView, Uint8Array, Number, Error, console, VideoEncoder, RTCPeerConnection, performance: { now: () => now }, setTimeout(run, ms) { timers.push({ at: now + ms, run }) }, clearTimeout() {},
@@ -494,20 +495,20 @@ async function onLine(play) {
     HafaStageMp4: { lowDelayConfig: () => ({ codec: 'avc1.42002a' }), init: () => new Uint8Array(8), lowDelaySample: data => ({ data, idr: encoded.at(-1).keyFrame }), fragment: (_, data) => data } }
   for (const file of ['catch-up', 'media', 'show-video']) runInNewContext(readFileSync(new URL(`./stage/${file}.js`, import.meta.url), 'utf8'), scope)
   const media = scope.window.HafaStageMedia
-  const video = scope.window.HafaShowVideo.create({ width: 1920, height: 1080, offer() {}, silent: yes => silent.push(yes), broke: word => assert.fail(word) })
+  const video = scope.window.HafaShowVideo.create({ width: 1920, height: 1080, offer: (...words) => offers.push(words), silent: yes => silent.push(yes), broke: word => assert.fail(word) })
   await new Promise(resolve => setImmediate(resolve))
-  channels.forEach(channel => channel.onopen())
+  channels.slice(0, hasSpare ? 4 : 2).forEach(channel => channel.onopen())
   const data = channels.find(({ label }) => label === 'video'), lines = [0, 2].map(i => ({ control: channels[i], video: channels[i + 1] }))
   let step = 0
-  await play({ video, encoded, bitrates, data, sent, lines, silent,
-    // So many ms of the game, with so much room on the line, and the TV answers on these of the two lines.
-    pass(ms, rate, answers = [0]) {
+  await play({ video, offers, encoded, bitrates, data, sent, lines, silent,
+    // So many ms of the game, with so much room on the line, and the TV answers on these of the two lines. `every`: the page is that slow.
+    pass(ms, rate, answers = [0], every = 1) {
       for (const end = step + ms * 60 / 1000; step < end; step++) {
         now = step * 1000 / 60
         for (const due of timers.filter(({ at }) => at <= now)) { timers.splice(timers.indexOf(due), 1); due.run() }
         for (const i of answers) lines[i].control.onmessage({ data: '["here"]' })
         for (const { video } of lines) video.bufferedAmount = Math.max(0, video.bufferedAmount - rate / 480)
-        video.picture({}, now, [1, step])
+        if (step % every === 0) video.picture({}, now, [1, step])
       }
     },
   })
@@ -576,7 +577,7 @@ test('after a hole the pictures go on over the line that answers first, from a w
 test('as long as the line with the pictures answers, or gets any away, they stay on it, and when the other one ends nothing happens', () => onLine(({ video, lines, silent, pass }) => {
   pass(2_000, 40e6, [0, 1])
   pass(3_000, 3e6, [1]) // Hardly any room, so the answers are late too.
-  pass(240, 0, [])
+  pass(220, 0, [])
   pass(1_000, 40e6, [0, 1])
   lines[1].video.onclose()
   lines[1].control.onclose()
@@ -587,6 +588,21 @@ test('as long as the line with the pictures answers, or gets any away, they stay
   lines[0].video.onclose()
   assert.equal(video.isOn(), false)
 }))
+
+test('a page that is slow itself still notices when nobody answers, and that alone is no silence', () => onLine(({ video, silent, pass }) => {
+  pass(3_000, 40e6, [0, 1], 9) // A turn every 150 ms.
+  assert.deepEqual([silent, video.stats.turns], [[], 0])
+  pass(900, 0, [], 9)
+  assert.deepEqual(silent, [true])
+  pass(900, 40e6, [0, 1], 60) // One turn in a second.
+  assert.deepEqual(silent, [true, false])
+}))
+
+test('without its second line the video has one', () => onLine(({ video, offers, encoded, pass }) => {
+  assert.deepEqual(offers, [[1, 'mine', undefined]])
+  pass(1_000, 40e6)
+  assert.ok(video.isOn() && encoded.length > 50)
+}, { hasSpare: false }))
 
 test('a made-up hole keeps everything back, and then it is like after a real one: the other line answers first', () => onLine(({ video, sent, lines, silent, pass }) => {
   pass(500, 40e6, [0, 1])
@@ -601,7 +617,7 @@ test('a made-up hole keeps everything back, and then it is like after a real one
   assert.equal(lines[1].video.sent.turn, 1)
 }))
 
-const GAME = { most: 200, calm: 4_000, fps: 60, behind: 150, floor: 60, pace: 2, start: 30, jump: 'on', steer: 'off', duration: 'live', group: 1, catch: 'rate', patience: 1_000, resume: 80, brake: 50, way: 'brake' }
+const GAME = { most: 200, calm: 4_000, fps: 60, behind: 150, floor: 60, pace: 2, start: 30, jump: 'on', steer: 'off', duration: 'live', group: 1, catch: 'rate', patience: 1_000, resume: 80 }
 
 test('a player for a game waits for a piece that is late and then has them all, and asks for a whole picture only when it never comes', () => {
   const appends = []
@@ -719,41 +735,6 @@ function gamePlayer(settings = {}, needs = 0) {
   }
 }
 
-test('the player of a game waits before it runs dry, and goes on with the first picture after the hole, also on a TV that then needs a second of video', () => {
-  for (const needs of [0, 1_000]) {
-    const p = gamePlayer({}, needs)
-    p.pass(6_000, true)
-    assert.ok(p.left() > 100 && p.left() < 240, `${p.left()} ms in hand`)
-    p.calls.length = 0
-    p.pass(1_300)
-    assert.deepEqual([p.calls.map(([what]) => what), p.player.state().waits, p.left() > 20 && p.left() <= 50], [['pause'], 0, true], `needs ${needs}: ${p.left()}`)
-    const head = p.video.currentTime
-    p.came({ long: 18, turn: 1, key: true })
-    p.pass(40, true)
-    assert.ok(p.video.currentTime > head + 0.03)
-    assert.equal(p.calls.at(-1)[0], 'play')
-    p.pass(300, true)
-    assert.deepEqual([p.player.state().waits, p.player.state().jumps, p.player.timing(p.video.currentTime, 0, null, true).moment[1] > 380], [0, 0, true])
-  }
-})
-
-test('old pictures that come after a hole are shown for half their time, and one that stands for others only as long as there is nothing newer', () => {
-  const p = gamePlayer()
-  p.pass(6_000, true)
-  p.pass(400)
-  const before = p.list.length
-  for (let n = 0; n < 24; n++) p.came()
-  const old = p.list.slice(before).map(([, ms]) => ms)
-  assert.ok(old.slice(0, 8).every(ms => ms === 17) && old.slice(-6).every(ms => ms === 8), String(old))
-  p.came({ long: 18 })
-  assert.equal(p.list.at(-1)[1], 17) // It's late enough as it is.
-  p.pass(1_500, true)
-  assert.ok(p.left() < 250, `${p.left()} ms behind`)
-  p.pass(100) // Three pictures' time was too much for the encoder.
-  p.came({ long: 6 })
-  assert.ok(Math.abs(p.list.at(-1)[1] - 100) < 30, `stands for ${p.list.at(-1)[1]} ms`)
-})
-
 test('with a new turn nothing that is missing from before is waited for, nothing is jumped over, and what still comes of it is not shown', () => {
   const p = gamePlayer()
   p.pass(3_000, true)
@@ -768,25 +749,23 @@ test('with a new turn nothing that is missing from before is waited for, nothing
   assert.deepEqual([p.list.length, p.player.state().jumps, p.player.state().givenUp], [length + 2, 0, 0])
 })
 
-test('a TV that needs a second of video after it ran dry has one picture for it, and nothing is made up for another or when a demo says so', () => {
-  const hole = (way, needs) => {
-    const p = gamePlayer({ way }, needs)
+test('a TV that needs a second of video after it ran dry has one picture for it, and nothing is made up for another', () => {
+  for (const needs of [1_000, 0]) {
+    const p = gamePlayer({}, needs)
     p.pass(6_000, true)
-    p.pass(600)
-    assert.equal(p.player.state().waits, 1, way)
+    assert.ok(p.left() > 100 && p.left() < 240, `${p.left()} ms in hand`)
+    p.pass(1_300)
+    assert.equal(p.player.state().waits, 1)
     const head = p.video.currentTime
     p.came({ long: 18, turn: 1, key: true })
     const [, ms] = p.list.at(-1)
-    let after = 0
-    while (p.video.currentTime <= head + 0.01) { p.pass(10, true); after += 10; assert.ok(after < 3_000) }
+    assert.ok(needs ? ms >= 1_000 : ms === 300, `stands for ${ms} ms, needs ${needs}`)
+    p.pass(40, true)
+    assert.ok(p.video.currentTime > head + 0.01, 'it goes on at once')
     p.pass(2_500, true)
-    return [ms, after, p.left() < 260]
+    assert.ok(p.left() < 260, 'it caught up')
+    assert.deepEqual([p.player.state().waits, p.player.state().jumps, p.player.timing(p.video.currentTime, 0, null, true).moment[1] > 500], [1, 0, true])
   }
-  const [slow, other, waits] = [hole('hold', 1_000), hole('hold', 0), hole('wait', 1_000)]
-  assert.ok(slow[0] >= 1_000 && slow[1] <= 40, String(slow))
-  assert.ok(other[0] < 300 && other[1] <= 40, String(other))
-  assert.ok(waits[0] === 300 && waits[1] > 600, String(waits)) // As it was on the TV: evidence/p30.10.
-  assert.ok(slow[2], 'it caught up')
 })
 
 test('a picture keeps its moment of the game on its way to the TV, and the video goes on behind a hole once it has enough', () => {

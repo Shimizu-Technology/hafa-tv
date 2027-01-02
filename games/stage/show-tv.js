@@ -24,7 +24,7 @@
   var FLOOR_MS = 60
   var MOST_BEHIND_MS = 200 // After it ran dry, for a while. Further behind is no game any more: then it's the canvas.
   var CALM_MS = 4000
-  var SETTINGS = { most: MOST_BEHIND_MS, calm: CALM_MS, fps: 60, behind: BEHIND_MS, floor: FLOOR_MS, pace: 2, start: 30, jump: 'on', steer: 'off', duration: 'live', group: 1, catch: 'rate', patience: 1000, resume: 80, brake: 50, way: 'brake' }
+  var SETTINGS = { most: MOST_BEHIND_MS, calm: CALM_MS, fps: 60, behind: BEHIND_MS, floor: FLOOR_MS, pace: 2, start: 30, jump: 'on', steer: 'off', duration: 'live', group: 1, catch: 'rate', patience: 1000, resume: 80 }
   var ASK_MS = 300
   var ASK_SOON_MS = 100 // While the title waits for it.
   var OPEN_MS = 8000
@@ -42,14 +42,6 @@
   var AHEAD_MS = 100 // The game went on by more than this, and the picture didn't.
   var SAY_MS = 1000
   var MOST_DELAY_MS = 400
-
-  // What a demo says of the player (games/stage-plan.mjs): to find out on the real TV what its own can do.
-  function settingsFor(way) {
-    var mine = {}
-    Object.keys(SETTINGS).forEach(function (key) { mine[key] = SETTINGS[key] })
-    if (way) mine.way = way
-    return mine
-  }
 
   function open(parent, options) {
     var video = document.createElement('video')
@@ -136,7 +128,7 @@
       return seen ? seen.totalVideoFrames - seen.droppedVideoFrames : 0
     }
 
-    function count() { return line && line.pipeline ? line.pipeline.state() : { waits: 0, drops: 0, jumps: 0, faster: 0, asked: 0, givenUp: 0, longestGap: 0, brakes: 0, squeezed: 0 } }
+    function count() { return line && line.pipeline ? line.pipeline.state() : { waits: 0, drops: 0, jumps: 0, faster: 0, asked: 0, givenUp: 0, longestGap: 0 } }
 
     function share(list, part) {
       var sorted = list.slice().sort(function (a, b) { return a - b })
@@ -156,13 +148,13 @@
       say({ round: taken, run: [mine.from, mine.pictures, Math.round(10000 * mine.gaps.length / (changedAt - mine.since)),
         share(mine.gaps, 0.5), share(mine.gaps, 0.95), Math.round(most), share(mine.delays, 0.5), share(mine.delays, 0.95), share(mine.delays, 1),
         since('waits'), since('drops'), since('jumps'), since('faster'), share(mine.turns, 0.5), share(mine.turns, 0.95), share(mine.turns, 1),
-        Math.round(10000 * Math.max(0, played() - mine.counted) / Math.max(1, now() - mine.since)), mine.stops, Math.round(mine.stopMost), since('asked'), since('givenUp'), Math.round(after.longestGap), since('brakes'), since('squeezed')] })
+        Math.round(10000 * Math.max(0, played() - mine.counted) / Math.max(1, now() - mine.since)), mine.stops, Math.round(mine.stopMost), since('asked'), since('givenUp'), Math.round(after.longestGap)] })
     }
 
     // TV_STOOD in games/show.mjs: nothing new for so long, how long of that nothing came, and how long after that there was a new picture again.
     function tellStood(ms) {
-      var has = line.pipeline.reserve(), came = has.back < ms, here = ms + EVEN_MS // It ran dry or was told to wait at most so long ago, or that was another time.
-      if (taken !== null && !waits) say({ round: taken, stood: [ms, came ? has.silent : 0, came ? has.back : ms, has.dry < here ? 1 : 0, has.braked < here ? 1 : 0, isShown ? 1 : 0].map(Math.round) })
+      var has = line.pipeline.reserve(), came = has.back < ms, isDry = has.dry < ms + EVEN_MS // Longer ago, and that was another time.
+      if (taken !== null && !waits) say({ round: taken, stood: [ms, came ? has.silent : 0, came ? has.back : ms, isDry ? 1 : 0, isShown ? 1 : 0].map(Math.round) })
     }
 
     function look() {
@@ -268,7 +260,7 @@
         if (!mine.pipeline) {
           mark(1)
           mine.on = way
-          mine.pipeline = media.open(video, control, gone, settingsFor(offer.player))
+          mine.pipeline = media.open(video, control, gone, SETTINGS)
         }
         way.data.binaryType = 'arraybuffer'
         way.data.onmessage = function (ev) {
@@ -305,7 +297,11 @@
             pc.onicegatheringstatechange = function () { if (pc.iceGatheringState === 'complete') resolve() }
             pc.setLocalDescription(described).then(function () { if (pc.iceGatheringState === 'complete') resolve() }, reject)
           })
-        }).then(function () { return pc.localDescription.sdp })
+        }).then(function () { return pc.localDescription.sdp }, function (error) {
+          if (way === mine.ways[0]) throw error
+          pc.close() // Then there's one line, as from a browser that can't do more.
+          way.isOver = true
+        })
       }
 
       Promise.all([offer.sdp, offer.spare].filter(Boolean).map(connect)).then(function (sdps) {

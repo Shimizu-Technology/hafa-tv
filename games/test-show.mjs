@@ -11,7 +11,7 @@
 //   node games/test-show.mjs --out folder --kill 20     the Mac's Chrome is killed 20 s into the run
 //   node games/test-show.mjs --out folder --demo '[{"show":"lantern","seconds":60}]'   what the private marker on the real TV does: games/README.md
 //   ... --journey (the first run is lost, and OK begins another)   --for 15 (seconds of the run, and not all of it)   --height 720   --profile clumsy   --pace easy   --level 9
-//   ... --line holes (the video goes through a made-up Wi-Fi, LINES in test-line.mjs has them all, to a TV as slow as the real one, with a player like the real one's)   --away 5 (and it's away for 2 s, 5 s into the run)   --holes 6:300,11:1500 (nothing gets through for 300 ms, 6 s into the run, and so on: what people saw of each is in the report)   --player wait (as in a demo's plan: games/README.md)
+//   ... --line holes (the video goes through a made-up Wi-Fi, LINES in test-line.mjs has them all, to a TV as slow as the real one, with a player like the real one's)   --away 5 (and it's away for 2 s, 5 s into the run)   --holes 6:300,11:1500 (nothing gets through for 300 ms, 6 s into the run, and so on: what people saw of each is in the report)
 //
 // Both pages use the game's own world.js, so what each of them was about to draw is written down there, with the time.
 
@@ -275,7 +275,7 @@ export async function playDemo({ out, plan, isWatched = false, log = console.log
 
 // One evening. `away`: so many s into the run, nothing gets through the `line` for two seconds. `journey`: the first run is lost by standing still, arms up, and the second one is played, and `kill` counts there.
 // Gives what was seen and measured, or throws.
-export async function playShow({ out = null, count = 1, height = 1080, pace = 'standard', level = null, profile = 'good', isFilm = false, isWatched = false, journey = false, seconds = 999, kill = null, line: way = null, away = null, holes = [], player = null, log = console.log }) {
+export async function playShow({ out = null, count = 1, height = 1080, pace = 'standard', level = null, profile = 'good', isFilm = false, isWatched = false, journey = false, seconds = 999, kill = null, line: way = null, away = null, holes = [], log = console.log }) {
   if (out) mkdirSync(out, { recursive: true })
   const lan = myAddress(), line = way && await openLine({ address: lan.address, ...way })
   const after = [], lines = [], t = { after: run => after.push(run), diagnostic: console.error }
@@ -303,7 +303,7 @@ export async function playShow({ out = null, count = 1, height = 1080, pace = 's
   try {
     const house = await startTvServer({
       tv: lan.address, moduleDirs: [MODULES_DIR], config: { stage: String(height) }, report: line => { lines.push([since(), line]); log(`${since()} ${line}`) },
-      options: { showsHidden: true, address: () => ({ address: lan.address, netmask: lan.netmask }), allowedPeer: peer => peer === lan.address, showOptions: { launch, player, onProcess: pid => claim(pid, 'Lantern Run stage Chrome') } },
+      options: { showsHidden: true, address: () => ({ address: lan.address, netmask: lan.netmask }), allowedPeer: peer => peer === lan.address, showOptions: { launch, onProcess: pid => claim(pid, 'Lantern Run stage Chrome') } },
     })
     after.push(() => house.close())
     const { hub, origin, screenOrigin } = house.games
@@ -397,14 +397,15 @@ export async function playShow({ out = null, count = 1, height = 1080, pace = 's
     const enough = since() + seconds * 1000
     let killed = null, isAway = false
     const wasAway = [], ahead = [...holes]
+    let open = 0
+    const gone = ms => { open++; line.set({ loss: 1 }); setTimeout(() => { if (!--open) line.set({ loss: way.loss ?? 0 }) }, ms) } // Two may overlap.
     while (game()?.step === 'play' && since() < enough) {
       if (kill !== null && killed === null && since() - opened - (marks.again ?? marks.play) > kill * 1000) { chrome.kill('SIGKILL'); killed = Date.now() }
-      if (away !== null && !isAway && since() - opened - (marks.again ?? marks.play) > away * 1000) { isAway = true; line.set({ loss: 1 }); setTimeout(() => line.set({ loss: way.loss ?? 0 }), 2_000) }
+      if (away !== null && !isAway && since() - opened - (marks.again ?? marks.play) > away * 1000) { isAway = true; gone(2_000) }
       if (ahead.length && since() - opened - (marks.again ?? marks.play) > ahead[0][0] * 1000) {
         const [, ms] = ahead.shift()
         wasAway.push([Date.now(), ms])
-        line.set({ loss: 1 })
-        setTimeout(() => line.set({ loss: way.loss ?? 0 }), ms)
+        gone(ms)
       }
       await pause(20)
     }
@@ -459,7 +460,7 @@ export async function playShow({ out = null, count = 1, height = 1080, pace = 's
     // For each hole, in ms from when it began: the last picture, the next one, and when the canvas and the video took turns.
     report.holes = wasAway.map(([at, ms], i) => {
       const until = wasAway[i + 1]?.[0] ?? Infinity, seen = glass.filter(one => one.length === 4)
-      const gaps = seen.slice(1).map((one, k) => [seen[k][0], one[0]]).filter(([from]) => from > at - 100 && from < until).sort((a, b) => b[1] - b[0] - a[1] + a[0])
+      const gaps = seen.slice(1).map((one, k) => [seen[k][0], one[0]]).filter(([from, to]) => to > at && from < until).sort((a, b) => b[1] - b[0] - a[1] + a[0])
       return { ms, stood: gaps[0]?.map(one => Math.round(one - at)), took: glass.filter(one => one.length === 2 && one[0] > at && one[0] < until).map(([when, what]) => [what, Math.round(when - at)]) }
     })
     report.player = (await tv.run('player')).filter(([when]) => wasAway.length && when > wasAway[0][0] - 200).map(([when, ...more]) => { const k = wasAway.findLastIndex(([at]) => when > at - 200); return [k, Math.round(when - wasAway[k][0]), ...more] })
@@ -516,7 +517,7 @@ async function cut(out) {
 // `node --test` runs this file too, because of its name: without a folder it only says how to use it.
 if (process.argv[1] && resolve(process.argv[1]) === import.meta.filename) {
   if (!has('out') || (has('line') && !LINES[value('line')])) {
-    console.log('node games/test-show.mjs --out folder [--two] [--film | --cut] [--watch] [--journey] [--kill 20] [--demo plan] [--for 15] [--height 720] [--profile good] [--pace standard] [--line ' + Object.keys(LINES).join('|') + '] [--away 5] [--holes 6:300,11:1500] [--player brake|hold|wait]')
+    console.log('node games/test-show.mjs --out folder [--two] [--film | --cut] [--watch] [--journey] [--kill 20] [--demo plan] [--for 15] [--height 720] [--profile good] [--pace standard] [--line ' + Object.keys(LINES).join('|') + '] [--away 5] [--holes 6:300,11:1500]')
   } else if (has('cut')) await cut(resolve(value('out')))
   else if (has('demo')) {
     console.log(JSON.stringify(await playDemo({ out: resolve(value('out')), plan: value('demo'), isWatched: has('watch') }), null, 2))
@@ -524,7 +525,7 @@ if (process.argv[1] && resolve(process.argv[1]) === import.meta.filename) {
   } else {
     const seen = await playShow({ out: resolve(value('out')), count: has('two') ? 2 : 1, height: Number(value('height', 1080)), pace: value('pace', 'standard'), level: value('level', null), profile: value('profile', 'good'),
       isFilm: has('film'), isWatched: has('watch'), journey: has('journey'), seconds: Number(value('for', 999)), kill: has('kill') ? Number(value('kill')) : null,
-      line: LINES[value('line', has('away') || has('holes') ? 'clean' : null)], away: has('away') ? Number(value('away')) : null, player: value('player', null), holes: value('holes', '').split(',').filter(Boolean).map(one => one.split(':').map(Number)) })
+      line: LINES[value('line', has('away') || has('holes') ? 'clean' : null)], away: has('away') ? Number(value('away')) : null, holes: value('holes', '').split(',').filter(Boolean).map(one => one.split(':').map(Number)) })
     console.log(JSON.stringify(seen, null, 2))
     process.exit() // The made-up house keeps a few lines open.
   }

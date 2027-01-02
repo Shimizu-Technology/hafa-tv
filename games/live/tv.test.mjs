@@ -451,11 +451,11 @@ function showTv({ offers = { n: 1, sdp: 'theirs' } } = {}) {
   const node = () => ({ style: {}, currentTime: 0, getVideoPlaybackQuality: () => ({ totalVideoFrames: frames, droppedVideoFrames: 0 }), setAttribute() {}, addEventListener(name, run) { this[name] = run } })
   const made = [], lines = [], parts = [], answers = []
   let player = null, has = {}
-  const window = { HafaStageMedia: { open: (_, control, gone, settings) => ({ control: player = { control, settings }, part: packet => parts.push(packet), close: () => closed.push('player'), timing: () => picture, state: () => ({ waits: 0, drops: 0, jumps: 0, faster: 0, asked, givenUp: 0, longestGap: 120, brakes: 1, squeezed: 2 }),
+  const window = { HafaStageMedia: { open: (_, control, gone, settings) => ({ control: player = { control, settings }, part: packet => parts.push(packet), close: () => closed.push('player'), timing: () => picture, state: () => ({ waits: 0, drops: 0, jumps: 0, faster: 0, asked, givenUp: 0, longestGap: 120 }),
     reserve: () => ({ ms: 20, packet: 900.4, whole: 950, missing: 910, isPaused: true, ...has }) }) } }
   class Line {
     constructor() { lines.push(this); this.iceGatheringState = 'complete'; this.localDescription = { sdp: 'mine' } }
-    async setRemoteDescription() {}
+    async setRemoteDescription({ sdp }) { if (sdp === 'broken') throw new Error(sdp) }
     async createAnswer() { return {} }
     async setLocalDescription() {}
     close() { closed.push('line') }
@@ -614,7 +614,7 @@ test('from one run to the next the video stays, and everything it says names the
 })
 
 test('there are two lines, the player has what comes on either of them, and it takes both of them to end before there are others', async () => {
-  const s = showTv({ offers: { n: 1, sdp: 'theirs', spare: 'theirs too', player: 'hold' } }), control = []
+  const s = showTv({ offers: { n: 1, sdp: 'theirs', spare: 'theirs too' } }), control = []
   await delay(0)
   assert.equal(s.lines.length, 2)
   const all = s.lines.map((line, i) => Object.fromEntries(['stage', 'video'].map(label => {
@@ -630,7 +630,6 @@ test('there are two lines, the player has what comes on either of them, and it t
   opens(0, 'video')
   opens(1, 'stage')
   opens(1, 'video')
-  assert.equal(s.player().settings.way, 'hold') // What a demo says of it.
   s.player().control.send('a')
   all[1].stage.onmessage({ data: '["there"]' })
   all[1].video.onmessage({ data: 'one' })
@@ -644,6 +643,14 @@ test('there are two lines, the player has what comes on either of them, and it t
   assert.deepEqual(s.closed, ['player', 'line', 'line'])
 })
 
+test('a second line that can\'t be had leaves the first one alone, and without the first there are none', async () => {
+  for (const [sdp, spare, answers, closed] of [['theirs', 'broken', [{ n: 1, sdp: 'mine' }], ['line']], ['broken', 'theirs', [], ['line', 'line']]]) {
+    const s = showTv({ offers: { n: 1, sdp, spare } })
+    await delay(0)
+    assert.deepEqual([s.answers, s.closed], [answers, closed])
+  }
+})
+
 test('each time people saw nothing new, the log says for how long, and whether it was the line or the player', async () => {
   const s = showTv()
   await s.connect()
@@ -652,17 +659,17 @@ test('each time people saw nothing new, the log says for how long, and whether i
   s.pass(500, [2, 0])
   s.video.glass()
   s.said.length = 0
-  s.reserve({ silent: 650, back: 90, dry: 9_999, braked: 700 })
+  s.reserve({ silent: 650, back: 90, dry: 9_999 })
   s.pass(700)
   s.pass(300, [2, 20])
-  s.reserve({ silent: 650, back: 2_000, dry: 400, braked: 2_000 }) // Nothing was missing this time.
+  s.reserve({ silent: 650, back: 2_000, dry: 400 }) // Nothing was missing this time.
   s.pass(400)
   s.pass(300, [2, 40])
   s.pass(250)
   s.pass(300, [2, 41])
   const stood = s.said.filter(one => 'stood' in one)
   assert.ok(stood.every(tvSaid))
-  assert.deepEqual(stood.map(one => one.stood), [[750, 650, 90, 0, 1, 1], [450, 0, 450, 1, 0, 1]])
+  assert.deepEqual(stood.map(one => one.stood), [[750, 650, 90, 0, 1], [450, 0, 450, 1, 1]])
 })
 
 test('a video that goes on and always shows the same moment stands still, unless the game does', async () => {

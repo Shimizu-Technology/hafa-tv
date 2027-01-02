@@ -107,14 +107,13 @@ test('this Mac is told that the games are open on the TV: not before it signed i
 })
 
 test('the marker for a demo is one part alone, with its own few options', () => {
-  assert.deepEqual(stagePlan('[{"show":"lantern","seconds":60,"people":1,"pace":"standard"}]'), { demo: { show: 'lantern', seconds: 60, people: 1, pace: 'standard', level: null, height: 1080, kill: null, sound: false, early: null, holes: [], player: null } })
-  assert.deepEqual(stagePlan('[{"show":"lantern","people":2,"kill":18,"height":720,"sound":true,"early":120,"level":4}]').demo, { show: 'lantern', seconds: 60, people: 2, pace: 'standard', level: 4, height: 720, kill: 18, sound: true, early: 120, holes: [], player: null })
-  const { holes, player } = stagePlan('[{"show":"shapes","holes":[300,1500],"player":"wait"}]').demo
-  assert.deepEqual([holes, player], [[300, 1500], 'wait'])
+  assert.deepEqual(stagePlan('[{"show":"lantern","seconds":60,"people":1,"pace":"standard"}]'), { demo: { show: 'lantern', seconds: 60, people: 1, pace: 'standard', level: null, height: 1080, kill: null, sound: false, early: null, holes: [] } })
+  assert.deepEqual(stagePlan('[{"show":"lantern","people":2,"kill":18,"height":720,"sound":true,"early":120,"level":4}]').demo, { show: 'lantern', seconds: 60, people: 2, pace: 'standard', level: 4, height: 720, kill: 18, sound: true, early: 120, holes: [] })
+  assert.deepEqual(stagePlan('[{"show":"shapes","holes":[300,1500]}]').demo.holes, [300, 1500])
   for (const wrong of ['[{"show":"lantern"},{"seconds":5}]', '[{"seconds":5},{"show":"lantern"}]', '[{"show":"lantern","seconds":61}]', '[{"show":"lantern","seconds":9}]', '[{"show":"lantern","people":3}]',
     '[{"show":"../x"}]', '[{"show":"lantern","behind":150}]', '[{"show":"lantern","kill":0}]', '[{"show":"lantern","sound":"on"}]', '[{"show":"lantern","early":301}]', '[{"show":"lantern","early":-1}]', '[{"show":"lantern","height":1440}]',
     '[{"show":"lantern","level":0}]', '[{"show":"lantern","level":13}]', '[{"show":"lantern","level":"4"}]',
-    '[{"show":"lantern","holes":700}]', '[{"show":"lantern","holes":[]}]', '[{"show":"lantern","holes":[20]}]', '[{"show":"lantern","holes":[1,2,3,4,5,6,7,8]}]', '[{"show":"lantern","player":"x"}]']) assert.equal(stagePlan(wrong), null, wrong)
+    '[{"show":"lantern","holes":700}]', '[{"show":"lantern","holes":[]}]', '[{"show":"lantern","holes":[20]}]', '[{"show":"lantern","holes":[1,2,3,4,5,6,7,8]}]', '[{"show":"lantern","player":"hold"}]']) assert.equal(stagePlan(wrong), null, wrong)
   assert.equal(Array.isArray(stagePlan('[{"seconds":5}]')), true) // The measuring is as ever.
 })
 

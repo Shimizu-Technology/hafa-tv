@@ -60,11 +60,10 @@ export function showLine(said) {
 // itself. Then what the page can't miss: pictures a second that the TV's player has counted, how often the video really stood, and for how long at most.
 const WORDS = ['shown', 'none', 'still', 'gone']
 export const TV_NUMBERS = ['from', 'pictures', 'fps10', 'gap', 'gap95', 'gapMost', 'delay', 'delay95', 'delayMost', 'dry', 'drops', 'jumps', 'faster', 'turn', 'turn95', 'turnMost', 'played10', 'stops', 'stopMost',
-  'asked', 'givenUp', 'missingMost', // Whole pictures it asked for, pieces it gave up, and the longest wait for one that was missing, in ms.
-  'brakes', 'short'] // How often it was told to wait before it ran dry, and pictures that were shown for half their time, because they were late.
+  'asked', 'givenUp', 'missingMost'] // Whole pictures it asked for, pieces it gave up, and the longest wait for one that was missing, in ms.
 // Each time people saw nothing new for more than 300 ms: how long, how much of that nothing came from the Mac either, and ms from then to the next picture.
-// Whether the player ran dry, whether it was told to wait before that, and whether it was the video that people saw and not the canvas.
-export const TV_STOOD = ['ms', 'silent', 'after', 'dry', 'braked', 'shown']
+// Whether the player ran dry, and whether it was the video that people saw and not the canvas.
+export const TV_STOOD = ['ms', 'silent', 'after', 'dry', 'shown']
 const LOST_MS = 1_800 // As in show-tv.js.
 // When it lost the video: ms without a new picture, and without a new moment of the game in it. What the player still had to play, in ms. ms since
 // anything came, and a whole piece, and since one has been missing. Whether the player was told to wait. Then as above, since its line began.
@@ -81,7 +80,7 @@ export function tvSaid(said) {
   return isFine ? { round, [key]: value } : null
 }
 
-function startShow({ game, painter, files, height, local, report, launch, onWatcher, onSilent = () => {}, onReady = () => {}, onStop = () => {}, isWarm = false, player = null, holes = [], options }) {
+function startShow({ game, painter, files, height, local, report, launch, onWatcher, onSilent = () => {}, onReady = () => {}, onStop = () => {}, isWarm = false, holes = [], options }) {
   const key = '/' + randomBytes(24).toString('hex') + '/'
   let began = performance.now()
   let readyAt = null
@@ -142,7 +141,7 @@ function startShow({ game, painter, files, height, local, report, launch, onWatc
       const body = await readJsonBody(req, { maxBytes: STAGE_SIGNAL_BYTES, timeoutMs: 1_500 }).catch(() => null)
       const sdp = Number.isSafeInteger(body?.n) ? stageSdp(body, local, 'mse') : null, spare = stageSdp({ sdp: body?.spare }, local, 'mse')
       if (stopping || !sdp) return reply(404)
-      offer = { n: body.n, sdp, ...(spare && { spare }), ...(player && { player }) }
+      offer = { n: body.n, sdp, ...(spare && { spare }) }
       answer = null
       return reply(204)
     }
@@ -261,7 +260,7 @@ function startShow({ game, painter, files, height, local, report, launch, onWatc
   }
 }
 
-export function createShow({ modules, height = SHOW_HEIGHTS[0], local = '127.0.0.1', report = () => {}, launch = launchStageChrome, sweep = sweepStageProfiles, player = null, holes = [], ...options }) {
+export function createShow({ modules, height = SHOW_HEIGHTS[0], local = '127.0.0.1', report = () => {}, launch = launchStageChrome, sweep = sweepStageProfiles, holes = [], ...options }) {
   const painters = new Map(modules.filter(({ files }) => files.stage).map(({ manifest, files }) => [manifest.id, { painter: manifest.stage.painter, files: files.stage }]))
   let on = null // { game, show }: also when its show has failed. With `isWarm` nobody has opened a game yet.
   let leaving = null // The one that was only to warm up, and may still be on its way out.
@@ -279,7 +278,7 @@ export function createShow({ modules, height = SHOW_HEIGHTS[0], local = '127.0.0
     mine.show = last.then(() => {
       if (on !== mine) return null // Closed again before it could begin.
       const { game, isWarm } = mine, over = () => { if (on === mine && mine.isWarm) end() }
-      mine.now = startShow({ game, ...painters.get(game), height, local, report, launch, onWatcher: () => onWatcher(), onSilent: said => onTv(said), onReady: over, onStop: over, isWarm, player, holes, options })
+      mine.now = startShow({ game, ...painters.get(game), height, local, report, launch, onWatcher: () => onWatcher(), onSilent: said => onTv(said), onReady: over, onStop: over, isWarm, holes, options })
       if (isWarm) setTimeout(over, WARM_MOST_MS).unref()
       mine.now.view(mine.view)
       return mine.now

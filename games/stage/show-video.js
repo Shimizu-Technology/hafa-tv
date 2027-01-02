@@ -45,6 +45,7 @@
   const SILENT_MS = 250 // No answer on any line for so long.
   const TURN_MS = 300 // And none on the one with the pictures, which aren't getting away either, while the other one answers.
   const ANSWERS_MS = 120
+  const MOST_TURN_MS = 100
   const TRIES_MS = 700 // In a made-up hole: how much longer the line with the pictures is away.
 
   function create({ width, height, offer, silent = () => {}, broke }) {
@@ -153,7 +154,8 @@
     function open(mine, line) {
       if (line.isOpen || line.control.readyState !== 'open' || line.video.readyState !== 'open') return
       line.isOpen = true
-      line.heardAt = line.leftAt = performance.now()
+      line.leftAt = performance.now()
+      line.quiet = 0
       if (mine.isOpen) return
       clearTimeout(mine.timer)
       mine.on = mine.lines.indexOf(line)
@@ -177,7 +179,7 @@
       peer = mine
       for (let i = 0; i < 2; i++) {
         const pc = new RTCPeerConnection({ iceServers: [] })
-        const line = { pc, isOpen: false, heardAt: 0, leftAt: 0, out: [], total: 0, kept: null,
+        const line = { pc, isOpen: false, quiet: 0, leftAt: 0, out: [], total: 0, kept: null,
           control: pc.createDataChannel('stage', { ordered: false, maxRetransmits: 0 }),
           video: pc.createDataChannel('video', { ordered: false }) }
         line.data = gate(line)
@@ -188,15 +190,16 @@
         pc.onconnectionstatechange = () => { if (['failed', 'closed'].includes(pc.connectionState)) ended(mine, line) }
         line.control.onmessage = ({ data }) => {
           if (data === '["key"]') { stats.asked++; needsKey = mine.isFresh = true }
-          else if (data === '["here"]' && !line.kept) line.heardAt = performance.now()
+          else if (data === '["here"]' && !line.kept) line.quiet = 0
         }
         mine.lines.push(line)
       }
-      const sdps = await Promise.all(mine.lines.map(async ({ pc }) => {
+      const describe = async ({ pc }) => {
         await pc.setLocalDescription(await pc.createOffer())
         if (pc.iceGatheringState !== 'complete') await new Promise(done => { pc.onicegatheringstatechange = () => { if (pc.iceGatheringState === 'complete') done() } })
         return pc.localDescription.sdp
-      }))
+      }
+      const [line, other] = mine.lines, sdps = await Promise.all([describe(line), describe(other).catch(() => ended(mine, other))]) // One is enough.
       if (peer === mine && !isOver) offer(mine.n, ...sdps)
     }
 
@@ -209,15 +212,15 @@
     // Is anybody there? And if only the other line says so, the pictures go on over that one.
     function look(now) {
       const open = peer.lines.filter(line => line.isOpen), on = peer.lines[peer.on], other = open.find(line => line !== on)
-      // This page itself had no turn, so it hasn't heard what came meanwhile.
-      if (now - lookedAt > 100) open.forEach(line => { line.heardAt = Math.max(line.heardAt, now - ANSWERS_MS) })
+      // `quiet`: ms without an answer. While this page itself had no turn it couldn't hear what came, so that hardly counts.
+      open.forEach(line => { line.quiet += Math.min(now - lookedAt, MOST_TURN_MS) })
       lookedAt = now
       if (now - askedAt >= ASK_MS) {
         askedAt = now
         open.forEach(({ control, kept }) => { if (!kept && control.readyState === 'open' && control.bufferedAmount < 100) control.send('["there"]') })
       }
-      hear(open.every(line => now - line.heardAt > SILENT_MS))
-      if (other && now - Math.max(on.heardAt, on.leftAt) > TURN_MS && now - other.heardAt < ANSWERS_MS) turn()
+      hear(open.every(line => line.quiet > SILENT_MS))
+      if (other && Math.min(on.quiet, now - on.leftAt) > TURN_MS && other.quiet < ANSWERS_MS) turn()
     }
 
     function turn() {

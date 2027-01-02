@@ -11,62 +11,57 @@ On the real TV the video was given up after a second without a new picture, just
 
 ## What's different
 
-- The player is told to wait when it has 50 ms left. It never runs dry, and goes on with the next picture.
-- What comes too late is shown for half its time, and a picture that stands for missing ones only as long as there's nothing newer. Nothing is jumped over.
-- If it runs dry all the same and is one of those that need a second, one picture, the newest, stands for that second, at double speed.
+- After it ran dry, the first picture that comes stands for the second that the player needs, in place of a second of others. It catches up at double speed, so people see that one for about half a second. Nothing is jumped over.
 - There's a second line that is ready. The first answer after a hole comes there, and the pictures go on over it, from a whole one.
 - The canvas comes after 1.8 s and not after 1.0. The video is back after 0.6 s of even pictures. That only doubles when it's lost again within 10 s.
-- The Mac itself notices when it hears nothing from the TV (0.25 s), and tells the rules for as long as it lasts.
+- The Mac itself notices when it hears nothing from the TV (0.25 s), and tells the rules for as long as it lasts, 10 s at most.
 - A hole doesn't make the pictures smaller any more. Only a narrow line does.
+
+## On the real TV
+
+Nine runs of Lantern Run, level 9, at 1080p, some with holes of 300, 700, 1,000 and 1,500 ms. The video was never lost. There were three ways for the player: `brake` told it to wait when it had 50 ms left, so that it never ran dry. `wait` left it alone. `hold` is the one picture for its second. Ms from the server to the screen in each run (half, and 95 of 100):
+
+| | With holes | Without |
+|---|---|---|
+| `brake` | 300 (584) | 324 (458), 343 (464) |
+| `wait` | 178 (328), 183 (326) | 161 (292), 154 (274) |
+| `hold` | 169 (303), 174 (310) | 173 (277) |
+
+| | From the first packet after a hole to the next picture | Ran dry with nothing missing |
+|---|---|---|
+| `brake` | 65, 192, 195, 204 | |
+| `wait` | 5 to 74 | 1,398, and twice in that run |
+| `hold` | 26 to 51 | 614 |
+
+So it's `hold`. The brake was on 5 to 8 times in every run, also without holes, and cost 120 to 190 ms all the time. It's gone, and so is the choice.
 
 ## Before and after
 
-Two Chromes on this Mac, Lantern Run at 1080p, over a made-up Wi-Fi, to a page with every other turn of the screen and a player that needs a second, like the TV's. The Mac was busy with other work (load 20 to 60), about the same for both. Times in ms from the beginning of the hole.
+Two Chromes on a Mac, Lantern Run at 1080p, over a made-up Wi-Fi, to a page with every other turn of the screen and a player that needs a second, like the TV's. The load was 20 to 60 before, and 7 to 20 after. Times in ms from the beginning of the hole.
 
 | Hole | Before: next picture | Before: canvas, video back | After: next picture | After: canvas, video back |
 |---:|---|---|---|---|
-| 300 | 965 | none | 934 | none |
-| 700 | 2,839 | 1,129, 2,832 | 872 | none |
-| 1,000 | 3,890 | 1,113, 3,862 | 1,178 | none |
-| 1,300 | 7,526 | 1,166, 7,516 | 1,534 | none |
-| 1,500 | 5,412 | 941, 5,386 | 1,764 | none |
-| 2,500 | the run ended first | 1,138, never | 3,369 | 1,912, 3,361 |
-| 3,000 | not run | | 3,784 | 1,926, 3,779 |
+| 300 | 965 | none | 498 | none |
+| 700 | 2,839 | 1,129, 2,832 | 900 | none |
+| 1,000 | 3,890 | 1,113, 3,862 | 1,155 | none |
+| 1,300 | 7,526 | 1,166, 7,516 | 1,515 | none |
+| 1,500 | 5,412 | 941, 5,386 | 1,709 | none |
+| 2,500 | the run ended first | 1,138, never | on the canvas | 1,944, 3,894 |
+| 3,000 | not run | | on the canvas | 1,943, 4,939 |
 
-In the "after" run with the hole of 300 ms the player had run dry after all, and one picture stood for its second. Three other holes of 200 and 300 ms had the next picture after 445, 448 and 508 ms. Three holes of 700 ms, two seconds apart, and then one of 1,500 left the video where it was.
+The next picture stands for another 0.53 to 0.57 s each time. After the hole of 3 s it took longer, because the video had been lost 9 s before as well. Two more runs with the first five holes left the video where it was too.
 
-Without long holes, from the server to the TV's screen, and the longest time without a new picture:
+Without long holes, from the server to the TV's screen, and the longest time without a new picture, both from 4 s after the count-in began:
 
 | Line | Before: half, 95 of 100, most | Longest gap | After: half, 95 of 100, most | Longest gap |
 |---|---|---:|---|---:|
-| clean, load 60 | 270, 755, 1,124 | 900 | 255, 286, 374 | 133 |
-| clean at 720p, load 18 to 35 | 228, 244, 263 and 233, 602, 1,217 | 66 and 1,017 | 232, 336, 652 and 246, 312, 492 | 367 and 300 |
-| `hops` (90 ms, every 2 s) | 300, 917, 1,116 | 900 | 273, 307, 624 | 500 |
-| `holes` (90 and 200 ms, every 0.5 s) | 360, 1,077, 1,176 | 1,000 | 298, 442, 766 | 533 |
-| none, a player that needs nothing, a whole run | 232, 283, 482 | 234 | 249, 252, 289 | 100 |
+| clean | 270, 755, 1,124 | 900 | 236, 238, 239 and 242, 243, 244 | 68 and 67 |
+| clean at 720p | 228, 244, 263 and 233, 602, 1,217 | 66 and 1,017 | 219, 220, 231 | 34 |
+| `hops` (90 ms, every 2 s) | 300, 917, 1,116 | 900 | 237, 287, 436 | 67 |
+| `holes` (90 and 200 ms, every 0.5 s) | 360, 1,077, 1,176 | 1,000 | 283, 650, 952 and 290, 640, 839 | 567 and 567 |
 
-The half is within 20 ms of what it was. In one of the two clean pairs at 720p the old one was more even: the encoder had been held up more in the new one's run (95 of 100 pictures took up to 67 ms and not 30).
+Less load makes some of that difference. When the Mac was busier (load 20) and the encoder was held up, a clean run ran dry four times here too, and had 286, 569, 920.
 
-## What only the TV can say
+**No shorter pictures.** What came too late was shown for half its time at first, and a picture that stands for missing ones for less than that. With `hold` this takes away what the player has while it catches up, and it ran dry again. Dry with nothing missing, with that and without: 10 times and once in two runs each with five holes, 12 and 4 times in three clean runs each, 15 and 11 times in two runs each over `holes`. So that's gone as well. The runs on the real TV still had it.
 
-Whether its player goes on at once after it was told to wait. It should, because it only looks for its second when it ran dry, but nobody has seen it. So there are three ways, and a demo can choose. Each run takes about 65 s, and [this is how to arm one](../p30.4b/README.md#the-demo-on-the-real-tv).
-
-| | The line between the two `EOF_PLAN` |
-|---|---|
-| A, as the TV does it by itself | `[{"show":"lantern","seconds":40,"level":9,"holes":[300,700,1000,1500],"player":"wait"}]` |
-| B, what the games have now | `[{"show":"lantern","seconds":40,"level":9,"holes":[300,700,1000,1500]}]` |
-| C, only if B is no better than A | `[{"show":"lantern","seconds":40,"level":9,"holes":[300,700,1000,1500],"player":"hold"}]` |
-
-The holes come 8, 16, 24 and 32 s into the run. Nothing gets to the TV for so long, then the other line answers first, as after a real hole. What decides is `after` in the lines `gamesShow:lantern:tv:stood:…:silent=…:after=…` with a `silent` above 250 (the hole of 300 ms is mostly too short for such a line): ms from the first packet after the hole to the next picture.
-
-| Here, with the made-up player | `after` | |
-|---|---|---|
-| A | 675 to 873 | The 1.3 s hole lost the video |
-| B | 62 to 72 | |
-| C | 68 to 89 | And each time another `tv:stood` of about 530 with `silent=0` |
-
-- **B below about 250 in all of them, and no `tv:lost`:** nothing to do.
-- **B like A (`braked=1`, and `after` above 600):** its player wants the second all the same. Run C. If that one is below 250, `way: 'brake'` becomes `way: 'hold'` in `SETTINGS` of `games/stage/show-tv.js`.
-- **`dry=1` in most lines of B:** its clock is further ahead than the page sees, and `brake: 50` there has to be more.
-
-`node games/test-show.mjs --out folder --holes 4:300,8:700,13:1500,19:2500 --for 24` makes the numbers above, with `--player wait` or `hold` for the other ways.
+`node games/test-show.mjs --out folder --holes 4:300,8:700,13:1000,18:1300,23:1500 --for 28` makes the numbers above. On the real TV a demo's plan can have holes too: `[{"show":"lantern","seconds":40,"level":9,"holes":[300,700,1000,1500]}]`, and [this is how to arm one](../p30.4b/README.md#the-demo-on-the-real-tv). What counts is `after` in the lines `gamesShow:lantern:tv:stood:…` with a `silent` above 250, and that there's no `tv:lost`.
