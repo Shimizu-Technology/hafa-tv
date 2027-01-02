@@ -1783,7 +1783,7 @@
         if (backKey) backKey.textContent = isRest(view) ? 'OK' : 'Back'
         if (backText) {
           backText.textContent = isRest(view) ? 'Next round' : 'Games'
-          backText.hidden = inGame && screen === 'panel' && !isRest(view) && Boolean(view.panel && view.panel.up) // Small: they look at the picture.
+          backText.hidden = inGame && screen === 'panel' && !isRest(view) && Boolean(view.panel && (view.panel.up || (view.game === 'shapes' && (view.panel.body || view.panel).step === 'play'))) // Small: they look at the picture.
         }
       }
       if (live) live.when(writeHint)

@@ -219,6 +219,9 @@ class Lane {
   close() { for (const one of this.walls) one.close(); this.person.close(); this.cub.close(); this.plane.dispose(); for (const one of this.spots) one.material.dispose() }
 }
 
+// Why the wall waits, by its number in games/body/people.mjs.
+const STOPS = { 1: 'Step back a little', 4: 'Step back in', 5: 'Turn on a light', 6: 'Here we go!', 10: 'Face the phone' }
+
 // Joints for Pip that are a shape already: the mask says which.
 const cubShape = id => { const j = jointsOf(SHAPES[id], { strong: id === STRONG_ARMS }); return [j.head, j.left[0], j.right[0], j.left[1], j.right[1], j.left[2], j.right[2], [-0.1, 0.93], [0.1, 0.93], null, null, null, null].map(at => at?.map(n => n * 100) ?? null) }
 
@@ -297,7 +300,7 @@ export function create(host, options = {}) {
     if (options.signs !== false) {
       const wait = now && now.ms < 0 ? Math.ceil(-now.ms / 1000) : 0, go = now && now.ms >= 0 && now.ms < 650
       const middle = i => (people === 2 ? (i ? 1400 : 520) : 960)
-      board.show({ clock, still, people, title: isTitle ? (panel.step === 'ready' ? 'OK to play' : 'Step into your spot') : null,
+      board.show({ clock, still, people, stop: now?.isStill ? STOPS[next.sign] ?? 'One moment' : null, title: isTitle ? (panel.step === 'ready' ? 'OK to play' : 'Step into your spot') : null,
         walls: isOn ? [Math.min(WALLS, now.to[0] + 1), WALLS] : null, count: wait && wait <= 3 ? [String(wait), 1 - ((-now.ms / 1000) % 1 || 1)] : go ? ['Go!', now.ms / 1000] : null,
         lanes: isOn ? lanes.slice(0, people).map((lane, i) => ({ score: now.to[3 + i], outcome: lane.outcome ?? 0, since: lane.age ?? -1, middle: middle(i), says: lane.isCub && !lane.fall && now.to[1] > IN ? NAMES[lane.id] : null })) : [],
         end: isRest ? { result, since: clock - restAt, best: panel.own?.best ?? null, isBest: Boolean(panel.own?.isBest), won, middle, hold: next.retryProgress ?? 0, again: !panel.last && panel.camera && !panel.lost && !(next.breath > 0) } : null })
@@ -312,7 +315,6 @@ export function create(host, options = {}) {
     close() {
       valid = false; canvas.removeEventListener('webglcontextlost', lost, false)
       for (const one of [square, maker, film, board, ...lanes]) one.close()
-      body.dispose()
       body.dispose(); bits.mesh.geometry.dispose(); bits.material.dispose(); grain.dispose(); wood.dispose(); boards.dispose(); picture.close(); mount.remove()
     },
     stage: { skip: false, scene, camera, gl, lanes, light },

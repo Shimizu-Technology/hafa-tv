@@ -743,7 +743,7 @@
     if (sign && view.sit && SITTING[sign]) line = 'Move back a little'
     if (sign === NOBODY && !(nobodySince !== null && now() - nobodySince >= NOBODY_LONG)) line = 'Step into your spot'
     if (!sign) line = !hello && !glass.isThere ? 'One moment' : view.people === 1 ? 'I see you!' : seen > 1 ? 'I see you both!' : hello ? 'I see you!' : 'And the second?'
-    drawMirror(sign, 'hello')
+    if (!game.isMirror) drawMirror(sign, 'hello') // The painter of some games shows them where they stand.
     rounded(g, 50, 344, 440, 136, 22)
     g.fillStyle = '#25163a' // The painter's sign is right under it.
     g.fill()

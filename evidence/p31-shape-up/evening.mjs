@@ -4,6 +4,7 @@
 // (people.js), who get into each shape that the game asks for. Nothing can be heard, and it all stays on this computer.
 //
 //   node evidence/p31-shape-up/evening.mjs --out folder [--two] [--for 30] [--film] [--seed 5] [--miss 2,4 (walls somebody gets wrong)] [--height 1080] [--hardware (the Mac's own encoder for the phone)]
+//        [--still 20 | --outline 20 | --gone 20 (so many seconds into the round the camera stands still, somebody taps "Outline only", or the phone is gone)] [--no-stage] [--shots]
 //
 // It writes numbers.json: how the camera's pictures came, and how old they were on the stage and on the TV's page. With --film also stage.h264 and its times:
 // cut.mjs makes a film of them.
@@ -65,7 +66,7 @@ const ROOM = `if (location.pathname === '/camera') {
     return canvas.captureStream(30)
   })()
   room.catch(error => wrong.push(String(error.stack)))
-  const ask = async () => { window.asked = [...(window.asked || []), performance.now()]; const stream = await room, track = stream.getVideoTracks()[0].clone(); track.getSettings = () => ({ width: 1280, height: 960, frameRate: 30, facingMode: 'user' }); track.getCapabilities = () => ({}); return new MediaStream([track]) }
+  const ask = async () => { window.asked = [...(window.asked || []), performance.now()]; const stream = await room, track = stream.getVideoTracks()[0].clone(); track.getSettings = () => ({ width: 1280, height: 960, frameRate: 30, facingMode: 'user' }); track.getCapabilities = () => ({}); window.camera = track; return new MediaStream([track]) }
   Object.defineProperty(navigator, 'mediaDevices', { value: { getUserMedia: ask, enumerateDevices: async () => [], addEventListener() {}, removeEventListener() {} } })
 }`
 
@@ -140,7 +141,7 @@ try {
     }
     return browser
   }
-  const house = await startTvServer({ tv: lan.address, moduleDirs: [MODULES_DIR], config: { stage: height, cameraDir: fileURLToPath(new URL('../../games/camera/files', import.meta.url)) }, report: log,
+  const house = await startTvServer({ tv: lan.address, moduleDirs: [MODULES_DIR], config: { ...(has('no-stage') ? {} : { stage: height }), cameraDir: fileURLToPath(new URL('../../games/camera/files', import.meta.url)) }, report: log,
     options: { random, sharedPeer: '192.0.2.1', address: () => ({ address: lan.address, netmask: lan.netmask }), allowedPeer: peer => peer === lan.address, showOptions: { launch } } })
   after.push(() => house.close())
   const { hub, origin, screenOrigin } = house.games
@@ -163,8 +164,8 @@ try {
   const { tokenHash } = room().players[0], command = more => { const done = hub.dispatch({ tokenHash, stage: room().stageNumber, ...more }); if (!done.ok) throw new Error(JSON.stringify(done)) }
   command({ type: 'set-option', game: 'shapes', key: 'people', value: count === 2 ? 'two' : 'one' })
   command({ type: 'start-game', game: 'shapes' })
-  await until(() => stage, 'the stage')
-  await until(() => lines.some(line => /gamesShow:shapes:(ready|painter|chrome)/.test(line)), 'the first picture of the stage', 60_000)
+  if (!has('no-stage')) await until(() => stage, 'the stage')
+  if (stage) await until(() => lines.some(line => /gamesShow:shapes:(ready|painter|chrome)/.test(line)), 'the first picture of the stage', 60_000)
   if (has('film')) await stage('isFilming = true') // Its encoder holds everything up while it starts.
   await phone.until(press('This phone'), 'the camera button', 20_000)
   await phone.until(`location.pathname === '/camera'`)
@@ -191,16 +192,34 @@ try {
     await phone.shot(join(out, 'phone.png')); await tv.shot(join(out, 'tv.png'))
     throw new Error(`${error.message}. The phone says: ${await phone.run('wrong.join() + document.body.innerText + JSON.stringify([drew.length, drew.slice(-5), performance.now(), document.visibilityState, window.asked, said])')}. ${JSON.stringify(newest)}, ${JSON.stringify(await stage('[eye.stats, eye.isOn(), said, wrong]'))}`)
   })
+  const shot = async name => { if (has('shots')) { await tv.shot(join(out, `tv-${name}.png`)); await phone.shot(join(out, `phone-${name}.png`)) } }
+  await shot('camera')
   await reach('meet', 'the hello')
+  await pause(1_200)
+  await shot('meet')
   await reach('play', 'the round')
   if (has('film')) await stage('beginReel()')
+  const when = (name, what, run) => (has(name) ? [[Number(option(name, 20)), what, run], ...[1, 2.5, 4, 8].map(more => [Number(option(name, 20)) + more, `${what}, ${more} s later`, () => shot(`${name}-${more}`)])] : [])
+  const EVENTS = [[6, 'a look', () => shot('play')],
+    // A track that is stopped by its page says nothing: to the camera page it just brings no more pictures, as with an encoder that keeps them.
+    ...when('still', 'the camera stands still', () => phone.run('window.camera.stop()')), ...when('outline', '"Outline only"', () => phone.run(press('Outline only'))), ...when('gone', 'the phone is gone', () => phone.send('Page.navigate', { url: 'about:blank' }))]
   const from = performance.now(), load = [loadavg()[0]], walls = []
   while (game()?.step === 'play' && performance.now() - from < seconds * 1000) {
     const last = newest?.f[0] === 2 ? newest.f[4] : null
+    const at = (performance.now() - from) / 1000, next = EVENTS[0]
+    if (next && at >= next[0]) { EVENTS.shift(); console.log(Math.round(at), next[1]); await next[2]() }
     if (last && last[0] >= 0) walls[last[0]] = last[5].map(one => [one[0], one[2]])
     await pause(100)
   }
   load.push(loadavg()[0])
+  if (has('shots') && game()?.step === 'rest') { await pause(2_500); await shot('rest'); await pause(2_000); await shot('rest-later') }
+  if (!stage || has('gone')) {
+    await pause(3_000)
+    await shot('after')
+    console.log(JSON.stringify({ walls, results: game()?.results, step: game()?.step, log: lines.filter(line => /gamesShow|gamesCamera/.test(line)), wrong: await tv.run('wrong') }, null, 1))
+    for (const run of after.reverse()) await run()
+    process.exit(0)
+  }
   if (has('film')) {
     await pause(1_500)
     const data = []
