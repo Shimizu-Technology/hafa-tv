@@ -233,7 +233,7 @@ export async function playDemo({ out, plan, isWatched = false, log = console.log
     const sounds = new Set()
     while (!isOver()) { sounds.add(await tv.run('window.HafaSound ? HafaSound.state() : null')); await pause(1_000) }
     if (reel) await reel()
-    await until(() => lines.some(line => /^gamesShow:lantern:end/.test(line)), 'the end of the stage', 15_000)
+    await until(() => lines.some(line => line.startsWith(`gamesShow:${JSON.parse(plan)[0].show}:end`)), 'the end of the stage', 15_000)
     const said = { load: Math.round(loadavg()[0]), sounds: [...sounds], lines }
     writeFileSync(join(out, 'demo.json'), JSON.stringify(said, null, 2))
     return said
