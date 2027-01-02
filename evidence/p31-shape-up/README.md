@@ -1,6 +1,6 @@
 # Shape Up: see yourself through the hole
 
-Part 1: the camera's large picture on the TV, with numbers, and a sample film. The people in all of it are made figures in a made room.
+Part 1 was the camera's large picture on the TV, with numbers. Part 2a makes it a whole game that is never worse than the one before, so it can be tried with a real iPhone. The people in all of it are made figures in a made room.
 
 ![One person, then two](shape-up.jpg)
 
@@ -78,36 +78,83 @@ What changed between the rounds of looking:
 
 Next to Lantern Run's films: the same water, wood, sky, lights and writing, from the same files. The people are photographed and the world is painted. A light edge, the evening's colour and a shadow on the planks bring them together.
 
+## Part 2a
+
+![Two people, then one](part-2a.jpg)
+
+| What | How it is now |
+|---|---|
+| One set of shapes | `look/shapes.js` has the shapes, what counts in each, and where its stars hang. The rules measure them and the painter cuts them. A star lights only when the rules say so. |
+| The same for both | Both have the same shape at the same moment on all ten walls, also when the eighth one changes. A star only comes when everybody there stands. |
+| Never an empty hole | Pip is in the hole with "Outline only", without a line, and when the line is lost: in the very next picture. The hole is cut for Pip then, and the shape's name is under it. The person comes back between two walls, never in the middle of one. |
+| The whole screen | Title, hello, round and end are the painter's. Two people get a big score each, a winner, and a kind word with a number. One person gets their own best of the evening. |
+| The video's delay | The rules judge by what was on the glass (`late`). Made people got the same verdicts on 240 walls at 0, 150 and 300 ms. Without it 33 of them changed. |
+| A miss can be understood | The star that was missing stays in red where the hand should have been, and its name is there: "Right arm". |
+| A TV without the stage | Plays as it did: its own drawing, in its own frame. |
+| The camera comes back | See below. |
+| The walls | Invented fairground paint: rays, water, bubbles, stripes, confetti. Nothing in it is taken from a weaving or a tapa. |
+
+Lantern Run's pictures are the same as before the shared files moved to `games/painting/`: ten stills, nine of them to the byte. The tenth differs by 1 of 255 in a handful of pixels, and comes out to the byte in another run.
+
+### When the phone's encoder keeps the camera's pictures
+
+The page notices after about 1.7 s. It ends the line, opens the camera again with the same lens and size, and the next line uses the other kind of encoder, on the processor. Nobody has to tap. Stopped on purpose in the middle of a round, the person was back on the stage after 3.0 s, and Pip played on in between. If the second encoder does it too, the line stays off for as long as the page is open and the game goes on with Pip. Only when the browser refuses to open the camera does the page ask for a tap.
+
+### What changed in the rules, and why
+
+- Both lanes have one shape. Two different ones side by side can't be compared, and nobody can look at the other.
+- Everything is judged in the time of the picture on the TV (`late`). The wall itself never waits.
+- A wall that stood still on the TV can't be a miss.
+- The mask stays at the best of what somebody did, so the missing star is the true one.
+- **A lean that is held stays a lean.** The rules take out the tilt of a phone that isn't level, and they learn it from the hips. But whoever leans tilts the hips too, so after a second of holding it half the lean was gone, and somebody who was there early missed. Now the phone's tilt isn't learned while the wall asks for a lean. The film's people showed it: three of five leans were missed or only just through, and now all are through.
+- All numbers that say how hard it is are in `games/modules/shapes/tuning.mjs`.
+
+### The film
+
+148 s: a whole round with two, then a whole round with one, as they were played and with nothing cut out. 30 pictures a second from the camera and 250 to 300 looks in ten seconds, on a busy Mac. Camera to the TV's page: 277 / 376 ms with one, 300 / 416 ms with two (middle / 95 %), with a load of 25 to 60.
+
 ### What isn't right yet
 
-- The cut-out is made from the joints, so a little of the room shows beside an arm or the neck. The model can also give a true outline, which is in part 2.
-- With "Outline only", or without the line, the hole is empty for now. The animals come in part 2.
-- The TV shows the game in its frame with the title above. The whole screen comes in part 2. The film is what the painter draws.
-- The rules still know nothing of the video's delay (`late`), and only walls 1, 5 and 10 are surely the same shape for both.
-- If a phone's encoder keeps all the camera's pictures to itself, the camera stops. It happened here with the Mac's own encoder. The page notices within a few seconds, gives the line up until it's loaded again, and asks for one tap to turn the camera on. The game goes on.
+- The cut-out is made from the joints, so a little of the room shows beside an arm or the neck. A true outline comes later.
+- The camera's picture has only been tried with made people and the Mac's Chrome. Whether Safari's processor encoder exists and is quick enough, only the iPhone can say. The log has it.
+- No sounds of its own yet. It has the ones the game had.
 
 ## What only the real devices can show
 
-On the mini with this branch, `HAFA_GAMES_STAGE=1080` and the camera's model, with the sound of the TV as it is. Do them in this order. 1 to 3 decide whether the way is good.
+On the mini with this branch, `HAFA_GAMES_STAGE=1080` and the camera's model. Just play. Steps 1, 2 and most of 3 can then be read in the service's log. It has whole numbers only and nothing about anybody. In it "10" means ten times as many as in a second, and "End" is the last ten seconds of the round.
 
-1. **The line opens.** On the iPhone: join at home, open Shape Up, be the camera, "Turn the camera on", start. You should be in the hole within 3 s of the first wall. If the hole is empty, use "Copy what the camera saw" on the camera page. Its last line says "Large picture to the Mac: never got through" when the two can't find each other. Safari may then be keeping its home address to itself: note the iOS version and send the report to the builder.
-2. **Size and evenness.** Move a hand slowly from side to side for 20 s. It should be smooth, and a face sharp from the sofa. Then the same after ten minutes of play: the phone may be warm, but its report must still say at least 24 for "Looks a second" and at least 24 a second for the large picture, with 960 (or at least 720) as the smaller side of its size. "Given up" must not be there.
-3. **How late the TV is.** Film the TV and a person in one shot with a second phone at 240 a second. Clap ten times. Count the pictures between the real hands meeting and the hands on the TV, times 4.2 ms. Good: 350 ms or less in the middle of the ten. If it's 350 to 450, `late` has to cover it. Above that, tell the builder before part 2 goes on.
+After every round there are four lines:
+
+| Line | What to look at |
+|---|---|
+| `gamesCamera:shapes:round` (from the phone) | `line=open`, or why not: `refused` (the Mac has no stage), `no-way` (the two can't find each other), `ended`, `encoder-failed`, `camera-stood-still`, `outline-only`, `not-at-home`. `openShare` is how much of the round it was open, in %. `looks10` and `looks10End`: 240 or more. `model` and `modelEnd` in ms: the same at the end as at the start, or the phone gets warm. `pictures10End`: 240 or more. `high`: 960, at least 720. `stoodStill`: 0. `encoder`: 1, or 2 after a freeze. |
+| `gamesShow:shapes:camera` (from the stage) | `age`: ms from the camera to the drawing, half of them (`ageStart`, `ageEnd` too). `without`: pictures of the game without one of the camera. `lost`: 0. |
+| `gamesShow:shapes:tv:run` (from the TV) | `delay`: ms from the stage to the TV's page. `age` + `delay` is how late somebody sees themselves: 350 or less. |
+| `gamesShapesRound` | How late the video was, then for each player every wall: shape, outcome (1 nobody seen, 2 bonk, 3 through, 4 Perfect), what was missing (1 left arm, 2 right arm, 4 lean or legs), and when they had it, in ms before (-) or after the wall was there. |
+
+1. **The line opens.** On the iPhone: join at home, open Shape Up, be the camera, start. You should be in the hole within 3 s of the first wall. If Pip is there instead, `line=` says why.
+2. **Evenness and a warm phone.** Play for ten minutes, and compare the first round's numbers with the last one's.
+3. **How late the TV is.** The log has all but the last step, the screen itself. For that, film the TV and a person in one shot with a second phone at 240 a second. Clap ten times. Count the pictures between the real hands meeting and the hands on the TV, times 4.2 ms. Good: 350 ms or less in the middle of the ten. From 350 to 450 the rules make up for it (`late`, up to 500 ms), but it feels slow. Above that, tell the builder.
 4. **The hole is on the person.** Raise both arms fast and stop. The stars have to be on the hands while they move, not only when they stop.
 5. **Two people**, side by side, one round. The left one on the sofa side is on the left of the TV.
-6. **"Outline only"** in the middle of a wall: the person is gone from the TV at once, and the wall goes on. Turn it off again: they're back within 2 s.
+6. **"Outline only"** in the middle of a wall: the person is gone from the TV at once, Pip is there, and the wall goes on. Turn it off again: they're back for the next wall.
 7. **Somebody far away** plays from outside the home Wi-Fi: they never get a picture, and the camera phone taken off the Wi-Fi says that only home phones show one.
 8. **The house's camera** (the iPad under the TV): steps 1, 2 and 6 again. It uses its own address (`/api/camera/live`).
 9. **The mini itself**: half an hour of play with two people. The picture must move as evenly at the end as at the start, and the Mac's other work (films, music) must not stutter. After each round the server's log has `gamesShow:shapes:run`, where `fps10` should be near 600 (60 a second), and `gamesShow:shapes:tv:run`, where `delay` is the way from the stage to the TV's page in ms.
+
+### A demo without anybody
+
+The stage's marker takes `[{"show":"shapes","people":2}]`, as for Lantern Run: the next time the TV opens, two made people play a whole round on it, and the photos come back. **It shows Pip and not a person.** A made person's picture would mean putting the figures (80 MB, and a 3D program) on the family's Mac, so that isn't shipped. So the demo shows how the game looks, runs and sounds on the real TV, and how late the video is. The camera's picture needs somebody in front of a phone.
 
 ## How to run it
 
     node games/camera/fetch-model.mjs                       # the body model, once
     export P31_ASSETS=/somewhere                            # figures/, hdri/ and npm/three/, see below
     node evidence/p31-shape-up/ways.mjs clip.mjpeg --way live --line holes
-    node evidence/p31-shape-up/evening.mjs --out one --film
-    node evidence/p31-shape-up/evening.mjs --out two --film --two --seed 9 --miss 5
-    node evidence/p31-shape-up/cut.mjs film.mp4 one:2.0:10.5 one:25.0:32.1 two:24.8:38.8
+    node evidence/p31-shape-up/evening.mjs --out one --film --seed 5 --miss 4
+    node evidence/p31-shape-up/evening.mjs --out two --film --two --seed 11 --miss 3,7
+    node evidence/p31-shape-up/evening.mjs --out still --for 22 --shots --still 9    # the camera stops. Also --outline 9, --gone 9 and --no-stage
+    node evidence/p31-shape-up/cut.mjs film.mp4 two:0:74 one:0:74
     node evidence/p31-shape-up/look.mjs                     # single stills, see its first lines
 
 All of it is silent, hidden and stays on the computer. The phone's page uses the browser's own encoder in `evening.mjs`; `--hardware` takes the Mac's.
@@ -129,17 +176,11 @@ None of these are in Git:
 | The clip for `ways.mjs` only, never shown: "Conditioning Drill 1- Power Jump", US Army | commons.wikimedia.org | public domain |
 | The room behind that clip: Lythwood Room | polyhaven.com/a/lythwood_room | CC0 |
 
-## The plan for part 2
+## What comes next
 
-Each slice can be looked at on its own. 1 to 3 make it a game, 4 and 5 make it good, 6 makes it true.
+1. **Harder walls, and a game that follows the player** (2b): the shape comes later, turns to its mirror image, changes, one spot moves, one new thing at a time and always shown once before it counts. Three paces as in Lantern Run. After two misses in a row that player gets more time, after three Perfects less. To be measured with made people from a small child to somebody seated, with human mistakes and the video's delay in.
+2. **A true cut-out.** The body model can give a mask of the person besides the joints. Measure first what it costs the looks: under 24 a second it isn't worth it.
+3. **Sounds of its own.**
+4. **Real devices.** The steps above, then a round each with a child, somebody seated, and two people.
 
-1. **One set of shapes for rules and picture.** The spots come from `rules.mjs`, and the painter only draws what it's told: a spot is a place on the body (hand, foot, chest, head) and lights when the rules say so. Both people always get the same shape at the same moment, in a mirror of each other only where the wall shows it. What stays from the tested rules: how the angles are judged, the patience with leans and with a phone that isn't level, the star for standing people only, and what happens when the camera is away. New tests: the same shape for both on all walls, and no star without the rules.
-2. **Harder walls.** Walls 1 and 2 as now. Then, one new thing at a time and always shown once before it counts: the shape comes later, the shape turns to its mirror image, it changes to another one, one spot moves to a new place, less time. Never two of them at once before wall 8, and wall 10 is the golden one with all. Every pose keeps both feet on the floor and both hands between head and hips or above, no jump, no turn, no step back. Somebody seated gets the same walls without the feet. To be measured with made people from 5 to 85, standing and seated: everybody passes walls 1 to 3, and somebody good misses at least one of the last three.
-3. **The whole screen, and the video's delay.** Title still, whole screen, `late` with the same verdicts at 0 and 300 ms, the sounds, and `screen.js` for a TV without the video. Two people get a big score each, a winner, and a kind word with a number for the other one ("Four perfect!"). One person gets their own best, kept as in Lantern Run.
-4. **A true cut-out.** The body model can give a mask of the person besides the joints. Measure first what it costs the looks: under 24 a second it isn't worth it, and the edge is made from the joints, better than today. With it there's no room beside an arm any more, and hair and sleeves are right.
-5. **"Outline only" with the animals.** The island's animal stands in the hole, in the pose of the person, with the same stars and the same rules. Also when the line is lost: after 900 ms the animal comes, and the person comes back between two walls, never in the middle of one.
-6. **Real devices.** The steps above, then a round each with a child, somebody seated, and two people.
-
-Before 1: move what both games use (water, wood, sky, lights, writing) from Lantern Run into one shared folder, so that `borrows` can go. Lantern Run's pictures have to stay the same, compared picture by picture.
-
-**One open question:** with two people, should a wall that only one of them gets through go on for both (as now), or end the round at once as a duel? The plan keeps it going, so a child isn't out after one wall.
+With two people a wall that only one gets through goes on for both, so a child isn't out after one wall.
