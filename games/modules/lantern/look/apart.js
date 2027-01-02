@@ -1,6 +1,6 @@
 // What hangs over the way, and what stands beside it. Only the first may dissolve before it touches the eye: a wall that did would show the sea behind it.
-import { BufferAttribute, BufferGeometry } from './three.js'
-import { HALF } from './pier.js'
+import { BufferAttribute, BufferGeometry } from '../../../painting/three.js'
+import { HALF } from '../../../painting/pier.js'
 
 const HEAD = 2.0 // What hangs over the lanes hangs higher than this.
 // One poured piece as two that share their points: [beside, over].

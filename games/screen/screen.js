@@ -1464,13 +1464,17 @@
 
     var ending = null // What's painted behind the results: { id, el, panel }.
     var endingBroke = null
+    function isWholeGame(view) {
+      var panel = readyPanels[view.game]
+      return Boolean(panel && panel.isWhole && panel.isWhole(view.panel))
+    }
     function dress() {
       var panel = currentView && readyPanels[currentView.game]
       var isWhole = false
       // Until its files are here, not a word of it in the page's own look either.
       if ((currentScreen === 'panel' || (currentScreen === 'results' && !resultsChoosing)) && currentView.look && !panel && !lostPanels[currentView.game]) stageEl.setAttribute('data-look-comes', '')
       else stageEl.removeAttribute('data-look-comes')
-      if (panel && currentScreen === 'panel') isWhole = Boolean(panel.isWhole && panel.isWhole(currentView.panel))
+      if (panel && currentScreen === 'panel') isWhole = isWholeGame(currentView)
       if (panel && currentScreen === 'results') isWhole = Boolean(panel.results && !resultsChoosing && endingBroke !== currentView.stageNumber)
       if (isWhole) stageEl.setAttribute('data-look', currentView.game)
       else stageEl.removeAttribute('data-look')
@@ -1566,7 +1570,14 @@
           stats: live && live.stats,
           // The video of a game that the Mac draws, behind everything in `parent`, or null: stage/show-tv.js.
           video: function (parent, changed) {
-            return onVideo ? onVideo(parent, { changed: changed, delay: function () { return live.stats().behind - root.HafaLive.LEAST_DELAY_MS }, ahead: live.ahead }) : null
+            // No Mac draws for this TV after all: then the page around the game is as for any other game, and at once.
+            function changes(isShown) {
+              changed(isShown)
+              if (currentScreen !== 'panel') return
+              updateGameLine(currentScreen, currentView)
+              dress()
+            }
+            return onVideo ? onVideo(parent, { changed: changes, delay: function () { return live.stats().behind - root.HafaLive.LEAST_DELAY_MS }, ahead: live.ahead }) : null
           },
           went: function (numbers) { if (onWent) onWent(numbers) }, // How it went on this TV, once, in whole numbers: went.mjs.
           reducedMotion: reducedMotion(),
@@ -1783,7 +1794,7 @@
         if (backKey) backKey.textContent = isRest(view) ? 'OK' : 'Back'
         if (backText) {
           backText.textContent = isRest(view) ? 'Next round' : 'Games'
-          backText.hidden = inGame && screen === 'panel' && !isRest(view) && Boolean(view.panel && view.panel.up) // Small: they look at the picture.
+          backText.hidden = inGame && screen === 'panel' && !isRest(view) && Boolean(view.panel && (view.panel.up || (view.game === 'shapes' && (view.panel.body || view.panel).step === 'play' && isWholeGame(view)))) // Small: they look at the picture.
         }
       }
       if (live) live.when(writeHint)

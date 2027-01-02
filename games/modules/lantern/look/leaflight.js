@@ -1,8 +1,8 @@
 // What floats in the Mangrove Cut: shafts of light that stand between the trees, and fireflies.
-import { AdditiveBlending, BufferAttribute, BufferGeometry, DoubleSide, Group, Mesh, ShaderMaterial, Vector3 } from './three.js'
-import { aim, light } from './light.js'
-import { PLACES } from './mood.js'
-import { randomFrom, smooth } from './mold.js'
+import { AdditiveBlending, BufferAttribute, BufferGeometry, DoubleSide, Group, Mesh, ShaderMaterial, Vector3 } from '../../../painting/three.js'
+import { aim, light } from '../../../painting/light.js'
+import { PLACES } from '../../../painting/mood.js'
+import { randomFrom, smooth } from '../../../painting/mold.js'
 
 const FLIES = 90
 export class LeafLight {

@@ -90,6 +90,7 @@ async function cameraPage({ noTv = false, inTrouble = false, step = 'camera', ro
   const said = []
   let loads = 0
   let pairedDrops = 0
+  const line = { isOn: false, isOpen: false, sdps: [], joints: [], looks: [], refreshes: 0 } // To the page on the Mac.
   const saved = new Map(Object.entries(kept))
   const tabSaved = new Map()
   const game = sharedBody ? 'bubbles' : 'pier'
@@ -190,6 +191,7 @@ async function cameraPage({ noTv = false, inTrouble = false, step = 'camera', ro
       if (!camera.mine) return answer(403, { error: 'not-camera' })
       path = `/api/${name}`
     }
+    if (path.startsWith('/api/live?')) return answer(mirrorStatus, mirrorStatus < 400 ? { sdp: 'the answer' } : { error: mirrorError })
     if (path === '/api/session' && camera?.mine) await heldSeat?.promise
     if (path === '/api/session' && camera?.mine) return answer(200, camera.seat ? { you: { id: 'p1' } } : {})
     if (path === '/api/session') return troubled ? answer(500, { error: 'try-again' }) : answer(200, view)
@@ -272,7 +274,7 @@ async function cameraPage({ noTv = false, inTrouble = false, step = 'camera', ro
           callbacks.change(current)
         },
         stop() { stopped++; live = false; element('video').srcObject?.getVideoTracks()[0].stop(); element('video').srcObject = null },
-        getFiles: () => Promise.resolve(), percent: () => 100, current: () => null,
+        refresh() { line.refreshes++ }, getFiles: () => Promise.resolve(), percent: () => 100, current: () => null,
       }
     },
     createCameraInput: options => createCameraInput({ ...options, setTimer: time.setTimeout, clearTimer: time.clearTimeout }),
@@ -282,6 +284,10 @@ async function cameraPage({ noTv = false, inTrouble = false, step = 'camera', ro
     },
     createPictures: options => createPictures({ ...options, setTimer: time.setTimeout, clearTimer: time.clearTimeout }),
     createShrinker: () => ({ take: async () => 'a small picture', letGo() {} }), pictureGap,
+    createLivePicture: ({ ask }) => ({
+      start() { if (!line.isOn) { line.isOn = true; void ask('the offer').then(sdp => { line.sdps.push(sdp); line.isOpen = line.isOn && Boolean(sdp) }) } },
+      stop() { line.isOn = line.isOpen = false }, take() {}, check: () => { const is = line.isStuck; line.isStuck = false; return is }, looked: ms => line.looks.push(ms), begin() { line.round = [1] }, round(off) { const told = line.round && [...line.round, off ?? 0]; line.round = null; return told }, isOpen: () => line.isOpen, isGoing: () => line.isOpen && !line.isMute, stats: { lines: 0 }, words: () => 'Large picture', joints: (...list) => line.joints.push(list),
+    }),
     isIPad: () => false, createLine, createReport, HOME_ONLY, WORDS, createOutline: () => ({ draw() {}, clear() {} }),
     createRestGesture: () => () => false, SIGN,
   }
@@ -304,7 +310,7 @@ async function cameraPage({ noTv = false, inTrouble = false, step = 'camera', ro
     holdMedia() { heldMedia = deferred(); return heldMedia.resolve },
     readyStays: () => set({ ...view, panel: { ...view.panel, camera: true } }), // On, and the TV still says what the game is.
     game: () => set({ viewer: 'camera', status: 'playing', game, title: view.title ?? 'Pier Run', stageNumber: 5, panel: sharedBody ? { body: { step: 'camera', role: null, ...sharedBody } } : { step: 'camera', role: null, moves: 'jump' } }),
-    ...time, start, look, requests, small, pairedDrops: () => pairedDrops,
+    ...time, start, look, requests, small, line, pairedDrops: () => pairedDrops,
     privacy: () => element('privacy').textContent, tap: id => element(id).emit('click'), isHidden: id => element(id).hidden, text: id => element(id).textContent,
     streams, visits, stage, left: () => tabSaved.get('hafa-camera-left'), tab, replaced, lenses, saved, devices,
     title: () => doc.title, playing: () => cameraCallbacks.playing(),
@@ -320,6 +326,7 @@ async function cameraPage({ noTv = false, inTrouble = false, step = 'camera', ro
     offline: () => { offline = true; streams.at(-1).onerror() },
     online: () => { offline = false },
     expireHere: () => { hereStatus = 409 },
+    mirror: status => { mirrorStatus = status },
     refuseJump: () => { refuseJump = true },
     trouble: on => { troubled = on },
     answerAfter: ms => { inputMs = ms },
@@ -1545,4 +1552,98 @@ test('whoever goes back to play by hand is not led here again', async () => {
   const page = await cameraPage({ camera: { ...HOUSE_CAMERA } })
   page.tap('back')
   assert.equal(page.left(), 'yes')
+})
+
+test('a game that shows people as they are gets the line from the camera, and "Outline only" ends it at once and says so to the Mac', async () => {
+  const page = await cameraPage({ sharedBody: { people: 1, sit: true, picture: 'live' } })
+  await page.advance(1_000)
+  assert.equal(page.line.isOn, false, 'not before the camera is on')
+  await page.start()
+  await page.advance(500)
+  assert.deepEqual(page.line.sdps, ['the answer'])
+  const small = page.small.length
+  await page.advance(1_000)
+  assert.equal(page.small.length, small, 'no second picture beside it')
+  page.look({ ...cleanPose(), outline: [1, 2] })
+  page.look({ ...cleanPose({ sign: SIGN.nobody }), outline: [3, 4] })
+  assert.deepEqual(page.line.joints.map(([, , people]) => JSON.stringify(people)), ['[[1,2]]', '[null]'])
+  page.tap('outline-only')
+  assert.equal(page.line.isOn, false)
+  assert.equal(page.privacy(), 'No picture leaves this device.')
+  await page.advance(1_000)
+  assert.equal(page.line.isOn, false)
+  const lines = page.requests.filter(({ path }) => path.startsWith('/api/live?')).map(({ body }) => body)
+  assert.deepEqual(JSON.parse(JSON.stringify(lines)), [{ sdp: 'the offer' }, { off: true }])
+  page.tap('outline-only')
+  await page.advance(500)
+  assert.equal(page.line.isOpen, true)
+  page.hide(true)
+  await page.advance(300)
+  assert.equal(page.line.isOn, false, 'nor while the page is hidden')
+})
+
+test('a camera that stands still is opened again by the page, and each round ends with its numbers for the log', async () => {
+  const page = await cameraPage({ sharedBody: { people: 1, sit: true, picture: 'live' } })
+  await page.start()
+  await page.advance(500)
+  const told = () => JSON.parse(JSON.stringify(page.requests.filter(({ path, body }) => path.startsWith('/api/live?') && body.round).map(({ body }) => body.round)))
+  page.line.isStuck = true
+  await page.advance(600)
+  assert.equal(page.line.refreshes, 1)
+  page.stage('play', 'camera')
+  await page.advance(300)
+  assert.deepEqual(told(), [])
+  page.stage('rest', 'camera')
+  await page.advance(300)
+  assert.deepEqual(told(), [[1, 0]])
+  page.stage('play', 'camera')
+  page.tap('outline-only')
+  page.stage('rest', 'camera')
+  await page.advance(300)
+  assert.deepEqual(told(), [[1, 0], [1, 7]])
+})
+
+test('the line is never asked for with "Outline only" from the last time, or in any other game, and only once from far away', async () => {
+  const asked = page => page.requests.filter(({ path }) => path.startsWith('/api/live?')).length
+  for (const [options, times] of [[{ kept: { 'hafa-camera-outline-only': 'yes' }, sharedBody: { people: 1, sit: true, picture: 'live' } }, 0], [{ sharedBody: { people: 1, sit: true, picture: 'large' } }, 0],
+    [{ sharedBody: { people: 1, sit: true, picture: 'live' }, mirrorStatus: 403, mirrorError: 'home-only' }, 1]]) {
+    const page = await cameraPage(options)
+    await page.start()
+    await page.advance(2_000)
+    assert.equal(asked(page), times)
+    if (times) assert.equal(page.privacy(), HOME_ONLY)
+  }
+})
+
+test('away from home counts for the connection it was said on: the next one gets its line, and the round still has its numbers', async () => {
+  const options = { sharedBody: { people: 1, sit: true, picture: 'live' }, mirrorStatus: 403, mirrorError: 'home-only' }
+  const page = await cameraPage(options), sent = () => page.requests.filter(({ path }) => path.startsWith('/api/live?'))
+  await page.start()
+  await page.advance(1_500)
+  assert.equal(sent().length, 1)
+  page.stage('play', 'camera')
+  page.stage('rest', 'camera')
+  await page.advance(300)
+  assert.deepEqual(JSON.parse(JSON.stringify(sent().at(-1).body)), { round: [1, 8] })
+  page.mirror(200)
+  page.expireHere() // And so there's another connection.
+  await page.advance(4_500)
+  assert.deepEqual(JSON.parse(JSON.stringify(sent().at(-1).body)), { sdp: 'the offer' })
+  assert.equal(page.line.isOpen, true)
+  assert.notEqual(page.privacy(), HOME_ONLY)
+})
+
+test('while the line is open and nothing leaves it, the small picture goes on', async () => {
+  const page = await cameraPage({ sharedBody: { people: 1, sit: true, picture: 'live' } })
+  await page.start()
+  page.line.isMute = true
+  await page.advance(1_500)
+  const small = page.small.length
+  assert.equal(page.line.isOpen, true)
+  assert.ok(small > 2, String(small))
+  page.line.isMute = false
+  await page.advance(200)
+  const then = page.small.length
+  await page.advance(1_000)
+  assert.equal(page.small.length, then)
 })

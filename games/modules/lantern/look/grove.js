@@ -1,9 +1,9 @@
 // Mangrove Cut: a narrow way through the trees. They stand in still water on arching roots, lean in from both sides and close overhead;
 // green and gold light falls through the holes. Speed comes from what goes by close: roots, ferns, trunks, arches.
-import { Mold, box, clamp, lump, mix, randomFrom, rgb, rod, shade, sheet, smooth, turned } from './mold.js'
-import { HALF, PAINT as C, Pier, hangLantern, lash } from './pier.js'
-import { PLACES, levelAt, real } from './mood.js'
-import { hut } from './far.js'
+import { Mold, box, clamp, lump, mix, randomFrom, rgb, rod, shade, sheet, smooth, turned } from '../../../painting/mold.js'
+import { HALF, PAINT as C, Pier, hangLantern, lash } from '../../../painting/pier.js'
+import { PLACES, levelAt, real } from '../../../painting/mood.js'
+import { hut } from '../../../painting/shore.js'
 
 const TAU = Math.PI * 2
 const BARK = rgb('#6b5a4e'), BARK2 = rgb('#3a3540'), WET = rgb('#24383a'), MOSS = rgb('#5f9a4e'), LIT = rgb('#9dbb4c'), LEAF = rgb('#3c9160'), DEEP = rgb('#12504f'), NIGHT = rgb('#0d3340'), JADE = [0.55, 2.1, 1.55], PINK = rgb('#f2b3c6')

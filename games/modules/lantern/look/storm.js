@@ -1,9 +1,9 @@
 // Storm Wall: a sea wall of big wet stones. On the left the harbour and a town with its windows lit, on the right the open sea.
-import { Mold, box, clamp, lump, mix, randomFrom, rgb, rod, shade, sheet, turned } from './mold.js'
-import { HALF, PAINT as C, Pier, hangLantern } from './pier.js'
-import { PLACES, levelAt } from './mood.js'
-import { FOLK, folk } from './folk.js'
-import { palm } from './far.js'
+import { Mold, box, clamp, lump, mix, randomFrom, rgb, rod, shade, sheet, turned } from '../../../painting/mold.js'
+import { HALF, PAINT as C, Pier, hangLantern } from '../../../painting/pier.js'
+import { PLACES, levelAt } from '../../../painting/mood.js'
+import { FOLK, folk } from '../../../painting/folk.js'
+import { palm } from '../../../painting/shore.js'
 
 const TAU = Math.PI * 2
 const SHUT = rgb('#2a2547'), STONE = ['#66748f', '#566683', '#747c96', '#4e607c', '#7f88a0', '#60708a'].map(one => rgb(one)), MORTAR = rgb('#1c2238'), IRON = rgb('#33304a'), ROCK = rgb('#4c5470'), ROCK2 = rgb('#6d7690'), MOSS = rgb('#3f7f70'), BRASS = rgb('#c8893c')

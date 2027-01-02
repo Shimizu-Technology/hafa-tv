@@ -6,7 +6,7 @@ import { extname, join, normalize } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { openBrowser } from '../../../test-browser.mjs'
 
-const HOME = fileURLToPath(new URL('..', import.meta.url))
+const HOME = fileURLToPath(new URL('../../..', import.meta.url))
 const TYPES = { '.js': 'text/javascript', '.html': 'text/html', '.css': 'text/css', '.bin': 'application/octet-stream', '.m4a': 'audio/mp4' }
 
 export async function openStudio(t, { width = 1920, height = 1080, gpu = true } = {}) {
@@ -29,7 +29,7 @@ export async function openStudio(t, { width = 1920, height = 1080, gpu = true } 
     if (method === 'Runtime.exceptionThrown') said.push(params.exceptionDetails.exception?.description ?? params.exceptionDetails.text)
     if (method === 'Runtime.consoleAPICalled') said.push(params.args.map(one => one.value ?? one.description).join(' '))
   })
-  await page.send('Page.navigate', { url: `http://127.0.0.1:${server.address().port}/look/studio.html` })
+  await page.send('Page.navigate', { url: `http://127.0.0.1:${server.address().port}/modules/lantern/look/studio.html` })
   await page.until('window.ready', 'the studio').catch(error => { throw new Error(`${error.message}\n${said.join('\n')}`) })
   return { page, said }
 }

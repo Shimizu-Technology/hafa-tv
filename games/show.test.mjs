@@ -10,7 +10,7 @@ import test from 'node:test'
 import { call, startTvServer, until } from './live/tv-server.mjs'
 import { MODULES_DIR, loadModules } from './modules.mjs'
 import { configFromEnv, startGames } from './server.mjs'
-import { createShow, showLine, tvSaid } from './show.mjs'
+import { CAMERA_NUMBERS, createShow, showLine, tvSaid } from './show.mjs'
 import { CHROME, launchStageChrome, sweepStageProfiles } from './stage-chrome.mjs'
 import { openCamera, playBodyRound, PEOPLE } from './test-body.mjs'
 import { hide } from './test-hidden.mjs'
@@ -155,8 +155,8 @@ test('warming up ends with the games, and whatever is wrong with it is nothing t
   }
 })
 
-test('the games open on the TV: that warms up once, unless the only game with a painter is hidden, and it ends with them', async t => {
-  const hidden = hide('lantern')
+test('the games open on the TV: that warms up once, unless every game with a painter is hidden, and it ends with them', async t => {
+  const hidden = hide(...modules.filter(({ manifest }) => manifest.stage).map(({ manifest }) => manifest.id))
   t.after(hidden.remove)
   for (const [dir, showsHidden, warm] of [[MODULES_DIR, false, 1], [hidden.dir, true, 1], [hidden.dir, false, 0]]) {
     const { chromes, launch } = pretendChrome(), lines = []
@@ -206,8 +206,9 @@ test('the page gets the view without names and then every picture in order, and 
   const page = await fetch(url)
   assert.match(page.headers.get('content-security-policy'), /^default-src 'none'; script-src 'self'; connect-src 'self';/)
   for (const [, file] of (await page.text()).matchAll(/src="([^"]+)"/g)) assert.equal(await get(file), 200, file)
-  assert.equal(await get('game/look/painter.js'), 200)
-  for (const path of ['game/look/studio.js', 'game/rules.mjs', 'game/game.json', '/', '/feed', `/${'0'.repeat(48)}/`]) assert.equal(await get(path), 404, path)
+  assert.equal(await get('modules/lantern/look/painter.js'), 200)
+  assert.equal(await get('painting/pier.js'), 200)
+  for (const path of ['modules/lantern/look/studio.js', 'modules/lantern/rules.mjs', 'modules/lantern/game.json', 'painting/three-entry.mjs', '/', '/feed', `/${'0'.repeat(48)}/`]) assert.equal(await get(path), 404, path)
   const port = new URL(url).port, { request } = await import('node:http')
   const asked = host => new Promise((resolve, reject) => request(url, { headers: { Host: host } }, res => { res.resume(); resolve(res.statusCode) }).on('error', reject).end())
   assert.equal(await asked(`127.0.0.1:${port}`), 200)
@@ -246,7 +247,8 @@ test('what the page says is a line of whole numbers or nothing, and a painter th
   assert.equal(showLine({ ready: 2100 }), 'ready:painter=2100')
   assert.match(showLine({ run: Array.from({ length: 29 }, (_, i) => i) }),
     /^run:pictures=0:fps10=1:.*:behind=14:encode=15:encode95=16:encodeMost=17:filled=18:left=19:full=20:fullMost=21:refused=22:keyWaits=23:asked=24:keys=25:rate=26:queue95=27:queueMost=28$/)
-  for (const said of [null, {}, { ready: 'soon' }, { ready: -1 }, { ready: 1.5 }, { run: [1] }, { run: Array(29).fill('x') }]) assert.equal(showLine(said), null)
+  assert.match(showLine({ camera: CAMERA_NUMBERS.map((_, i) => i) }), /^camera:drawn=0:without=1:pictures10=2:pictures10End=3:looks10=4:looks10End=5:age=6:.*:lines=15$/)
+  for (const said of [{ camera: [1] }, { camera: CAMERA_NUMBERS.map(() => -1) }, null, {}, { ready: 'soon' }, { ready: -1 }, { ready: 1.5 }, { run: [1] }, { run: Array(29).fill('x') }]) assert.equal(showLine(said), null)
 
   const { lines, chromes, show } = setUp(t)
   show.published(room('lantern'), tvView(1, 'ready'))

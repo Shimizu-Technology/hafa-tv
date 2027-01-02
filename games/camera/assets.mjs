@@ -21,6 +21,8 @@ const PAGE = Object.freeze({
   '/camera/input.mjs': ['text/javascript', own('input.mjs')],
   '/camera/intent.mjs': ['text/javascript', own('intent.mjs')],
   '/camera/mirror.mjs': ['text/javascript', own('mirror.mjs')],
+  '/camera/live-picture.mjs': ['text/javascript', own('live-picture.mjs')],
+  '/camera/live-picture-worker.js': ['text/javascript', own('live-picture-worker.js')],
   '/camera/moves.mjs': ['text/javascript', own('moves.mjs')],
   '/camera/page.css': ['text/css', own('page.css')],
   '/camera/page.js': ['text/javascript', own('page.js')],

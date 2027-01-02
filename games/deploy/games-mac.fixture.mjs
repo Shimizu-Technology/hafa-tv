@@ -35,7 +35,7 @@ const follow = file => {
 follow(join(repo, 'games/server.mjs'))
 const onlyForGames = path => {
   const name = relative(repo, path)
-  return /^games\/(look|try|samples|recorded|words|modules\/[^/.]+)$/.test(name) || (/^games\/[^/]+\.mjs$/.test(name) && !imported.has(path))
+  return /^games\/(look|painting|try|samples|recorded|words|modules\/[^/.]+)$/.test(name) || (/^games\/[^/]+\.mjs$/.test(name) && !imported.has(path))
 }
 
 export class GamesMac extends FakeMac {

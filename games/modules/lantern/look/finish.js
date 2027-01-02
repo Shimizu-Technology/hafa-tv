@@ -1,8 +1,8 @@
 // The end of a run. Delivered: the flame flies up to the tower, the beam goes round, paper lanterns rise and a few golden flowers open in the sky.
 // Lost: no show and no joke. Fireflies come over, one by one, and light the lantern again a little.
-import { AdditiveBlending, BufferAttribute, BufferGeometry, DoubleSide, Group, Mesh, NormalBlending, ShaderMaterial, Vector3 } from './three.js'
-import { light } from './light.js'
-import { clamp, randomFrom, smooth } from './mold.js'
+import { AdditiveBlending, BufferAttribute, BufferGeometry, DoubleSide, Group, Mesh, NormalBlending, ShaderMaterial, Vector3 } from '../../../painting/three.js'
+import { light } from '../../../painting/light.js'
+import { clamp, randomFrom, smooth } from '../../../painting/mold.js'
 
 export const LANDS = 0.81 // Seconds until the flame is up; the sound of the game counts on it.
 // `count` small squares that turn to the eye; each has a number and three chances of its own.

@@ -1,9 +1,9 @@
 // The studio: looks at Pip and the pier with pretend data. Nothing here is loaded by the game.
-import { Color, DirectionalLight, Mesh, PerspectiveCamera, PlaneGeometry, Scene, ShaderMaterial, Vector3 } from './three.js'
-import { Picture } from './picture.js'
-import { Pip } from './pip.js'
-import { makeBody } from './pip-body.js'
-import { SKY, light, paint } from './light.js'
+import { Color, DirectionalLight, Mesh, PerspectiveCamera, PlaneGeometry, Scene, ShaderMaterial, Vector3 } from '../../../painting/three.js'
+import { Picture } from '../../../painting/picture.js'
+import { Pip } from '../../../painting/pip.js'
+import { makeBody } from '../../../painting/pip-body.js'
+import { SKY, light, paint } from '../../../painting/light.js'
 import { create } from './painter.js'
 import * as pretend from './pretend.js'
 
@@ -99,7 +99,7 @@ let asked = {}
 let notes = [], when = 0
 const note = (name, level) => { notes.push([when, name, level || 1]) }
 window.song = async (from, to) => {
-  await window.HafaLanternAudio.load('/sound/')
+  await window.HafaLanternAudio.load('/modules/lantern/sound/')
   const rate = 48000, offline = new OfflineAudioContext(2, Math.ceil((to - from) * rate / 1000), rate), play = window.HafaLanternAudio.synth(offline, offline.destination)
   for (const [at, name, level] of notes) if (at >= from && at < to) play(name, (at - from) / 1000, level)
   const made = await offline.startRendering(), sides = [0, 1].map(i => made.getChannelData(i)), all = new Float32Array(sides[0].length * 2)

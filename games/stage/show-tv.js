@@ -8,6 +8,7 @@
  *   video.take(round)         a run begins: from its first picture on the video is shown, if it has been coming evenly, or else the canvas
  *   video.follow(round)       the result: whichever it is, it stays
  *   video.glass()             [round, step] of the picture on the screen, or null while there's something else
+ *   video.isOff()             nobody draws for this TV: said once by changed(false), and then it never comes
  *   video.leave()             away, because what comes next isn't in it
  *
  * `ahead` is how much of the game this TV has heard of that isn't in that picture yet. So a video that goes on and shows the same
@@ -40,6 +41,7 @@
     var line = null // { n, pc, control, pipeline, began }
     var answered = 0
     var closed = false
+    var isOff = false // This server draws no games.
     var timer = null
     var at = null // [round, step] of the newest picture that was on the screen.
     var id = 0
@@ -264,7 +266,8 @@
       var soon = waits && !isShown ? ASK_SOON_MS : ASK_MS
       if (line) { timer = setTimeout(ask, ASK_MS); return }
       options.ask('offer').then(function (reply) {
-        if (closed || reply.off) return // This server draws no games.
+        if (closed) return
+        if (reply.off) { isOff = true; options.changed(false); return }
         if (!line && typeof reply.sdp === 'string' && reply.n !== answered) {
           try { answer(reply) } catch (_) { drop(); return } // This browser can't.
         }
@@ -320,6 +323,7 @@
         show(false)
       },
       isShown: function () { return isShown },
+      isOff: function () { return isOff },
       // For a test and the log: how the player does.
       state: function () { return { id: id, at: at, isShown: isShown, isEven: isEven(STEADY_MS), head: video.currentTime, line: line && line.pipeline ? line.pipeline.state() : null } },
       close: function () {

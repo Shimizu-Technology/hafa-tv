@@ -123,42 +123,46 @@ test('the last phone leaves for good: the one in front of the house’s camera p
   assert.equal(alone.tv().endReason, 'everyone-left')
 })
 
-function playLanternWithTheHouse(t) {
+// Plays the live window that's open to its end with what the house's camera sees, and says why it ended.
+function finishWindow(t, poseAt) {
+  const round = openRound(t.state(), 1)
+  assert.ok(round)
+  for (let tick = 0; tick < MAX_ROUND_STEPS; tick++) {
+    const outcome = round.step({ [HOUSE]: { more: poseAt(tick), moreMs: 0, button: 0 } })
+    if (outcome) {
+      if (outcome.why === 'again') {
+        const { f: [, [, hold]] } = JSON.parse(round.frame(round.tick).json)
+        assert.equal(hold, 30, 'the repeat ring fills after one second')
+      }
+      t.over(outcome)
+      return outcome.why
+    }
+  }
+  assert.fail('The live window did not end')
+}
+
+// These two go on for as long as somebody asks for another round, and end when nobody does.
+function playForAsLongAsTheyLike(t, rounds) {
   if (t.state().game.state.step === 'ready') assert.ok(t.skip().ok)
   const camera = newCamera()
   const stand = camera(PEOPLE.stand)
   const arms = camera(PEOPLE.up())
 
-  function finishWindow(poseAt = () => stand) {
-    const round = openRound(t.state(), 1)
-    assert.ok(round)
-    for (let tick = 0; tick < MAX_ROUND_STEPS; tick++) {
-      const outcome = round.step({ [HOUSE]: { more: poseAt(tick), moreMs: 0, button: 0 } })
-      if (outcome) {
-        if (outcome.why === 'again') {
-          const { f: [, [, hold]] } = JSON.parse(round.frame(round.tick).json)
-          assert.equal(hold, 30, 'the repeat ring fills after one second')
-        }
-        t.over(outcome)
-        return outcome.why
-      }
-    }
-    assert.fail('Lantern Run did not end its live window')
+  assert.equal(finishWindow(t, () => stand), 'done', 'calibrate with the house camera')
+  for (let round = 1; round <= rounds; round++) {
+    assert.equal(finishWindow(t, () => stand), 'done', `round ${round} reaches rest`)
+    if (round < rounds) assert.equal(finishWindow(t, tick => tick < 8 ? stand : arms), 'again', 'one hands-up hold starts another round')
   }
-
-  assert.equal(finishWindow(), 'done', 'calibrate with the house camera')
-  assert.equal(finishWindow(), 'done', 'the first run reaches rest')
-  assert.equal(finishWindow(tick => tick < 8 ? stand : arms), 'again', 'one hands-up hold starts a second run')
-  assert.equal(finishWindow(), 'done', 'the second run reaches rest')
-  assert.equal(finishWindow(), 'enough', 'the rest times out if nobody asks for another run')
+  assert.equal(finishWindow(t, () => stand), 'enough', 'the rest times out if nobody asks for another round')
 }
+const ENDLESS = { lantern: 2, shapes: 7 }
 
 test('every game in front of the camera can be played with nobody’s phone in the room', () => {
   for (const { manifest } of modules.filter(({ manifest }) => !manifest.needs.includes('photos') && (manifest.body || manifest.id === 'pier'))) {
     const t = evening({ players: 0 })
     t.must({ type: 'operator-play', game: manifest.id, stage: t.state().stageNumber })
     t.must({ type: 'house-act', stage: t.state().stageNumber, action: 'camera', fields: { on: 'yes' } })
-    if (manifest.id === 'lantern') playLanternWithTheHouse(t)
+    if (ENDLESS[manifest.id]) playForAsLongAsTheyLike(t, ENDLESS[manifest.id])
     else t.toResults()
     assert.deepEqual([t.tv().status, t.tv().endReason], ['results', 'completed'], manifest.id)
   }

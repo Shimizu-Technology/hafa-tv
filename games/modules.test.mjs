@@ -173,13 +173,19 @@ test('a painter for the TV\'s video comes with all it imports, and neither the T
     'no-still': [painted('no-still', { stage: { ...stage, still: ['look/title.jpg'] } }), 'missing-file'],
     'big-still': [painted('big-still', { stage: { ...stage, still: ['look/title.jpg'] } }, { 'look/title.jpg': 'x'.repeat(MAX_STILL_BYTES + 1) }), 'too-big'],
     'bad-still': [painted('bad-still', { stage: { ...stage, still: ['look/../icon.svg'] } }), 'bad-manifest'],
+    shares: [painted('shares', { body: { sit: true, mirror: 'live' } }, { 'look/sky.js': "import { mix } from '../../../painting/mold.js'\n" })],
+    'shares-nothing': [painted('shares-nothing', {}, { 'look/sky.js': "import '../../../painting/moon.js'\n" }), 'missing-file'],
+    'shares-more': [painted('shares-more', {}, { 'look/sky.js': "import '../../../painting/../show.js'\n" }), 'bad-painter'],
+    'looks-elsewhere': [painted('looks-elsewhere', {}, { 'look/sky.js': "import '../../good/look/sea.js'\n" }), 'bad-painter'],
+    'live-alone': [painted('live-alone', { body: { sit: true, mirror: 'live' }, stage: undefined }), 'bad-manifest'],
     heavy: [painted('heavy', {}, { 'look/sky.js': `//${'x'.repeat(MAX_PAINTER_BYTES)}` }), 'too-big'],
   }
   const { modules, rejected } = await loadModules([folder(t, Object.fromEntries(Object.entries(games).map(([id, [files]]) => [id, files])))])
   assert.deepEqual(Object.fromEntries(rejected.map(({ id, code }) => [id, code])), Object.fromEntries(Object.entries(games).filter(([, [, code]]) => code).map(([id, [, code]]) => [id, code])))
-  const { good, plain, still } = Object.fromEntries(modules.map(module => [module.manifest.id, module]))
+  const { good, plain, still, shares } = Object.fromEntries(modules.map(module => [module.manifest.id, module]))
   assert.deepEqual([...good.files.stage.keys()].sort(), ['look/painter.js', 'look/sea.js', 'look/sky.js', 'world.js'])
   assert.equal(plain.files.stage, undefined)
+  assert.deepEqual([...shares.files.stage.keys()].sort(), ['look/painter.js', 'look/sea.js', 'look/sky.js', 'painting/mold.js', 'painting/three.js', 'world.js'], 'and all that what it shares needs')
   for (const { files } of [good, plain]) for (const path of [...files.tv.keys(), ...files.phone.keys()]) assert.doesNotMatch(path, /look/)
   assert.deepEqual([...still.files.tv.keys(), ...still.files.phone.keys()].filter(path => /look/.test(path)), ['/games/still/look/title.jpg']) // For the TV alone.
   assert.equal(still.files.tv.get('/games/still/look/title.jpg').type, 'image/jpeg')

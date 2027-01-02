@@ -444,7 +444,8 @@ test('what waited for the video came when it came, so a run\'s first delay is ho
 
 // The video of a game on the TV, with a made-up line and decoder, and a clock moved by hand.
 // `room` is the moment the game is at, as the TV's own line says: as far as the picture, if nobody gives one.
-function showTv() {
+function showTv({ offers = { n: 1, sdp: 'theirs' } } = {}) {
+  let offered = 0, later = null
   let time = 0, tick = null, picture = null, room = null, frames = 0, asked = 0
   const said = [], changes = [], closed = []
   const node = () => ({ style: {}, currentTime: 0, getVideoPlaybackQuality: () => ({ totalVideoFrames: frames, droppedVideoFrames: 0 }), setAttribute() {}, addEventListener(name, run) { this[name] = run } })
@@ -460,11 +461,11 @@ function showTv() {
   }
   new Function('window', 'document', 'performance', 'RTCPeerConnection', 'setInterval', 'clearInterval', 'setTimeout', 'clearTimeout',
     readFileSync(new URL('../stage/show-tv.js', import.meta.url), 'utf8'))(window, { createElement: () => { const one = node(); made.push(one); return one } },
-    { now: () => time }, Line, run => { tick = run; return 1 }, () => {}, () => 1, () => {})
+    { now: () => time }, Line, run => { tick = run; return 1 }, () => {}, run => { later = run; return 1 }, () => {})
   const children = []
   const parent = { get firstChild() { return children[0] }, insertBefore(one, before) { children.splice(Math.max(0, children.indexOf(before)), 0, one); one.parentNode = parent }, removeChild(one) { children.splice(children.indexOf(one), 1) } }
   const video = window.HafaShowTv.open(parent, {
-    ask: async (path, body) => { if (body && path === 'said') said.push(body); return path === 'offer' ? { n: 1, sdp: 'theirs' } : {} },
+    ask: async (path, body) => { if (body && path === 'said') said.push(body); if (path === 'offer') offered++; return path === 'offer' ? offers : {} },
     ahead: ([round, step]) => (room ? (room[0] - round) * 1_000 + (room[1] - step) * STEP : 0),
     delay: () => 250, changed: yes => changes.push(yes),
   })
@@ -477,7 +478,7 @@ function showTv() {
       made[0].playing()
     },
     room(at) { room = at },
-    asks(n) { asked = n },
+    asks(n) { asked = n }, offered: () => offered, again() { const run = later; later = null; run?.() },
     // The video goes on for this long, or stands still.
     pass(ms, moment = null) {
       for (const end = time + ms; time < end;) {
@@ -1002,4 +1003,15 @@ test('the real TV page plays a live game, keeps signing while painting is slow, 
   assert.equal(screenController.getAttempt()?.matched, true)
   assert.ok(await tv.run('painted') > 20)
   assert.equal(hub.getRoom().getState().status, 'playing')
+})
+
+test('a server that draws nothing for this TV says so once: the page hears it, and nobody is asked again', async () => {
+  const s = showTv({ offers: { off: true } })
+  assert.equal(s.video.isOff(), false)
+  await delay(0)
+  assert.deepEqual([s.video.isOff(), s.changes, s.offered()], [true, [false], 1])
+  s.again()
+  await delay(0)
+  assert.equal(s.offered(), 1)
+  s.video.close()
 })

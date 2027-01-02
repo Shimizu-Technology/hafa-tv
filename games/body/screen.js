@@ -743,7 +743,7 @@
     if (sign && view.sit && SITTING[sign]) line = 'Move back a little'
     if (sign === NOBODY && !(nobodySince !== null && now() - nobodySince >= NOBODY_LONG)) line = 'Step into your spot'
     if (!sign) line = !hello && !glass.isThere ? 'One moment' : view.people === 1 ? 'I see you!' : seen > 1 ? 'I see you both!' : hello ? 'I see you!' : 'And the second?'
-    drawMirror(sign, 'hello')
+    if (!game.isMirror) drawMirror(sign, 'hello') // The painter of some games shows them where they stand.
     rounded(g, 50, 344, 440, 136, 22)
     g.fillStyle = '#25163a' // The painter's sign is right under it.
     g.fill()
@@ -914,7 +914,7 @@
         var clock = from[0] === 2 ? mix(from[1][0], to[1][0], mixed) : to[1][0]
         game.draw(g, {
           from: from[0] === 2 ? from[4] : to[4], to: to[4], mix: mixed, newest: fresh[4],
-          ms: clock * STEP_MS, at: at, view: view, isStill: fresh[1][1] !== 0, waitCount: fresh[1][4] || 0
+          ms: clock * STEP_MS, at: at, view: view, isStill: fresh[1][1] !== 0, sign: fresh[1][1], waitCount: fresh[1][4] || 0
         })
       }
       return
@@ -1195,18 +1195,26 @@
     // A game that the Mac can draw says how its own canvas goes away: away(yes). With still(view), the address of a picture, it's
     // the Mac's from its title on, and that picture is there until the video is.
     video = game.away && ctx.video ? ctx.video(stage, onVideo) : null
-    kit = { art: art, still: still, sound: sound, name: ctx.name, write: write, fit: fit, drawn: drawn, stage: stage, went: ctx.went }
+    kit = { art: art, still: still, sound: sound, name: ctx.name, write: write, fit: fit, drawn: drawn, stage: stage, went: ctx.went,
+      isDrawn: isDrawn } // Whether the Mac draws it for this TV, or may still.
     if (game.mount) game.mount(kit)
     scene()
     game.back(g, 0)
   }
 
+  function isDrawn() { return Boolean(video && !video.isOff()) }
+
   // Whether what's on belongs in the Mac's picture, or in the still of it, in place of this page's own: all that comes before a run.
-  function isPainted() { return Boolean(video && game.still && (view.step === 'ready' || view.step === 'camera' || view.step === 'meet')) }
+  function isPainted() { return Boolean(isDrawn() && game.still && (view.step === 'ready' || view.step === 'camera' || view.step === 'meet')) }
 
   // The video is on the screen, or the canvas is back.
   function onVideo() {
     if (!view) return
+    if (video.isOff()) { // No Mac draws for this TV: everything is this page's own, from the title on.
+      video.cover(null)
+      stage.className = 'body-stage'
+      if (view.step === 'ready' && loop === null) runDemo()
+    }
     game.away(isPainted() || video.isShown())
     showCanvas()
   }

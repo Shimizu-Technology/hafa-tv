@@ -2,7 +2,7 @@
 
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
-import { chmodSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -138,6 +138,28 @@ test('with everybody of a full house at the last levels the file is as small as 
   people.cameTo('lantern', Object.fromEntries([...people.list().map(({ person }) => person), 'house'].map(who => [who, { easy: one, standard: one }])))
   assert.equal(Object.keys(people.progress()).length, MAX_PEOPLE + 1)
   assert.ok(statSync(join(dir, 'people.json')).size < 8 * 1024, statSync(join(dir, 'people.json')).size)
+})
+
+test('a full house in both games with levels, at the last ones and at both paces, is read back whole and still small', t => {
+  const dir = folder(t), open = () => createPeople({ file: createPeopleFile(dir), now: () => 1_700_000_000_000 }), path = join(dir, 'people.json')
+  const at = { level: 9_999, lost: [9_999, 99] }, best = { ...at, best: Array(20).fill(12_345) }
+  const size = many => {
+    const people = open()
+    for (let n = people.list().length; n < many; n++) assert.ok(people.add({ name: `${'Å'.repeat(10)}${n}` }).ok)
+    const all = [...people.list().map(({ person }) => person), 'house']
+    people.sat(all.slice(0, 8), true)
+    people.won(all.slice(0, 8))
+    for (const game of readdirSync(new URL('./modules/', import.meta.url))) people.plays(game)
+    people.cameTo('lantern', Object.fromEntries(all.map(who => [who, { easy: best, standard: best }])))
+    people.cameTo('shapes', Object.fromEntries(all.map(who => [who, { easy: at, standard: at }])))
+    assert.deepEqual(open().progress(), Object.fromEntries(all.map(who => [who, { lantern: { easy: best, standard: best }, shapes: { easy: at, standard: at } }])))
+    assert.deepEqual([open().list().length, open().list()], [many, people.list()])
+    return statSync(path).size
+  }
+  // 8 KB is what a server from before reads, for whoever goes back to one.
+  const eight = size(8), full = size(MAX_PEOPLE)
+  t.diagnostic(`eight: ${eight} bytes, ${MAX_PEOPLE}: ${full} bytes`)
+  assert.ok(eight < 8 * 1024 && full < 16 * 1024 * 0.75, [eight, full].join())
 })
 
 test('the game played last is still known after a restart, however many there were before it', t => {

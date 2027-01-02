@@ -23,7 +23,7 @@ import { launchStageChrome, sweepStageProfiles } from './stage-chrome.mjs'
 const JS = 'text/javascript; charset=utf-8'
 const own = file => ({ type: JS, bytes: readFileSync(new URL(file, import.meta.url)) })
 const OWN_FILES = [['live.js', own('./live/tv.js')], ['mp4.js', own('./stage/mp4.js')], ['media.js', own('./stage/media.js')],
-  ['show-video.js', own('./stage/show-video.js')], ['show.js', own('./stage/show.js')]]
+  ['camera-picture.js', own('./stage/camera-picture.js')], ['show-video.js', own('./stage/show-video.js')], ['show.js', own('./stage/show.js')]]
 // What the TV's page loads besides, on a server that draws games.
 export const SHOW_TV_FILES = new Map([['wire', 'common'], ['catch-up', 'catch-up'], ['media', 'media'], ['show-tv', 'show-tv']]
   .map(([name, file]) => [`/screen/stage-${name}.js`, own(`./stage/${file}.js`)]))
@@ -32,9 +32,15 @@ export const SHOW_HEIGHTS = [1080, 720]
 const MOST_WAITING_BYTES = 256 * 1024
 const KILL_MS = 1_000 // It's asked to leave first.
 const WARM_MOST_MS = 30_000
+const LINE_MS = 4_000
 const WARM_VIEW = JSON.stringify({ step: 'ready', people: 1, stageNumber: 0 }) // The title, as every painter has one.
 const NUMBERS = ['pictures', 'fps10', 'gap', 'gapMost', 'late', 'draw', 'draw95', 'drawMost', 'feed', 'feed95', 'feedMost', 'cues', 'cue', 'cueMost', 'behind', 'encode', 'encode95', 'encodeMost', 'filled', 'left', 'full',
   'fullMost', 'refused', 'keyWaits', 'asked', 'keys', 'rate', 'queue95', 'queueMost'] // All about the line to the TV: show-video.js says what each of them is.
+// The camera's picture in a game that shows people as they are. Pictures of the game, and how many of them had none of the camera. New ones,
+// and looks of the body model, ten times as many as in a second, in the first and the last ten seconds of the round. ms from the camera to this page's
+// drawing, and half of that at the start and the end. How the joints came to their pictures: of that very moment, between two looks, or not at all.
+// Pictures that were lost on the way, and how often the line began.
+export const CAMERA_NUMBERS = ['drawn', 'without', 'pictures10', 'pictures10End', 'looks10', 'looks10End', 'age', 'age95', 'ageMost', 'ageStart', 'ageEnd', 'exact', 'mixed', 'alone', 'lost', 'lines']
 
 const isCount = n => Number.isInteger(n) && n >= 0 && n <= 1_000_000
 
@@ -44,6 +50,7 @@ export function showLine(said) {
   if (Array.isArray(said?.run) && said.run.length === NUMBERS.length && said.run.every(isCount)) {
     return `run:${said.run.map((n, i) => `${NUMBERS[i]}=${n}`).join(':')}`
   }
+  if (areCounts(said?.camera, CAMERA_NUMBERS)) return `camera:${said.camera.map((n, i) => `${CAMERA_NUMBERS[i]}=${n}`).join(':')}`
   return null
 }
 
@@ -73,10 +80,11 @@ function startShow({ game, painter, files, height, local, report, launch, onWatc
   const key = '/' + randomBytes(24).toString('hex') + '/'
   let began = performance.now()
   let readyAt = null
-  const assets = new Map([...OWN_FILES, ...[...files].map(([file, asset]) => ['game/' + file, asset])])
-  const scripts = ['live.js', 'mp4.js', 'media.js', ...[...files.keys()].filter(file => !file.startsWith('look/')).map(file => 'game/' + file), 'show-video.js', 'show.js']
+  const placeOf = file => (file.startsWith('painting/') ? file : `modules/${game}/${file}`) // As they lie here, so that one finds the other.
+  const assets = new Map([...OWN_FILES, ...[...files].map(([file, asset]) => [placeOf(file), asset])])
+  const scripts = ['live.js', 'mp4.js', 'media.js', ...[...files.keys()].filter(file => !/^(look|painting)\//.test(file)).map(placeOf), 'camera-picture.js', 'show-video.js', 'show.js']
   const page = '<!doctype html><meta charset="utf-8"><title>Games stage</title>' +
-    `<body data-painter="game/${painter}" data-height="${height}">${scripts.map(file => `<script src="${file}" defer></script>`).join('')}`
+    `<body data-painter="${placeOf(painter)}" data-height="${height}">${scripts.map(file => `<script src="${file}" defer></script>`).join('')}`
   const say = line => report(`gamesShow:${isWarm ? 'warm' : game}:${line}`)
   let origin = null
   let browser = null
@@ -85,6 +93,8 @@ function startShow({ game, painter, files, height, local, report, launch, onWatc
   let stopping = null
   let offer = null // The newest one of the page, until the TV has answered it.
   let answer = null // Said again to a page whose line was away.
+  let asked = null // A phone that waits for the line of its camera's picture: { n, done }.
+  let lines = 0
 
   const write = (event, json) => {
     if (!feed) return
@@ -124,6 +134,12 @@ function startShow({ game, painter, files, height, local, report, launch, onWatc
       if (stopping || !sdp) return reply(404)
       offer = { n: body.n, sdp }
       answer = null
+      return reply(204)
+    }
+    if (req.method === 'POST' && route === 'camera' && req.headers.origin === origin.origin) {
+      const body = await readJsonBody(req, { maxBytes: STAGE_SIGNAL_BYTES, timeoutMs: 1_500 }).catch(() => null)
+      if (stopping || !asked || body?.n !== asked.n) return reply(404)
+      asked.done(body.sdp ? stageSdp(body, local, 'mse') : null)
       return reply(204)
     }
     if (req.method !== 'GET') return reply(404)
@@ -169,6 +185,7 @@ function startShow({ game, painter, files, height, local, report, launch, onWatc
 
   function stop() {
     if (stopping) return stopping
+    asked?.done(null)
     stopping = (async () => {
       const ending = performance.now()
       await listens.catch(() => {}) // Closed before that, it would never say that it listens, and the next show would wait for ever.
@@ -211,6 +228,19 @@ function startShow({ game, painter, files, height, local, report, launch, onWatc
       offer = null
       write('answer', answer)
       return true
+    },
+    // The offer of the phone that is the camera, { sdp, peer }: gives this page's answer, or null. The line leads to that device alone.
+    // Without an offer, the one that's there ends.
+    camera(offer) {
+      const sdp = offer ? stageSdp(offer, offer.peer, 'mse') : null
+      if (offer && !sdp) return Promise.resolve(null)
+      asked?.done(null)
+      write('camera', JSON.stringify({ n: ++lines, sdp }))
+      if (!sdp || !feed) return Promise.resolve(null)
+      return new Promise(resolve => {
+        const mine = asked = { n: lines, done(given) { clearTimeout(late); if (asked === mine) asked = null; resolve(given) } }
+        const late = setTimeout(mine.done, LINE_MS, null)
+      })
     },
     view(next) {
       if (next === view) return
@@ -278,6 +308,7 @@ export function createShow({ modules, height = SHOW_HEIGHTS[0], local = '127.0.0
     },
     watching: () => inGame()?.now?.watching() ?? false,
     picture: (event, json) => inGame()?.now?.picture(event, json),
+    camera: offer => inGame()?.now?.camera(offer) ?? null,
     // --- The TV's part ---
     // { n, sdp } of a video that waits for the TV's answer, or {} while there's none.
     offer: () => inGame()?.now?.offer() ?? {},

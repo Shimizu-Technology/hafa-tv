@@ -5,6 +5,7 @@ import { randomBytes } from 'node:crypto'
 import { isFar } from './far/seat.mjs'
 import { HOUSE } from './house-camera.mjs'
 import { createLiveClock } from './live/world.mjs'
+import { createCameraLine, roundLine } from './camera-line.mjs'
 import { cameraSeat, createMirror, takesLargePicture } from './mirror-picture.mjs'
 import { createPasses } from './passes.mjs'
 import { GUESTS, PEOPLE } from './people.mjs'
@@ -149,6 +150,11 @@ export function createRoomHub({
         const { run, pace } = room.getState().game.state.options
         report(`gamesLanternRound:${JSON.stringify(counts)}:${run ? `${run.level},${run.kind}` : '0,0'},${pace}`)
       }
+      // How late the video was, the level, the pace, and then for each of them every wall: settle() in games/modules/shapes/rules.mjs.
+      if (room?.getState().game?.kind === 'shapes' && command.outcome?.result) {
+        const { late, level, pace, walls } = command.outcome.result
+        report(`gamesShapesRound:${JSON.stringify([late, level, ['easy', 'standard', 'fast'].indexOf(pace), ...walls])}`)
+      }
       return dispatch(command)
     },
   })
@@ -164,6 +170,8 @@ export function createRoomHub({
     changed: tellMirror,
     house: houseSeat,
   })
+  // And the large one, which goes past here: camera-line.mjs.
+  const line = createCameraLine({ here: () => keepsMirror && Boolean(show?.watching()), ask: offer => show?.camera(offer) ?? null, house: houseSeat })
   function tellMirror(gone) {
     if (!screenStream || live.isOn() || (!gone && bufferedBytes(screenStream.res) > 0)) return
     const news = mirrorNews()
@@ -172,6 +180,7 @@ export function createRoomHub({
   // One that went away in a round waits for the next frame, and the round can be over before that.
   function checkMirror() {
     mirror.check(room?.getState())
+    line.check(room?.getState())
     if (!mirror.has()) tellMirror(true)
   }
   function mirrorNews() {
@@ -591,6 +600,7 @@ export function createRoomHub({
     }
     live.sync(room)
     mirror.drop()
+    line.off()
     tellCamera(time)
     schedule()
     far?.newRoom()
@@ -910,6 +920,25 @@ export function createRoomHub({
     if (refuse) return refuse
     const code = mirror.off(room.getState(), player, ask)
     return code ? { ok: false, status: 409, code } : { ok: true, status: 200 }
+  }
+
+  // The phone's offer for the line of its large picture. Without one it only asks whether it's the camera at all, `false` ends the line, and
+  // { round } needs none.
+  async function cameraLine(tokenHash, ask, offer = null) {
+    if (!room) return { ok: false, status: 410, code: 'room-closed' }
+    const { player, refuse } = pictureOf(tokenHash, ask)
+    if (refuse) return refuse
+    const code = line.refuse(room.getState(), player, offer === null || Boolean(offer.round))
+    if (code) return { ok: false, status: 409, code }
+    if (offer === false) line.off()
+    if (!offer) return { ok: true, status: 200 }
+    if (offer.round) {
+      const said = roundLine(offer.round)
+      if (said) report(`gamesCamera:${room.getState().game.kind}:${said}`)
+      return said ? { ok: true, status: 200 } : { ok: false, status: 400, code: 'invalid-round' }
+    }
+    const answer = await line.offer(room.getState(), player, ask, offer)
+    return answer ? { ok: true, status: 200, reply: { sdp: answer } } : { ok: false, status: 409, code: 'no-stage' }
   }
 
   // The picture behind an address this TV page was given, or null.
@@ -1284,6 +1313,7 @@ export function createRoomHub({
     clearScheduledTimer()
     live.stop()
     mirror.drop()
+    line.off()
     for (const [tokenHash, stream] of [...playerStreams.entries()]) {
       detachPlayerStream(tokenHash, stream)
       endStreamSafely(stream, true)
@@ -1322,6 +1352,7 @@ export function createRoomHub({
     input,
     mirror: takeMirror,
     mirrorOff,
+    cameraLine,
     camera: houseCamera ? ofCamera : null,
     people: ofPeople,
     played: () => people?.played() ?? null,

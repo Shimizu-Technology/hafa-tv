@@ -42,6 +42,7 @@ const KEY_RE = /^[a-z][a-z0-9-]{0,15}$/
 const FILE_RE = /^(?:[a-z0-9-]+\/)?[a-z0-9-]+\.[a-z][a-z0-9]*$/
 const STILL_RE = /^look\/[a-z0-9-]+\.jpg$/
 const PAINTER_RE = /^look\/[a-z0-9-]+\.js$/
+const SHARED_RE = /^painting\/[a-z0-9-]+\.js$/
 const TEXT_RE = /^[^\p{C}<>&]+$/u
 const SHARED_ART_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
 const MANIFEST_KEYS = ['id', 'title', 'goal', 'group', 'order', 'players', 'icon', 'options', 'needs', 'kind', 'phone', 'tv', 'server']
@@ -114,8 +115,8 @@ export function validateManifest(manifest, folder) {
   check(kind === 'turns' || kind === 'live', 'kind must be turns or live')
   check(thumb === undefined || (kind === 'live' && THUMBS.includes(thumb)), `thumb is for a live game, and one of ${THUMBS.join(', ')}`)
   check(body === undefined || (kind === 'live' && typeof body?.sit === 'boolean' &&
-    (hasKeys(body, ['sit']) || (hasKeys(body, ['sit', 'mirror']) && body.mirror === 'large'))),
-    'body needs a live game, a boolean sit, and may ask for a large camera picture')
+    (hasKeys(body, ['sit']) || (hasKeys(body, ['sit', 'mirror']) && (body.mirror === 'large' || (body.mirror === 'live' && stage))))),
+    'body needs a live game, a boolean sit, and may ask for a large camera picture, or for a live one if it has a stage')
   check(look === undefined || (typeof look === 'string' && Object.hasOwn(LOOKS, look) && body), `look is for a body game, and one of ${Object.keys(LOOKS).join(', ')}`)
   const { still = [], ...drawn } = isObject(stage) ? stage : {}
   check(stage === undefined || (body && hasKeys(drawn, ['painter', 'scripts']) && PAINTER_RE.test(stage.painter) && Array.isArray(stage.scripts) &&
@@ -209,22 +210,24 @@ function listFiles(dir, prefix = '') {
   })
 }
 
-// The painter and all it imports, by their place in the game's folder. Its studio and tools, beside it, aren't.
-function painterFiles(dir, painter) {
+// The painter and all it imports: what lies beside it, by its place in the game's folder, and as painting/<name>.js what all painters share.
+// Its studio and tools, beside it, aren't.
+function painterFiles(dir, { painter }) {
   const files = new Map()
   let size = 0
   for (const waiting = [painter]; waiting.length > 0;) {
     const file = waiting.pop()
     if (files.has(file)) continue
-    const path = join(dir, file)
+    const isShared = file.startsWith('painting/'), path = join(isShared ? MODULE_DIR : dir, file)
     must(existsSync(path) && lstatSync(path).isFile(), 'missing-file', `${file} is part of the painter but isn't there`)
     const bytes = readFileSync(path)
     size += bytes.length
     must(size <= MAX_PAINTER_BYTES, 'too-big', `the painter is over ${MAX_PAINTER_BYTES} bytes`)
     files.set(file, { type: TYPES.js, bytes })
     for (const [, , next] of String(bytes).matchAll(/\b(?:from|import)\s*(['"])(.+?)\1/g)) {
-      must(PAINTER_RE.test(next.replace('./', 'look/')), 'bad-painter', `${file} imports ${next}, and a painter only has what lies beside it`)
-      waiting.push(next.replace('./', 'look/'))
+      const wanted = isShared ? next.replace('./', 'painting/') : next.replace('../../../painting/', 'painting/').replace('./', 'look/')
+      must(SHARED_RE.test(wanted) || (!isShared && PAINTER_RE.test(wanted)), 'bad-painter', `${file} imports ${next}, and a painter only has what lies beside it and ../../../painting/`)
+      waiting.push(wanted)
     }
   }
   return files
@@ -304,16 +307,17 @@ export async function loadModule(dir, folder) {
     [`/games/${manifest.id}/${file}`, { type: TYPES[ending(file)], bytes: bytes.get(file) }]))
   const files = { phone: web(manifest.phone), tv: web(manifest.tv) }
   if (manifest.stage) {
-    files.stage = new Map([...manifest.stage.scripts.map(file => [file, { type: TYPES.js, bytes: bytes.get(file) }]), ...painterFiles(dir, manifest.stage.painter)])
+    files.stage = new Map([...manifest.stage.scripts.map(file => [file, { type: TYPES.js, bytes: bytes.get(file) }]), ...painterFiles(dir, manifest.stage)])
     addStills(dir, manifest, files.tv)
   }
   if (manifest.body) addBodyFiles(manifest, files, LOOKS[manifest.look])
   // The manifest is the single switch for both ends. Only the camera phone learns its upload format.
-  if (manifest.body?.mirror === 'large') {
+  const picture = manifest.body?.mirror
+  if (picture) {
     const phone = rules.phone
     rules = { ...rules, phone(state, context) {
       const view = phone(state, context)
-      return view?.body?.role === 'camera' ? { ...view, body: { ...view.body, picture: 'large' } } : view
+      return view?.body?.role === 'camera' ? { ...view, body: { ...view.body, picture } } : view
     } }
   }
   const data = Object.fromEntries(manifest.server.filter(file => ending(file) === 'json').map(file =>

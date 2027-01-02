@@ -6,6 +6,7 @@ import { createCameraInput } from '/camera/input.mjs'
 import { createIntent } from '/camera/intent.mjs'
 import { createPicturePair, createPictures, createShrinker, pictureGap } from '/camera/picture.mjs'
 import { createAwake, createPermission, createSeat, deviceName, readHash } from '/camera/house.mjs'
+import { createLivePicture } from '/camera/live-picture.mjs'
 import { createLine, createOutline, createReport, HOME_ONLY, WORDS } from '/camera/mirror.mjs'
 
 const $ = id => document.getElementById(id)
@@ -43,6 +44,7 @@ let autoStart = location.hash === '#now'
 const invited = readHash(location.hash)
 if (location.hash) history.replaceState(history.state, '', location.pathname + location.search)
 let tapNeeded = false
+let refusedOn = null // The connection on which no picture of this device gets to the TV, because it isn't at home. The next one may be.
 
 // --- The house's camera ---
 const AUTO_TRIES = 3
@@ -145,7 +147,7 @@ const pictures = createPictures({
   take: () => largePicture() ? pairedPicture.take() : smallPicture.take(),
   letGo() { pairedPicture.letGo(); smallPicture.letGo() },
   seat: () => connection && isCamera() ? target() : null,
-  aim: () => attempt?.preview && synced && connection && awayAt === null && !document.hidden && isCamera() && (!largePicture() || stepOf() === 'play') ? target() : null,
+  aim: () => attempt?.preview && !live.isGoing() && synced && connection && awayAt === null && !document.hidden && isCamera() && (!largePicture() || stepOf() === 'play') ? target() : null,
   reply: () => input.reply() ?? hereLine.reply() ?? 0,
   hasRoom: () => input.waiting() <= 2,
   gap: () => pictureGap({ running: running(), model: attempt?.model, large: largePicture() }),
@@ -175,6 +177,32 @@ const pictures = createPictures({
   },
 })
 pictures.outlineOnly(outlineOnly)
+
+// The large, moving one of a game that shows people as they are, straight to the page that draws it.
+const live = createLivePicture({
+  now, changed: () => render(),
+  async ask(sdp) {
+    const mine = connection, answer = mine ? await post(`${api('live')}?connection=${mine}`, { sdp }) : null
+    if (answer?.data?.error === 'home-only') refusedOn = mine
+    return answer?.ok ? answer.data.sdp : null
+  },
+})
+const awayFromHome = () => connection !== null && refusedOn === connection
+const wantsLive = () => shared()?.picture === 'live' && !outlineOnly && !awayFromHome()
+const mayShow = () => wantsLive() && attempt?.preview && synced && connection && awayAt === null && !document.hidden && isCamera()
+// With "Outline only" the page on the Mac hears it too, whatever has become of the line.
+function checkLive(off = false) {
+  if (mayShow()) return live.start()
+  live.stop()
+  if (off && connection && isCamera() && shared()?.picture === 'live') void post(`${api('live')}?connection=${connection}`, { off: true })
+}
+
+// How the round went, for the Mac's log: whole numbers about the line, the camera and this device, nothing of anybody.
+const OFF = 7, FAR = 8
+function tellRound() {
+  const round = live.round(outlineOnly ? OFF : awayFromHome() ? FAR : null)
+  if (round && connection && isCamera()) void post(`${api('live')}?connection=${connection}`, { round })
+}
 
 async function post(path, body, { signal = AbortSignal.timeout(5_000), ...options } = {}) {
   try {
@@ -334,7 +362,7 @@ function render() {
   $('outline-only').hidden = mode === 'end' || isWaiting || !(mine || canStart()) || pictures.refused()
   $('outline-only').setAttribute('aria-checked', String(outlineOnly))
   setText('privacy', hasLeft || (mode === 'end' && !usedCamera) ? '' : isWaiting ? (permission.keeps() ? 'The camera stays open, so Safari doesn’t ask again. No picture is taken.' : 'The camera is off.')
-    : outlineOnly ? 'No picture leaves this device.' : pictures.refusal() === 'home-only' ? HOME_ONLY
+    : outlineOnly ? 'No picture leaves this device.' : awayFromHome() || pictures.refusal() === 'home-only' ? HOME_ONLY
     : pictures.refused() ? 'No picture leaves this device.' : 'Your picture goes only to your TV. Nothing is saved.')
   $('info').setAttribute('aria-expanded', String(reportOpen))
   $('report').hidden = isWaiting || !(usedCamera && (!mine || reportOpen))
@@ -358,6 +386,8 @@ function take(next) {
   const nextStep = (next.panel?.body ?? next.panel)?.step
   if (next.stageNumber !== view?.stageNumber || nextStep !== stepOf()) {
     stageAt = now()
+    if (next.panel?.body?.picture === 'live' && nextStep === 'play') live.begin()
+    else tellRound()
     if (largePicture()) pictures.stop()
     const newRound = next.stageNumber !== view?.stageNumber
     if (attempt) {
@@ -672,10 +702,12 @@ function pose(mine, here, body) {
 const capture = createCamera({
   video: $('video'), poses: () => shared()?.people === 2 ? 3 : 2,
   light: true, rememberChip: true, handsFree: true, previewFirst: true,
+  live: { wanted: wantsLive, take: (frame, at) => live.take(frame, at, attempt?.turn ?? 0) },
   playing: () => ({
     arms: shared() ? shared().sit : panel()?.moves === 'arms',
     people: shared()?.people,
     intent: shared()?.intent,
+    fine: shared()?.picture === 'live',
     rest: stepOf() === 'rest',
     meet: stepOf() === 'meet',
     rotation: attempt?.rotation,
@@ -745,6 +777,7 @@ const capture = createCamera({
       const pose = [0, 1].flatMap(i => data.body?.[i]?.outline ?? NO_JOINTS)
       pairedPicture.heard(pictureId, jpeg && !measuring ? { blob: jpeg, pose, wide, at: data.at } : null)
     }
+    if (live.isOpen() && !measuring) live.joints(data.at, wide, Array.from({ length: shared().people }, (_, i) => data.body?.[i] && data.body[i].sign !== SIGN.nobody ? data.body[i].fine ?? data.body[i].outline : null))
     const oldSign = mine.pose?.sign
     const primary = data.pose ?? data.body.find(player => player.sign !== SIGN.nobody) ?? data.body[0]
     const next = { ...primary, at: data.at, wide }
@@ -753,6 +786,7 @@ const capture = createCamera({
     mine.lastLook = at
     mine.model = data.model
     report.look(at, { ...data, pose: primary }, current.trying)
+    if (!measuring) live.looked(data.model)
     if (at >= mine.drawAt) {
       mine.drawAt = at + (running() ? 100 : 30)
       const shown = data.body?.map(player => player.sign === SIGN.nobody ? null : player.outline)
@@ -851,6 +885,7 @@ function stop(message, { release = true, keep = false } = {}) {
   const track = keeps ? $('video').srcObject?.getVideoTracks()[0]?.clone() : null
   if (house && message) halted = !document.hidden
   pictures.stop()
+  live.stop()
   pauseInput(mine)
   mine.pose = null
   report.capture(capture.stop())
@@ -1043,11 +1078,12 @@ $('outline-only').addEventListener('click', () => {
   outlineOnly = !outlineOnly
   try { localStorage.setItem('hafa-camera-outline-only', outlineOnly ? 'yes' : 'no') } catch {}
   pictures.outlineOnly(outlineOnly)
+  checkLive(outlineOnly)
   render()
 })
 $('copy').addEventListener('click', async () => {
   clearTimeout(returnTimer)
-  const words = report.text(now(), navigator.userAgent, navigator.maxTouchPoints, capture.current())
+  const words = report.text(now(), navigator.userAgent, navigator.maxTouchPoints, capture.current()) + (shared()?.picture === 'live' || live.stats.lines ? `\n${live.words()}` : '')
   try {
     await navigator.clipboard.writeText(words)
     $('report-text').hidden = true
@@ -1076,6 +1112,8 @@ const waiting = setInterval(() => {
   const nextSlow = slowLine()
   if (nextSlow !== wasSlow || needLight(at) !== lastLightHint || (attempt && awayAt !== null)) render()
   wasSlow = nextSlow
+  if (live.check()) void capture.refresh()
+  checkLive()
   void pictures.next()
   maybeStart()
 }, 250)

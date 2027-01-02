@@ -190,16 +190,18 @@ const OUTLINE = [0, 11, 12, 13, 14, 15, 16, 23, 24, 25, 26, 27, 28]
 
 const WRISTS = [15, 16].map(index => OUTLINE.indexOf(index) * 2)
 
-export function outlineOf(joints, width) {
+// `parts` of a % it goes by: a whole one on the way to the rules, and a tenth where a picture is cut out along it.
+export function outlineOf(joints, width, parts = 1) {
+  const share = n => Math.round(n * 100 * parts) / parts
   return OUTLINE.flatMap(i => {
     const joint = point(joints, i)
     if (!joint) return [-1, -1]
     const [x, y] = joint
-    return x < 0 || x > width || y < 0 || y > 1 ? [-1, -1] : [fixed(x / width * 100, 0), fixed(y * 100, 0)]
+    return x < 0 || x > width || y < 0 || y > 1 ? [-1, -1] : [share(x / width), share(y)]
   })
 }
 
-export function createMoves({ arms = false, outline = false, preview = false, rejected = () => {}, assigned = false } = {}) {
+export function createMoves({ arms = false, outline = false, fine = false, preview = false, rejected = () => {}, assigned = false } = {}) {
   const jumps = createJumps()
   const heading = () => createSign({ holdMs: 300, initial: SIGN.good })
   let framingSign = heading()
@@ -480,7 +482,7 @@ export function createMoves({ arms = false, outline = false, preview = false, re
     const lifting = preview && !arms && base !== null && look.y < middle.y - middle.size * 0.045 && verticalSpeed < -1.65
     pose = { sign, side, crouch, lean, left: a.height, right: b.height, jump }
     if (lifting) pose.lifting = true
-    return outline ? { ...pose, outline: outlineOf(joints, width) } : pose
+    return outline ? { ...pose, outline: outlineOf(joints, width), ...(fine && { fine: outlineOf(joints, width, 10) }) } : pose
   }
 
   return see
@@ -488,8 +490,8 @@ export function createMoves({ arms = false, outline = false, preview = false, re
 
 // Ranks two-body assignments together so a single detection never feeds both places. A face in the
 // raw right half belongs to A because the TV reflects the picture.
-export function createBodyMoves({ arms, people, preview, rejected = () => {} }) {
-  const options = { arms, outline: true, preview, rejected }
+export function createBodyMoves({ arms, people, preview, fine, rejected = () => {} }) {
+  const options = { arms, outline: true, fine, preview, rejected }
   if (people !== 2) {
     const see = createMoves(options)
     return look => [see({ ...look, centre: 0.5 })]

@@ -132,18 +132,21 @@ test('lost leg joints still allow standing stars across camera heights, while a 
   const runs = 48
   for (let seed = 1; seed <= runs; seed++) {
     const random = mulberry32(seed)
-    const round = startRound(2)
     const adult = BODIES[seed % 3]
     const posed = [pose(adult, 1, [0, 0]), pose(BODIES[3 + seed % 2], 1, [0, 0])]
-    for (let at = 0; at < 67000; at += 67) {
-      const places = posed.map(points => ({
-        here: true, sign: 0, seenAt: at - 220,
-        points: picture(points, [1.8, 2.5, 3.5, 4][seed % 4], [0.6, 0.75, 0.95, 1.3][Math.floor(seed / 4) % 4], random, 0.05),
-      }))
-      playWall(round, places, { at, random })
+    const stars = who => { // How many a round has for these people.
+      const round = startRound(who.length)
+      for (let at = 0; at < 67000; at += 67) {
+        const places = who.map(points => ({
+          here: true, sign: 0, seenAt: at - 220,
+          points: picture(points, [1.8, 2.5, 3.5, 4][seed % 4], [0.6, 0.75, 0.95, 1.3][Math.floor(seed / 4) % 4], random, 0.05),
+        }))
+        playWall(round, places, { at })
+      }
+      return round.stars
     }
-    sawStar += Number(round.stars[0] > 0)
-    stoolStar += Number(round.stars[1] > 0)
+    sawStar += Number(stars(posed.slice(0, 1)) > 0)
+    stoolStar += Number(stars(posed.slice(1)) > 0) + Number(stars(posed) > 0) // Not beside somebody who stands either.
   }
   assert.ok(sawStar >= runs * 0.8, `standing ${sawStar} of ${runs}`)
   assert.equal(stoolStar, 0)
@@ -163,9 +166,11 @@ test('a tilted camera with noisy hips distinguishes a real ten-degree lean from 
         const photo = pose(body, shape, [0, 0], false, false, way * degrees)
         const tick = at => playWall(round, [{
           here: true, sign: 0, seenAt: at - 220, points: picture(photo, distance, 0.6, noise, 0, 0.12, roll, 2.1),
-        }], { at, random })
+        }], { at })
         tick(0)
         while (round.index < 3) tick(round.next)
+        round.shape = shape
+        Object.assign(round.lanes[0], { id: shape, turns: [] })
         for (let at = round.opened + 67; at < round.next; at += 67) tick(at)
         const fit = round.lanes[0].outcome >= THROUGH
         if (degrees === 0) upright += Number(fit)

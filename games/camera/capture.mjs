@@ -13,6 +13,8 @@ const GIVE_UP_MODEL_MS = 5_000 // Nothing for so long while it runs: it hangs.
 // A faster camera takes a sharper picture. The game looks at every second one of 60, and at every one of 30, also when
 // one comes a little early.
 const LOOK_GAP_MS = 20
+// Where the people themselves are on the TV: live-picture.mjs. The same part of the room as the small one, which a phone may crop if it's asked for 16:9.
+const LIVE_SIZE = [1280, 960]
 const clock = () => performance.now()
 
 export function isIPad() {
@@ -28,7 +30,7 @@ export function namedLenses(devices) {
   return { wide: cameras.find(device => wider(device) && !/\bfront\b/i.test(device.label))?.deviceId, back: back?.deviceId }
 }
 
-export function createCamera({ video, change, frame, stopped, poses = 1, light = false, rememberChip = false, handsFree = false, previewFirst = false, playing }) {
+export function createCamera({ video, change, frame, stopped, poses = 1, light = false, rememberChip = false, handsFree = false, previewFirst = false, playing, live = null }) {
   const FILES = { library: 'vision_bundle.mjs', loader: 'vision_wasm_module_internal.js', wasm: 'vision_wasm_module_internal.wasm', model: 'pose_landmarker_lite.task' }
   const got = {} // For each: { size, have, bytes }. What has come once stays while this page is open.
   let getting = null
@@ -128,8 +130,10 @@ export function createCamera({ video, change, frame, stopped, poses = 1, light =
     waitFor(mine, GIVE_UP_START_MS, () => finish('The camera did not start.', { again: true }))
     try {
       // 4:3 sees more of a person than 16:9, and the model makes it small anyway.
-      const size = { facingMode: { ideal: facing }, width: { ideal: 640 }, height: { ideal: 480 } }
+      const [wide, high] = live?.wanted() ? LIVE_SIZE : [640, 480]
+      const size = { facingMode: { ideal: facing }, width: { ideal: wide }, height: { ideal: high } }
       if (lens.deviceId) size.deviceId = { exact: lens.deviceId }
+      mine.size = size
       const ask = video => navigator.mediaDevices.getUserMedia({ audio: false, video })
       let media
       try {
@@ -161,11 +165,8 @@ export function createCamera({ video, change, frame, stopped, poses = 1, light =
         if (camera === mine) finish('The page was hidden.')
         return
       }
-      mine.media = media
-      mine.settings = media.getVideoTracks()[0].getSettings()
-      media.getVideoTracks()[0].addEventListener('ended', () => { if (camera === mine) finish('The camera stopped by itself.') })
       waitFor(mine, GIVE_UP_START_MS, () => finish('The camera did not start.', { again: true }))
-      video.srcObject = media
+      useMedia(mine, media)
       await video.play()
       if (camera !== mine) return
       mine.preview = true
@@ -186,6 +187,14 @@ export function createCamera({ video, change, frame, stopped, poses = 1, light =
       finish(error.name === 'NotAllowedError' ? 'This page may not use the camera. Allow it in the browser’s settings for this address.'
         : error.name === 'NotFoundError' ? 'No camera was found.' : 'The camera could not be opened.', { again: true, permission: error.name === 'NotAllowedError', error: error.name })
     }
+  }
+
+  function useMedia(mine, media) {
+    const [track] = media.getVideoTracks()
+    mine.media = media
+    mine.settings = track.getSettings()
+    track.addEventListener('ended', () => { if (camera === mine && mine.media === media) finish('The camera stopped by itself.') })
+    video.srcObject = media
   }
 
   async function loadFiles(mine) {
@@ -239,6 +248,7 @@ export function createCamera({ video, change, frame, stopped, poses = 1, light =
         nextTry(mine)
       })
     }
+    mine.next?.frame?.close()
     Object.assign(mine, { step: 'load', trying: delegate, seen: 0, times: [], withBody: [], tryUntil: null, bodyUntil: null, busy: false, next: null })
     mine.worker.postMessage({ start: delegate })
     change(mine)
@@ -265,24 +275,61 @@ export function createCamera({ video, change, frame, stopped, poses = 1, light =
       // When the camera took it. Not every browser says so, or says something that can be true.
       const told = Number.isFinite(captureTime) && captureTime <= clock() && clock() - captureTime < 1_000
       if (!told) mine.clock = 'page'
+      mine.next?.frame?.close()
       mine.next = { at: told ? captureTime : now }
+      if (live?.wanted()) {
+        // The same picture for the TV and for the body model, or the shape wouldn't be where the person is.
+        try {
+          const frame = new VideoFrame(video, { timestamp: Math.round(mine.next.at * 1000) })
+          if (mine.step === 'ready') live.take(frame.clone(), mine.next.at)
+          mine.next.frame = frame
+        } catch { mine.dropped++ }
+      }
       if (!mine.busy) void send(mine)
       mine.frameRequest = video.requestVideoFrameCallback(take)
     }
     mine.frameRequest = video.requestVideoFrameCallback(take)
   }
 
+  // The camera stands still, and nobody is near to start it again. So it's opened once more with what it was opened with. The body model
+  // stays, and so does the permission. When that doesn't work either, it stops as before.
+  async function refresh() {
+    const mine = camera
+    if (mine?.step !== 'ready' || mine.isNew) return
+    const old = mine.media, { deviceId } = mine.settings
+    const failed = () => finish('The camera sent no more pictures, so it stopped.', { again: true })
+    mine.isNew = true
+    waitFor(mine, GIVE_UP_START_MS, failed)
+    if (mine.frameRequest !== undefined) video.cancelVideoFrameCallback(mine.frameRequest)
+    mine.next?.frame?.close()
+    mine.next = null
+    for (const track of old.getTracks()) track.stop() // A phone lends its camera only once.
+    try {
+      const media = await navigator.mediaDevices.getUserMedia({ audio: false, video: {
+        ...mine.size, ...(deviceId ? { deviceId: { exact: deviceId } } : {}), ...(mine.asked ? { frameRate: { ideal: mine.asked } } : {}) } })
+      if (camera !== mine) return media.getTracks().forEach(track => track.stop())
+      useMedia(mine, media)
+      await video.play()
+      if (camera !== mine) return
+      mine.isNew = false
+      waitForAnswer(mine)
+      everyPicture(mine)
+    } catch {
+      if (camera === mine) failed()
+    }
+  }
+
   // One picture at a time, always the newest. What came while the model was busy is left out.
   async function send(mine) {
     if (mine.step === 'load' || !mine.next || (previewFirst && clock() - mine.lastSent < LOOK_GAP_MS)) return
     mine.lastSent = clock()
-    const { at } = mine.next
+    const { at, frame } = mine.next
     mine.next = null
     mine.busy = true
     const worker = mine.worker
     const trying = mine.trying
     try {
-      const picture = await createImageBitmap(video)
+      const picture = frame ?? await createImageBitmap(video)
       if (camera !== mine || mine.worker !== worker || mine.trying !== trying) return picture.close()
       worker.postMessage({ picture, at, playing: playing?.(), running: mine.step === 'ready' }, [picture])
     } catch {
@@ -310,7 +357,7 @@ export function createCamera({ video, change, frame, stopped, poses = 1, light =
     if (measuring) tryOut(mine, now, model, people ? true : joints)
     else {
       if (mine.again && !best) setBest(mine.tries)
-      waitForAnswer(mine)
+      if (!mine.isNew) waitForAnswer(mine)
     }
     if (camera === mine) frame(mine, data, now, measuring)
   }
@@ -357,6 +404,7 @@ export function createCamera({ video, change, frame, stopped, poses = 1, light =
     for (const track of mine.media?.getTracks() ?? []) track.stop()
     clearTimeout(mine.late)
     mine.worker?.terminate() // And with it the last picture and joints.
+    mine.next?.frame?.close()
     if (mine.frameRequest !== undefined) video.cancelVideoFrameCallback(mine.frameRequest)
     video.srcObject = null
     mine.awake?.release().catch(() => {})
@@ -377,7 +425,7 @@ export function createCamera({ video, change, frame, stopped, poses = 1, light =
   }
 
   return {
-    open, stop, getFiles, percent, current: () => camera,
+    open, stop, refresh, getFiles, percent, current: () => camera,
     filesReady: () => filesReady,
     best: () => best,
     forgetChip,

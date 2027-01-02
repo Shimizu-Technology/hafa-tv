@@ -1,6 +1,6 @@
 // Small on purpose: the painter loads, draws every kind of moment without an error, has the interface of scene.js, and leaves nothing behind.
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { readdirSync, readFileSync } from 'node:fs'
 import test from 'node:test'
 import { record } from './real.mjs'
 import { openStudio } from './studio.mjs'
@@ -41,6 +41,9 @@ test('the painted pier loads, holds the interface of the grey one, and closes', 
   assert.ok(look.look.frames >= 8 && look.batch[0] > 20 && look.batch[1] > 10_000)
   const colours = await page.run(`(() => { const c = document.createElement('canvas'); c.width = 48; c.height = 27; const g = c.getContext('2d'); until(63517, { people: 2, quiet: 1 }); show2().copy(g); return new Set(Array.from({ length: 48 * 27 }, (_, i) => g.getImageData(i % 48, i / 48 | 0, 1, 1).data.join())).size })()`)
   assert.ok(colours > 100, `only ${colours} colours in the picture`)
+  // The sound of a film, as data only. Without its files there's none, and nobody would hear about it before the film is done.
+  const asked = await page.run(`(async () => { const list = [], own = window.fetch, { open, send } = XMLHttpRequest.prototype; window.fetch = (...all) => own(...all).then(reply => { list.push([String(all[0]), reply.ok]); return reply }); XMLHttpRequest.prototype.open = function (way, path, ...all) { this.addEventListener('loadend', () => list.push([path, this.status === 200])); return open.call(this, way, path, ...all) }; await song(0, 50); return list })()`)
+  assert.ok(asked.length > 0 && asked.every(([, ok]) => ok), JSON.stringify(asked.slice(0, 3)))
   assert.equal(await page.run('(() => { const one = show2(); one.close(); one.draw({}); return one.isReady() })()'), false)
   assert.equal(await page.run('document.querySelectorAll("canvas").length'), 0)
   assert.deepEqual(said, [])
@@ -87,7 +90,9 @@ test('at every pace the four places come when the course says so, and the run en
 
 test('three.js is the one fixed version and nothing in the folder asks the net for anything', () => {
   const read = name => readFileSync(new URL(name, import.meta.url), 'utf8')
-  assert.match(read('./three.js'), /188/)
-  assert.match(read('./LICENSE.three.txt'), /MIT/)
-  for (const name of ['painter', 'pier', 'pip', 'sky', 'sea', 'far', 'things', 'folk', 'fx', 'light', 'picture', 'mood', 'storm', 'wave', 'weather', 'tower', 'finish', 'grove', 'leaflight', 'signs', 'spots', 'apart', 'eye']) assert.doesNotMatch(read(`./${name}.js`), /https?:|fetch\(|import\(/)
+  assert.match(read('../../../painting/three.js'), /188/)
+  assert.match(read('../../../painting/LICENSE.three.txt'), /MIT/)
+  const shared = readdirSync(new URL('../../../painting/', import.meta.url)).filter(name => name.endsWith('.js') && name !== 'three.js')
+  assert.ok(shared.length > 10)
+  for (const name of [...shared.map(name => `../../../painting/${name}`), ...['painter', 'far', 'things', 'storm', 'wave', 'weather', 'tower', 'finish', 'grove', 'leaflight', 'signs', 'spots', 'apart', 'eye'].map(name => `./${name}.js`)]) assert.doesNotMatch(read(name), /https?:|fetch\(|import\(/, name)
 })

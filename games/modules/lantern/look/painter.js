@@ -1,16 +1,16 @@
 // The second painter of Lantern Run: the same world as scene.js draws in grey, drawn as a picture book in the evening sun.
 // It has the interface of scene.js: create(host, options) -> { isReady, view, intent, draw, metrics, copy, close }.
 // world.js says where everything is and what happened; nothing here decides anything about the game.
-import { DirectionalLight, Group, Matrix4, Mesh, PerspectiveCamera, Scene, Vector3 } from './three.js'
-import { Bits, KIND, Ribbon } from './fx.js'
+import { DirectionalLight, Group, Matrix4, Mesh, PerspectiveCamera, Scene, Vector3 } from '../../../painting/three.js'
+import { Bits, KIND, Ribbon } from '../../../painting/fx.js'
 import { apart } from './apart.js'
 import { Far } from './far.js'
 import { feast, grief } from './eye.js'
-import { Picture } from './picture.js'
-import { Pier, woodGrain } from './pier.js'
-import { Pip } from './pip.js'
-import { Sea } from './sea.js'
-import { Sky } from './sky.js'
+import { Picture } from '../../../painting/picture.js'
+import { Pier, woodGrain } from '../../../painting/pier.js'
+import { Pip } from '../../../painting/pip.js'
+import { Sea } from '../../../painting/sea.js'
+import { Sky } from '../../../painting/sky.js'
 import { Things } from './things.js'
 import { Wall, town } from './storm.js'
 import { Climb, bay, topOf } from './tower.js'
@@ -21,10 +21,10 @@ import { Spots } from './spots.js'
 import { Finish } from './finish.js'
 import { Wave } from './wave.js'
 import { Weather } from './weather.js'
-import { light, paint } from './light.js'
-import { PLACES, mood, setCourse, setMood } from './mood.js'
-import { makeBody } from './pip-body.js'
-import { clamp, mix, smooth } from './mold.js'
+import { light, paint } from '../../../painting/light.js'
+import { PLACES, mood, setCourse, setMood } from '../../../painting/mood.js'
+import { makeBody } from '../../../painting/pip-body.js'
+import { clamp, mix, smooth } from '../../../painting/mold.js'
 
 
 export function create(host, options = {}) {

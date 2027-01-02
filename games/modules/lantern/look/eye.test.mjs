@@ -8,8 +8,8 @@ import './painter.js' // First, so that the places load in the order they need.
 import { apart } from './apart.js'
 import { feast, grief } from './eye.js'
 import { Cut, HighRoad } from './grove.js'
-import { setCourse } from './mood.js'
-import { Pier } from './pier.js'
+import { setCourse } from '../../../painting/mood.js'
+import { Pier } from '../../../painting/pier.js'
 import { Wall } from './storm.js'
 import { Climb } from './tower.js'
 
