@@ -3,7 +3,7 @@
 // with the real body model, the line for the large picture, the rules, the stage that draws and the video. The phone's camera is a made room with made people
 // (people.js), who get into each shape that the game asks for. Nothing can be heard, and it all stays on this computer.
 //
-//   node evidence/p31-shape-up/evening.mjs --out folder [--two] [--for 30] [--film] [--seed 5] [--miss 2,4 (walls somebody gets wrong)] [--level 1|4|7|10] [--pace easy|standard|fast] [--height 1080] [--hardware (the Mac's own encoder for the phone)]
+//   node evidence/p31-shape-up/evening.mjs --out folder [--two] [--for 30] [--film] [--seed 5] [--miss 2,4 (walls somebody gets wrong)] [--level 1|4|7|10] [--pace easy|standard|fast] [--height 1080] [--hardware (the Mac's own encoder for the phone)] [--mute 9 (then the phone's first encoder gives nothing back any more, and the camera goes on)]
 //        [--still 20 | --outline 20 | --gone 20 (so many seconds into the round the camera stands still, somebody taps "Outline only", or the phone is gone)] [--no-stage] [--shots]
 //
 // It writes numbers.json: how the camera's pictures came, and how old they were on the stage and on the TV's page. With --film also stage.h264 and its times:
@@ -120,6 +120,10 @@ const press = text => `(() => { const button = [...document.querySelectorAll('bu
 const GOOD = ['up', 'wide', 'rightUp', 'leftUp', 'leanRight', 'leanLeft', 'strong', 'star', 'slideRight', 'slideLeft', 'discoRight', 'discoLeft'] // As the camera sees somebody who stands before a mirror.
 
 // The game's dice, the same each time. What nobody may guess still comes from elsewhere.
+// The phone's first encoder, which takes the camera's pictures and never answers again.
+const MUTE = `;{ const Own = Worker; window.Worker = class extends Own {
+  postMessage(said, ...more) { if (said.trial) this.isSoft = said.isSoft; if (window.isMute && said.frame && !this.isSoft) return said.frame.close(); return super.postMessage(said, ...more) }
+} }`
 let seed = Number(option('seed', 5))
 const random = () => { seed = (seed + 0x6D2B79F5) | 0; let n = Math.imul(seed ^ (seed >>> 15), 1 | seed); n = (n + Math.imul(n ^ (n >>> 7), 61 | n)) ^ n; return ((n ^ (n >>> 14)) >>> 0) / 4294967296 }
 
@@ -156,7 +160,7 @@ try {
   const room = () => hub.getRoom()?.getState(), game = () => room()?.game?.state
   const phone = await pocket.page({ width: 844, height: 390, mobile: true, url: 'about:blank' })
   await phone.send('Page.setBypassCSP', { enabled: true })
-  await phone.send('Page.addScriptToEvaluateOnNewDocument', { source: `${WRONG}${ROOM}` })
+  await phone.send('Page.addScriptToEvaluateOnNewDocument', { source: `${WRONG}${ROOM}${MUTE}` })
   await phone.send('Page.navigate', { url: `${origin}/#${room().code}` })
   await phone.until(`document.querySelector('.avatar-tile')`)
   await phone.run(`document.querySelector('.avatar-tile').click()`)
@@ -205,7 +209,7 @@ try {
   const when = (name, what, run) => (has(name) ? [[Number(option(name, 20)), what, run], ...[1, 2.5, 4, 8].map(more => [Number(option(name, 20)) + more, `${what}, ${more} s later`, () => shot(`${name}-${more}`)])] : [])
   const EVENTS = [[6, 'a look', () => shot('play')],
     // A track that is stopped by its page says nothing: to the camera page it just brings no more pictures, as with an encoder that keeps them.
-    ...when('still', 'the camera stands still', () => phone.run('window.camera.stop()')), ...when('outline', '"Outline only"', () => phone.run(press('Outline only'))), ...when('gone', 'the phone is gone', () => phone.send('Page.navigate', { url: 'about:blank' }))].sort(([a], [b]) => a - b)
+    ...when('still', 'the camera stands still', () => phone.run('window.camera.stop()')), ...when('mute', 'the encoder gives nothing back', () => phone.run('window.isMute = true')), ...when('outline', '"Outline only"', () => phone.run(press('Outline only'))), ...when('gone', 'the phone is gone', () => phone.send('Page.navigate', { url: 'about:blank' }))].sort(([a], [b]) => a - b)
   const from = performance.now(), load = [loadavg()[0]], walls = []
   while (game()?.step === 'play' && performance.now() - from < seconds * 1000) {
     const last = newest?.f[0] === 2 ? newest.f[4] : null

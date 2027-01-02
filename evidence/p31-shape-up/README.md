@@ -100,6 +100,8 @@ Lantern Run's pictures are the same as before the shared files moved to `games/p
 
 The page notices after about 1.7 s. It ends the line, opens the camera again with the same lens and size, and the next line uses the other kind of encoder, on the processor. Nobody has to tap. Stopped on purpose in the middle of a round, the person was back on the stage after 3.0 s, and Pip played on in between. If the second encoder does it too, the line stays off for as long as the page is open and the game goes on with Pip. Only when the browser refuses to open the camera does the page ask for a tap.
 
+An encoder can also give nothing back while the camera goes on. The page notices after about 2 s (6 s for an encoder's very first picture, which can take a phone long), leaves the camera as it is and takes the second encoder. Until pictures leave again, Pip stands in and the small picture may go to the TV. Tried on purpose in the middle of a round (`--mute 9`): 3.2 s without a picture, and all three walls of that round were Perfect.
+
 The Mac's own encoder (`evening.mjs --hardware`) does this by itself, so it has also been seen for real: the camera stood still once, was opened again, and the second encoder carried the rest of the round (0.6 Mbit/s, 15 ms a picture). About 4 seconds had no picture of the person, with Pip in their place, and nothing went wrong on any of the three pages.
 
 ### What changed in the rules, and why
@@ -226,7 +228,7 @@ The stage's marker takes `[{"show":"shapes","people":2}]`, as for Lantern Run: t
     node evidence/p31-shape-up/ways.mjs clip.mjpeg --way live --line holes
     node evidence/p31-shape-up/evening.mjs --out one --film --seed 5 --miss 4
     node evidence/p31-shape-up/evening.mjs --out two --film --two --seed 11 --miss 3,7
-    node evidence/p31-shape-up/evening.mjs --out still --for 22 --shots --still 9    # the camera stops. Also --outline 9, --gone 9 and --no-stage
+    node evidence/p31-shape-up/evening.mjs --out still --for 22 --shots --still 9    # the camera stops. Also --mute 9 (the encoder gives nothing back), --outline 9, --gone 9 and --no-stage
     node evidence/p31-shape-up/evening.mjs --out seven --film --two --level 7 --pace standard --miss 3,7,9
     node evidence/p31-shape-up/cut.mjs film.mp4 two:0:74 one:0:74
     node games/test-shape-people.mjs --rounds 100 --pace easy   # the table of made people, needs none of the above
