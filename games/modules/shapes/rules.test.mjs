@@ -5,7 +5,7 @@ import { openCamera, helloThen, newCamera, playBody, playBodyRound, pretendBodyT
 import { startTable } from '../../table.mjs'
 import { BONK, PENDING, PERFECT, SHAPES, SINK, THROUGH, measure, playWall, showWall, startRound, frame, late, step, world } from './rules.mjs'
 import { TALL, jointsOf } from './look/body.js'
-import { STAR, STRONG_ARMS, partsOf } from './look/shapes.js'
+import { STAR, STRONG_ARMS, missing, partsOf } from './look/shapes.js'
 import bot from './bot.test.mjs'
 
 const folder = new URL('.', import.meta.url)
@@ -109,6 +109,24 @@ test('a small outline lights up the left and right arms independently', () => {
     tick(arrival - 800, look(arrival - 1000, [...angles, 0, 0], { scale: 0.45, x: 130, sits: true }))
     assert.equal(round.lanes[0].mask, mask)
   }
+})
+
+test('after a miss the wall keeps the best of what they did, so the star that was missing is the one that is shown, and the log has it for each wall', () => {
+  const [UP, WIDE, LEFT] = [SHAPES[0], SHAPES[1], [0, 78, 0, 0]]
+  const run = game(1)
+  run.round.lanes[0].id = run.round.shape = 1 // Arms wide.
+  preview(run, LEFT)
+  const { arrival } = run
+  for (let at = arrival - 400; at <= arrival + 400; at += 100) run.tick(at, look(at - 50, LEFT))
+  for (let at = arrival + 500; at <= arrival + 700; at += 100) run.tick(at, look(at - 20, [78, 78, 0, 0])) // They have given up by then.
+  const [lane] = run.round.lanes
+  assert.deepEqual([lane.outcome, lane.mask, missing(1, lane.mask)], [BONK, 1, 'Right arm'])
+  assert.deepEqual(run.round.log, [[[1, BONK, 2, null]]])
+  const fits = game(1)
+  fits.round.lanes[0].id = fits.round.shape = 1
+  for (let at = arrival - 2500; at <= arrival + 100; at += 50) fits.tick(at, look(at, at < arrival - 600 ? UP : WIDE))
+  assert.deepEqual(fits.round.log, [[[1, PERFECT, 0, -600]]])
+  for (const [id, mask, says] of [[0, 0, 'Both arms'], [0, 2, 'Left arm'], [4, 3, 'Lean more'], [7, 3, null]]) assert.equal(missing(id, mask), says)
 })
 
 test('hands together, hands on the head and straight-up arms all fit', () => {

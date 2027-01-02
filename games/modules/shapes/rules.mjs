@@ -1,24 +1,12 @@
 import { NOSE, LEFT_ELBOW, LEFT_FOOT, LEFT_HAND, LEFT_HIP, LEFT_KNEE, LEFT_SHOULDER, STOPS, MOST_SECONDS, bodyGame } from '../../body/body.mjs'
-import { LEFT_ARM, RIGHT_ARM, SHAPES, STAR, STRONG_ARMS, TRUNK_OR_LEGS } from './look/shapes.js'
+import { LEFT_ARM, RIGHT_ARM, SHAPES, STAR, STRONG_ARMS, TRUNK_OR_LEGS, partsOf } from './look/shapes.js'
+import { AFTER, APART, ARM, BEFORE, BENT, CHANGE_LEAD, CHANGE_WALL, DURATIONS, GAP, LEAN, PREVIEW, REACTION, RETRY, STAR_FROM, UP, WAIT, WALLS } from './tuning.mjs'
 
 export { SHAPES }
 export { demo } from './pilot.mjs'
-const CHANGE_WALL = 7
-const WALLS = [
-  [0, 1], [0, 1], [2, 3], [4, 5], [2, 3, 6],
-  [4, 5, 6], [2, 3, 7], [2, 3, 4, 5, 6], [2, 3, 6, 7], [4, 5, 6, 7],
-]
-const DURATIONS = [7600, 7400, 7200, 7000, 6800, 6600, 6400, 7000, 6000, 5800]
 const ROUND_MS = DURATIONS.reduce((sum, ms) => sum + ms, 0)
-const REACTION = 1850
-const BEFORE = 500
-const AFTER = 450
-const WAIT = 1100
 const FRESH = 650
 const STANCE_MEMORY = 1900
-const GAP = 700
-const PREVIEW = 1500
-const RETRY = 2200
 const GLIDE = 320
 const LATE_STEP = 4 // How much the delay of the TV's video may change in a step of 33 ms, and the most there may be of it.
 const MOST_LATE = 500
@@ -66,20 +54,20 @@ function armGrade(points, side, target, id, tall) {
     const out = (elbow[0] - shoulder[0]) * way / tall
     const up = (elbow[1] - hand[1]) / tall
     const drift = Math.abs(hand[0] - elbow[0]) / tall
-    if (out < 0.23 || up < 0.20 || drift > 0.57 || hand[1] > shoulder[1] + tall * 0.10) return BONK
-    return out >= 0.34 && up >= 0.32 && drift <= 0.32 ? PERFECT : THROUGH
+    if (out < BENT.out[1] || up < BENT.up[1] || drift > BENT.drift[1] || hand[1] > shoulder[1] + tall * 0.10) return BONK
+    return out >= BENT.out[0] && up >= BENT.up[0] && drift <= BENT.drift[0] ? PERFECT : THROUGH
   }
   const rise = shoulder[1] - hand[1]
   const direction = angle(-rise, (hand[0] - shoulder[0]) * way)
   if (target === -89) {
     const head = points[NOSE]
     const byHead = head && hand[1] <= head[1] + tall * 0.21 && Math.abs(hand[0] - head[0]) <= tall * 0.6
-    const reaching = rise >= tall * 0.32 && direction >= -132 && direction <= -37
+    const reaching = rise >= tall * UP.rise[1] && direction >= UP.from[1] && direction <= UP.to[1]
     if (!byHead && !reaching) return BONK
-    return rise >= tall * 0.51 && direction >= -113 && direction <= -54 ? PERFECT : THROUGH
+    return rise >= tall * UP.rise[0] && direction >= UP.from[0] && direction <= UP.to[0] ? PERFECT : THROUGH
   }
   const error = difference(direction, target)
-  return error <= 17.2 ? PERFECT : error <= 33 ? THROUGH : BONK
+  return error <= ARM[0] ? PERFECT : error <= ARM[1] ? THROUGH : BONK
 }
 
 const trunkAngle = ([a, b]) => angle(a[0] - b[0], b[1] - a[1])
@@ -92,7 +80,7 @@ export function measure(points, id, correctedLean) {
   const grades = [armGrade(points, 0, left, id, tall), armGrade(points, 1, right, id, tall)]
   if (lean && axis) {
     const error = difference(correctedLean ?? trunkAngle(axis), lean)
-    grades.push(error <= 7.8 ? PERFECT : error <= 13 ? THROUGH : BONK)
+    grades.push(error <= LEAN[0] ? PERFECT : error <= LEAN[1] ? THROUGH : BONK)
   } else if (lean) grades.push(null)
   const mask = [LEFT_ARM, RIGHT_ARM, TRUNK_OR_LEGS].reduce((bits, bit, i) => grades[i] >= THROUGH ? bits | bit : bits, 0)
   let grade = grades.includes(null) ? null : Math.min(...grades)
@@ -100,12 +88,13 @@ export function measure(points, id, correctedLean) {
 
   // Feet apart can make a star perfect. An upper-body fit still gets through.
   const legs = [leg(points, 0), leg(points, 1)]
-  const feetApart = legs.every(part => part && part.upper >= 12 && part.lower >= 8 &&
-    part.upper < 90 && part.lower < 90 && difference(part.upper, part.lower) <= 32)
+  const feetApart = legs.every(part => part && part.upper >= APART.upper && part.lower >= APART.lower &&
+    part.upper < 90 && part.lower < 90 && difference(part.upper, part.lower) <= APART.bend)
   if (grade === PERFECT && !feetApart) grade = THROUGH
   return { mask: feetApart ? mask | TRUNK_OR_LEGS : mask, grade }
 }
 
+const count = bits => (bits & 1) + (bits >> 1 & 1) + (bits >> 2 & 1)
 const pick = (list, random) => list[Math.floor(random() * list.length)]
 const standing = (tracker, at) => at - tracker.ready <= STANCE_MEMORY && !tracker.seated
 
@@ -116,12 +105,12 @@ export function startRound(people) {
       seen: -Infinity, looks: [], ready: -Infinity, seated: false, shortSince: null, rollX: 0, rollY: 0, lean: 0,
     })),
     emptyAt: null, paused: false, extension: 0, glide: null,
-    approach: 0, contact: 0, shape: null, before: null, stars: 0, late: null, lateGoal: 0, isBlind: false,
+    approach: 0, contact: 0, shape: null, before: null, stars: 0, log: Array.from({ length: people }, () => []), late: null, lateGoal: 0, isBlind: false,
   }
 }
 
 const newLane = id => ({
-  id, exposed: null, seen: -Infinity, mask: 0, best: PENDING, after: false, outcome: PENDING, resolved: null, shown: false, change: null, blind: false,
+  id, exposed: null, seen: -Infinity, mask: 0, best: PENDING, after: false, outcome: PENDING, resolved: null, shown: false, change: null, blind: false, fit: 0, fitAt: null,
 })
 
 // Both have the same shape at the same moment, so that it's fair and each can look at the other. A star is for people who stand:
@@ -135,12 +124,12 @@ function openWall(round, random) {
   const index = round.index + 1
   const withStar = round.shape !== STAR && canStar(round, round.next)
   // Save a guaranteed chance for the last two walls if no star has come up yet.
-  const choices = withStar && index >= 8 && round.stars === 0 ? [STAR]
+  const choices = withStar && index >= STAR_FROM && round.stars === 0 ? [STAR]
     : WALLS[index].filter(id => (id !== STAR || withStar) && id !== round.shape)
   const id = pick(choices, random)
   if (id === STAR) round.stars += 1
   round.arrival = round.next + DURATIONS[index] - REACTION
-  round.swap = index === CHANGE_WALL ? round.arrival - 3500 : null
+  round.swap = index === CHANGE_WALL ? round.arrival - CHANGE_LEAD : null
   round.opened = round.next
   round.glide = null
   round.next += DURATIONS[index]
@@ -211,18 +200,22 @@ function restartWall(round, at) {
   // A switch still leaves the full preview after a pause, even if the wall was far away when we stopped.
   if (round.swap !== null) {
     round.swap = Math.max(at + 250, round.swap + delay)
-    const more = Math.min(MOST_SECONDS * 1000 - ROUND_MS - round.extension, Math.max(0, round.swap + 3500 - round.arrival))
+    const more = Math.min(MOST_SECONDS * 1000 - ROUND_MS - round.extension, Math.max(0, round.swap + CHANGE_LEAD - round.arrival))
     round.extension += more
     round.arrival += more
     round.next += more
   }
   round.lanes.forEach(lane => {
-    if (lane.outcome === PENDING) Object.assign(lane, { exposed: null, seen: -Infinity, mask: 0, best: PENDING, after: false })
+    if (lane.outcome === PENDING) Object.assign(lane, { exposed: null, seen: -Infinity, mask: 0, best: PENDING, after: false, fit: 0, fitAt: null })
   })
 }
 
+// After a miss the wall says what was missing from the best they did, so its mask stays at that. And the log says it for each wall: the
+// shape, how it went, the parts that were missing, and when they had it, in ms before (-) or after the wall was there, or null.
 function settle(round, lane, i, at, outcome) {
   lane.outcome = outcome
+  if (outcome !== SINK) lane.mask = lane.fit
+  round.log[i].push([lane.id, outcome, outcome === SINK ? 0 : partsOf(lane.id).reduce((bits, { bit }) => bits | bit, 0) & ~lane.fit, lane.fitAt === null ? null : Math.round(lane.fitAt - round.arrival)])
   lane.resolved = at
   if (outcome >= THROUGH) round.each[i] += 1
   if (outcome === PERFECT) round.perfect += 1
@@ -267,7 +260,7 @@ export function playWall(round, places, { at, random }) {
   if (switching) round.swap = null
 
   const left = arrival - at, over = at - round.late - arrival // For the wall, and for those who see it later.
-  const sat = round.shape === STAR && left >= 3500 && places.some((_, i) => pictures[i] && round.players[i].seated)
+  const sat = round.shape === STAR && left >= CHANGE_LEAD && places.some((_, i) => pictures[i] && round.players[i].seated)
   if (switching || sat) replace(round, at, random)
 
   places.forEach(({ seenAt }, i) => {
@@ -277,6 +270,8 @@ export function playWall(round, places, { at, random }) {
     lane.shown ||= Boolean(points)
 
     const fresh = points && measure(points, lane.id, round.players[i].lean)
+    if (fresh?.grade >= THROUGH) lane.fitAt ??= saw
+    else if (fresh && lane.best < THROUGH) lane.fitAt = null
     if (points && seenAt > lane.seen) {
       if (seenAt - lane.seen >= GAP) lane.exposed = saw
       lane.seen = seenAt
@@ -285,6 +280,7 @@ export function playWall(round, places, { at, random }) {
 
     if (fresh && fresh.grade !== null && saw >= arrival - BEFORE && saw <= arrival + AFTER &&
         (lane.change === null || saw >= lane.change)) {
+      if (count(fresh.mask) > count(lane.fit) || fresh.grade > lane.best) lane.fit = fresh.mask
       lane.best = Math.max(lane.best, fresh.grade)
       lane.after ||= saw >= arrival
     }
@@ -315,7 +311,7 @@ export const { body, actions, start, deadline, advance, act, seat, skip, tv: bod
   begin: ({ people }) => startRound(people),
   play: playWall,
   show: showWall,
-  result: ({ each, perfect, bonks }) => ({ score: each[0] + each[1], each, perfect, bonks }),
+  result: ({ each, perfect, bonks, log, late }) => ({ score: each[0] + each[1], each, perfect, bonks, walls: log, late: Math.round(late ?? 0) }),
   line(results) {
     const { score, perfect, bonks } = results.at(-1)
     if (perfect >= 4) return 'What a run of perfect fits!'

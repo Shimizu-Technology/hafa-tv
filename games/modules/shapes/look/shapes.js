@@ -21,4 +21,10 @@ export const LEFT_ARM = 1, RIGHT_ARM = 2, TRUNK_OR_LEGS = 4
 const ARMS = [{ bit: LEFT_ARM, joints: [5] }, { bit: RIGHT_ARM, joints: [6] }]
 export const partsOf = id => (SHAPES[id][2] ? [...ARMS, { bit: TRUNK_OR_LEGS, joints: [0] }] : id === STAR ? [...ARMS, { bit: TRUNK_OR_LEGS, joints: [11, 12] }] : ARMS)
 
+// What was missing after a miss, in a word or two. The legs of a star never cost anybody the wall.
+export function missing(id, mask) {
+  const left = !(mask & LEFT_ARM), right = !(mask & RIGHT_ARM)
+  return left && right ? 'Both arms' : left ? 'Left arm' : right ? 'Right arm' : SHAPES[id][2] && !(mask & TRUNK_OR_LEGS) ? 'Lean more' : null
+}
+
 export const NAMES = ['Arms up', 'Arms wide', 'One arm up', 'One arm up', 'Lean over', 'Lean over', 'Strong arms', 'Star']

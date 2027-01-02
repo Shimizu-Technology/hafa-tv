@@ -13,7 +13,7 @@ import { makeBody } from '../../../painting/pip-body.js'
 import { Board } from './board.js'
 import { holeOf, jointsOf, outlineOf } from './body.js'
 import { Film, Person } from './person.js'
-import { NAMES, SHAPES, STAR, STRONG_ARMS, partsOf } from './shapes.js'
+import { NAMES, SHAPES, missing, STAR, STRONG_ARMS, partsOf } from './shapes.js'
 import { Square } from './square.js'
 import { StandIn, cubHole, cubJoints, jointsIn } from './stand-in.js'
 import { WallMaker } from './wall.js'
@@ -39,7 +39,7 @@ function starsOf(id, j) {
 // Puffy gold when somebody is there, an open ring of light before that, through which the hand can be seen.
 const STARS = { vertexShader: 'varying vec2 vUv; uniform vec2 uLook; void main() { vUv = uv * 2.0 - 1.0; float c = cos( uLook.y ), s = sin( uLook.y ); gl_Position = projectionMatrix * modelViewMatrix * vec4( mat2( c, s, -s, c ) * position.xy * uLook.x, position.z, 1.0 ); }',
   fragmentShader: /* glsl */`
-    varying vec2 vUv; uniform float uOn, uTime, uShow;
+    varying vec2 vUv; uniform float uOn, uTime, uShow, uMissed;
     float starAt( vec2 p, float r ) { // Five points, inigo quilez.
       const vec2 a = vec2( 0.809017, -0.587785 ), b = vec2( -0.809017, -0.587785 ); p.x = abs( p.x );
       p -= 2.0 * max( dot( a, p ), 0.0 ) * a; p -= 2.0 * max( dot( b, p ), 0.0 ) * b; p.x = abs( p.x ); p.y -= r;
@@ -51,10 +51,10 @@ const STARS = { vertexShader: 'varying vec2 vUv; uniform vec2 uLook; void main()
       float body = smoothstep( w, -w, d ), rim = smoothstep( w, -w, abs( d + 0.035 ) - 0.042 ), ink = smoothstep( w, -w, d - 0.055 );
       float puff = clamp( -d / 0.34, 0.0, 1.0 ); puff = sqrt( puff * ( 2.0 - puff ) );
       vec3 gold = mix( vec3( 0.95, 0.36, 0.05 ), vec3( 1.20, 0.74, 0.16 ), puff ) + vec3( 1.0, 0.9, 0.6 ) * smoothstep( 0.34, 0.0, length( ( vUv - vec2( -0.20, 0.30 ) ) * vec2( 1.0, 1.6 ) ) ) * 0.75;
-      vec3 c = mix( vec3( 0.06, 0.02, 0.09 ), mix( vec3( 1.9, 1.35, 0.62 ), gold, uOn ), mix( rim, body, uOn ) );
-      float a = mix( max( rim, ink * 0.34 ), ink, uOn );
+      vec3 c = mix( vec3( 0.06, 0.02, 0.09 ), mix( mix( vec3( 1.9, 1.35, 0.62 ), vec3( 2.0, 0.42, 0.26 ), uMissed ), gold, uOn ), mix( rim, body, uOn ) );
+      float a = mix( max( rim, ink * mix( 0.34, 0.72, uMissed ) ), ink, uOn );
       float halo = exp( -max( d, 0.0 ) * 5.5 ) * ( 0.16 + 0.10 * pulse + 0.30 * uOn ) * ( 1.0 - a ) * smoothstep( 1.0, 0.8, length( vUv ) );
-      gl_FragColor = vec4( c * a + vec3( 1.5, 0.85, 0.30 ) * halo, a + halo * 0.25 ) * uShow;
+      gl_FragColor = vec4( c * a + mix( vec3( 1.5, 0.85, 0.30 ), vec3( 1.6, 0.30, 0.18 ), uMissed ) * halo, a + halo * 0.25 ) * uShow;
     }` }
 
 export class Lane {
@@ -62,7 +62,7 @@ export class Lane {
     Object.assign(this, { which, scene, maker, bits, person: new Person(film), cub: new StandIn(which, body), isCub: true, wasLost: true, metAt: -9, hereAt: null, walls: [], wall: null, stars: [], plane: new PlaneGeometry(0.54, 0.54), middle: 0 })
     scene.add(this.person.group, this.cub.place)
     this.spots = Array.from({ length: 5 }, () => {
-      const material = new ShaderMaterial({ ...STARS, transparent: true, premultipliedAlpha: true, depthWrite: false, depthTest: false, uniforms: { uOn: { value: 0 }, uTime: light.uTime, uShow: { value: 1 }, uLook: { value: new Vector4(1, 0, 0, 0) } } }), mesh = new Mesh(this.plane, material)
+      const material = new ShaderMaterial({ ...STARS, transparent: true, premultipliedAlpha: true, depthWrite: false, depthTest: false, uniforms: { uOn: { value: 0 }, uTime: light.uTime, uShow: { value: 1 }, uMissed: { value: 0 }, uLook: { value: new Vector4(1, 0, 0, 0) } } }), mesh = new Mesh(this.plane, material)
       mesh.visible = false; mesh.renderOrder = 7; scene.add(mesh); return mesh
     })
     this.reset()
@@ -114,6 +114,7 @@ export class Lane {
     // --- The stars. One lights up when the rules count it, and never for anything else: all of them lit and then a bonk would be unfair.
     let all = this.stars.length > 0
     const there = smooth(IN - 2, IN + 3, approach)
+    this.mask = mask
     this.stars.forEach(({ joint, bit, at: [sx, sy] }, k) => {
       const on = this.lit[k] > 0, near = Boolean(mask & bit) || (on && clock - (this.there[k] ?? -9) < 0.15)
       if (mask & bit) this.there[k] = clock
@@ -122,6 +123,11 @@ export class Lane {
       const mesh = this.spots[k], u = mesh.material.uniforms, since2 = clock - this.lit[k], glad = this.lit[k] > 0, pop = glad && since2 < 0.5 ? 1 + 0.55 * Math.exp(-since2 * 9) * Math.cos(since2 * 17) : 1
       mesh.visible = there > 0.01 && !(this.fall && age > 0.16); mesh.position.set(this.middle + sx, sy, z + 0.14)
       u.uOn.value = glad ? 1 : 0; u.uShow.value = there * (this.fall ? 1 - smooth(0, 0.16, age) : 1); u.uLook.value.set((joint === 0 ? 0.85 : 1) * (glad ? 0.94 : 0.92 + 0.07 * Math.sin(clock * 6 + k * 2)) * pop, 0.10 * Math.sin(clock * 2.1 + k * 1.7), 0, 0)
+      u.uMissed.value = 0
+      if (this.fall && outcome === BONK && !(mask & bit)) { // The one that was missing stays for a while, where the hand should have been.
+        mesh.visible = age < 2.0; mesh.position.z = Math.max(z, FRONT) + 0.16; u.uMissed.value = 1; u.uOn.value = 0
+        u.uShow.value = 1 - smooth(1.7, 2.0, age); u.uLook.value.x = 1.15 + (still ? 0 : 0.5 * Math.exp(-age * 5) * Math.cos(age * 18) + 0.07 * Math.sin(age * 9))
+      }
     })
     for (let k = this.stars.length; k < this.spots.length; k++) this.spots[k].visible = false
 
@@ -151,7 +157,6 @@ export class Lane {
       person.show({ hole: this.hole, half: this.half + 0.1, open, here: open > 0.001 ? this.seen : 1, glow: all ? 1 : 0.35, tone: outcome === BONK && this.fall ? [1.0, 0.80, 0.72] : edge })
     }
     this.open = open
-    if (outcome === BONK && age > 0.32 && (this.isCub || person.joints?.[0])) this.dizzy(clock, age, size)
   }
   // Without a wall: cut out, on the boards, or Pip. won: glad, and everybody may see it. shape: Pip shows that one.
   stand({ camera, joints, clock, dt, still, won = null, shape = null, z = FRONT, x = 0 }) {
@@ -179,6 +184,7 @@ export class Lane {
     this.walls[1].hide()
     wall.show({ x: this.middle, z, lit: (clock * 0.22 + this.which * 0.5) % 1.15, all: 0.12, rim: 0.9, tone: isIn ? GREEN : GOLD }); this.wallZ = z
     this.spots.forEach((mesh, k) => {
+      mesh.material.uniforms.uMissed.value = 0
       const star = isIn ? this.stars[k] : null; mesh.visible = Boolean(star); if (!star) return
       const u = mesh.material.uniforms; mesh.position.set(this.middle + star.at[0], star.at[1], z + 0.14); u.uOn.value = 1; u.uShow.value = 1; u.uLook.value.set(0.92, 0.10 * Math.sin(clock * 2.1 + k * 1.7), 0, 0)
     })
@@ -206,15 +212,6 @@ export class Lane {
     const many = outcome === PERFECT ? 64 : 34
     for (const ring of outlineOf(this.hole, { cell: 0.16 })) for (const [x, y] of ring) if (y > 0.1 && bits.random() < (outcome === PERFECT ? 0.7 : 0.35)) bits.sparkle(middle + x * 1.06, y + 0.03, 0.2, 1, null) // From the rim, not before the face.
     for (let i = 0; i < many; i++) this.paper(i % 2 ? 1 : -1)
-  }
-  // Stars that go round the head of whoever was hit.
-  dizzy(clock, age, size) {
-    const [x, y] = this.isCub ? [0, 1.95] : this.person.joints[0], fade = smooth(0.32, 0.5, age) * (1 - smooth(1.9, 2.3, age))
-    for (let k = 0; k < 4; k++) {
-      const mesh = this.spots[k], a = clock * 4.4 + k * Math.PI / 2
-      mesh.visible = fade > 0.02; mesh.position.set(this.middle + x * size + Math.cos(a) * 0.34, (y + 0.24) * size + Math.sin(a) * 0.085, 0.47 + Math.sin(a) * -0.3)
-      const u = mesh.material.uniforms; u.uOn.value = 1; u.uShow.value = fade * (Math.sin(a) > 0.2 ? 0.55 : 1); u.uLook.value.set(0.44 - 0.08 * Math.sin(a), a * 0.7, 0, 0)
-    }
   }
   close() { for (const one of this.walls) one.close(); this.person.close(); this.cub.close(); this.plane.dispose(); for (const one of this.spots) one.material.dispose() }
 }
@@ -302,7 +299,7 @@ export function create(host, options = {}) {
       const middle = i => (people === 2 ? (i ? 1400 : 520) : 960)
       board.show({ clock, still, people, stop: now?.isStill ? STOPS[next.sign] ?? 'One moment' : null, title: isTitle ? (panel.step === 'ready' ? 'OK to play' : 'Step into your spot') : null,
         walls: isOn ? [Math.min(WALLS, now.to[0] + 1), WALLS] : null, count: wait && wait <= 3 ? [String(wait), 1 - ((-now.ms / 1000) % 1 || 1)] : go ? ['Go!', now.ms / 1000] : null,
-        lanes: isOn ? lanes.slice(0, people).map((lane, i) => ({ score: now.to[3 + i], outcome: lane.outcome ?? 0, since: lane.age ?? -1, middle: middle(i), says: lane.isCub && !lane.fall && now.to[1] > IN ? NAMES[lane.id] : null })) : [],
+        lanes: isOn ? lanes.slice(0, people).map((lane, i) => ({ score: now.to[3 + i], outcome: lane.outcome ?? 0, since: lane.age ?? -1, middle: middle(i), missed: lane.fall && lane.outcome === BONK ? missing(lane.id, lane.mask) : null, says: lane.isCub && !lane.fall && now.to[1] > IN ? NAMES[lane.id] : null })) : [],
         end: isRest ? { result, since: clock - restAt, best: panel.own?.best ?? null, isBest: Boolean(panel.own?.isBest), won, middle, hold: next.retryProgress ?? 0, again: !panel.last && panel.camera && !panel.lost && !(next.breath > 0) } : null })
       board.draw(gl)
     }

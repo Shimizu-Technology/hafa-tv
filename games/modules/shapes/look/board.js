@@ -64,7 +64,7 @@ export class Board {
     this.sides.forEach((side, i) => {
       const lane = lanes[i]
       if (!lane) { side.score.hide(); side.word.hide(); side.says.hide(); side.was = null; return }
-      const { score, outcome, since, middle, says } = lane, two = people > 1
+      const { score, outcome, since, middle, missed } = lane, says = missed && since < 2.2 ? missed : lane.says, two = people > 1
       if (side.was !== null && score > side.was) side.at = clock
       side.was = score
       side.score.paint(`${score}/${i}/${two}`, (g, w, h) => {
@@ -77,11 +77,11 @@ export class Board {
       // In Pip's hole the shapes look more alike, so their names are there too.
       if (says) { this.plate(side.says, says, says, 66, '#fff3d2'); side.says.put(middle, 1000, { size: two ? 0.84 : 0.95 }) } else side.says.hide()
       const word = WORDS[outcome]
-      if (!word || since < 0 || since > 1.25) side.word.hide()
+      if (!word || since < 0 || since > (missed ? 1.9 : 1.25)) side.word.hide()
       else {
         side.word.paint(word[0], (g, w, h) => letters(g, word[0], w / 2, h * 0.72, 190, { align: 'center', top: word[1], low: word[2], edge: 0.22, most: 820 }))
         const pop = 1 - Math.exp(-9 * since) * Math.cos(13 * since)
-        side.word.put(middle, 935, { size: (two ? 0.80 : 1) * Math.max(0.05, pop), turn: 0.05 * (i ? -1 : 1), alpha: 1 - smooth(1.0, 1.25, since) })
+        side.word.put(middle, missed ? 850 : 935, { size: (two ? 0.80 : 1) * Math.max(0.05, pop), turn: 0.05 * (i ? -1 : 1), alpha: 1 - smooth(missed ? 1.65 : 1.0, missed ? 1.9 : 1.25, since) })
       }
     })
     if (walls && !count) { this.wall.paint(walls.join('/'), (g, w, h) => { plate(g, 8, 8, w - 16, h - 16); letters(g, `${walls[0]} of ${walls[1]}`, w / 2, 75, 58, { align: 'center', edge: 0.16 }) }); this.wall.put(lanes[1] ? 960 : 1920 - 180, lanes[1] ? 62 : 86) } else this.wall.hide()

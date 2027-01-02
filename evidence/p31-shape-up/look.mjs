@@ -1,7 +1,7 @@
 // Looks at Shape Up's painter without a game: made people stand before a made camera, and a list of walls comes at them. Silent, on this computer only.
 //   node evidence/p31-shape-up/look.mjs out/one- "0.2,2.5,5.9" '{"people":1,"walls":[[0,4],[6,2]]}'
 //   More in the plan: "film": false is a line without the picture, and "film": [from, to] one that has it from..to only. "step": "ready", "meet" or
-//   "rest", with "view": {...} as the TV gets it. Times in seconds of the run. walls: [shape, outcome]. With --film file.mp4 it writes every picture of `from` to `to` instead.
+//   "rest", with "view": {...} as the TV gets it. Times in seconds of the run. walls: [shape, outcome, the mask after a miss]. With --film file.mp4 it writes every picture of `from` to `to` instead.
 import { spawn } from 'node:child_process'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -31,7 +31,7 @@ try {
   const frame = ms => {
     const s = ms / 1000, index = Math.max(0, walls.findLastIndex(one => s >= one.open)), wall = walls[index], scores = [0, 1].map(who => walls.filter(one => s >= one.there && one.lanes[who][1] >= 3).length)
     const approach = Math.round(100 * Math.min(1, Math.max(0, (s - wall.open) / (wall.there - wall.open)))), contact = Math.round(Math.max(0, s - wall.there) * 100)
-    return [index, approach, contact, ...scores, Array.from({ length: plan.people }, (_, who) => { const [id, how] = wall.lanes[who], wait = how === 4 ? 0 : how === 3 ? 0.45 : 0.5, over = s - wall.there - wait; return [id, how >= 3 && s > wall.open + 2.3 ? 7 : 0, over >= 0 ? how : 0, ...SHAPES[id], over >= 0 ? Math.round(over * 100) : 0, 1, 0] })]
+    return [index, approach, contact, ...scores, Array.from({ length: plan.people }, (_, who) => { const [id, how, had = 1] = wall.lanes[who], wait = how === 4 ? 0 : how === 3 ? 0.45 : 0.5, over = s - wall.there - wait; return [id, how >= 3 && s > wall.open + 2.3 ? 7 : how === 2 && over >= 0 ? had : 0, over >= 0 ? how : 0, ...SHAPES[id], over >= 0 ? Math.round(over * 100) : 0, 1, 0] })]
   }
   let at = 0, shot = -1, camera = null
   window.step = (ms, skip) => { // One picture of the game at 60 a second, and one of the camera at 30.
