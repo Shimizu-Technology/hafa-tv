@@ -34,7 +34,7 @@ export class Board {
   end(end, clock, people, still) {
     const hide = list => { for (const one of list) one.hide() }
     if (!end?.result?.level) this.next.hide(); else { // What comes now: the next level, or how far away it is.
-      const { level, isDone, each } = end.result, far = end.enough - Math.max(...each), text = isDone ? `Level ${level + 1} is next!` : `${far} more for level ${level + 1}`
+      const { level, isDone, each } = end.result, far = end.enough - Math.max(...each), text = isDone ? `Level ${level + 1} is open!` : `${far} more for level ${level + 1}`
       this.plate(this.next, text, text, 84, isDone ? '#ffc24b' : '#ffd98c'); this.next.put(960, people > 1 ? 165 : 815, { size: (people > 1 ? 1 : 0.9) * (still ? 1 : Math.max(0.02, spring((end.since - 1.1) * 1.9))) })
     }
     if (!end?.result) hide([this.best, ...this.sides.flatMap(side => [side.how, side.total])])
