@@ -188,6 +188,8 @@ The first three walls of level 1 are for everybody: 95 % and more. The goal for 
 ### What isn't there yet
 
 - **Nothing is kept between evenings.** Each player's level is known for as long as the game is open. Lantern Run is getting the way to keep it, and this should use the same one: `progressOf` in `levels.mjs` is the only place that asks where somebody is. Until then "Begin at level" (1, 4, 7 or 10) is a setting.
+- **The steps aren't even yet.** An ordinary adult in the model is through levels 1 to 6 on the first or second try, 8 takes about three, 10 about five, and 12 is for somebody good. A child of 5 and somebody of 85 stay around level 3 to 5 at the regular pace. These made people don't learn a level's walls from one try to the next, real ones will.
+- With two, the level belongs to the lower one, so whoever is further plays an easier one again.
 - On a round that somebody plays without saying who they are, the level goes on from the last round, whoever that was.
 
 ## What only the real devices can show
@@ -225,7 +227,9 @@ The stage's marker takes `[{"show":"shapes","people":2}]`, as for Lantern Run: t
     node evidence/p31-shape-up/evening.mjs --out one --film --seed 5 --miss 4
     node evidence/p31-shape-up/evening.mjs --out two --film --two --seed 11 --miss 3,7
     node evidence/p31-shape-up/evening.mjs --out still --for 22 --shots --still 9    # the camera stops. Also --outline 9, --gone 9 and --no-stage
+    node evidence/p31-shape-up/evening.mjs --out seven --film --two --level 7 --pace standard --miss 3,7,9
     node evidence/p31-shape-up/cut.mjs film.mp4 two:0:74 one:0:74
+    node games/test-shape-people.mjs --rounds 100 --pace easy   # the table of made people, needs none of the above
     node evidence/p31-shape-up/look.mjs                     # single stills, see its first lines
 
 All of it is silent, hidden and stays on the computer. The phone's page uses the browser's own encoder in `evening.mjs`; `--hardware` takes the Mac's.
