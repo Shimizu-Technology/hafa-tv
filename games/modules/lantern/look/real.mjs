@@ -41,10 +41,10 @@ export function record({ people = 1, flare = false, miss = [], pace = 'standard'
 }
 
 // The run of evidence/p30.1/lantern-run.mp4, picture by picture: the same bot, the same mistakes, the same gestures read by the same camera code (race() in replay.test.mjs).
-// `centre`: from when to when it's led into the crate at the first fork.
-export function judged({ people = 1, seed = 17, profile = 'ordinary', strategy = 'plan', pace = 'standard', centre = [14600, 21650] } = {}) {
-  const round = begin({ people, options: { pace } }), rng = randomFor(seed + 100), frames = [], codes = []
-  const bots = Array.from({ length: people }, (_, i) => pilot(PROFILES[i === 0 ? profile : 'good'], seed * 137 + i, strategy)), last = Array(people).fill(null), rising = Array(people).fill(false), sees = Array.from({ length: people }, createIntent), seen = Array.from({ length: people }, createIntent)
+// `centre`: from when to when it's led into the crate at the first fork. `level`: the course of that one.
+export function judged({ people = 1, seed = 17, profile = 'ordinary', strategy = 'plan', pace = 'standard', level = null, centre = level ? null : [14600, 21650] } = {}) {
+  const round = begin({ people, options: { pace, run: level && { level, kind: 0 } } }), rng = randomFor(seed + 100), frames = [], codes = []
+  const bots = Array.from({ length: people }, (_, i) => pilot(PROFILES[i === 0 ? profile : 'good'], seed * 137 + i, strategy, Boolean(level))), last = Array(people).fill(null), rising = Array(people).fill(false), sees = Array.from({ length: people }, createIntent), seen = Array.from({ length: people }, createIntent)
   for (let tick = 0; tick <= 1800 && !isDone(round); tick++) {
     const at = tick * STEP_MS
     const places = round.runners.map((runner, i) => {

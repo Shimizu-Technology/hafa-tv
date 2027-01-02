@@ -31,7 +31,7 @@ function newRunner(tier, seat) {
 export function begin({ people, options, gates = null }) {
   const given = TIERS.includes(options.pace) ? options.pace : 'standard'
   const level = options.run ? levelOf(options.run.level) : null // Without one it's the course for measuring.
-  const tier = level && given !== 'easy' ? level.fast ? 'fast' : 'standard' : given
+  const tier = level && given !== 'easy' ? 'standard' : given
   const round = {
     level, gates: gates ?? (level && levelCourse(level.number, { gentle: tier === 'easy', kind: options.run.kind })), calm: tier === 'easy' || level !== null && !level.storm,
     at: 0, started: false, holding: false, resumeLeft: RESUME_MS, presenceAt: null, visibleAt: -Infinity, pace: tier,

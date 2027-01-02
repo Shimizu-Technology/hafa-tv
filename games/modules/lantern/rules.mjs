@@ -62,7 +62,7 @@ const game = bodyGame({
   pill: state => (levelNow(state) ? `Level ${levelNow(state)}` : null),
   tv(state) {
     const number = levelNow(state), level = number && levelOf(number), isGentle = state.options.pace === 'easy'
-    const pace = !level || isGentle ? state.options.pace : level.fast ? 'fast' : 'standard'
+    const pace = !level || isGentle ? state.options.pace : 'standard'
     return {
       pace, bestDistance: farthest(state), courseLength: Math.round(distanceAt(RUN_MS, pace)),
       levelBest: Math.max(number ? state.best ?? 0 : 0, ...state.results.filter(one => (one.level ?? null) === number).flatMap(round => round.runners.map(runner => runner.score))),

@@ -71,7 +71,6 @@ test('one new thing at a time: no level before has it, and the first one of it c
     for (let before = 1; before < n; before++) assert.ok(!has[level.news](levelCourse(before)), `level ${before} has ${level.news} already`)
   }
   assert.deepEqual(LEVELS.filter(n => levelOf(n).sight < FAR_MS), [10, 11, 12])
-  assert.deepEqual(LEVELS.filter(n => levelOf(n).fast), [7, 8, 9, 10, 11, 12])
 })
 
 test('the first gate of something new takes no lantern', () => {
@@ -309,6 +308,16 @@ test('after the last one they go on, and the course for measuring counts nothing
   t.ends(HOME)
   assert.equal(t.told.length, before)
   assert.equal(t.line(), 'Lantern delivered!')
+})
+
+test('the way is never built again in the middle of a game: every level is on the same road, and Gentle keeps its own', () => {
+  for (const [pace, wanted] of [['standard', 'standard'], ['easy', 'easy']]) {
+    const t = evening({ progress: { h0: { lantern: { [pace]: { level: 6, lost: [6, 0], best: [] } } } } })
+    t.sets('pace', pace)
+    t.begins()
+    for (let i = 0; i < 4; i++) { assert.equal(t.tv().panel.pace, wanted); t.ends(HOME); assert.equal(t.tv().panel.pace, wanted); t.runs() }
+    assert.equal(t.on().level, 10)
+  }
 })
 
 test('the TV says the level and what is new before the run, and after it what comes next', () => {

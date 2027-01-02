@@ -586,7 +586,7 @@
         if (level) {
           pill(mid - 205, 84, 410, level.news ? 88 : 54, 'rgba(17,24,34,.89)')
           text(level.name, mid, 112, 36, '#ffd585', 'center')
-          if (level.news) text(level.news, mid, 149, 24, '#fff1cd', 'center')
+          if (level.news) text(level.news, mid, 149, 22, '#fff1cd', 'center')
         }
       } else if (at - actor.brush < 320) {
         text('Close!', mid, 210, 23, '#fff1c1', 'center')

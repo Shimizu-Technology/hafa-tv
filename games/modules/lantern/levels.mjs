@@ -7,7 +7,8 @@
 //
 // A course is put together from the kinds of gate below, by chance, and the chance has a seed. The seeds were picked with the
 // made-up players of players.test.mjs: evidence/p30.9 has the table. The places, the forks, the breaths and the wave stand at the
-// same time in every level, because the scenery and the music do. All gates are on a beat of the music or between two.
+// same time in every level, because the scenery and the music do. They all run at the same
+// speed: another one means another length of everything along the way, and to build that takes the painter a second and more. All gates are on a beat of the music or between two.
 
 import { randomFor, verifyCourse } from './course.mjs'
 import { LANE, MOVE } from './tuning.mjs'
@@ -34,19 +35,19 @@ const LEVELS = [
   { seed: 8, gaps: [1500, 1750], w: { rail: 3, boom: 3, crate: 3, toll: 2, squeeze: 4, both: 4 }, barrels: 1, news: 'both' },
   { seed: 11, gaps: [1500, 1750, 2000], w: { rail: 2, boom: 2, crate: 3, toll: 2, squeeze: 4, both: 3 }, barrels: 1, fork: true, news: 'fork' },
   { seed: 13, gaps: [1500, 1750], w: { rail: 2, boom: 2, crate: 3, toll: 2, squeeze: 4, both: 3 }, barrels: 1, fork: true, storm: true, news: 'storm' },
-  { seed: 10, gaps: [1500, 1750], w: { rail: 2, boom: 2, crate: 3, toll: 1, squeeze: 4, both: 5 }, barrels: 1, fork: true, storm: true, fast: true, news: 'fast' },
-  { seed: 15, gaps: [1250, 1500, 1750], w: { rail: 2, boom: 2, crate: 3, toll: 1, squeeze: 4, both: 4 }, barrels: 1, fork: true, storm: true, fast: true, news: 'quick' },
-  { seed: 10, gaps: [1250, 1500, 1750], w: { rail: 2, boom: 2, crate: 3, squeeze: 3, both: 5, mixed: 5 }, barrels: 1, fork: true, storm: true, fast: true, news: 'mixed' },
-  { seed: 10, gaps: [1250, 1500], w: { rail: 2, boom: 2, crate: 2, squeeze: 4, both: 5, mixed: 5 }, barrels: 1, fork: true, storm: true, fast: true, sight: 2000, news: 'mist' },
-  { seed: 13, gaps: [1250, 1500], w: { rail: 2, boom: 2, crate: 1, squeeze: 4, both: 6, mixed: 6 }, barrels: 2, fork: true, storm: true, fast: true, sight: 1800 },
-  { seed: 12, gaps: [1250, 1250, 1500], w: { rail: 1, boom: 1, squeeze: 4, both: 7, mixed: 7 }, barrels: 2, fork: true, storm: true, fast: true, sight: 1600 },
+  { seed: 10, gaps: [1500, 1750], w: { rail: 2, boom: 2, crate: 3, toll: 1, squeeze: 4, both: 5 }, barrels: 1, fork: true, storm: true },
+  { seed: 15, gaps: [1250, 1500, 1750], w: { rail: 2, boom: 2, crate: 3, toll: 1, squeeze: 4, both: 4 }, barrels: 1, fork: true, storm: true, news: 'quick' },
+  { seed: 10, gaps: [1250, 1500, 1750], w: { rail: 2, boom: 2, crate: 3, squeeze: 3, both: 5, mixed: 5 }, barrels: 1, fork: true, storm: true, news: 'mixed' },
+  { seed: 10, gaps: [1250, 1500], w: { rail: 2, boom: 2, crate: 2, squeeze: 4, both: 5, mixed: 5 }, barrels: 1, fork: true, storm: true, sight: 2000, news: 'mist' },
+  { seed: 13, gaps: [1250, 1500], w: { rail: 2, boom: 2, crate: 1, squeeze: 4, both: 6, mixed: 6 }, barrels: 2, fork: true, storm: true, sight: 1800 },
+  { seed: 12, gaps: [1250, 1250, 1500], w: { rail: 1, boom: 1, squeeze: 4, both: 7, mixed: 7 }, barrels: 2, fork: true, storm: true, sight: 1600 },
 ]
 export const LAST_LEVEL = LEVELS.length
 export const FAR_MS = 6_400 // As far ahead as anything is sent. Nothing is hidden before that.
 
 export function levelOf(n) {
   const given = LEVELS[Math.min(n, LAST_LEVEL) - 1]
-  return { barrels: 0, fork: false, storm: false, fast: false, sight: FAR_MS, news: null, ...given, ...(n > LAST_LEVEL ? { seed: n * 7919 } : {}), number: n }
+  return { barrels: 0, fork: false, storm: false, sight: FAR_MS, news: null, ...given, ...(n > LAST_LEVEL ? { seed: n * 7919 } : {}), number: n }
 }
 
 // From when to when each place has gates: the first of them, and where the last one may be. The breaths are between them.

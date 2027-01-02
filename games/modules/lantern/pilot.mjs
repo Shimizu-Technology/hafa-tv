@@ -64,7 +64,8 @@ export function pilot(profile, seed, strategy = 'natural', finds = false) {
 // gets, the clock of the run, and how long ago what they see was, and says how they stand.
 export const demo = {
   settings: ({ people, pace, level }) => ({ people: people === 2 ? 'two' : 'one', pace, level: level ? `level-${level}` : 'fixed' }),
-  player({ place, pace, seconds }) {
+  player({ place, pace: asked, level, seconds }) {
+    const pace = asked === 'fast' && level ? 'standard' : asked // As the run has it.
     const play = pilot(PROFILES.good, 23 + place, 'plan', true)
     return (frame, clock, late) => {
       const runner = frame[4][2][place]

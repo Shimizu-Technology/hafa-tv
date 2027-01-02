@@ -828,7 +828,7 @@
 
   // What a level brings that the one before didn't have. The first of them is a try, and takes no lantern (levels.mjs).
   var NEWS = { barrel: 'The barrel rolls to your lane', squeeze: 'Only one way through', both: 'Step aside, then jump or duck', fork: 'The high road has the sparks',
-    storm: 'The water reaches the middle', fast: 'A faster road', quick: 'One right after the other', mixed: 'Jump or duck? Look at your lane', mist: 'Mist. Look closely' }
+    storm: 'The water reaches the middle', quick: 'One right after the other', mixed: 'Jump or duck? Look at your lane', mist: 'Mist. Look closely' }
   var FREE = ['barrel', 'squeeze', 'both', 'quick', 'mixed', 'mist']
   function levelOf(view) {
     return view && view.level ? { name: 'Level ' + view.level, news: view.news ? 'New: ' + NEWS[view.news] : '' } : null
