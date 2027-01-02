@@ -8,6 +8,7 @@ const ROUND_MS = DURATIONS.reduce((sum, ms) => sum + ms, 0)
 const FRESH = 650
 const STANCE_MEMORY = 1900
 const GLIDE = 320
+const ROLLS = 60 // So many looks, and it's known how the camera is turned.
 const LATE_STEP = 4 // How much the delay of the TV's video may change in a step of 33 ms, and the most there may be of it.
 const MOST_LATE = 500
 
@@ -102,7 +103,7 @@ export function startRound(people) {
   return {
     index: -1, next: 0, lanes: [], each: [0, 0], perfect: 0, bonks: 0,
     players: Array.from({ length: people }, () => ({
-      seen: -Infinity, looks: [], ready: -Infinity, seated: false, shortSince: null, rollX: 0, rollY: 0, lean: 0,
+      seen: -Infinity, looks: [], ready: -Infinity, seated: false, shortSince: null, rolls: 0, rollX: 0, rollY: 0, lean: 0,
     })),
     emptyAt: null, paused: false, extension: 0, glide: null,
     approach: 0, contact: 0, shape: null, before: null, stars: 0, log: Array.from({ length: people }, () => []), late: null, lateGoal: 0, isBlind: false,
@@ -146,7 +147,7 @@ function replace(round, at, random) {
   for (const lane of round.lanes) Object.assign(lane, newLane(id), { shown: lane.shown, exposed: lane.exposed, seen: lane.seen, change: at })
 }
 
-function trackPose(player, points, seenAt) {
+function trackPose(player, points, seenAt, leans) {
   if (!points || seenAt <= player.seen) return
   const gap = seenAt - player.seen
   player.seen = seenAt
@@ -154,10 +155,13 @@ function trackPose(player, points, seenAt) {
   if (!axis) return
   const a = points[LEFT_HIP], b = points[LEFT_HIP + 1]
   // Hip heights are quantized. Average the hip line before taking its camera angle.
+  // Whoever leans tilts their hips too. So while the wall asks for that, the camera stays as it was known before, or a lean would
+  // be less and less of one the longer somebody holds it.
   const dx = b[0] - a[0]
-  if (dx > 1) {
-    player.rollX += (dx - player.rollX) * 0.05
-    player.rollY += (b[1] - a[1] - player.rollY) * 0.05
+  if (dx > 1 && (!leans || player.rolls < ROLLS)) {
+    const part = Math.max(0.02, 1 / (player.rolls += 1)) // Of all there were at first, and then of the last few seconds.
+    player.rollX += (dx - player.rollX) * part
+    player.rollY += (b[1] - a[1] - player.rollY) * part
   }
   const roll = clamp(angle(player.rollY, player.rollX), -12, 12)
   if (gap >= GAP) player.lean = 0
@@ -233,7 +237,7 @@ export function playWall(round, places, { at, random }) {
   const pictures = places.map((place, i) => {
     const { seenAt } = place
     const points = place.here && !STOPS.includes(place.sign) && at - seenAt <= FRESH ? place.points : null
-    trackPose(round.players[i], points, seenAt)
+    trackPose(round.players[i], points, seenAt, round.shape !== null && SHAPES[round.shape][2] !== 0)
     return points
   })
   const everybodyOut = !pictures.some(Boolean)

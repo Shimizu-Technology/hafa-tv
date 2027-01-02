@@ -111,6 +111,24 @@ test('a small outline lights up the left and right arms independently', () => {
   }
 })
 
+test('whoever leans early and holds it keeps all of it, also when the hips tilt along', () => {
+  for (const way of [-1, 1]) for (const ms of [33, 66]) {
+    const run = game(1, () => (way < 0 ? 0 : 0.99)), tilt = 8 * way
+    let at = 50
+    for (; run.round.index < 3; at += ms) run.tick(at, look(at, SHAPES[1]))
+    const id = run.round.shape
+    assert.equal(id, way < 0 ? 4 : 5)
+    for (; at < run.round.arrival + 600 && run.outcome() === PENDING; at += ms) {
+      const leans = look(at, [SHAPES[id][0], SHAPES[id][1], 16 * way, 0]) // Not quite as far as the wall shows.
+      const turn = Math.tan(tilt * Math.PI / 180) * 23
+      leans.points[7][1] -= turn
+      leans.points[8][1] += turn
+      run.tick(at, leans)
+    }
+    assert.equal(run.outcome(), PERFECT, `${way} ${ms}`)
+  }
+})
+
 test('after a miss the wall keeps the best of what they did, so the star that was missing is the one that is shown, and the log has it for each wall', () => {
   const [UP, WIDE, LEFT] = [SHAPES[0], SHAPES[1], [0, 78, 0, 0]]
   const run = game(1)
