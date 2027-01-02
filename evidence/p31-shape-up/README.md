@@ -182,6 +182,8 @@ The first three walls of level 1 are for everybody: 95 % and more. The goal for 
 - After a pause everything a wall still has to do comes with its whole time.
 - A level has its own dice, so that its walls are the same for everybody. Only a star becomes another shape where somebody sits.
 - It goes on from level to level. There's no last round after six any more.
+- **How far somebody is stays from one evening to the next,** with the same code as Lantern Run's (`games/levels.mjs`): for each person of the house, or for the house where nobody said who plays. Gentle counts apart, and Regular and Fast are one. The row "Level" on the phone goes on by itself, or offers the levels that somebody who's in has reached.
+- A round counts as lost only for somebody who was seen, was there until the end and bonked at least four walls. If the camera lost them on walls that could have been enough, or they walked off, nothing changes. What was done by then counts, and no round takes a level away.
 
 ### The film
 
@@ -189,10 +191,8 @@ The first three walls of level 1 are for everybody: 95 % and more. The goal for 
 
 ### What isn't there yet
 
-- **Nothing is kept between evenings.** Each player's level is known for as long as the game is open. Lantern Run is getting the way to keep it, and this should use the same one: `progressOf` in `levels.mjs` is the only place that asks where somebody is. Until then "Begin at level" (1, 4, 7 or 10) is a setting.
 - **The steps aren't even yet.** An ordinary adult in the model is through levels 1 to 6 on the first or second try, 8 takes about three, 10 about five, and 12 is for somebody good. A child of 5 and somebody of 85 stay around level 3 to 5 at the regular pace. These made people don't learn a level's walls from one try to the next, real ones will.
 - With two, the level belongs to the lower one, so whoever is further plays an easier one again.
-- On a round that somebody plays without saying who they are, the level goes on from the last round, whoever that was.
 
 ## What only the real devices can show
 
@@ -255,7 +255,7 @@ None of these are in Git:
 
 ## What comes next
 
-1. **Keep the level between evenings**, with what Lantern Run gets for it, and tune the times after the first real evening.
+1. **Tune the times** after the first real evening.
 2. **A true cut-out.** The body model can give a mask of the person besides the joints. Measure first what it costs the looks: under 24 a second it isn't worth it.
 3. **Sounds of its own.**
 4. **Real devices.** The steps above, then a round each with a child, somebody seated, and two people.

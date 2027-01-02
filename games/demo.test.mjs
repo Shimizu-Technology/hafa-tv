@@ -341,9 +341,9 @@ test('Shape Up has a demo too: two people, ten walls, most of them perfect, and 
     return { child, exited: new Promise(resolve => child.once('gone', resolve)), pipe: { open: async () => {}, close: async () => child.emit('gone') } }
   }
   t.mock.timers.enable({ apis: ['setInterval', 'setTimeout'] })
-  for (const [people, delay, wanted] of [[2, 0, [9, 8]], [2, 300, [9, 8]], [1, 150, [9, 0]]]) {
+  for (const [people, delay, wanted, level] of [[2, 0, [9, 8]], [2, 300, [9, 8]], [1, 150, [9, 0]], [1, 150, [9, 0], 4]]) {
     let time = 0, ended = null, result = null, restAt = null, seed = 7 + delay
-    const run = createDemo({ plan: stagePlan(JSON.stringify([{ show: 'shapes', people }])).demo, module, content, now: () => time, random: () => (seed = seed * 16_807 % 2_147_483_647) / 2_147_483_647, report() {}, over: word => { ended = [word, time] }, showOptions: { launch } })
+    const run = createDemo({ plan: stagePlan(JSON.stringify([{ show: 'shapes', people, ...(level ? { level } : {}) }])).demo, module, content, now: () => time, random: () => (seed = seed * 16_807 % 2_147_483_647) / 2_147_483_647, report() {}, over: word => { ended = [word, time] }, showOptions: { launch } })
     try {
       run.start()
       const room = () => run.hub.getRoom().getState()
@@ -357,7 +357,8 @@ test('Shape Up has a demo too: two people, ten walls, most of them perfect, and 
         if (time % 500 === 0) await new Promise(resolve => setImmediate(resolve))
       }
       assert.deepEqual([ended[0], result?.each], ['done', wanted], JSON.stringify([people, delay, ended, result]))
-      assert.ok(result.perfect >= 12 / (3 - people), `${result.perfect} perfect`)
+      assert.equal(result.level, level ?? 1)
+      if (!level) assert.ok(result.perfect >= 12 / (3 - people), `${result.perfect} perfect`)
       assert.ok(ended[1] - restAt >= 5_000 && ended[1] < 104_000, JSON.stringify([ended, restAt]))
     } finally { await run.stop() }
   }

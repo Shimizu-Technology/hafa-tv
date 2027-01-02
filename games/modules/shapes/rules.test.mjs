@@ -7,7 +7,7 @@ import { BONK, PENDING, PERFECT, SHAPES, SINK, THROUGH, measure, playWall, showW
 import { TALL, jointsOf } from './look/body.js'
 import { NONE, STAR, STRONG_ARMS, flipOf, missing, movesOf, othersOf, partsOf } from './look/shapes.js'
 import { DURATIONS, ENOUGH, FOLLOW, KINDER, LEVELS, NEW, ON_TIME, REACTION, SHOWN, TWISTS } from './tuning.mjs'
-import { levelOf, progressOf } from './levels.mjs'
+import { levelOf } from './levels.mjs'
 import { measureRounds, playRound } from '../../test-shape-people.mjs'
 import bot from './bot.test.mjs'
 
@@ -246,20 +246,6 @@ test('each level is a step: ten walls, one new thing at a time with more time fo
   assert.notEqual(levelOf(13).walls, levelOf(14).walls)
   assert.deepEqual(levelOf(20), levelOf(20))
   assert.equal(levelOf(99).time, LEVELS.at(-1).time)
-})
-
-test('enough walls open the next level, a lost one is on again, and each of two counts from where they are themselves', () => {
-  const won = (level, who, from = 1) => ({ level, isDone: true, who, from }), lost = (level, who, from = 1) => ({ level, isDone: false, who, from })
-  const at = (results, up = ['a'], options = {}) => progressOf({ results, up, options })
-  assert.deepEqual(at([]), { level: 1, losses: 0 })
-  assert.deepEqual(at([won(1, ['a']), lost(2, ['a']), lost(2, ['a'])]), { level: 2, losses: 2 })
-  assert.deepEqual(at([lost(1, ['a']), won(1, ['a'])]), { level: 2, losses: 0 })
-  assert.equal(at([won(1, ['a']), won(2, ['a'])], ['b']).level, 1, 'a guest begins at the beginning')
-  assert.equal(at([won(1, ['a']), won(2, ['a']), won(1, ['b'])], ['a', 'b']).level, 2, 'two play the lower one')
-  assert.equal(at([won(1, ['a', 'b'])], ['b']).level, 2, 'and it opens for both')
-  assert.equal(at([won(1), won(2)], []).level, 3, 'without names it goes on from the last round')
-  assert.deepEqual(at([won(1, ['a']), won(2, ['a'])], ['a'], { level: 'level-7' }), { level: 7, losses: 0 })
-  assert.equal(at([won(1, ['a']), won(7, ['a'], 7)], ['a'], { level: 'level-7' }).level, 8)
 })
 
 test('a mirrored pose is another pose: with the same wall before both, only the right side counts', () => {
@@ -524,16 +510,13 @@ test('two misses in a row give that player more time and three Perfects less, th
   assert.equal(alone.round.players[0].level, FOLLOW.alone, 'alone the level is what makes it hard')
 })
 
-test('the next round begins where each of two left off, and a level that was lost a few times is a little kinder until it is done', () => {
-  const state = { step: 'play', people: 2, camera: 'p1', thumb: null, options: {}, up: ['b', 'a'],
-    results: [{ who: ['a', 'b'], times: [-3, 2], level: 3, from: 1, isDone: true }, { who: ['c'], times: [4], level: 1, from: 1, isDone: false }] }
+test('the next round begins where each of two left off, and a level that was lost a few times is a little kinder', () => {
+  const state = { step: 'play', people: 2, camera: 'p1', thumb: null, options: { run: { level: 4, kind: 0 } }, up: ['b', 'a'],
+    results: [{ who: ['a', 'b'], times: [-3, 2] }, { who: ['c'], times: [4] }] }
   const begins = (over = {}) => { const { round } = world({ ...state, ...over }, { seats: [], random: () => 0 }); return [round.level, ...round.players.map(({ level }) => level)] }
   assert.deepEqual(begins(), [4, FOLLOW.keep, -FOLLOW.keep])
-  assert.deepEqual(begins({ up: ['d'] }), [1, 0, 0])
-  const lost = Array.from({ length: KINDER.losses }, () => ({ who: ['d'], times: [1], level: 2, from: 1, isDone: false }))
-  assert.deepEqual(begins({ up: ['d'], people: 1, results: lost.slice(1) }).slice(0, 2), [2, 0])
-  assert.deepEqual(begins({ up: ['d'], people: 1, results: lost }).slice(0, 2), [2, KINDER.level])
-  assert.deepEqual(begins({ up: ['d'], people: 1, results: [...lost, { ...lost[0], isDone: true }] }).slice(0, 2), [3, 0])
+  assert.deepEqual(begins({ up: ['d'] }), [4, 0, 0])
+  assert.deepEqual(begins({ up: ['d'], people: 1, options: { run: { level: 2, kind: 1 } } }), [2, KINDER.level])
 })
 
 test('a gentle pace has longer walls and more time for each shape, a fast one less, and all of them end within the limit', () => {

@@ -1,5 +1,6 @@
 import { NOSE, LEFT_ELBOW, LEFT_FOOT, LEFT_HAND, LEFT_HIP, LEFT_KNEE, LEFT_SHOULDER, STOPS, MOST_SECONDS, bodyGame } from '../../body/body.mjs'
-import { firstOf, levelOf, progressOf, seedOf } from './levels.mjs'
+import { levelNow, withLevels } from '../../levels.mjs'
+import { levelOf, seedOf } from './levels.mjs'
 import { LEFT_ARM, NONE, RIGHT_ARM, SHAPES, STAR, STRONG_ARMS, TRUNK_OR_LEGS, flipOf, movesOf, othersOf, partsOf } from './look/shapes.js'
 import { AFTER, APART, ARM, BEFORE, BENT, DOUBT, DURATIONS, ENOUGH, FOLLOW, GAP, GOLDEN, KINDER, LEAN, LEAST, LEVELS, NEW, ON_TIME, PACES, PREVIEW, REACTION, RETRY, SHOWN, STAR_FROM, TWISTS, UP, WAIT } from './tuning.mjs'
 
@@ -105,7 +106,7 @@ const standing = (tracker, at) => at - tracker.ready <= STANCE_MEMORY && !tracke
 
 export function startRound(people, { pace = 'standard', level = 1 } = {}) {
   return {
-    index: -1, next: 0, lanes: [], each: [0, 0], perfect: 0, bonks: 0, level, from: level, pace: PACES[pace] ? pace : 'standard',
+    index: -1, next: 0, lanes: [], each: [0, 0], perfect: 0, bonks: 0, level, pace: PACES[pace] ? pace : 'standard',
     players: Array.from({ length: people }, () => ({
       seen: -Infinity, looks: [], ready: -Infinity, seated: false, shortSince: null, rolls: 0, rollX: 0, rollY: 0, lean: 0,
       level: 0, misses: 0, perfects: 0,
@@ -358,16 +359,17 @@ export const showWall = ({ index, approach, contact, each, lanes, at, level }) =
     [id, mask, outcome, ...(SHAPES[id] ?? [0, 0, 0, 0]), resolved === null ? 0 : Math.round((at - resolved) / 10), Number(shown),
       change !== null && at - change < TURN_MS ? how : 0]), level]
 
-export const { body, actions, start, deadline, advance, act, seat, skip, tv: bodyTv, phone: bodyPhone, finished, world: bodyWorld, step: bodyStep, frame: bodyFrame, scene, over } = bodyGame({
+const game = bodyGame({
   sit: true,
   seconds: MOST_SECONDS,
   isDone: round => round.index === DURATIONS.length - 1 && round.at >= round.next,
   unit: ['shape', 'shapes'],
-  begin: ({ people, options }) => startRound(people, { pace: options.pace }),
+  begin: ({ people, options }) => startRound(people, { pace: options.pace, level: options.run?.level }),
   lastRound: () => false, // It goes on from level to level until they've had enough.
+  pill: state => `Level ${levelNow(state)}`,
   play: playWall,
   show: showWall,
-  result: ({ each, perfect, bonks, log, late, pace, players, level, from }) => ({ score: each[0] + each[1], each, perfect, bonks, walls: log, late: Math.round(late ?? 0), pace, level, from, isDone: Math.max(...each) >= ENOUGH, times: players.map(({ level }) => level) }),
+  result: ({ each, perfect, bonks, log, late, pace, players, level }) => ({ score: each[0] + each[1], each, perfect, bonks, walls: log, late: Math.round(late ?? 0), pace, level, isDone: Math.max(...each) >= ENOUGH, times: players.map(({ level }) => level) }),
   line(results) {
     const { score, perfect, each, level, isDone } = results.at(-1), most = Math.max(...each)
     if (isDone) return perfect >= 5 ? `What a run of perfect fits! Level ${level + 1} is open.` : `Level ${level} is done! Level ${level + 1} is open.`
@@ -375,16 +377,27 @@ export const { body, actions, start, deadline, advance, act, seat, skip, tv: bod
   },
 })
 
-// The level of this round, whoever plays it: levels.mjs. Whoever needed more time in their last round begins with a little more, and the other way
-// round, and so does somebody who has lost this level a few times.
+export const { body, actions, deadline, finished, scene, over } = game
+
+// Whoever had too many misses to get there, was there until the end and was seen. The camera may have cost the others the walls they needed.
+export const hasLost = (walls = []) => walls.length === DURATIONS.length && walls.filter(([, outcome]) => outcome === BONK).length > DURATIONS.length - ENOUGH
+  && walls.slice(-2).some(([, outcome]) => outcome > SINK)
+
+// Which level is on, and who has come how far: ../../levels.mjs.
+export { reached } from '../../levels.mjs'
+export const { start, act, skip, seat, advance } = withLevels(game, {
+  losses: [KINDER.losses], isDone: ({ isDone }) => isDone, isLost: ({ walls }, places) => places.some(place => hasLost(walls[place])),
+})
+
+// Whoever needed more time in their last round begins with a little more, and the other way round, and so does somebody who has lost this level a few
+// times.
 export function world(state, context) {
-  const next = bodyWorld(state, context)
+  const next = game.world(state, context)
   if (next?.kind !== 'play') return next
-  const { round } = next, { level, losses } = progressOf(state)
-  Object.assign(round, { level, from: firstOf(state.options) })
+  const { round } = next
   round.players.forEach((player, i) => {
     const last = state.results.findLast(({ who }) => who?.includes(state.up[i]))
-    player.level = (last && round.players.length > 1 ? clamp(last.times[last.who.indexOf(state.up[i])], -FOLLOW.keep, FOLLOW.keep) : 0) + (losses >= KINDER.losses ? KINDER.level : 0)
+    player.level = (last && round.players.length > 1 ? clamp(last.times[last.who.indexOf(state.up[i])], -FOLLOW.keep, FOLLOW.keep) : 0) + (state.options.run?.kind ? KINDER.level : 0)
   })
   return next
 }
@@ -396,29 +409,26 @@ function ownBest({ results }) {
   return before.length > 0 ? { best: Math.max(last.score, ...before), isBest: last.score > Math.max(...before) } : null
 }
 
-// Which level is on, or in a rest the one that was, and how many walls open the next one. It says so instead of counting rounds.
-const withLevel = (view, state) => {
-  const level = view.step === 'rest' ? state.results.at(-1)?.level ?? 1 : progressOf(state).level
-  return { ...view, level, enough: ENOUGH, ...(view.pill ? { pill: `Level ${level}` } : {}) }
-}
+// Which level is on, or in a rest the one that was, how many walls open the next one, and the level of whoever comes now.
+const withLevel = (view, state) => ({ ...view, level: levelNow(state), levelNext: state.ahead ?? null, enough: ENOUGH })
 
 export function tv(state, context) {
-  const view = withLevel(bodyTv(state, context), state)
+  const view = withLevel(game.tv(state, context), state)
   return view.step === 'rest' && view.result && view.people === 1 ? { ...view, own: ownBest(state) } : view
 }
 
-export const phone = (state, context) => withLevel(bodyPhone(state, context), state)
+export const phone = (state, context) => withLevel(game.phone(state, context), state)
 
 // The shared clock stops during a real pause. Report that pause even if the last cached photo
 // made the gap look shorter on the game clock.
 export function step(state, inputs, random, room) {
   if (state.kind === 'play' && state.still) state.round.paused = true
-  return bodyStep(state, inputs, random, room)
+  return game.step(state, inputs, random, room)
 }
 
 // The base reserves extra time for interrupted walls. Keep the TV's timer on the actual round schedule.
 export function frame(state) {
-  const picture = bodyFrame(state)
+  const picture = game.frame(state)
   if (state.kind === 'play') picture[1][2] = (lengthOf(state.round.pace) + state.round.extension) * 30 / 1000
   return picture
 }

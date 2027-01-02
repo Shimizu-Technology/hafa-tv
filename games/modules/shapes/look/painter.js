@@ -322,7 +322,7 @@ export function create(host, options = {}) {
       board.show({ clock, still, people, stop: now?.isStill ? STOPS[next.sign] ?? 'One moment' : null, title: isTitle ? (panel.step === 'ready' ? 'OK to play' : 'Step into your spot') : null,
         walls: isOn && now.ms >= BEGUN ? [Math.min(WALLS, now.to[0] + 1), WALLS] : null, level: panel.step === 'play' && now && now.ms < BEGUN ? { level: panel.level, enough: panel.enough, since: clock - playAt } : null, count: wait && wait <= 3 ? [String(wait), 1 - ((-now.ms / 1000) % 1 || 1)] : go ? ['Go!', now.ms / 1000] : null,
         lanes: isOn ? lanes.slice(0, people).map((lane, i) => ({ score: now.to[3 + i], outcome: lane.outcome ?? 0, since: lane.age ?? -1, middle: middle(i), missed: lane.fall && lane.outcome === BONK ? missing(lane.id, lane.mask) : null, says: lane.says ?? (lane.isCub && !lane.fall && now.to[1] > IN ? NAMES[lane.id] ?? null : null), isLoud: Boolean(lane.says) && lane.id !== NONE })) : [],
-        end: isRest ? { enough: panel.enough, result, since: clock - restAt, best: panel.own?.best ?? null, isBest: Boolean(panel.own?.isBest), won, middle, hold: next.retryProgress ?? 0, again: !panel.last && panel.camera && !panel.lost && !(next.breath > 0) } : null })
+        end: isRest ? { enough: panel.enough, next: panel.levelNext, result, since: clock - restAt, best: panel.own?.best ?? null, isBest: Boolean(panel.own?.isBest), won, middle, hold: next.retryProgress ?? 0, again: !panel.last && panel.camera && !panel.lost && !(next.breath > 0) } : null })
       board.draw(gl)
     }
   }

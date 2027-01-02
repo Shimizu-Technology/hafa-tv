@@ -30,7 +30,7 @@ function bodyAt(place, count, [a, b, c, d, e, f, g, h, lean, apart]) {
 }
 
 export const demo = {
-  settings: ({ people, pace }) => ({ people: people === 2 ? 'two' : 'one', pace }),
+  settings: ({ people, pace, level }) => ({ people: people === 2 ? 'two' : 'one', pace, level: level ? `level-${level}` : 'next' }),
   player({ place, people }) {
     const plans = [] // What they see, and when they begin to move for it.
     let from = STAND, to = STAND, began = -TURN_MS, seen = ''

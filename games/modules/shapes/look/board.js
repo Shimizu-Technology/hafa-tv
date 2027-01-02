@@ -39,7 +39,8 @@ export class Board {
     }
     if (!end?.result) hide([this.best, ...this.sides.flatMap(side => [side.how, side.total])])
     if (!end?.again) { this.again.hide(); this.ring.visible = false } else {
-      const go = end.result?.isDone ? `Both arms up: level ${end.result.level + 1}!` : 'Both arms up: again!'
+      const { level, isDone } = end.result ?? {}, next = end.next ?? level + Number(isDone) // Somebody else may be next, on a level of their own.
+      const go = level && next !== level ? `Both arms up: level ${next}!` : 'Both arms up: again!'
       this.again.paint(go, (g, w, h) => { plate(g, 10, 12, w - 20, h - 28); armsUp(g, 130, h / 2 + 12, 62); letters(g, go, 235, h / 2 + 24, 76, { edge: 0.10, most: w - 290 }) })
       this.again.put(960, 978, { size: still ? 0.9 : 0.9 + 0.014 * Math.sin(clock * 4) })
       this.ring.visible = end.hold > 0; this.ring.material.uniforms.uAt.value.set(960 - 370 * 0.9, 1080 - 978, 190, 190); this.ring.material.uniforms.uLook.value.w = clamp(end.hold)

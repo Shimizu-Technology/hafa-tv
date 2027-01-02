@@ -3,7 +3,7 @@
 // with the real body model, the line for the large picture, the rules, the stage that draws and the video. The phone's camera is a made room with made people
 // (people.js), who get into each shape that the game asks for. Nothing can be heard, and it all stays on this computer.
 //
-//   node evidence/p31-shape-up/evening.mjs --out folder [--two] [--for 30] [--film] [--seed 5] [--miss 2,4 (walls somebody gets wrong)] [--level 1|4|7|10] [--pace easy|standard|fast] [--height 1080] [--hardware (the Mac's own encoder for the phone)] [--mute 9 (then the phone's first encoder gives nothing back any more, and the camera goes on)]
+//   node evidence/p31-shape-up/evening.mjs --out folder [--two] [--for 30] [--film] [--seed 5] [--miss 2,4 (walls somebody gets wrong)] [--level 1 to 12] [--pace easy|standard|fast] [--height 1080] [--hardware (the Mac's own encoder for the phone)] [--mute 9 (then the phone's first encoder gives nothing back any more, and the camera goes on)]
 //        [--still 20 | --outline 20 | --gone 20 (so many seconds into the round the camera stands still, somebody taps "Outline only", or the phone is gone)] [--no-stage] [--shots]
 //
 // It writes numbers.json: how the camera's pictures came, and how old they were on the stage and on the TV's page. With --film also stage.h264 and its times:
@@ -167,8 +167,8 @@ try {
   await phone.until(`document.querySelector('.btn-who')?.click() || document.querySelector('.player-bar, .play-shell') !== null`)
   const { tokenHash } = room().players[0], command = more => { const done = hub.dispatch({ tokenHash, stage: room().stageNumber, ...more }); if (!done.ok) throw new Error(JSON.stringify(done)) }
   command({ type: 'set-option', game: 'shapes', key: 'people', value: count === 2 ? 'two' : 'one' })
-  command({ type: 'set-option', game: 'shapes', key: 'level', value: `level-${option('level', '1')}` })
   command({ type: 'set-option', game: 'shapes', key: 'pace', value: option('pace', 'standard') })
+  command({ type: 'set-option', game: 'shapes', key: 'level', value: `level-${option('level', '1')}` }) // After the pace, which takes back a level that nobody has reached there.
   command({ type: 'start-game', game: 'shapes' })
   if (!has('no-stage')) await until(() => stage, 'the stage')
   if (stage) await until(() => lines.some(line => /gamesShow:shapes:(ready|painter|chrome)/.test(line)), 'the first picture of the stage', 60_000)

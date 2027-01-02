@@ -28,7 +28,7 @@ Up to 3 rows in `"options"`. A row that only matters with one choice in a row ab
 
 Your rules still get the hidden row's value in `options`, as it was last chosen.
 
-`"hidden": ["fixed"]` in a row lists values that no screen shows, for tests and demos. A row of levels has `"reached": true`, and its values are `level-1`, `level-2` and so on, 16 at most, after one for going on: it shows the levels that somebody who's in has reached, and isn't there before the second. Rules that say how far somebody is export `reached`: `module-game.mjs` has all of it, and Lantern Run is the example.
+`"hidden": ["fixed"]` in a row lists values that no screen shows, for tests and demos. A row of levels has `"reached": true`, and its values are `level-1`, `level-2` and so on, 16 at most, after one for going on: it shows the levels that somebody who's in has reached, and isn't there before the second. Rules that say how far somebody is export `reached`: `module-game.mjs` has all of it. For a body game `withLevels` in `games/levels.mjs` does it, as in Lantern Run and Shape Up.
 
 ## The shelf, and the moment before the game
 
