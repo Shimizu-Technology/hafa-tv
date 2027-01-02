@@ -621,6 +621,30 @@ test('what the TV says of its video reaches the game: the delay, and that nobody
   assert.deepEqual(now(), [0, false])
 })
 
+test('for as long as nothing gets through to the TV nobody is there to be hit, however long that is, and until they have found their way again', () => {
+  const heard = []
+  let say = null
+  const show = { watching: () => false, picture() {}, onWatcher() {}, published() {}, onTv: run => { say = run } }
+  const p = party({ show, rules: { late: (world, ms, isBlind) => heard.push(isBlind) } }), round = p.stage()
+  p.pass(100)
+  heard.length = 0
+  say({ round, silent: true }) // The page that draws it says so, because the TV can't.
+  p.pass(5_000)
+  say({ round, still: false }) // What the TV said before all that comes now.
+  p.pass(600)
+  say({ round, silent: false })
+  p.pass(900)
+  assert.ok(heard.length > 180 && heard.every(Boolean), `${heard.filter(Boolean).length} of ${heard.length}`)
+  p.pass(200)
+  assert.equal(heard.at(-1), false)
+  // It's the line that is silent, and not a round. And a page that never says another word doesn't make them safe for ever.
+  say({ round: round + 1, silent: true })
+  p.pass(40)
+  assert.equal(heard.at(-1), true)
+  p.pass(10_100)
+  assert.equal(heard.at(-1), false)
+})
+
 test('a TV behind by 2 s is cut off, the round waits for it, and it starts again from the scene', () => {
   const p = party()
   p.say(0)

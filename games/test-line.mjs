@@ -2,7 +2,7 @@
 // real ones do to them. Both browsers keep their own line (ICE, DTLS, SCTP), so what it does about a hole is the real thing.
 //
 //   const line = await openLine({ address, ...LINES.holes })   both browsers on this computer, at that address
-//   line.forTv, line.forStage                                  the two ports: each page gets the other's words with its port changed
+//   line.forTv, line.forStage                                  the ports, one for each line that the pages have at once: each page gets the other's words with its port changed
 //   line.set({ loss: 1 })                                      from now on
 //   await line.stats()                                         { sent, lost, late, most } of what went to the TV
 //   await line.close()
@@ -28,6 +28,8 @@ export const LINES = {
   // No holes, and hardly any room.
   narrow: { delay: 5, rate: 7e6, room: 200, loss: 0.002 },
 }
+
+const AT_ONCE = 2 // The video has a line, and one that is ready (stage/show-video.js). They share the air.
 
 export async function openLine({ address, ...how }) {
   const worker = new Worker(new URL(import.meta.url), { workerData: { address, how } })
@@ -62,11 +64,10 @@ async function relay({ address, how }) {
     socket.setSendBufferSize(4e6)
     return socket
   }
-  const tv = await bind(), stage = await bind()
-  const at = { tv: null, stage: null } // Where each browser is: it changes with a new line.
-  function way(from, to, mine, other, isCounted) {
+  const free = { tv: 0, stage: 0 }
+  function way(from, to, at, mine, other, isCounted) {
     const queue = []
-    let free = 0, timer = null
+    let timer = null
     function go() {
       timer = null
       const now = performance.now()
@@ -76,20 +77,26 @@ async function relay({ address, how }) {
     from.on('message', (packet, sender) => {
       at[mine] = sender
       const now = performance.now(), hole = holeEnd(now)
-      const starts = Math.max(now, free, hole), isLost = random() < (how.loss ?? 0) || (hole && random() < (how.inHole ?? 0)) || starts - Math.max(now, hole) > (how.room ?? Infinity)
+      const starts = Math.max(now, free[mine], hole), isLost = random() < (how.loss ?? 0) || (hole && random() < (how.inHole ?? 0)) || starts - Math.max(now, hole) > (how.room ?? Infinity)
       if (isCounted) stats.sent++
       if (isLost) { if (isCounted) stats.lost++; return }
-      free = starts + (how.rate ? packet.length * 8000 / how.rate : 0)
-      const due = free + (how.delay ?? 0)
+      free[mine] = starts + (how.rate ? packet.length * 8000 / how.rate : 0)
+      const due = free[mine] + (how.delay ?? 0)
       if (isCounted) { stats.most = Math.max(stats.most, Math.round(due - now)); if (due - now > 50) stats.late++ }
       queue.push({ at: due, packet })
       if (!timer) timer = setTimeout(go, Math.max(1, queue[0].at - now))
     })
   }
-  way(stage, tv, 'stage', 'tv', true)
-  way(tv, stage, 'tv', 'stage', false)
+  const ports = { forTv: [], forStage: [] }
+  for (let i = 0; i < AT_ONCE; i++) {
+    const tv = await bind(), stage = await bind(), at = { tv: null, stage: null } // Where each browser is: it changes with a new line.
+    way(stage, tv, at, 'stage', 'tv', true)
+    way(tv, stage, at, 'tv', 'stage', false)
+    ports.forTv.push(tv.address().port)
+    ports.forStage.push(stage.address().port)
+  }
   parentPort.on('message', ({ change }) => { if (change) Object.assign(how, change); else parentPort.postMessage(stats) })
-  parentPort.postMessage({ forTv: tv.address().port, forStage: stage.address().port })
+  parentPort.postMessage(ports)
 }
 
 if (!isMainThread && workerData?.how) await relay(workerData)

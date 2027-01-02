@@ -27,8 +27,10 @@ const demoFields = {
   show: id => typeof id === 'string' && /^[a-z][a-z0-9-]{1,19}$/.test(id), seconds: n => int(n, 10, 60), people: oneOf(1, 2),
   pace: oneOf('easy', 'standard', 'fast'), level: n => int(n, 1, 12), height: oneOf(1080, 720), kill: n => int(n, 1, 59), sound: oneOf(true, false),
   early: n => int(n, 0, 300), // HafaSound.early in live/sound.js, for this demo.
+  // Made-up holes in the line, in ms, one every 8 s of the run.
+  holes: list => Array.isArray(list) && list.length >= 1 && list.length <= 7 && list.every(ms => int(ms, 50, 5000)),
 }
-const demoDefaults = { seconds: 60, people: 1, pace: 'standard', level: null, height: 1080, kill: null, sound: false, early: null }
+const demoDefaults = { seconds: 60, people: 1, pace: 'standard', level: null, height: 1080, kill: null, sound: false, early: null, holes: [] }
 function demoPlan(raw) {
   const [part] = raw
   if (raw.length !== 1 || !Object.entries(part).every(([key, value]) => Object.hasOwn(demoFields, key) && demoFields[key](value))) return null

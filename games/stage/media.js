@@ -3,16 +3,23 @@
   'use strict'
   // id, frame id (4 bytes each), index, count, size of the init part (2), size (4), codec (4), and the moment of the game
   // in the picture: its round (4) and its step (4, in hundredths). The measuring has none, and sends zeros. Last, how many pictures'
-  // time it stands (1): a picture that came late fills the hole before it, so the next one's id is that much higher.
-  var HEADER = 29
+  // time it stands (1): a picture that came late fills the hole before it, so the next one's id is that much higher. And the turn (1): with
+  // a new one, nothing that was sent before matters any more, and it begins with a whole picture.
+  var HEADER = 30
   var MOST_LONG = 30
   var CHUNK = 12000
   var MAX_PIECE = 256000
   var MAX_WAITING = 512000 // Of what was sent before and hasn't left yet.
   var MAX_PENDING = 16
   var KEPT_PENDING = 120 // Where nothing is given up, all that comes meanwhile waits for it: two seconds.
+  var TICKS = 90000 // mp4.js counts a second like this.
+  var BEGIN_AT = 60, STANDS_AT = 84 // And has written here when a picture begins and how long it stands.
+  // A TV's player that ran dry waits for a whole second of video before it goes on (evidence/p30.10). So one picture stands for that second.
+  var SECOND_MS = 1100
+  var SLOW_START_MS = 800 // It began with more than this, and was told to with less: it's one of those.
+  var STEP_MS = 200 // The clock of a TV's player goes in steps up to this long.
 
-  function send(channel, id, frameId, media, init, codec, moment, long) {
+  function send(channel, id, frameId, media, init, codec, moment, long, turn) {
     var initSize = init ? init.length : 0
     var size = media.length + initSize
     if (size > MAX_PIECE || channel.readyState !== 'open' || channel.bufferedAmount + size > MAX_WAITING) return false
@@ -33,6 +40,7 @@
         head.setUint32(24, Math.round(moment[1] * 100))
       }
       head.setUint8(28, long || 1)
+      head.setUint8(29, turn || 0)
       if (start < initSize) packet.set(init.subarray(start, end), HEADER)
       if (end > initSize) {
         packet.set(media.subarray(Math.max(0, start - initSize), end - initSize), HEADER + Math.max(0, initSize - start))
@@ -51,7 +59,7 @@
         !long || long > MOST_LONG || index >= count || count !== Math.ceil(total / CHUNK) ||
         packet.byteLength !== HEADER + Math.min(CHUNK, total - index * CHUNK) ||
         (codec >>> 16) !== 0x42 && (codec >>> 16) !== 0x64) return null
-    return { id: id, frameId: frameId, index: index, count: count, init: init, total: total, codec: codec, long: long,
+    return { id: id, frameId: frameId, index: index, count: count, init: init, total: total, codec: codec, long: long, turn: head.getUint8(29),
       moment: [head.getUint32(20), head.getUint32(24) / 100] }
   }
 
@@ -67,6 +75,11 @@
     var method = settings.catch === 'prefill' ? 'rate' : settings.catch
     // For a game: the line brings everything in the end, so a piece that's missing is waited for this long, and not given up for a big one.
     var patience = settings.patience || 0
+    // And its video has a clock of its own. What comes is put right behind what's there, and stands for as long as it says. So nothing has
+    // to be jumped over, which costs a TV's player the same second. `spans`: which picture is at what time of it.
+    var isGame = patience > 0
+    var spans = [], end = 0, turn = 0, isSlow = false, isThirsty = false, silentAt = null, backAt = null, dryAt = -Infinity
+    var seenHead = null, seenHeadAt = null // `seenHeadAt`: when its clock last moved. null: it hasn't since it was told to play.
     var pendingLimit = patience ? KEPT_PENDING : settings.catch === 'prefill' ? fps + MAX_PENDING : MAX_PENDING
     var cameAt = null, wholeAt = null, asked = 0, givenUp = 0, longestGap = 0 // For the log.
     var lastJumpAt = -Infinity, keyAt = -Infinity, usedKey = -Infinity, keys = []
@@ -103,6 +116,29 @@
       fastBase = rate > 1 ? drops : null
       rateChanges++
       if (rate > 1) faster++
+    }
+
+    // --- The clock of a game's video ---
+
+    // Where it is now. Between two steps of its clock it goes on all the same.
+    function headNow() {
+      var at = performance.now(), head = video.currentTime
+      if (head !== seenHead) {
+        if (seenHead !== null && seenHeadAt === null && head > seenHead && !isSlow && waits === 0 && settings.start * 1000 / fps < SLOW_START_MS) isSlow = (end / TICKS - head) * 1000 > SLOW_START_MS
+        seenHeadAt = seenHead === null || head < seenHead ? null : at
+        seenHead = head
+      }
+      if (seenHeadAt === null || refilling || video.paused) return head
+      return head + Math.min(STEP_MS, at - seenHeadAt) * (video.playbackRate || 1) / 1000
+    }
+    function leftMs() { return (end / TICKS - headNow()) * 1000 }
+
+    // How long the next picture stands, in TICKS.
+    function stands(long) {
+      var own = long * TICKS / fps
+      if (!isThirsty) return own
+      isThirsty = false
+      return Math.max(own, Math.round((SECOND_MS - leftMs()) * TICKS / 1000))
     }
 
     function pair(samples) {
@@ -142,7 +178,8 @@
           break
         }
       }
-      try { controller.observe((newest / fps - head) * 1000, buffered) }
+      if (isGame) { buffered = leftMs(); head = (newest + 1 - next) / fps + buffered / 1000 }
+      try { controller.observe(isGame ? head * 1000 : (newest / fps - head) * 1000, buffered) }
       catch (_) { problem() }
     }
 
@@ -150,14 +187,14 @@
     function waiting() {
       if (!presented || refilling || video.seeking) return
       waits++
+      dryAt = performance.now()
+      isThirsty = isGame && isSlow
       motion.waiting(performance.now())
-      if (!controller) return
-      var higher = controller.waiting()
-      if (higher !== undefined) {
-        recoveryTarget = Math.min(higher, settings.resume || Infinity)
-        refilling = true
-        video.pause()
-      }
+      var higher = controller ? controller.waiting() : undefined
+      if (higher === undefined) return
+      recoveryTarget = Math.min(higher, settings.resume || Infinity)
+      refilling = true
+      video.pause()
     }
 
     function playing() {
@@ -187,7 +224,9 @@
       if (closed || failSent) return
       var h = pieceHeader(packet)
       if (!h || h.id < next) return
-      cameAt = performance.now()
+      var came = performance.now()
+      if (cameAt !== null && came - cameAt > STEP_MS) { silentAt = cameAt; backAt = came }
+      cameAt = came
       if (!pieces[h.id]) {
         if (pending >= pendingLimit) discard(Math.min.apply(null, Object.keys(pieces)))
         pieces[h.id] = { head: h, data: new Uint8Array(h.total), chunks: [], left: h.count }
@@ -195,12 +234,18 @@
       }
       var p = pieces[h.id], first = p.head
       if (first.total !== h.total || first.init !== h.init || first.codec !== h.codec ||
-          first.frameId !== h.frameId || first.long !== h.long || p.chunks[h.index]) return
+          first.frameId !== h.frameId || first.long !== h.long || first.turn !== h.turn || p.chunks[h.index]) return
       p.data.set(new Uint8Array(packet, HEADER), h.index * CHUNK)
       p.chunks[h.index] = true
       if (--p.left === 0) {
         p.received = wholeAt = cameAt
         newest = Math.max(newest, h.id + h.long - 1)
+        if (isGame && h.turn !== turn && h.init) {
+          turn = h.turn
+          next = h.id
+          gapAt = null
+          Object.keys(pieces).forEach(function (id) { if (Number(id) < next) discard(id) })
+        }
       }
       drain()
     }
@@ -245,7 +290,13 @@
           buffer.addEventListener('error', problem)
         }
         if (head.codec !== codec) return problem()
-        var payload = batch[0]
+        var payload = batch[0], from = end
+        if (isGame) {
+          var long = stands(head.long), box = new DataView(payload.buffer, payload.byteOffset + (initialized ? 0 : head.init))
+          box.setUint32(BEGIN_AT, end)
+          box.setUint32(STANDS_AT, long)
+          end += long
+        }
         if (batch.length > 1) {
           payload = new Uint8Array(size)
           var offset = 0
@@ -255,9 +306,12 @@
         if (appendAt === null) appendAt = at
         for (var k = n; k < n + batch.length; k++) {
           var queued = pieces[k]
-          for (var m = k; m < k + pictures; m++) marks[m % 512] = { id: m, frameId: queued.head.frameId, at: at, received: queued.received, moment: queued.head.moment }
+          if (isGame) {
+            spans.push({ from: from / TICKS, mark: { id: k, frameId: queued.head.frameId, at: at, received: queued.received, moment: queued.head.moment } })
+            if (spans.length > 600) spans.shift()
+          } else for (var m = k; m < k + pictures; m++) marks[m % 512] = { id: m, frameId: queued.head.frameId, at: at, received: queued.received, moment: queued.head.moment }
           if (queued.head.init) {
-            keyAt = (k - 1) / fps
+            keyAt = isGame ? from / TICKS : (k - 1) / fps
             keys.push(keyAt)
             if (keys.length > 20) keys.shift()
           }
@@ -279,7 +333,8 @@
     function reserve() {
       var ranges = buffer && buffer.buffered, last = ranges ? ranges.length - 1 : -1, at = performance.now()
       function since(time) { return time === null ? 0 : Math.max(0, at - time) }
-      return { ms: last < 0 ? 0 : Math.max(0, (ranges.end(last) - video.currentTime) * 1000), packet: since(cameAt), whole: since(wholeAt), missing: since(gapAt), isPaused: refilling }
+      return { ms: last < 0 ? 0 : Math.max(0, (ranges.end(last) - video.currentTime) * 1000), packet: since(cameAt), whole: since(wholeAt), missing: since(gapAt), isPaused: refilling,
+        silent: silentAt === null ? 0 : backAt - silentAt, back: backAt === null ? Infinity : at - backAt, dry: at - dryAt }
     }
 
     function updated() {
@@ -311,6 +366,7 @@
           if (recoveryTarget !== null && start <= head + 0.002 && behind >= recoveryTarget) {
             recoveryTarget = null
             refilling = false
+            seenHeadAt = null
             Promise.resolve(video.play()).catch(function () { play = 'refused' })
           }
           if (recoveryTarget === null && presented && reacquire && behind < target - tolerance && !refilling) {
@@ -373,6 +429,12 @@
       } catch (_) { problem() }
     }
 
+    // The picture at a time of the game's video: the last one that began by then.
+    function spanAt(time) {
+      for (var i = spans.length - 1; i >= 0; i--) if (spans[i].from <= time + 0.002) return spans[i].mark
+      return null
+    }
+
     function timing(mediaTime, shown, previous, polled) {
       if (typeof mediaTime !== 'number') return null
       presented = true
@@ -381,7 +443,8 @@
       if (polled) id = Math.min(id, next - 1)
       var mark = marks[id % 512]
       if (!mark || mark.id !== id) mark = null
-      var head = Math.max(0, (newest / fps - video.currentTime) * 1000)
+      if (isGame) { headNow(); mark = spanAt(mediaTime) }
+      var head = isGame ? leftMs() : Math.max(0, (newest / fps - video.currentTime) * 1000)
       var freeze = null
       if (seekAt !== null && !video.seeking && shown >= seekAt) {
         freeze = shown - (previous === null ? seekAt : previous)

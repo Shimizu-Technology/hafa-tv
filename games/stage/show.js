@@ -17,7 +17,9 @@
   const END_MS = 10000 // A phone that gets warm is slower at the end of a round than at its start.
   const OFFER_MS = 500
   const WAITS = { at: 0, ms: -3000, mix: 0, isStill: true } // Before the first frame of a run: as it stands at "3".
-  const { painter: file, height } = document.body.dataset
+  const { painter: file, height, holes: made = '' } = document.body.dataset
+  const HOLE_EVERY_MS = 8000 // In a demo that has some: one after the other, in ms of the run.
+  const holes = made.split(',').filter(Boolean).map(Number)
   const api = root.HafaShow = { canvas: () => (isThere ? canvas : null), onPicture: null }
   const now = () => performance.now()
   let painter = null
@@ -96,7 +98,7 @@
       step = 0
       if (next.step === 'play') {
         last = null
-        run = { first: null, at: null, gaps: [], draws: [], feeds: [], cues: [], behind: 0, camera: [], before: { ...camera.stats } }
+        run = { first: null, at: null, gaps: [], draws: [], feeds: [], cues: [], behind: 0, holes: 0, camera: [], before: { ...camera.stats } }
         if (video) video.begin()
       }
     }
@@ -125,6 +127,10 @@
       }
       video.picture(canvas, at, [view.stageNumber, step])
       if (api.onPicture) api.onPicture(canvas, at)
+      if (run && last && holes.length && last.ms >= HOLE_EVERY_MS * (run.holes + 1)) {
+        run.holes++
+        video.hole(holes.shift())
+      }
     } catch (error) { broke(error) }
     pictureAt = null
     count(at, now() - began)
@@ -168,7 +174,7 @@
     const gap = share(mine.gaps), cue = share(mine.cues)
     void say({ run: [mine.draws.length, Math.round(10000 * mine.gaps.length / (mine.at - mine.first)), gap[0], gap[2],
       mine.gaps.filter(ms => ms > LATE_MS).length, ...share(mine.draws), ...share(mine.feeds), mine.cues.length, cue[0], cue[2], mine.behind, ...share(video.stats.encode), video.stats.filled, video.stats.left, video.stats.full,
-      video.stats.fullMost, video.stats.refused, video.stats.keyWaits, video.stats.asked, video.stats.keys, video.stats.rate, ...share(video.stats.queue).slice(1)] })
+      video.stats.fullMost, video.stats.refused, video.stats.keyWaits, video.stats.asked, video.stats.keys, video.stats.rate, ...share(video.stats.queue).slice(1), video.stats.turns] })
   }
 
   // The phone that is the camera wants a line for its large picture, or ends the one there is.
@@ -186,7 +192,7 @@
     on('view', show)
     on('scene', (data, at) => { sent.set(data.f, at); live.scene(data) })
     on('frame', (data, at) => { sent.set(data.f, at); live.frame(data) })
-    on('answer', ({ n, sdp }) => { if (video) video.answer(n, sdp) })
+    on('answer', ({ n, sdp, spare }) => { if (video) video.answer(n, sdp, spare) })
     on('camera', line)
     on('intent', (data, at) => { if (run) cueSent = at; live.intent(data) })
   }
@@ -198,7 +204,8 @@
     // nothing to draw for, so that ends the page too, and the TV has its own canvas.
     video = root.HafaShowVideo.create({
       width, height: Number(height), broke: word => broke(new Error(word)),
-      offer: (n, sdp) => { void fetch('offer', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ n, sdp }) }).catch(broke) }
+      offer: (n, sdp, spare) => { void fetch('offer', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ n, sdp, spare }) }).catch(broke) },
+      silent: yes => { if (view) void say({ round: view.stageNumber, silent: yes }) }
     })
     // Once the painter has begun, nothing else here gets a turn for a second or two.
     await Promise.race([video.offered, new Promise(resolve => { setTimeout(resolve, OFFER_MS) })])

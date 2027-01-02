@@ -32,7 +32,7 @@ const CAMERA_AGE_MS = 150 // How old a body is when a camera's page has sent it.
 const TOKEN = 'de'.repeat(32)
 
 export function createDemo({ plan, module, content, now, random, report, over, sseHeaders, local, showOptions = {} }) {
-  const { show: id, people, pace, height, seconds, kill } = plan
+  const { show: id, people, pace, height, seconds, kill, holes } = plan
   const began = now(), since = () => Math.round(now() - began)
   const told = [], seen = { painter: null, video: null, lost: null, lostAt: null, backAt: null }
   const runners = []
@@ -55,7 +55,7 @@ export function createDemo({ plan, module, content, now, random, report, over, s
 
   // It may throw at any point. What there is by then is gone with stop().
   function start() {
-    const mine = createShow({ modules: [module], height, local, ...showOptions, launch, report(line) {
+    const mine = createShow({ modules: [module], height, local, holes, ...showOptions, launch, report(line) {
       report(line)
       if (line.includes(':ready:')) seen.painter = since()
       // Until the TV has shown its video there's nothing to look at. What's lost later is for the canvas, as in any game.

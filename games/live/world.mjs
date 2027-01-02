@@ -128,6 +128,7 @@ export function openRound(roomState, seed) {
 
 export const MAX_VIDEO_DELAY_MS = 400
 const MAX_BLIND_MS = 2_000 // The TV has its own picture back long before.
+const MAX_SILENT_MS = 10_000
 const FIND_AGAIN_MS = 1_000
 
 const MOST_WAITING = 16 // Eight presses can pile up while a phone waits for a slow answer.
@@ -239,6 +240,7 @@ export function createLiveClock({
   let stuckSince = null
   let othersShown = null // The same for the others.
   let video = { delay: 0, until: -Infinity } // What the TV says of the picture on it, when that is a video.
+  let silentUntil = -Infinity // And what the page that draws it says: that it hears nothing from the TV.
   let painterShown = null // And for the page that draws it.
   // seat id -> { text, at }: the last note its phone got, and when. No entry: it got none. A text of null: it was
   // away, and what it knows is old.
@@ -405,7 +407,7 @@ export function createLiveClock({
     for (let i = 0; i < Math.min(due, MAX_CATCH_UP_STEPS) && outcome === null; i++) {
       const began = now()
       const usedBefore = processorTime()
-      round.late(video.delay, time < video.until)
+      round.late(video.delay, time < Math.max(video.until, silentUntil))
       outcome = round.step(slots.read(seatsNow(), livedAt, time), room.getState())
       const used = processorTime() - usedBefore
       heavySteps = used > MAX_STEP_MS ? heavySteps + 1 : 0
@@ -516,8 +518,10 @@ export function createLiveClock({
     },
     // From the TV about its video: `delay` ms, `still` while it shows nothing new, or a `word`, and then it's gone or there.
     // Whoever plays can't be hit by what they couldn't see: from when it stands still until they've found their way again.
+    // In a hole of the Wi-Fi the TV can't say so, and its own canvas hears of nothing either. So for as long as its line is `silent` it's the same.
     // False when it's about any other round than the one that's on: then nothing was done.
-    video({ round: of, delay, still, word }, time = now()) {
+    video({ round: of, delay, still, word, silent }, time = now()) {
+      if (silent !== undefined) silentUntil = silent ? time + MAX_SILENT_MS : Math.min(silentUntil, time + FIND_AGAIN_MS) // Whatever the round: it's the line.
       if (!round || of !== round.stage) return false
       if (delay !== undefined) video.delay = Math.max(0, Math.min(MAX_VIDEO_DELAY_MS, delay))
       if (still !== undefined) video.until = time + (still ? MAX_BLIND_MS : FIND_AGAIN_MS / 2)
